@@ -1,0 +1,481 @@
+"""Broker-only browser leases. Never reuse an authenticated gateway as a guest slot."""
+from collections import deque
+import hashlib
+import json
+from pathlib import Path
+from .history_import import atomic_json
+from contextlib import contextmanager
+from dataclasses import dataclass,field
+import re
+import secrets
+import socket
+import threading
+import time
+from .risk import Rejected
+from .gateway_login import GatewayLogin,response
+from .eventlog import event
+
+class TenantError(Rejected):
+    def __init__(self,code,message):
+        self.code=code
+        super().__init__(message)
+
+class BoundBroker:
+    """No snapshot or account identity is available before this lease's own login."""
+    configured=True
+    def __init__(self,broker,bridge,clock=time.monotonic):
+        self.broker,self.bridge=broker,bridge
+        self.submitted=False
+        self.account=None
+        self.resident=False
+        self.clock=clock
+        self.lost_since=None
+        self.reauth_required=False
+        self.verified_session=False
+        self.lock=threading.RLock()
+    @property
+    def paper(self):
+        return self.broker.paper if self.account else False
+    def status(self):
+        with self.lock:
+            if self.reauth_required:
+                if self.submitted and self.broker.history_identity()==self.account:
+                    self.reauth_required=False;self.lost_since=None
+                    return response("awaiting_confirmation")
+                result=self.bridge.status()
+                if self.resident and result.get("can_submit"):
+                    # The official login form is already present. Close only
+                    # the SDK connection, not the Gateway process.
+                    self.broker.close()
+                    self.submitted=False;self.verified_session=False
+                    self.reauth_required=False;self.lost_since=None
+                    return {**result,"relogin_ready":True}
+                return response("reauth_required")
+            if self.account is not None and (not self.resident or (self.submitted and self.broker.history_identity())):return response("awaiting_confirmation")
+            result=self.bridge.status()
+            if self.resident and self.verified_session and self.submitted and self.lost_since is not None and result["state"] in {"login_ready","login_rejected"}:
+                self.broker.close()
+                self.submitted=False;self.verified_session=False;self.lost_since=None
+                return {**result,"relogin_ready":True}
+            if self.resident and self.verified_session and self.account is not None and self.lost_since is not None and not self.broker.history_identity():
+                # An observed outage permits an explicit owner recovery action;
+                # elapsed time alone never restarts the Gateway.
+                return {**result,"can_relogin":True}
+            return result
+    def reset_login(self,prepare):
+        # Called only by the authenticated, CSRF-checked resident owner after
+        # recovery has failed. Keep ownership and expected account pinned.
+        with self.lock:
+            if not self.resident or self.account is None or not (self.reauth_required or (self.verified_session and self.submitted and self.lost_since is not None)):
+                raise TenantError("reauth_not_required","当前会话不需要重置")
+            if self.broker.history_identity()==self.account:
+                self.reauth_required=False;self.lost_since=None
+                return response("awaiting_confirmation")
+            started=self.clock()
+            try:
+                native=self.bridge.status()
+                event("resident_reauth",stage="native_probe",duration_ms=int((self.clock()-started)*1000))
+                closed_at=self.clock()
+                self.broker.close()
+                event("resident_reauth",stage="sdk_close",duration_ms=int((self.clock()-closed_at)*1000))
+                # A native form may appear as the stale SDK is disconnected.
+                # Reuse it rather than unnecessarily restarting the whole runtime.
+                if native.get("state")=="window_starting":
+                    native=self.bridge.status()
+                if native.get("can_submit"):
+                    self.submitted=False;self.verified_session=False
+                    self.reauth_required=False;self.lost_since=None
+                    event("resident_reauth",outcome="login_ready",stage="native_reused",duration_ms=int((self.clock()-started)*1000))
+                    return {**native,"relogin_ready":True}
+                # A full reset is the fallback only after this explicit owner action.
+                self.reauth_required=True
+                prepare_at=self.clock()
+                fresh=prepare().engine.broker
+                event("resident_reauth",stage="fresh_runtime",duration_ms=int((self.clock()-prepare_at)*1000))
+                if fresh.submitted or fresh.account is not None:raise RuntimeError("Reset not clean")
+                self.broker,self.bridge=fresh.broker,fresh.bridge
+                self.submitted=False;self.verified_session=False
+                self.reauth_required=False;self.lost_since=None
+                event("resident_reauth",outcome="login_ready",stage="fresh_ready",duration_ms=int((self.clock()-started)*1000))
+                return response("login_ready")
+            except Exception as exc:
+                event("resident_reauth",outcome="reset_failed",error_type=type(exc).__name__)
+                raise TenantError("reauth_reset_failed","Gateway 重置失败，请再次点击重新登录") from None
+    def login(self,body):
+        with self.lock:
+            if self.reauth_required:raise TenantError("reauth_required","IBKR 会话已失效，请重新登录")
+            if self.account is not None and (not self.resident or self.broker.history_identity() or self.bridge.status().get("state") not in {"login_ready","login_rejected"}):
+                raise TenantError("already_connected","该会话已经连接；切换账户前请退出")
+            result=self.bridge.login(body)
+            if result.get("state") in {"awaiting_confirmation","uncertain"}:
+                self.submitted=True
+                self.lost_since=None
+            return result
+    def verify_login(self):
+        with self.lock:
+            if self.reauth_required:raise TenantError("reauth_required","IBKR 会话已失效，请重新登录")
+            if not self.submitted:raise TenantError("broker_login_required","请先登录自己的 IBKR 账户")
+            started=self.clock()
+            try:
+                identity=self.broker.authenticate()
+            except Rejected as exc:
+                if self.resident and self.verified_session and self.account is not None and not self.broker.history_identity() and self.lost_since is None:
+                    self.lost_since=self.clock()
+                event("resident_identity",outcome="pending",code=getattr(exc,"code","broker_rejected"),duration_ms=int((self.clock()-started)*1000))
+                raise
+            if not isinstance(identity,str) or not re.fullmatch(r"(?:U|DU)[0-9]+",identity):
+                raise TenantError("broker_identity_unverified","尚未核实该会话的 IBKR 账户")
+            if self.account is not None and identity!=self.account:
+                raise TenantError("broker_identity_changed","账户身份发生变化；请退出并重新登录")
+            self.account=identity;self.verified_session=True;self.lost_since=None
+            event("resident_identity",outcome="verified",duration_ms=int((self.clock()-started)*1000))
+            return {"identity_verified":True}
+
+    def snapshot(self):
+        with self.lock:
+            if self.reauth_required:
+                raise TenantError("reauth_required","IBKR 会话已失效，请重新登录")
+            if not self.submitted:
+                raise TenantError("broker_login_required","请先登录自己的 IBKR 账户")
+            try:
+                data=self.broker.snapshot()
+            except Rejected as exc:
+                if self.resident and self.verified_session and self.account is not None:
+                    now=self.clock()
+                    if self.lost_since is None:self.lost_since=now
+                    # Transport loss is not proof of authentication loss. Only
+                    # the native login form can establish that credentials are needed.
+                    native=self.bridge.status().get("state")
+                    if native in {"login_ready","login_rejected"}:
+                        self.reauth_required=True
+                        event("resident_reauth",outcome="required",duration_ms=int((now-self.lost_since)*1000))
+                        raise TenantError("reauth_required","IBKR 会话无法恢复，请重新登录") from None
+                raise
+            identity=self.broker.history_identity()
+            if data.get("authenticated") is not True or not isinstance(identity,str) or not re.fullmatch(r"(?:U|DU)[0-9]+",identity):
+                raise TenantError("broker_identity_unverified","尚未核实该会话的 IBKR 账户")
+            if self.account is not None and identity!=self.account:
+                raise TenantError("broker_identity_changed","账户身份发生变化；请退出并重新登录")
+            self.account=identity
+            self.verified_session=True;self.lost_since=None;self.reauth_required=False
+            return data
+    def history_identity(self):
+        with self.lock:
+            if not self.account or not self.submitted or self.reauth_required:return None
+            return self.account if self.broker.history_identity()==self.account else None
+    def diagnostics(self):
+        if self.history_identity():
+            return {"provider":"ibkr_tws_read_only","code":"broker_session_ready","session_ready":True,"read_only":True}
+        return {"provider":"ibkr_tws_read_only","code":"gateway_unavailable","session_ready":False,"read_only":True}
+    def close(self):
+        with self.lock:
+            self.account=None;self.submitted=False
+            close=getattr(self.broker,"close",None)
+            if close:close()
+
+@dataclass
+class Slot:
+    name:str
+    prepare:object
+    release:object
+    occupied:bool=False
+    quarantined:bool=False
+    resume:object=None
+    ensure_ready:object=None
+
+@dataclass
+class Lease:
+    slot:Slot
+    target:object
+    csrf:str
+    started:float
+    touched:float
+    logs:deque=field(default_factory=lambda:deque(maxlen=120))
+
+class TenantPool:
+    def __init__(self,slots,clock=time.monotonic,pending_ttl=300,idle_ttl=900,max_ttl=43200):
+        if not slots or len(slots)>8 or len({s.name for s in slots})!=len(slots):
+            raise ValueError("Invalid dedicated tenant slots")
+        self.slots=slots
+        self.clock=clock
+        self.pending_ttl,self.idle_ttl,self.max_ttl=pending_ttl,idle_ttl,max_ttl
+        self.lock=threading.RLock()
+        self.leases={}
+        self.allocations=deque()
+    def expired(self,lease):
+        now=self.clock()
+        bound=lease.target.engine.broker.account is not None
+        return now-lease.started>=self.max_ttl or (not bound and now-lease.started>=self.pending_ttl) or now-lease.touched>=self.idle_ttl
+    def _release(self,token):
+        lease=self.leases.pop(token,None)
+        if lease is None:return
+        try:
+            lease.target.engine.broker.close()
+            lease.slot.release()
+        except Exception:
+            lease.slot.quarantined=True
+            event("tenant_slot",outcome="quarantined")
+        finally:lease.slot.occupied=False
+    def reap(self):
+        with self.lock:
+            for token,lease in list(self.leases.items()):
+                if self.expired(lease):self._release(token)
+    def start(self):
+        with self.lock:
+            self.reap()
+            slot=next((s for s in self.slots if not s.occupied and not s.quarantined),None)
+            if slot is None:raise TenantError("tenant_capacity","所有独立 IBKR 实例正在使用，请稍后重试；不会连接其他人的账户")
+            now=self.clock()
+            while self.allocations and now-self.allocations[0]>=60:self.allocations.popleft()
+            if len(self.allocations)>=8:
+                raise TenantError("tenant_rate_limited","独立实例启动过于频繁，请稍后重试")
+            self.allocations.append(now)
+            slot.occupied=True
+            try:
+                target=slot.prepare()
+                if target.engine.broker.submitted or target.engine.broker.account is not None:
+                    raise RuntimeError("Slot not fresh")
+                token,csrf=secrets.token_urlsafe(32),secrets.token_urlsafe(32)
+                now=self.clock()
+                self.leases[token]=Lease(slot,target,csrf,now,now)
+                event("tenant_slot",outcome="allocated")
+                return token,csrf
+            except Exception:
+                try:slot.release()
+                except Exception:slot.quarantined=True
+                slot.occupied=False
+                event("tenant_slot",outcome="prepare_failed")
+                raise TenantError("tenant_unavailable","独立 IBKR 实例未能安全启动；没有连接共享账户") from None
+    @contextmanager
+    def access(self,token):
+        # Pin slot ownership for the entire operation, including blocking reads.
+        # A release/reallocation can never race a private API request.
+        # Unknown cookies must not queue behind slow authorized broker reads.
+        # Recheck under the ownership lock before granting access.
+        if token not in self.leases:raise PermissionError()
+        with self.lock:
+            lease=self.leases.get(token)
+            if not lease:raise PermissionError()
+            if self.expired(lease):
+                self._release(token);raise PermissionError()
+            lease.touched=self.clock()
+            yield lease
+    def logout(self,token):
+        with self.lock:self._release(token)
+    def worker(self,stop):
+        while not stop.wait(15):self.reap()
+    def start_reaper(self):
+        stop=threading.Event()
+        threading.Thread(target=self.worker,args=(stop,),daemon=True).start()
+        return stop
+
+class ResetClient:
+    """Fixed Unix socket protocol with a privileged, separately installed controller."""
+    def __init__(self,path="/run/rad-tenant-reset/control.sock"):
+        self.path=path
+    def call(self,action,name):
+        if action not in {"prepare","release","ensure"} or not re.fullmatch(r"[a-z0-9]{1,16}",name):
+            raise ValueError("Invalid reset action")
+        with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as sock:
+            sock.settimeout(170)
+            sock.connect(self.path)
+            sock.sendall((action+" "+name+"\n").encode("ascii"))
+            sock.shutdown(socket.SHUT_WR)
+            data=b""
+            while len(data)<64 and not data.endswith(b"\n"):
+                chunk=sock.recv(64-len(data))
+                if not chunk:break
+                data+=chunk
+            if data!=b"ok\n":raise RuntimeError("Dedicated gateway reset failed")
+
+def port_closed(port):
+    try:
+        with socket.create_connection(("127.0.0.1",port),timeout=.5):return False
+    except ConnectionRefusedError:return True
+
+def provision_slot(name,port,bridge_path,reset,target_factory,clock=time.monotonic,sleep=time.sleep):
+    """Build an operator-provisioned slot. Freshness is checked again after reset."""
+    def ready_runtime(operation):
+        started=clock()
+        reset.call(operation,name)
+        event("resident_runtime",stage="controller_ready",duration_ms=int((clock()-started)*1000))
+        bridge=GatewayLogin(bridge_path)
+        deadline=clock()+45
+        while clock()<deadline:
+            if not port_closed(port):
+                raise RuntimeError("Broker API already listening before credential submission")
+            if bridge.status().get("state")=="login_ready":
+                from .tws import TWSReader
+                event("resident_runtime",stage="native_ready",duration_ms=int((clock()-started)*1000))
+                return target_factory(BoundBroker(TWSReader(port=port,tenant=True),bridge))
+            sleep(.25)
+        raise RuntimeError("Fresh native login screen not ready")
+    def prepare():
+        return ready_runtime("prepare")
+    def ensure_ready():
+        return ready_runtime("ensure")
+    def resume(account):
+        reset.call("ensure",name)
+        from .tws import TWSReader
+        bound=BoundBroker(TWSReader(account=account,port=port,tenant=True),GatewayLogin(bridge_path))
+        bound.account=account;bound.submitted=True;bound.resident=True;bound.verified_session=True
+        return target_factory(bound)
+    return Slot(name,prepare,lambda:reset.call("release",name),resume=resume,ensure_ready=ensure_ready)
+
+class ResidentPool(TenantPool):
+    """Exactly one warmed Gateway; verified browser ownership survives web restarts.
+
+    No idle logout for verified accounts. Store a hash of the browser cookie,
+    not the cookie or broker password. A new guest cannot inherit a warm login.
+    Unverified reservations expire quickly. A verified owner may lock the web
+    session while keeping a private broker connection; fresh password proof
+    is mandatory before a new browser lease can claim that connection.
+    """
+    cookie_age=90*86400
+    def __init__(self,slots,state,clock=time.monotonic,wall=time.time):
+        if len(slots)!=1:raise ValueError("Resident mode requires exactly one slot")
+        super().__init__(slots,clock=clock)
+        self.state=Path(state);self.wall=wall;self.warmed=None;self.last_saved=0
+        self.parked=None
+        self.warm_retry_at=0;self.warming=False
+        self.restoring=True
+        self.wake=threading.Event()
+        self.background_read_at=0
+    @staticmethod
+    def key(token):
+        return hashlib.sha256(token.encode()).hexdigest()
+    def expired(self,lease):
+        if lease.target.engine.broker.account is None:return self.clock()-lease.started>=self.pending_ttl
+        return self.clock()-lease.touched>=self.cookie_age
+    def restore(self):
+        with self.lock:
+            if not self.restoring:return
+            try:
+                if self.state.exists():
+                    if self.state.is_symlink() or self.state.stat().st_mode&0o077:raise ValueError()
+                    data=json.loads(self.state.read_text())
+                    locked=data.get("locked") is True
+                    if not re.fullmatch(r"(?:U|DU)[0-9]+",data["account"]) or not self.wall()<data["expires"]<=self.wall()+self.cookie_age+60:
+                        raise ValueError()
+                    if not locked and (not re.fullmatch(r"[a-f0-9]{64}",data["key"]) or not re.fullmatch(r"[A-Za-z0-9_-]{43}",data["csrf"])):
+                        raise ValueError()
+                    slot=self.slots[0];target=slot.resume(data["account"])
+                    now=self.clock();touched=now-(self.cookie_age-(data["expires"]-self.wall()))
+                    if locked:self.parked=Lease(slot,target,"",now,touched)
+                    else:self.leases[data["key"]]=Lease(slot,target,data["csrf"],now,touched)
+                    slot.occupied=True;self.last_saved=self.wall()
+                    event("tenant_slot",outcome="restored_locked" if locked else "restored_active")
+                self.restoring=False
+            except (ValueError,KeyError,TypeError,AttributeError) as exc:
+                event("tenant_slot",outcome="restore_invalid",error_type=type(exc).__name__)
+                self.state.unlink(missing_ok=True);self.restoring=False
+            except Exception as exc:
+                # A temporary controller outage must never destroy saved ownership.
+                event("tenant_slot",outcome="restore_pending",error_type=type(exc).__name__)
+    def warm(self):
+        self.restore()
+        with self.lock:
+            if self.restoring or self.leases or self.parked is not None or self.warmed is not None or self.warming or self.clock()<self.warm_retry_at:return
+            slot=self.slots[0];self.warming=True
+        # Never hold the lease lock while waiting for the clean native form.
+        # start() remains fail-closed until a verified target is published.
+        started=self.clock()
+        try:
+            target=(slot.ensure_ready or slot.prepare)()
+            bound=target.engine.broker
+            if bound.submitted or bound.account is not None:raise RuntimeError("Warm gateway not clean")
+            bound.resident=True
+            with self.lock:
+                self.warmed=target;slot.quarantined=False;self.warm_retry_at=0
+            event("tenant_slot",outcome="warm_ready",duration_ms=int((self.clock()-started)*1000))
+        except Exception as exc:
+            with self.lock:
+                self.warmed=None;slot.quarantined=True;self.warm_retry_at=self.clock()+60
+            event("tenant_slot",outcome="warm_failed",error_type=type(exc).__name__,duration_ms=int((self.clock()-started)*1000))
+        finally:
+            with self.lock:self.warming=False
+    def start(self,reauthenticated=False):
+        with self.lock:
+            self.reap()
+            if self.parked is not None:
+                if self.expired(self.parked):
+                    self.wake.set()
+                    raise TenantError("tenant_starting","IBKR Gateway 正在安全清理过期连接")
+                if not reauthenticated:raise TenantError("owner_reauth_required","请验证 Rad Trader 访问密码以恢复后台连接")
+                token,csrf=secrets.token_urlsafe(32),secrets.token_urlsafe(32)
+                now=self.clock();lease=self.parked
+                # Persist the new lease before making its cookie usable.
+                atomic_json(self.state,{"key":self.key(token),"csrf":csrf,"account":lease.target.engine.broker.account,"expires":self.wall()+self.cookie_age})
+                lease.csrf=csrf;lease.touched=now;lease.started=now
+                self.leases[self.key(token)]=lease;self.parked=None;self.last_saved=self.wall()
+                event("tenant_slot",outcome="parked_reclaimed")
+                return token,csrf
+            if self.leases:raise TenantError("tenant_capacity","IBKR instance is in use（正在使用）；请使用原登录浏览器或先退出")
+            if self.restoring or self.warmed is None:raise TenantError("tenant_starting","IBKR Gateway 正在启动，请稍后重试")
+            now=self.clock()
+            while self.allocations and now-self.allocations[0]>=60:self.allocations.popleft()
+            if len(self.allocations)>=8:raise TenantError("tenant_rate_limited","请稍后重试")
+            self.allocations.append(now)
+            token,csrf=secrets.token_urlsafe(32),secrets.token_urlsafe(32)
+            slot=self.slots[0];slot.occupied=True
+            self.leases[self.key(token)]=Lease(slot,self.warmed,csrf,now,now)
+            self.warmed=None
+            event("tenant_slot",outcome="resident_allocated")
+            return token,csrf
+    def persist(self,key,lease):
+        account=lease.target.engine.broker.account
+        if account and (not self.state.exists() or self.wall()-self.last_saved>=3600):
+            atomic_json(self.state,{"key":key,"csrf":lease.csrf,"account":account,"expires":self.wall()+self.cookie_age})
+            self.last_saved=self.wall()
+    @contextmanager
+    def access(self,token):
+        key=self.key(token)
+        with super().access(key) as lease:
+            try:yield lease
+            finally:
+                if self.leases.get(key) is lease:self.persist(key,lease)
+    def _release(self,key):
+        if key in self.leases:self.state.unlink(missing_ok=True)
+        super()._release(key)
+    def lock_session(self,token):
+        with self.lock:
+            key=self.key(token);lease=self.leases.get(key)
+            if lease is None:raise PermissionError()
+            bound=lease.target.engine.broker
+            if not (bound.account and bound.submitted and bound.verified_session):
+                # Pending or unverified login is never parked.
+                self._release(key);self.wake.set();return False
+            atomic_json(self.state,{"locked":True,"account":bound.account,"expires":self.wall()+self.cookie_age})
+            self.leases.pop(key);lease.csrf="";lease.touched=self.clock()
+            self.parked=lease
+            event("tenant_slot",outcome="parked")
+            return True
+
+    def logout(self,token):
+        with self.lock:self._release(self.key(token))
+        # Wake the already-running service worker immediately. The old
+        # authenticated runtime is destroyed before a fresh one can be used.
+        self.wake.set()
+    def worker(self,stop):
+        while not stop.is_set():
+            try:
+                self.reap()
+                self.warm()
+                with self.lock:
+                    if self.parked is not None and self.expired(self.parked):
+                        lease=self.parked;self.parked=None;self.state.unlink(missing_ok=True)
+                        try:lease.target.engine.broker.close();lease.slot.release()
+                        except Exception:lease.slot.quarantined=True
+                        finally:lease.slot.occupied=False
+                    for key,lease in list(self.leases.items()):
+                        now=self.clock()
+                        if lease.target.engine.broker.account and now-lease.touched>30 and now>=self.background_read_at:
+                            self.background_read_at=now+30
+                            try:lease.target.engine.broker.snapshot()
+                            except Exception as exc:
+                                event("tenant_slot",outcome="background_read_failed",error_type=type(exc).__name__,code=getattr(exc,"code","read_failed"))
+            except Exception as exc:
+                event("tenant_slot",outcome="resident_check_failed",error_type=type(exc).__name__)
+            self.wake.wait(1)
+            self.wake.clear()
+

@@ -1,0 +1,59 @@
+/* Generated as a single release by stage.py. All local computation is offline. */
+const VERSION = "__RELEASE__";
+const FILES = __FILES__;
+const PACKED = "__BUNDLE_GZIP__";
+async function unpack(){const alphabet=Array.from({length:94},(_,i)=>i+33).filter(i=>![34,92,96].includes(i)).map(i=>String.fromCharCode(i)).join("");let v=-1,b=0,n=0;const out=[];for(const c of PACKED){const d=alphabet.indexOf(c);if(v<0){v=d;continue;}v+=d*91;b|=v<<n;n+=(v&8191)>88?13:14;while(n>7){out.push(b&255);b>>>=8;n-=8;}v=-1;}if(v>=0)out.push((b|v<<n)&255);return new Response(new Response(Uint8Array.from(out)).body.pipeThrough(new DecompressionStream("gzip"))).json();}
+const PREFIX = "wealth-offline:" + self.registration.scope + ":";
+const CACHE = PREFIX + VERSION;
+const urlFor = path => new URL(path, self.registration.scope).href;
+const pageCachePath=page=>"assets/"+VERSION+"/"+page;
+const pages = new Map(["index.html","retirement.html"].map(p=>[new URL(p,self.registration.scope).pathname,p]));
+pages.set(new URL(self.registration.scope).pathname,"index.html");
+pages.set(new URL("overview.html",self.registration.scope).pathname,"index.html");
+const assetUrls=new Set(FILES.filter(x=>x.startsWith("assets/")).map(urlFor));
+self.addEventListener("install",event=>{
+ event.waitUntil((async()=>{
+  // Validate before touching any cache; a mismatched worker must not erase an active release.
+  const requested=new URL(self.location.href).searchParams.get("v");
+  if(requested && requested!==VERSION)throw Error("Worker release mismatch");
+  const cache=await caches.open(CACHE);
+  try{
+   // A single downloaded worker contains the complete immutable release.
+   // No network requests or cloned response streams during installation.
+   const bundle=await unpack();
+   for(const [path,{body,type}] of Object.entries(bundle)){
+    await cache.put(urlFor(path),new Response(body,{status:200,headers:{"Content-Type":type,"X-Wealth-Release":VERSION}}));
+   }
+   if((await cache.keys()).length!==FILES.length)throw Error("Incomplete offline release");
+  }catch(e){console.error("Offline precache failed",e);await caches.delete(CACHE);throw e;}
+  await self.skipWaiting();
+ })());
+});
+self.addEventListener("activate",event=>{
+ event.waitUntil((async()=>{
+  // Purge obsolete calculator releases; do not touch localStorage or other apps.
+  const ours=(await caches.keys()).filter(k=>k.startsWith(PREFIX)&&k!==CACHE);
+  await Promise.all(ours.map(k=>caches.delete(k)));
+  await self.clients.claim();
+ })());
+});
+self.addEventListener("message",event=>{
+ if(event.data==="wealth-offline-version")event.ports[0]?.postMessage({version:VERSION});
+});
+self.addEventListener("fetch",event=>{
+ const req=event.request,u=new URL(req.url);
+ if(req.method!=="GET"||u.origin!==self.location.origin)return;
+ const page=pages.get(u.pathname);
+ // Always let release.json and external tax/source links go to the network.
+ if(req.mode==="navigate"&&page){
+  event.respondWith((async()=>{const cache=await caches.open(CACHE);const hit=await cache.match(urlFor(pageCachePath(page)));if(hit)return hit;
+   const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),4000);
+   try{const response=await fetch(req,{signal:abort.signal});if(response.ok)return response;}catch{}finally{clearTimeout(timer);}
+   return new Response("Offline cache incomplete. Reconnect to load the calculator.",{status:503,headers:{"Content-Type":"text/plain; charset=utf-8"}});})());
+ }else if(assetUrls.has(u.origin+u.pathname)){
+  event.respondWith((async()=>{const cache=await caches.open(CACHE);return await cache.match(u.origin+u.pathname)??fetch(req);})());
+ }else if(u.pathname.startsWith(new URL("assets/",self.registration.scope).pathname)){
+  // Old tabs reload on controllerchange; do not restore obsolete cached releases.
+  event.respondWith((async()=>{for(const key of (await caches.keys()).filter(k=>k.startsWith(PREFIX)).reverse()){const hit=await (await caches.open(key)).match(u.origin+u.pathname);if(hit)return hit;}return fetch(req);})());
+ }
+});

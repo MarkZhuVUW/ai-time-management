@@ -1,0 +1,252 @@
+"""Real HTTP + mobile browser tests using exclusively synthetic broker data."""
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import threading
+from http.server import ThreadingHTTPServer
+from playwright.sync_api import sync_playwright, expect
+from rad.server import App, handler
+from rad.engine import Engine
+from rad.journal import Journal
+from rad.gateway_login import response as login_response
+from types import SimpleNamespace
+from fakes import FakeBroker, history_fixture
+
+
+def run():
+    with tempfile.TemporaryDirectory() as tmp, sync_playwright() as p:
+        history=Path(tmp)/'history.json';history.write_text(json.dumps(history_fixture()))
+        broker=FakeBroker();engine=Engine(broker,Journal(Path(tmp)/'state'),{'USD':'2'})
+        app=App(engine,'test-pass','http://127.0.0.1',str(history),gateway_login=SimpleNamespace(status=lambda:login_response('login_ready')))
+        server=ThreadingHTTPServer(('127.0.0.1',0),handler(app));app.origin=f'http://127.0.0.1:{server.server_port}'
+        thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+        try:
+            for browser_name in os.environ.get('RAD_TEST_BROWSERS','chromium,webkit').split(','):
+                engine.halt(True);broker.offline=False
+                executable=os.environ.get('RAD_CHROMIUM_PATH') if browser_name=='chromium' else None
+                # WPE headless binary avoids unused GTK desktop dependencies on Linux.
+                if browser_name=='webkit' and sys.platform=='linux':
+                    candidate=Path.home()/'.cache/ms-playwright/webkit-2336/pw_run.sh'
+                    if candidate.exists():executable=str(candidate)
+                browser=getattr(p,browser_name).launch(headless=True,executable_path=executable)
+                context=browser.new_context(viewport={'width':402,'height':874},is_mobile=True,has_touch=True,device_scale_factor=3)
+                page=context.new_page();errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
+                gateway_requests=[]
+                def gateway_fixture(route):
+                    gateway_requests.append(route.request.url)
+                    route.fulfill(status=200,content_type='text/html',body='<html><body><h1>Synthetic gateway fixture</h1></body></html>')
+                page.route('**/gateway/**',gateway_fixture)
+                page.goto(app.origin)
+                expect(page.locator('#gateway-open')).to_be_hidden()
+                assert page.locator('#gateway-frame').get_attribute('src') in (None,'about:blank')
+                assert not gateway_requests
+                page.locator('#password').fill('test-pass');page.get_by_role('button',name='进入终端').click()
+                expect(page.locator('#nav')).to_have_text('4,000');expect(page.locator('#leverage')).to_have_text('0.5×')
+                # A steady NAV must still show a polling indicator, not a fake price move.
+                expect(page.locator('#auto-refresh-status')).to_be_visible()
+                assert page.locator('#auto-refresh-status i').evaluate("(e)=>getComputedStyle(e,'::after').animationName")=='refresh-pulse'
+                page.emulate_media(reduced_motion='reduce')
+                assert page.locator('#auto-refresh-status i').evaluate("(e)=>getComputedStyle(e,'::after').animationName")=='none'
+                expect(page.locator('#auto-refresh-status')).to_be_visible()
+                page.emulate_media(reduced_motion='no-preference')
+                expect(page.locator('#holding-count')).to_have_text('1')
+                expect(page.locator('#live-position-value')).to_have_count(0)
+                expect(page.locator('.nav-card')).not_to_contain_text('Market Value')
+                expect(page.get_by_role('table',name='Positions sorted by market value')).to_be_visible()
+                expect(page.get_by_role('columnheader',name='Value ↓')).to_be_visible()
+                expect(page.locator('.methodology')).not_to_have_attribute('open','')
+                for control in ('#refresh','[data-page="overview"]'):
+                    bounds=page.locator(control).bounding_box()
+                    assert bounds['width']>=43.99 and bounds['height']>=43.99,bounds
+                expect(page.locator('#gateway-open')).to_be_visible();expect(page.locator('#gateway-help')).to_be_hidden()
+                assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+                for width in [320,1440,402]:
+                    page.set_viewport_size({'width':width,'height':874})
+                    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth'),width
+                    page.locator('#gateway-open').click();expect(page.locator('#gateway-dialog')).to_be_visible()
+                    expect(page.locator('#ibkr-username')).to_be_visible()
+                    expect(page.locator('#gateway-frame')).to_be_hidden()
+                    page.locator('#gateway-advanced summary').click()
+                    expect(page.frame_locator('#gateway-frame').get_by_role('heading')).to_have_text('Synthetic gateway fixture')
+                    assert gateway_requests[-1]==app.origin+'/gateway/vnc.html?autoconnect=1&resize=scale&path=gateway/websockify'
+                    assert page.url==app.origin+'/'
+                    bounds=page.locator('#gateway-dialog').bounding_box()
+                    assert bounds['width']<=width and bounds['height']<=874,bounds
+                    with page.expect_request(app.origin+'/api/dashboard'), page.expect_response(app.origin+'/api/history') as refreshed:
+                        page.locator('#gateway-close' if width==1440 else '#gateway-finish').click()
+                    refreshed.value.finished()
+                    expect(page.locator('#gateway-dialog')).to_be_hidden()
+                    expect(page.locator('#gateway-frame')).to_have_attribute('src','about:blank')
+                if os.environ.get('RAD_SCREENSHOTS'):
+                    out=Path(os.environ['RAD_SCREENSHOTS']);out.mkdir(parents=True,exist_ok=True)
+                    page.screenshot(path=str(out/f'{browser_name}-synthetic-overview.png'),full_page=True)
+                expect(page.locator('[data-page]')).to_have_count(3);expect(page.locator('[data-view]')).to_have_count(3)
+                page.locator('[data-page="calendar"]').click()
+                expect(page.locator('[data-view="calendar"]')).to_be_visible()
+                for control in ('#pnl-prev','#pnl-next','[data-calendar-view="month"]'):
+                    bounds=page.locator(control).bounding_box()
+                    assert bounds['width']>=43.99 and bounds['height']>=43.99,bounds
+                expect(page.locator('[data-view="overview"]')).to_be_hidden()
+                # Reduced motion disables both CSS and application motion.
+                page.emulate_media(reduced_motion='reduce')
+                page.locator('[data-page="overview"]').click()
+                page.locator('[data-page="calendar"]').click()
+                assert page.locator('[data-view="calendar"]').evaluate("(e)=>getComputedStyle(e).animationName")=='none'
+                expect(page.locator('[data-view="calendar"] .card').first).to_be_visible()
+                assert page.locator('[data-view="calendar"] .card').first.evaluate("(e)=>e.getAnimations().every(a=>a.playState!=='running')")
+                page.emulate_media(reduced_motion='no-preference')
+                expect(page.locator('#pnl-period')).to_have_value('2026-03')
+                # Sparse month-to-month statements cannot prove a daily/monthly P&L.
+                expect(page.locator('#pnl-total')).to_have_text('—')
+                expect(page.locator('#pnl-coverage')).to_contain_text('cross-period interval')
+                expect(page.locator('[data-date="2026-03-01"]')).to_be_disabled()
+                page.locator('[data-calendar-view="year"]').click()
+                expect(page.locator('#pnl-grid .pnl-cell')).to_have_count(12)
+                expect(page.locator('#pnl-total')).to_have_text('+1,000.00')
+                expect(page.locator('[data-date="2026-03"]')).to_be_disabled()
+                # Exercise realistic consecutive closes, deposit and withdrawal.
+                daily=history_fixture()
+                daily['confirmed_through']='2026-03-04'
+                daily['ranking_days']=[
+                    {'date':'2026-03-01','rows':[{'conid':'101','symbol':'AAA','amount':'500'},{'conid':'102','symbol':'BBB','amount':'-100'}]},
+                    {'date':'2026-03-02','rows':[{'conid':'101','symbol':'AAA','amount':'-50'},{'conid':'103','symbol':'CCC','amount':'-200'}]}]
+                daily['portfolio']=[
+                    {'date':'2026-02-28','value':'10000','deposits':'0'},
+                    {'date':'2026-03-01','value':'12500','deposits':'2000'},
+                    {'date':'2026-03-02','value':'11300','deposits':'1000'},
+                    {'date':'2026-03-04','value':'11300','deposits':'1000'}]
+                history.write_text(json.dumps(daily))
+                with page.expect_response(lambda resp:resp.url.endswith('/api/history') and resp.status==200):
+                    page.locator('#refresh').click()
+                page.locator('[data-calendar-view="month"]').click()
+                expect(page.locator('#pnl-total')).to_have_text('+300.00')
+                expect(page.locator('#pnl-return')).to_have_text('+2.73%')
+                expect(page.locator('[data-date="2026-03-01"]')).to_have_class(__import__('re').compile('pnl-positive'))
+                expect(page.locator('[data-date="2026-03-02"]')).to_have_class(__import__('re').compile('pnl-negative'))
+                expect(page.locator('[data-date="2026-03-03"]')).to_be_disabled()
+                expect(page.locator('[data-date="2026-03-04"] .pnl-day')).to_have_text('4*')
+                page.locator('[data-date="2026-03-01"]').click()
+                expect(page.locator('#pnl-detail')).to_contain_text('NZ$ +500.00')
+                expect(page.locator('#pnl-detail')).to_contain_text('NZ$ +2,000.00')
+                page.locator('[data-date="2026-03-02"]').click()
+                expect(page.locator('#pnl-detail')).to_contain_text('NZ$ −200.00')
+                expect(page.locator('#pnl-detail')).to_contain_text('NZ$ −1,000.00')
+                page.locator('[data-calendar-metric="return"]').click()
+                expect(page.locator('.pnl-cell-amount')).to_have_count(0)
+                expect(page.locator('[data-date="2026-03-01"] .pnl-cell-return')).to_have_text('+4.17%')
+                page.locator('[data-calendar-metric="amount"]').click()
+                expect(page.locator('[data-date="2026-03-01"] .pnl-cell-return')).to_have_count(0)
+                page.locator('[data-calendar-metric="both"]').click()
+                expect(page.locator('[data-date="2026-03-01"] .pnl-cell-return')).to_be_visible()
+                page.locator('#pnl-prev').click()
+                expect(page.locator('#pnl-period')).to_have_value('2026-02')
+                expect(page.locator('#pnl-total')).to_have_text('—')
+                expect(page.locator('#pnl-detail')).to_be_hidden()
+                page.locator('#pnl-next').click()
+                expect(page.locator('#pnl-total')).to_have_text('+300.00')
+                page.locator('[data-calendar-view="year"]').click()
+                expect(page.locator('[data-date="2026-03"]')).to_be_enabled()
+                page.locator('[data-date="2026-03"]').click()
+                expect(page.locator('#pnl-detail')).to_contain_text('NZ$ +300.00')
+                page.locator('#pnl-prev').click()
+                expect(page.locator('#pnl-year')).to_have_value('2025')
+                expect(page.locator('#pnl-total')).to_have_text('—')
+                page.locator('#pnl-next').click()
+                expect(page.locator('#pnl-year')).to_have_value('2026')
+                page.locator('[data-page="ranking"]').click()
+                page.locator('#ranking-period').select_option('OPEN')
+                expect(page.locator('#ranking-profit')).to_have_text('+150.00')
+                expect(page.locator('#ranking-coverage')).to_contain_text('Current holdings')
+                # Unchanged quote polls must not tear down or replay ranking rows.
+                first=page.locator('#ranking-list .ranking-row').first.element_handle()
+                with page.expect_response(lambda resp:resp.url.endswith('/api/dashboard') and resp.status==200):
+                    page.locator('#refresh').click()
+                assert first.evaluate('(e)=>e.isConnected')
+                page.locator('#ranking-period').select_option('ALL')
+                expect(page.locator('#ranking-profit')).to_have_text('+450.00')
+                expect(page.locator('#ranking-loss')).to_have_text('−300.00')
+                expect(page.locator('#ranking-list .ranking-symbol')).to_have_text('AAA')
+                expect(page.locator('#ranking-coverage')).to_contain_text('Partial coverage')
+                page.locator('[data-ranking-mode="losses"]').click()
+                expect(page.locator('#ranking-list .ranking-symbol')).to_have_text(['CCC','BBB'])
+                page.locator('#ranking-period').select_option('MTD')
+                expect(page.locator('#ranking-loss')).to_have_text('−300.00')
+                for width in (320,402,1440):
+                    page.set_viewport_size({'width':width,'height':874})
+                    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+                # Restore the original overview fixture for existing tests.
+                history.write_text(json.dumps(history_fixture()))
+                with page.expect_response(lambda resp:resp.url.endswith('/api/history') and resp.status==200):
+                    page.locator('#refresh').click()
+                for width in (320,402,1440):
+                    page.set_viewport_size({'width':width,'height':874})
+                    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+                page.locator('[data-page="overview"]').click()
+                expect(page.locator('[data-view="overview"]')).to_be_visible()
+                expect(page.locator('[data-range="ALL"]')).to_have_text('Since Inception')
+                expect(page.locator('#performance-title')).to_have_text('Investment P&L — Available History')
+                expect(page.locator('#profit-detail')).to_contain_text('Lifetime net deposits unverified')
+                expect(page.locator('#profit')).to_have_text('NZ$ 1,000')
+                page.locator('#benchmark').select_option('sp500');expect(page.locator('#benchmark-path')).to_have_attribute('d',__import__('re').compile('M'))
+                page.locator('#chart').scroll_into_view_if_needed();box=page.locator('#chart').bounding_box();page.touchscreen.tap(box['x']+box['width']*.8,box['y']+80)
+                expect(page.locator('#chart-tooltip')).to_contain_text('2026-03-01')
+                page.locator('[data-range="30"]').click();expect(page.locator('#profit')).to_have_text('NZ$ 500')
+                page.locator('[data-range="ALL"]').click()
+                expect(page.locator('#order-form')).to_have_count(0)
+                expect(page.locator('#submit-order')).to_have_count(0)
+                expect(page.locator('#holdings')).to_contain_text('TEST')
+                saved_cash=broker.cash
+                try:
+                    broker.cash={}
+                    page.locator('#refresh').click()
+                    expect(page.locator('#cash')).to_have_text('Cash unavailable')
+                    expect(page.locator('#nav')).to_have_text('4,000')
+                    expect(page.locator('#connection')).to_have_text('只读已连接')
+                finally:
+                    broker.cash=saved_cash
+                # Authenticated forged requests must not revive removed write APIs.
+                statuses=page.evaluate("""async()=>{const s=await(await fetch('/api/session')).json();return await Promise.all(['submit','cancel','halt','preview','warning','reconcile'].map(x=>fetch('/api/'+x,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':s.csrf},body:'{}'}).then(r=>r.status)));}""")
+                assert statuses==[405]*6,statuses
+                assert broker.submit_calls==0
+                context.set_offline(True);expect(page.locator('#connection')).to_have_text('未连接')
+                context.set_offline(False);page.locator('#refresh').click();expect(page.locator('#connection')).to_contain_text('已连接')
+                page.locator('.connection-tools summary').click();page.locator('#logout').click();expect(page.locator('#login-card')).to_be_visible()
+                expect(page.locator('#nav')).to_have_text('—');expect(page.locator('#profit')).to_have_text('—')
+                expect(page.locator('#gateway-open')).to_be_hidden();expect(page.locator('#gateway-frame')).to_have_attribute('src','about:blank')
+                assert page.evaluate("Object.keys(localStorage).every(k=>k==='rad-trader-ui-v1')")
+                cached=page.evaluate("JSON.parse(localStorage.getItem('rad-trader-ui-v1'))")
+                assert cached["benchmark"]=="sp500" and cached["range"]=="ALL"
+                assert set(cached)<= {"range","benchmark","page","calendarDate","calendarSelected","calendarView","calendarMetric","rankingPeriod","rankingMode"}
+                assert not errors,errors
+                # Empty data must remain empty, including benchmark choices.
+                app.history_path=None;broker.offline=True
+                page.locator('#password').fill('test-pass');page.get_by_role('button',name='进入终端').click()
+                expect(page.locator('#workspace')).to_be_visible();expect(page.locator('#connection')).to_have_text('未连接')
+                expect(page.locator('#gateway-help')).to_be_visible()
+                page.locator('#gateway-connect').click();expect(page.locator('#gateway-dialog')).to_be_visible()
+                expect(page.locator('#ibkr-username')).to_be_visible()
+                expect(page.locator('#gateway-frame')).to_be_hidden()
+                with page.expect_request(app.origin+'/api/dashboard'), page.expect_response(app.origin+'/api/history') as refreshed:
+                    page.locator('#gateway-finish').click()
+                refreshed.value.finished()
+                expect(page.locator('#gateway-help')).to_be_visible();expect(page.locator('#connection')).to_have_text('未连接')
+                page.locator('[data-page="overview"]').click();expect(page.locator('#chart-empty')).to_be_visible();expect(page.locator('#profit')).to_have_text('—')
+                page.locator('#gateway-open').click();expect(page.locator('#gateway-dialog')).to_be_visible()
+                expect(page.locator('#ibkr-username')).to_be_enabled()
+                page.locator('#ibkr-username').fill('synthetic-unsent-user');page.locator('#ibkr-password').fill('synthetic-unsent-password')
+                with app.auth_lock:app.sessions.clear()
+                # Continuous login polling detects revoked session without a click.
+                expect(page.locator('#login-card')).to_be_visible(timeout=15000)
+                expect(page.locator('#gateway-dialog')).to_be_hidden();expect(page.locator('#gateway-open')).to_be_hidden()
+                expect(page.locator('#gateway-frame')).to_have_attribute('src','about:blank')
+                expect(page.locator('#ibkr-username')).to_have_value('');expect(page.locator('#ibkr-password')).to_have_value('')
+                assert not errors,errors
+                app.history_path=str(history);broker.offline=False
+                context.close();browser.close();print(f'{browser_name}: readonly HTTP, forged-write denial, chart touch, embedded Gateway, mobile sizing, expiry, offline, logout, empty state PASS')
+        finally:server.shutdown();server.server_close();thread.join()
+
+
+if __name__=='__main__':run()
+

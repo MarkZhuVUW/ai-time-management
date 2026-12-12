@@ -1,0 +1,60 @@
+# Wealth calculator: product workflow & testing strategy
+
+## Product information architecture
+| Area | Job to be done | State and output |
+|---|---|---|
+| Asset comparison | Configure and compare headline net wealth | Global year/currency/real purchasing power; net wealth chart; compact route snapshots; parameters |
+| Sensitivity analysis | Stress assumptions and explain tradeoffs | Automatic single-factor scenarios, joint matrix, A/B attribution; no extra inputs |
+| Cash flow & mortgage | Validate affordability | Annual month-average inflows/outflows, DCA, debt, principal/interest and cumulative flows |
+| Annual assets | Audit where wealth sits | Selected route, global year, allocation, pensions, assets/liabilities, cross-route metrics and five-year table, monthly CSV |
+| Financial independence | Test stopping work | Route, work years, retirement years, spending; liquidity/shortfall |
+| Parameters (within comparison) | Configure once | Native base currency, personal assumptions, automatic defaults, backup/import/reset |
+
+## User journey
+1. Open online or from offline release; load local settings and cached FX.
+2. Set base currency and required personal parameters. Defaults and official tax schedules fill the rest.
+3. Compare routes; change global year/currency/purchasing power. These display settings must not mutate financial inputs.
+4. Inspect decision drivers and stress assumptions without altering saved inputs. Open the sensitivity tab on demand; cache full scenario trajectories for subsequent display changes.
+5. Inspect monthly cash flow, mortgage and annual assets, then evaluate retirement liquidity.
+6. Export nominal CSV or versioned settings; reopen/reload offline with preserved state.
+
+## Testing pyramid
+| Level | Scope | Files | CI |
+|---|---|---|---|
+| L1 unit/model | Pure formulas, bounds, defaults, tax brackets, currency, contributions, sensitivity levels/patches/ties/cache | calculator.test.mjs (legacy mixed model suite), sensitivity.unit.test.mjs | First |
+| L2 integration/contracts | Actual engine across routes, model/view agreement, stress baseline equivalence, FX/real display, immutable release integrity and size, service worker lifecycle | sensitivity.integration.test.mjs, offline.test.mjs; existing model integration cases in calculator.test.mjs retained | Second |
+| L3 end-to-end | Real controls and visible results, mobile layout, settings persistence, navigation, offline server shutdown, release upgrade | browser.test.mjs | Last: desktop Chromium + mobile WebKit |
+
+Prefer many inexpensive focused assertions; only cross-component risks need integration tests; exercise a small number of complete real user journeys in browser tests. Do not relocate existing tests merely to change counts, remove assertions or relax release limits. Use synthetic fixtures only. New features must include positive, edge and regression cases at the lowest appropriate layer.
+
+## Coverage matrix
+| Feature | L1 | L2 | L3 |
+|---|---|---|---|
+| A/B/C/D projections, housing, tax, pension | formulas and invariants | monthly ledger/annual balance, A/B bridge | change inputs and route comparison |
+| Global FX, real display, native currency | conversions/rounding | engine-to-view and CSV | switch currencies, cross-page sync, reload |
+| Cash flow/mortgage & annual charts | existing finance calculations | tables and annual data | real tab clicks, chart presence, snapshot changes, invalid inputs |
+| Sensitivity | bounded levels, immutable patches, ties, cache, matrix orientation | real-engine baseline and stressed matrix, converted display | navigate dedicated tab, inspect, change currency/year, refresh/history/offline, saved-input integrity |
+| FI | retirement rules | cash shortfall, pension lock | change FI controls and share display settings |
+| Storage/import/export | validation and migrations | roundtrip contracts | invalid import, backup restore, personal defaults |
+| Offline/release | routing and manifest logic | cache install/activate/failure, byte budget and privacy | physical origin shutdown, history, reopen, update |
+
+## Commands (from repo root)
+```sh
+python3 tools/wealth-calculator/scripts/stage.py dist/wealth-calculator
+node --test tools/wealth-calculator/calculator.test.mjs tools/wealth-calculator/sensitivity.unit.test.mjs
+node --test tools/wealth-calculator/sensitivity.integration.test.mjs tools/wealth-calculator/offline.test.mjs
+WEALTH_BROWSER=chromium WEALTH_MOBILE=0 node --test tools/wealth-calculator/browser.test.mjs
+WEALTH_BROWSER=webkit WEALTH_MOBILE=1 node --test tools/wealth-calculator/browser.test.mjs
+```
+Use Node 24 and Playwright 1.58 as pinned in CI. Real iOS device validation remains separate from emulated WebKit.
+
+## Release workflow
+Tax refresh (scheduled/manual; validate official snapshot before persisting) → change selection from last successful deployment → stage immutable assets → L1 → L2 → L3 → shared package verification → deploy Pages only after every required check passes. PRs validate but do not deploy. No private input or test fixture in public artifacts. No external chart dependencies. Keep the compressed worker below the existing byte budget.
+
+The former overview page is retired; its old URL is a compatibility alias for asset comparison, including offline navigation. No navigation tab links to it.
+
+Visualization regression: L1 tests signed waterfall running totals, tornado ranges including non-monotonic points and zero/single-point chart domains. L2 renders real-engine stress charts at year zero, checks all series and finite geometry. L3 checks stress lines, winner strips, tornado and waterfall, route sparklines, additional cash/asset charts and FI visuals; currency/year changes and offline history retain inputs. No new chart dependencies.
+
+Joint stress includes stock/house and AU salary/job-gap matrices (C/D relative to A). FI additional work scenarios preserve retirement horizon; each is a full engine rerun. The annual ranking is derived from actual year-end net wealth, ties share rank.
+
+NZ retirement uses only KiwiSaver; AU retirement uses AU Super. Tests reconcile net assets, transfer timing, ignored unknown legacy parameters, and the exact two retirement series/columns in the browser. Existing canonical balances and contribution rates are preserved.

@@ -1,0 +1,101 @@
+"""Attended native login, no credential storage or trading commands."""
+import re
+import socket
+import struct
+import threading
+import time
+from .risk import Rejected
+from .eventlog import event
+
+STATES = {"login_ready", "awaiting_confirmation", "login_rejected", "unsupported_layout",
+          "window_starting", "rate_limited", "invalid_request"}
+MESSAGES = {
+    "login_ready": "填写 IBKR 账号密码后连接，随后在手机 App 批准验证。",
+    "awaiting_confirmation": "已提交到官方窗口，请在 IBKR Mobile 批准。正在检查账户读取连接。",
+    "login_rejected": "IBKR 未接受本次登录，请检查账号密码后手动重试。",
+    "unsupported_layout": "官方登录窗口暂无法完成本次填写，未提交登录。",
+    "window_starting": "正在等待官方登录窗口就绪。",
+    "rate_limited": "登录操作过于频繁，请稍后再试；没有自动重发。",
+    "invalid_request": "登录请求格式无效。",
+    "unavailable": "登录服务暂未就绪，请稍后检查。",
+    "reauth_required": "IBKR 会话无法恢复，请重新登录。",
+    "uncertain": "提交结果尚未确认，不会自动重发。请检查手机验证消息或账户连接。",
+}
+
+
+def response(state):
+    return {"state": state, "message": MESSAGES[state], "can_submit": state in {"login_ready", "login_rejected"}}
+
+
+class GatewayLogin:
+    def __init__(self, path="/run/rad-gateway-login/control.sock", clock=time.time):
+        self.path, self.clock = path, clock
+        self.lock = threading.Lock()
+        self.results, self.attempts = {}, []
+
+    @staticmethod
+    def read(channel, size):
+        data = b""
+        while len(data) < size:
+            part = channel.recv(size-len(data))
+            if not part: raise OSError("Incomplete login reply")
+            data += part
+        return data
+
+    def exchange(self, *fields):
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
+            channel.settimeout(5)
+            channel.connect(self.path)
+            for field in fields:
+                raw = field.encode("utf-8")
+                channel.sendall(struct.pack(">I", len(raw)) + raw)
+            size = struct.unpack(">I", self.read(channel, 4))[0]
+            if not 0 < size <= 64: raise ValueError("Invalid login reply")
+            state = self.read(channel, size).decode("ascii")
+            if state not in STATES: raise ValueError("Invalid login state")
+            return response(state)
+
+    def status(self):
+        try:
+            result=self.exchange("STATUS")
+            event("bridge_status",state=result["state"])
+            return result
+        except (OSError,ValueError,UnicodeError) as exc:
+            event("bridge_error",stage="status",error_type=type(exc).__name__)
+            return response("unavailable")
+
+    def login(self, body):
+        if set(body) != {"attempt_id", "username", "password"}:
+            raise Rejected("登录请求格式无效")
+        attempt = body["attempt_id"]
+        if not isinstance(attempt, str) or not re.fullmatch(r"[0-9a-f-]{36}", attempt):
+            raise Rejected("登录请求标识无效")
+        for name in ("username", "password"):
+            value = body[name]
+            if (not isinstance(value, str) or not 0 < len(value) <= 256
+                    or any(ord(c) < 32 or ord(c) == 127 for c in value)):
+                raise Rejected("请填写有效的 IBKR 账号和密码")
+            try: value.encode("utf-8")
+            except UnicodeError: raise Rejected("账号或密码字符无效") from None
+        if not self.lock.acquire(blocking=False): raise Rejected("已有登录操作正在处理，请勿重复提交")
+        try:
+            now = self.clock()
+            self.results = {key: value for key, value in self.results.items() if now-value[0] < 300}
+            if attempt in self.results: return self.results[attempt][1]
+            self.attempts = [value for value in self.attempts if now-value < 300]
+            if len(self.attempts) >= 3: return response("rate_limited")
+            ready = self.status()
+            if not ready["can_submit"]: return ready
+            self.attempts.append(now)
+            # Record uncertainty BEFORE transmission. Never retry a lost reply.
+            self.results[attempt] = (now, response("uncertain"))
+            event("bridge_submit",stage="forward_to_gateway")
+            try:
+                result = self.exchange("LOGIN", attempt, body["username"], body["password"])
+                event("bridge_submit",state=result["state"])
+            except (OSError,ValueError,UnicodeError) as exc:
+                event("bridge_error",stage="submit",error_type=type(exc).__name__)
+                result=response("uncertain")
+            self.results[attempt] = (now, result)
+            return result
+        finally: self.lock.release()

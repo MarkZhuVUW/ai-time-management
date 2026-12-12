@@ -1,0 +1,10 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {localParts,addDate,fallback,upcoming,byDay,scheduleFor} from './site/model.mjs';
+test('Auckland summer and winter DST',()=>{assert.equal(localParts(new Date('2026-12-07T01:42:00Z')).time,'14:42');assert.equal(localParts(new Date('2026-06-01T01:42:00Z')).time,'13:42')});
+test('weekday counts match published PDF',()=>{assert.equal(fallback('2026-12-07').length,65);assert.equal(fallback('2026-12-11').length,66)});
+test('weekend and Friday-only sailings',()=>{assert.equal(fallback('2026-12-12').length,16);assert.equal(fallback('2026-12-13').length,14);assert.ok(fallback('2026-12-11').some(r=>r.route==='WSTH'&&r.departure==='21:00'));assert.ok(!fallback('2026-12-07').some(r=>r.route==='WSTH'&&r.departure==='21:00'))});
+test('next departures sorted across routes',()=>{const a=upcoming(null,new Date('2026-12-07T01:42:00Z'),'city');assert.equal(a.length,3);assert.equal(a[0].departure,'15:05');assert.equal(a[0].delta,23);assert.equal(a[1].departure,'15:05')});
+test('roll over after last sailing',()=>{const a=upcoming(null,new Date('2026-12-07T10:06:00Z'),'city');assert.equal(a[0].date,'2026-12-08');assert.equal(a[0].departure,'06:25')});
+test('date override including no service',()=>{const data={days:{'2026-12-07':[]}};assert.deepEqual(byDay(data,'2026-12-07','city'),{official:true,rows:[]});assert.equal(scheduleFor(data,'2026-12-08').official,false)});
+test('date math and explicit unknown holiday',()=>{assert.equal(addDate('2026-12-31',1),'2027-01-01');assert.equal(fallback('2026-12-25').length,0)});
+
+test('no location permission or GPS control; both manual controls remain',async()=>{const {readFile}=await import('node:fs/promises');const [html,app]=await Promise.all(['index.html','app.mjs'].map(n=>readFile(new URL('./site/'+n,import.meta.url),'utf8')));assert.doesNotMatch(html,/id="locate"|gpsStatus/);assert.doesNotMatch(app,/geolocation|directionFromPosition|gpsStatus/);assert.match(html,/id="city"/);assert.match(html,/id="home"/)});

@@ -1,0 +1,29 @@
+from pathlib import Path
+from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
+from threading import Thread
+from functools import partial
+import argparse, os
+from playwright.sync_api import sync_playwright
+p=argparse.ArgumentParser();p.add_argument('--engine',choices=['chromium','webkit','all'],default='all');p.add_argument('--chromium-path');p.add_argument('--screenshots');args=p.parse_args()
+root=Path(os.environ.get("PORTFOLIO_SITE", "dist/portfolio")).resolve()
+server=ThreadingHTTPServer(('127.0.0.1',0),partial(SimpleHTTPRequestHandler,directory=str(root.parent)));Thread(target=server.serve_forever,daemon=True).start();url=f'http://127.0.0.1:{server.server_port}/{root.name}/'
+try:
+ with sync_playwright() as pw:
+  for engine in (['chromium','webkit'] if args.engine=='all' else [args.engine]):
+   opts={'executable_path':args.chromium_path,'args':['--no-sandbox']} if engine=='chromium' and args.chromium_path else {}
+   browser=getattr(pw,engine).launch(**opts)
+   for width,height in [(1440,1000),(768,1024),(390,844),(320,700)]:
+    context=browser.new_context(viewport={'width':width,'height':height},color_scheme='light',reduced_motion='reduce');page=context.new_page();errors=[];page.on('pageerror',lambda e: errors.append(str(e)));assert page.goto(url).ok
+    assert page.get_by_role('heading',name='Example Engineer.').is_visible();assert page.locator('.job').count()==5;assert page.locator('.case').count()==3
+    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth+1'),f'overflow {width}'
+    assert page.locator('.flow path').evaluate('(el)=>getComputedStyle(el).animationName')=='none'
+    assert page.get_by_role('link',name='Download résumé').first.get_attribute('href')=='resume.pdf';assert page.request.get(url+'resume.pdf').ok
+    if args.screenshots and width in [1440,390]:
+     Path(args.screenshots).mkdir(parents=True,exist_ok=True);page.screenshot(path=str(Path(args.screenshots)/f'{engine}-{width}.png'),full_page=False)
+    page.evaluate("localStorage.setItem('portfolio-test-isolation','unchanged')")
+    page.locator('#theme').click();assert page.locator('body').evaluate('(el)=>el.classList.contains("dark")');page.reload();assert page.locator('body').evaluate('(el)=>el.classList.contains("dark")');page.locator('#theme').click();assert not page.locator('body').evaluate('(el)=>el.classList.contains("dark")')
+    assert page.evaluate("localStorage.getItem('portfolio-test-isolation')")=='unchanged'
+    page.get_by_role('navigation').get_by_role('link',name='Experience').click();assert page.evaluate('location.hash')=='#experience'
+    assert not errors,errors;context.close()
+   ctx=browser.new_context(java_script_enabled=False,viewport={'width':390,'height':844});page=ctx.new_page();page.goto(url);assert page.get_by_role('heading',name='Example Engineer.').is_visible();assert page.get_by_role('link',name='Download résumé').first.is_visible();ctx.close();browser.close();print(f'{engine}: 4 responsive viewports, theme persistence, PDF, navigation and no-JS passed')
+finally: server.shutdown()

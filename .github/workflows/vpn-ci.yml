@@ -1,0 +1,219 @@
+name: VPN CI
+on:
+  push:
+    branches: [master]
+    paths: ['tools/vpn/**', '.github/workflows/vpn-ci.yml', '.github/workflows/vpn-oracle.yml']
+  pull_request:
+    paths: ['tools/vpn/**', '.github/workflows/vpn-ci.yml', '.github/workflows/vpn-oracle.yml']
+  workflow_dispatch:
+    inputs:
+      probe_existing_host:
+        type: boolean
+        description: Verify authenticated management of the existing tagged VPN host
+        default: false
+      deploy_existing_host:
+        type: boolean
+        description: Deploy tested HTTPS portal on the existing dedicated VPN host
+        default: false
+      verify_empty_gateway:
+        type: boolean
+        description: Test real outside browsing only on an initial gateway with zero customers or peers
+        default: false
+concurrency:
+  group: vpn-ci-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install 'oci==2.193.0' 'coverage==7.10.7'
+      - run: python -m compileall -q tools/vpn/deploy tools/vpn/control
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - run: node --check tools/vpn/control/site/app.js && node --check tools/vpn/control/site/customer.js && node --check tools/vpn/control/site/onboard.js
+      - run: node --check tools/vpn/tests/external_gateway.cjs && node --check tools/vpn/tests/external_connected.cjs && node --check tools/vpn/tests/portal_live.cjs
+      - run: bash -n tools/vpn/deploy/server.sh
+      - run: PYTHONPATH=tools/vpn python -m coverage run --branch --source=control -m unittest discover -s tools/vpn/tests -v
+      - run: PYTHONPATH=tools/vpn python -m coverage report --fail-under=75
+      - name: Isolated WireGuard kernel tunnel
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends wireguard-tools iproute2 iputils-ping
+          sudo bash tools/vpn/tests/wireguard_lab.sh
+      - name: Install isolated QR/browser test dependencies
+        working-directory: tools/vpn
+        run: npm install --ignore-scripts --no-audit --no-fund
+      - name: Install Chromium and WebKit
+        working-directory: tools/vpn
+        run: npx playwright install --with-deps chromium webkit
+      - name: Mobile browser end-to-end
+        working-directory: tools/vpn
+        run: npm run test:browser
+      - name: Verify every named functional result
+        working-directory: tools/vpn
+        run: node tests/acceptance/check-report.cjs
+      - name: Application gateway and connected-browser kernel acceptance
+        working-directory: tools/vpn
+        run: sudo env PATH="$PATH" PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/ms-playwright" bash tests/gateway_lab.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: vpn-functional-acceptance-${{ github.sha }}
+          path: tools/vpn/test-results/
+          retention-days: 7
+          if-no-files-found: warn
+
+      - name: Verify pinned Xray runtime configuration
+        working-directory: tools/vpn
+        env:
+          GH_API_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          temp="$(mktemp -d)"
+          trap 'rm -rf "$temp"' EXIT
+          curl --fail --silent --show-error --retry 2 -H 'Accept: application/vnd.github+json' -H "Authorization: Bearer $GH_API_TOKEN" https://api.github.com/repos/XTLS/Xray-core/releases/tags/v26.10.31 -o "$temp/release.json"
+          python3 - "$temp/release.json" "$temp/asset.json" <<'PY'
+          import json,sys,re
+          release=json.load(open(sys.argv[1]))
+          assert release["tag_name"]=="v26.10.31" and not release["draft"]
+          assets=[a for a in release["assets"] if a["name"]=="Xray-linux-64.zip"]
+          assert len(assets)==1
+          asset=assets[0]
+          assert re.fullmatch("sha256:[0-9a-f]{64}",asset.get("digest",""))
+          assert asset["browser_download_url"]=="https://github.com/XTLS/Xray-core/releases/download/v26.10.31/Xray-linux-64.zip"
+          json.dump(asset,open(sys.argv[2],"w"))
+          PY
+          curl --fail --silent --show-error --location --retry 2 https://github.com/XTLS/Xray-core/releases/download/v26.10.31/Xray-linux-64.zip -o "$temp/xray.zip"
+          python3 - "$temp" <<'PY'
+          import hashlib,json,sys,zipfile
+          from pathlib import Path
+          p=Path(sys.argv[1]);a=json.loads((p/"asset.json").read_text())
+          assert "sha256:"+hashlib.sha256((p/"xray.zip").read_bytes()).hexdigest()==a["digest"]
+          with zipfile.ZipFile(p/"xray.zip") as z:
+              (p/"xray").write_bytes(z.read("xray"))
+          (p/"xray").chmod(0o700)
+          PY
+          python3 tests/xray_validate.py "$temp/xray"
+          ns="vpn-xray-lab-$"
+          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf "$temp"' EXIT
+          sudo ip netns add "$ns"
+          sudo ip -n "$ns" link set lo up
+          sudo ip netns exec "$ns" python3 tests/xray_lab.py "$temp/xray"
+      - name: Build private local release
+        working-directory: tools/vpn
+        run: |
+          python -m control.release --revision "$GITHUB_SHA" --output "$RUNNER_TEMP/vpn-local.zip"
+          digest="$(sha256sum "$RUNNER_TEMP/vpn-local.zip" | cut -d " " -f 1)"
+          python -m control.release --verify "$RUNNER_TEMP/vpn-local.zip" --sha256 "$digest" --stage "$RUNNER_TEMP/vpn-local-smoke"
+          cd "$RUNNER_TEMP/vpn-local-smoke"
+          python -m control.server --help
+          python -m control.backup --help
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: vpn-local-${{ github.sha }}
+          path: ${{ runner.temp }}/vpn-local.zip
+          retention-days: 7
+          if-no-files-found: error
+  deploy:
+    if: >-
+      github.event.repository.private == true && (github.ref == 'refs/heads/master' && (inputs.deploy_existing_host == true || contains(github.event.head_commit.message, '[vpn-host:deploy]')))
+    name: Deploy and verify existing VPN portal
+    needs: [test, inventory]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    concurrency:
+      group: vpn-existing-host-management
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - run: python -m pip install 'oci==2.193.0'
+      - working-directory: tools/vpn
+        run: |
+          npm install --ignore-scripts --no-audit --no-fund
+          npx playwright install --with-deps chromium webkit
+      - run: sudo apt-get update -q && sudo apt-get install -y --no-install-recommends wireguard-tools iproute2
+      - name: Install tested release and verify trusted public HTTPS
+        env:
+          RAD_OCI_CONFIG: ${{ secrets.RAD_OCI_CONFIG }}
+          RAD_OCI_API_KEY: ${{ secrets.RAD_OCI_API_KEY }}
+          VPN_OCI_ADMIN_SSH_KEY: ${{ secrets.VPN_OCI_ADMIN_SSH_KEY }}
+          VPN_ADMIN_TOKEN: ${{ secrets.VPN_ADMIN_TOKEN }}
+          VPN_EXTERNAL_ACCEPTANCE: ${{ (inputs.verify_empty_gateway == true || contains(github.event.head_commit.message, '[vpn-host:external]')) && '1' || '0' }}
+        run: python tools/vpn/deploy/deploy_portal.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: vpn-external-acceptance-${{ github.sha }}
+          path: tools/vpn/test-results/external-gateway.json
+          retention-days: 7
+          if-no-files-found: warn
+  management:
+    if: >-
+      github.event.repository.private == true && (github.ref == 'refs/heads/master' && (inputs.probe_existing_host == true || contains(github.event.head_commit.message, '[vpn-host:probe]')))
+    name: Verify private VPN host management
+    needs: [test, inventory]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency:
+      group: vpn-existing-host-management
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install 'oci==2.193.0'
+      - name: Pinned-target SSH over time-limited OCI Bastion
+        env:
+          RAD_OCI_CONFIG: ${{ secrets.RAD_OCI_CONFIG }}
+          RAD_OCI_API_KEY: ${{ secrets.RAD_OCI_API_KEY }}
+          VPN_OCI_ADMIN_SSH_KEY: ${{ secrets.VPN_OCI_ADMIN_SSH_KEY }}
+        run: python tools/vpn/deploy/management.py
+  inventory:
+    if: >-
+      github.event.repository.private == true && (github.ref == 'refs/heads/master' && github.event_name != 'pull_request')
+    name: Verify existing OCI VPN host
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install 'oci==2.193.0'
+      - name: Signed read-only inventory
+        env:
+          RAD_OCI_CONFIG: ${{ secrets.RAD_OCI_CONFIG }}
+          RAD_OCI_API_KEY: ${{ secrets.RAD_OCI_API_KEY }}
+          VPN_INSPECTION_OUTPUT: ${{ runner.temp }}/vpn-inspection.json
+        run: python tools/vpn/deploy/verify_inventory.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: vpn-inspection-${{ github.sha }}
+          path: ${{ runner.temp }}/vpn-inspection.json
+          retention-days: 7
+          if-no-files-found: error

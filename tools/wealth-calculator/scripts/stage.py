@@ -1,0 +1,66 @@
+"""Package only public assets. Each version has an independent ES module graph."""
+from hashlib import sha256
+import json
+import gzip
+import base64
+from pathlib import Path
+import shutil
+import sys
+
+SITE = Path(__file__).resolve().parents[1] / 'site'
+ASSETS = ['app.mjs', 'retirement.mjs', 'model.mjs', 'parameters.mjs', 'view.mjs', 'tax.mjs', 'tax-data.mjs', 'styles.css', 'theme.js', 'investment.mjs', 'fx.mjs', 'sensitivity.mjs']
+target = Path(sys.argv[1])
+digest = sha256()
+PAGES = ['index.html', 'retirement.html']
+for name in [*PAGES, *ASSETS, 'sw.js']:
+    digest.update(name.encode() + b'\0' + (SITE / name).read_bytes())
+digest.update(Path(__file__).read_bytes())
+version = digest.hexdigest()[:12]
+assets = target / 'assets' / version
+assets.mkdir(parents=True, exist_ok=True)
+for name in ASSETS:
+    shutil.copyfile(SITE / name, assets / name)
+index = (SITE / 'index.html').read_text()
+updater = index.split('<script>', 1)[1].split('</script>', 1)[0]
+for name in PAGES:
+    page = (SITE / name).read_text().replace('name="release" content="dev"', f'name="release" content="{version}"')
+    if name != 'index.html':
+        page = page.replace('</head>', f'<script>{updater}</script></head>')
+    for entry in ['app.mjs', 'retirement.mjs', 'styles.css', 'theme.js']:
+        page = page.replace(f'="./{entry}"', f'="./assets/{version}/{entry}"')
+    (target / name).write_text(page)
+    (assets / name).write_text(page)
+# Old bookmarks serve the comparison page, not a third tab or cached document.
+shutil.copyfile(target / 'index.html', target / 'overview.html')
+(target / 'release.json').write_text(json.dumps({'version': version, 'worker': f'sw-{version}.js'}))
+files = [f'assets/{version}/{name}' for name in PAGES + ASSETS]
+types = {'.html': 'text/html; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8'}
+bundle = {name: {'body': (target / name).read_text(), 'type': types[Path(name).suffix]} for name in files}
+alphabet = ''.join(chr(i) for i in range(33, 127) if i not in (34, 92, 96))
+def encode91(data):
+    b = n = 0
+    out = []
+    for byte in data:
+        b |= byte << n
+        n += 8
+        if n > 13:
+            v = b & 8191
+            bits = 13 if v > 88 else 14
+            v = b & ((1 << bits) - 1)
+            b >>= bits
+            n -= bits
+            out.extend((alphabet[v % 91], alphabet[v // 91]))
+    if n:
+        out.append(alphabet[b % 91])
+        if n > 7 or b > 90:
+            out.append(alphabet[b // 91])
+    return ''.join(out)
+packed = encode91(gzip.compress(json.dumps(bundle, ensure_ascii=False, separators=(',', ':')).encode('utf-8'), mtime=0))
+worker = (SITE / 'sw.js').read_text().replace('__RELEASE__', version).replace('__FILES__', json.dumps(files)).replace('__BUNDLE_GZIP__', packed)
+print(f'Offline worker: {len(worker.encode())} bytes; raw bundle: {sum(len(v["body"].encode()) for v in bundle.values())} bytes')
+(target / 'sw.js').write_text(worker)
+(target / f'sw-{version}.js').write_text(worker)
+# A pre-versioning home-screen bookmark may still bootstrap from the old module URL.
+(target / 'app.mjs').write_text(f'const u = new URL(location.href); u.searchParams.set("v","{version}");'
+                               'if (u.href !== location.href) location.replace(u.href);')
+print(version)

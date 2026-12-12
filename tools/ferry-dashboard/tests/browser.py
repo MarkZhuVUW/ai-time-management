@@ -1,0 +1,136 @@
+"""Browser-level regression: real cross-origin requests, GTFS ZIP and UI."""
+import argparse
+import datetime as dt
+import io
+import shutil
+import tempfile
+import threading
+import zipfile
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer, BaseHTTPRequestHandler
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from playwright.sync_api import sync_playwright, expect
+
+SITE = Path(__file__).resolve().parents[1] / "site"
+TODAY = dt.datetime.now(ZoneInfo("Pacific/Auckland")).date()
+
+def fixture(departure):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("routes.txt", "route_id,route_short_name,route_type\nh,HOBS,4\nw,WSTH,4\n")
+        z.writestr("stops.txt", "stop_id,stop_name\nh,Hobsonville Point Ferry\nw,West Harbour Ferry\nc,Downtown Ferry Terminal\n")
+        z.writestr("trips.txt", "route_id,service_id,trip_id\nh,s,hc\nh,s,ch\nw,s,wc\nw,s,cw\n")
+        times = "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n"
+        for trip, origin, dest in [("hc","h","c"),("ch","c","h"),("wc","w","c"),("cw","c","w")]:
+            times += f"{trip},{departure}:00,{departure}:00,{origin},1\n{trip},23:55:00,23:55:00,{dest},2\n"
+        z.writestr("stop_times.txt", times)
+        z.writestr("calendar.txt", "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n"
+                   f"s,1,1,1,1,1,1,1,{TODAY:%Y%m%d},{TODAY+dt.timedelta(days=40):%Y%m%d}\n")
+    return buf.getvalue()
+
+def serve(handler):
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, f"http://127.0.0.1:{server.server_port}"
+
+def run(engine, live=False):
+    state = {"version": 1, "down": False}
+    class Feed(BaseHTTPRequestHandler):
+        def do_HEAD(self):
+            self.respond(False)
+        def do_GET(self):
+            self.respond(True)
+        def respond(self, body):
+            # Real browser CORS rejection on the official path, not a JS mock.
+            direct = self.path == "/direct.zip"
+            data = fixture("07:00" if state["version"] == 1 else "08:15")
+            self.send_response(503 if state["down"] and not direct else 200)
+            if not direct:
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Access-Control-Expose-Headers", "ETag")
+            self.send_header("ETag", f'"v{state["version"]}"')
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            if body:
+                try:
+                    self.wfile.write(data)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+    feed, feed_url = serve(Feed)
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        shutil.copytree(SITE, root, dirs_exist_ok=True)
+        if not live:
+            gtfs = root / "gtfs.mjs"
+            gtfs.write_text(gtfs.read_text().replace("https://gtfs.at.govt.nz/gtfs.zip", feed_url + "/direct.zip"))
+            worker = root / "gtfs-worker.mjs"
+            worker.write_text(worker.read_text().replace(
+                "https://storage.googleapis.com/mobilitydata-datasets-prod/mdb-1029/latest.zip",
+                feed_url + "/mirror.zip"))
+        class App(SimpleHTTPRequestHandler):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, directory=str(root), **kwargs)
+            def end_headers(self):
+                self.send_header("Cache-Control", "no-store")
+                super().end_headers()
+        app, app_url = serve(App)
+        try:
+            with sync_playwright() as p:
+                browser = getattr(p, engine).launch()
+                context = browser.new_context(**p.devices["iPhone 15"], service_workers="block")
+                page = context.new_page()
+                if live:
+                    page.on("console", lambda m: print(f"browser {m.type}: {m.text}"))
+                    page.on("requestfailed", lambda r: print(f"request failed: {r.url} {r.failure}"))
+                page.goto(app_url + "/")
+                status, button = page.locator("#dataStatus"), page.locator("#refresh")
+                expect(button).to_be_enabled(timeout=165000)
+                if live:
+                    value = status.inner_text()
+                    assert "Downloaded from AT just now" in value or "AT mirror downloaded" in value, value
+                    assert page.locator("#table .trip").count() > 0, value
+                    print(f"{engine} real AT/mirror fetch: {value}")
+                else:
+                    expect(status).to_contain_text("AT mirror downloaded")
+                    expect(page.locator("#table")).to_contain_text("07:00")
+                    expect(page.locator("input[type=date]")).to_have_count(0)
+                    expect(page.locator("#calendarDays .calendarDay.selected")).to_have_count(1)
+                    available = page.locator("#calendarDays .calendarDay:not(.selected):not(:disabled)")
+                    if available.count():
+                        target = available.first
+                        target_label = target.get_attribute("aria-label")
+                        target.click()
+                        expect(page.locator("#calendarDays .calendarDay.selected")).to_have_attribute("aria-label", target_label)
+                        page.locator(f'#calendarDays button[aria-label^="{TODAY.isoformat()}"]').click()
+                    assert page.locator("#calendarDays .calendarDay").count() >= 28
+                    button.click()
+                    expect(status).to_contain_text("AT mirror version checked · unchanged", timeout=165000)
+                    state["version"] = 2
+                    button.click()
+                    expect(status).to_contain_text("AT mirror downloaded", timeout=165000)
+                    expect(page.locator("#table")).to_contain_text("08:15")
+                    state["down"] = True
+                    button.click()
+                    expect(status).to_contain_text("AT and mirror refresh unavailable", timeout=165000)
+                    expect(page.locator("#table")).to_contain_text("08:15")
+                    expect(button).to_be_enabled()
+                    context.set_offline(True)
+                    button.click()
+                    expect(status).to_contain_text("Offline · cached data", timeout=15000)
+                    expect(page.locator("#table")).to_contain_text("08:15")
+                    print(f"{engine}: CORS fallback, unchanged, changed feed, double failure, offline PASS")
+                context.close()
+                browser.close()
+        finally:
+            app.shutdown()
+            feed.shutdown()
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--live", action="store_true")
+    args = parser.parse_args()
+    for engine in (["chromium"] if args.live else ["chromium", "webkit"]):
+        run(engine, args.live)

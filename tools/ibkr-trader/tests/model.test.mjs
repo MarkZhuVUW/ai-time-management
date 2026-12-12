@@ -1,0 +1,81 @@
+import {test} from 'node:test';import assert from 'node:assert/strict';
+import {finite,range,gain,portfolioCurve,comparison,benchmarkSummary,nearest,path,benchmarkNames,liveHistory,sortPositions,netLiqPercent,calendarPeriods,calendarTotal,calendarMonth} from '../site/model.js';
+const p=[{date:'2025-12-31',value:'10000',deposits:'0'},{date:'2026-01-15',value:'12500',deposits:'2000'},{date:'2026-03-01',value:'13000',deposits:'2000'}];
+test('cash adjusted deposits withdrawals and nonpositive denominator',()=>{
+ assert.equal(gain(p).amount,1000);assert.equal(gain(p).percent,1000/12000*100);
+ assert.equal(gain([p[0],{date:'2026-01-01',value:'10000',deposits:'-1000'}]).amount,1000);
+ assert.equal(gain([p[0],{date:'2026-01-01',value:'100',deposits:'-10000'}]).percent,null);
+ assert.equal(gain([]),null);assert.equal(portfolioCurve([]).length,0);
+ assert.equal(portfolioCurve(p)[0].value,0);
+ assert.equal(portfolioCurve([p[0],{...p[1],deposits:'-12000'}]).length,1);
+});
+test('date ranges use last actual NAV date and shared observed days',()=>{
+ assert.equal(range([],30).length,0);assert.equal(range(p,'ALL'),p);assert.equal(range(p,'YTD').length,3);
+ assert.equal(range(p,'30').length,1);assert.equal(range(p,'365').length,3);
+ const b=[{date:p[0].date,value:100},{date:p[2].date,value:110}];
+ const c=comparison(p,b);assert.equal(c.length,2);assert.ok(Math.abs(c[1].benchmark-10)<1e-10);
+ assert.equal(comparison(p,[]).length,0);assert.throws(()=>comparison(p,b.map(x=>({...x,value:0}))));
+ assert.equal(gain(p).amount,1000);
+});
+test('interactive chart calculations reject invalid values',()=>{
+ for(const v of ['',null,undefined,'NaN',Infinity])assert.throws(()=>finite(v));
+ assert.equal(finite('1.5'),1.5);assert.equal(nearest([],0),null);assert.equal(nearest(p,-1),p[0]);assert.equal(nearest(p,1.5),p[2]);
+ assert.equal(path([],'value'),'');assert.match(path([{value:0}],'value'),/^M20.00,20.00$/);
+ assert.match(path([{value:-1},{value:1}],'value',100,100),/L80.00,20.00/);
+ assert.ok(path([{value:2}],'value',900,300,[0,4]));assert.equal(Object.keys(benchmarkNames).length,9);
+});
+
+test('only fresh confirmed flow history receives a provisional live point',()=>{
+ const dated=liveHistory(p,'14000','2026-03-02','2026-03-01');
+ assert.equal(dated.length,4);assert.equal(dated.at(-1).provisional,true);
+ assert.equal(gain(dated).amount,2000);
+ assert.equal(gain(liveHistory(p,'15000','2026-03-02','2026-03-01')).amount,3000);
+ assert.equal(liveHistory(p,'14000','2026-03-02',undefined),p);
+ assert.equal(liveHistory(p,'14000','2026-12-08','2026-03-01'),p);
+ assert.equal(liveHistory(p,'14000','2026-03-01','2026-03-01'),p);
+ assert.equal(liveHistory(p,'NaN','2026-03-02','2026-03-01'),p);
+ const b=[{date:p[0].date,value:100},{date:p[2].date,value:110}];
+ const c=comparison(dated,b);assert.equal(c.length,3);
+ assert.equal(c.at(-1).benchmark,undefined);
+ assert.equal(c.at(-1).provisional,true);
+ assert.match(path(c.filter(x=>x.benchmark!==undefined),'benchmark',900,300,[0,20],c.length),/L450.00,/);
+});
+
+test('positions sort by displayed NZD market value descending, unknown last',()=>{
+ const a=[{symbol:'A',value_nzd:'900',marked_value_nzd:'100'},{symbol:'B',value_nzd:'200'},{symbol:'C',value_nzd:null},{symbol:'D',value_nzd:'-50'},{symbol:'E',value_nzd:'0'},{symbol:'F',value_nzd:'200'}];
+ assert.deepEqual(sortPositions(a).map(x=>x.symbol),['B','F','A','E','D','C']);
+ assert.equal(a[0].symbol,'A');
+ a[0].marked_value_nzd='300';
+ assert.equal(sortPositions(a)[0].symbol,'A');
+});
+
+test('net liq allocation uses displayed market value and actual NAV',()=>{
+ assert.equal(netLiqPercent({marked_value_nzd:'210',value_nzd:'200'},'250'),84);
+ assert.equal(netLiqPercent({value_nzd:'200'},'400'),50);
+ assert.equal(netLiqPercent({value_nzd:'-50'},'200'),-25);
+ assert.equal(netLiqPercent({value_nzd:'300'},'200'),150);
+ assert.equal(netLiqPercent({value_nzd:null},'200'),null);
+ for(const nav of [null,'',0,-1,'NaN'])assert.equal(netLiqPercent({value_nzd:'20'},nav),null);
+ assert.equal(netLiqPercent({value_nzd:'0'},'100'),0);
+});
+
+test('calendar subtracts cash flows and never fabricates missing dates or intraday profits',()=>{
+ const rows=[{date:'2026-01-01',value:10000,deposits:0},{date:'2026-01-02',value:12500,deposits:2000},{date:'2026-01-05',value:11500,deposits:1000},{date:'2026-01-06',value:12000,deposits:1000,provisional:true}];
+ const r=calendarPeriods(rows);assert.equal(r.length,2);assert.equal(r[0].amount,500);assert.equal(r[0].percent,500/12000*100);assert.equal(r[1].amount,0);assert.equal(r[1].flow,-1000);assert.equal(r[1].days,3);
+ assert.equal(calendarTotal(r).amount,500);assert.equal(calendarTotal(r).percent,500/11000*100);assert.equal(calendarTotal([]),null);
+ assert.equal(calendarPeriods([rows[0],{date:'2026-01-02',value:1,deposits:-10000}])[0].percent,null);
+ assert.equal(calendarMonth(2024,2).filter(Boolean).length,29);assert.equal(calendarMonth(2026,2).filter(Boolean).length,28);assert.equal(calendarMonth(2026,2)[0],'2026-02-01');assert.equal(calendarMonth(2026,1).slice(0,4).every(x=>x===null),true);
+});
+
+test('benchmark summary shares chart dates and excludes unmatched or provisional NAV',()=>{
+ const b=[{date:p[0].date,value:100},{date:p[2].date,value:110}];
+ const live=liveHistory(p,'14000','2026-03-02','2026-03-01');
+ const summary=benchmarkSummary(comparison(live,b),false,'2026-03-02');
+ assert.equal(summary.start,p[0].date);assert.equal(summary.end,p[2].date);
+ assert.ok(Math.abs(summary.benchmark-10)<1e-9);assert.equal(summary.portfolio,gain([p[0],p[2]]).percent);
+ const matchedLive=comparison(live,[...b,{date:'2026-03-02',value:130}]);
+ assert.equal(benchmarkSummary(matchedLive,false,'2026-03-02').end,p[2].date);
+ assert.equal(benchmarkSummary([],false),null);
+ assert.equal(benchmarkSummary([{date:p[0].date,value:0,benchmark:0}]),null);
+ assert.deepEqual(benchmarkSummary([{date:p[0].date,value:0},{date:p[2].date,value:-4}],true),{start:p[0].date,end:p[2].date,benchmark:-4,portfolio:null});
+});

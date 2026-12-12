@@ -1,0 +1,15 @@
+# Ferry Express Auckland
+
+Mobile-first PWA for West Harbour (WSTH) and Hobsonville Point (HOBS) ↔ Downtown. Blue TO CBD, orange TO HOME; next three across both wharves, countdown, full date-selectable timetable, manual direction selection (no location permission), dark mode and offline shell.
+
+- Refresh: direct AT first; on network/CORS/HTTP/ZIP/coverage failure, try the public Mobility Database (mdb-1029) mirror of the AT feed via the current public Google Cloud Storage datasets bucket (mdb-1029/latest.zip). The mirror is refreshed daily by its provider, not live. Label the actual download path, keep cached data if both fail, and never count a failed check as fresh. Automatic refresh is rate limited to one hour after a successful check; manual refresh bypasses this limit. No new cron job or API key.
+- Source: Auckland Transport public GTFS https://gtfs.at.govt.nz/gtfs.zip (CC BY 4.0); on page load and foreground resume, attempt a direct CORS request to the official ZIP in a Web Worker. Check ETag/Last-Modified where exposed; without a readable validator limit full downloads to once per hour unless manually refreshed. Cache parsed dates locally. Build-time dated snapshot remains a fallback. If both paths fail, the failure is explicitly labelled and never claimed as fresh. Outside coverage or on source failure the app explicitly labels the older PDF regular timetable pattern as unverified; holiday exceptions may differ. Live status is overlaid only when a fresh configured GTFS-RT proxy provides matching trip updates.
+- Fallback PDFs: https://at.govt.nz/media/3krf5dkz/auckland-transport-west-harbour-ferry-timetable.pdf (2021) and https://at.govt.nz/media/nb3b2bii/auckland-transport-hobsonville-point-beach-haven-ferry-timetable.pdf (2022).
+- Real-time source requires a free AT subscription key, ideally behind a server-side proxy (never embed the key in Pages). The realtime client, cancellation and prediction logic, alert display and proxy are implemented. Production requires an AT subscription key and a configured HTTPS endpoint; see deploy/README.md. Unconfigured or stale feeds explicitly show unknown status.
+- Test: node --test tools/ferry-dashboard/*.test.mjs; python tools/ferry-dashboard/tests/browser.py; python tools/ferry-dashboard/tests/browser.py --live
+- Stage: python3 tools/ferry-dashboard/scripts/stage.py dist/ferry-dashboard
+- Shared Pages workflow, allowlisted assets only; no dedicated or forced scheduled ferry refresh; the shared wealth tax schedule is unchanged. Normal Pages builds still generate the fallback snapshot. Direct CORS compatibility requires production browser validation.
+- Deployment target: /ai-time-management/ferry-dashboard/. Safari Share → Add to Home Screen.
+- This app does not access Outlook calendar. No user location or personal calendar data is published.
+
+- Auckland calendar: Monday-first date grid, red actual/observed public holidays, names and selected-day notice, with verified Employment NZ 2026–2027 dates. Later years explicitly unverified until updated. Holidays do not override official GTFS. Unverified holiday PDF fallback does not invent sailings.

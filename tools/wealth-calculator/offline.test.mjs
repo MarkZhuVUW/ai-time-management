@@ -1,0 +1,70 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {readFile,readdir} from "node:fs/promises";
+import vm from "node:vm";
+const root=new URL("../../dist/wealth-calculator/",import.meta.url);
+const site=new URL("./site/",import.meta.url);
+const version=JSON.parse(await readFile(new URL("release.json",root),"utf8")).version;
+const source=await readFile(new URL("sw.js",root),"utf8");
+const manifest=JSON.parse(await readFile(new URL("release.json",root),"utf8"));
+assert.equal(manifest.worker,"sw-"+version+".js");
+assert.equal(await readFile(new URL(manifest.worker,root),"utf8"),source);
+const scope="https://example.test/project/wealth-calculator/";
+const prefix="wealth-offline:"+scope+":";
+const cacheName=prefix+version;
+const localFiles=(await readdir(site)).filter(n=>/\.(html|mjs|js|css)$/.test(n)&&n!=="sw.js");
+function harness({requested=version,failAfter=Infinity,existing=new Map()}={}){
+ const events=new Map(),storage=existing;let puts=0,skipped=false,claimed=false,net=0;
+ const caches={keys:async()=>[...storage.keys()],delete:async k=>storage.delete(k),open:async k=>{
+   if(!storage.has(k))storage.set(k,new Map());const store=storage.get(k);
+   return {keys:async()=>[...store.keys()],put:async(k,v)=>{if(++puts>failAfter)throw Error("quota");store.set(k,v.clone());},match:async k=>store.get(k)?.clone()};
+ }};
+ const self={registration:{scope},location:{href:scope+"sw.js?v="+requested,origin:new URL(scope).origin},addEventListener:(name,cb)=>events.set(name,cb),skipWaiting:async()=>{skipped=true;},clients:{claim:async()=>{claimed=true;}}};
+ vm.runInNewContext(source,{self,caches,URL,Response,AbortController,DecompressionStream,atob,setTimeout,clearTimeout,fetch:async()=>{net++;throw Error("offline");},console:{error(){}}});
+ const lifecycle=async name=>{let task;events.get(name)({waitUntil:p=>{task=p;}});await task;};
+ const request=async(url,mode="navigate")=>{let result;events.get("fetch")({request:{url,method:"GET",mode},respondWith:p=>{result=p;}});return await result;};
+ return {storage,lifecycle,request,get skipped(){return skipped;},get claimed(){return claimed;},get net(){return net;}};
+}
+test("offline bundle includes every site page/module/style and contains exact staged contents",async()=>{
+ const h=harness();await h.lifecycle("install");assert.equal(h.skipped,true);assert.equal(h.net,0);
+ const cached=h.storage.get(cacheName);
+ assert.deepEqual([...cached.keys()].map(k=>k.split("/").at(-1)).sort(),localFiles.sort());
+ for(const name of localFiles){
+  const path="assets/"+version+"/"+name;
+  const response=cached.get(scope+path);
+  assert.equal(await response.clone().text(),await readFile(new URL(path,root),"utf8"),name);
+  assert.equal(response.headers.get("X-Wealth-Release"),version);
+ }
+ await h.lifecycle("activate");assert.equal(h.claimed,true);
+ for(const file of ["","index.html","overview.html","retirement.html"]){
+  const r=await h.request(scope+file+"?v=stale&refresh=123");
+  assert.equal(r.status,200);assert.match(await r.text(),new RegExp('name="release" content="'+version+'"'));
+ }
+ assert.equal(await (await h.request(scope+"overview.html")).text(),await (await h.request(scope+"index.html")).text());
+ assert.equal(await readFile(new URL("overview.html",root),"utf8"),await readFile(new URL("index.html",root),"utf8"));
+ assert.ok(!localFiles.includes("overview.mjs")&&!localFiles.includes("overview.html"));
+ for(const file of localFiles.filter(n=>!n.endsWith(".html"))){
+  const r=await h.request(scope+"assets/"+version+"/"+file,"cors");assert.equal(r.status,200);
+ }
+ assert.equal(await h.request(scope+"release.json?t=123","cors"),undefined);
+ assert.equal(await h.request("https://elsewhere.test/", "navigate"),undefined);
+ assert.equal(h.net,0);
+});
+test("partial install or version mismatch cannot activate or erase previous release",async()=>{
+ const old=prefix+"old",other="other-app";const storage=new Map([[old,new Map()],[other,new Map()]]);
+ const fail=harness({failAfter:2,existing:storage});
+ await assert.rejects(fail.lifecycle("install"),/quota/);assert.equal(fail.skipped,false);assert.equal(storage.has(cacheName),false);assert.ok(storage.has(old)&&storage.has(other));
+ const active=harness({existing:storage});await active.lifecycle("install");
+ const mismatch=harness({requested:"wrong",existing:storage});await assert.rejects(mismatch.lifecycle("install"),/mismatch/);assert.equal(mismatch.skipped,false);assert.ok(storage.has(cacheName));
+ await active.lifecycle("activate");assert.equal(storage.has(old),false);assert.ok(storage.has(other));
+ storage.get(cacheName).delete(scope+"assets/"+version+"/index.html");
+ const missing=await active.request(scope);assert.equal(missing.status,503);assert.equal(active.net,1);
+});
+
+test("compressed worker budget and public asset privacy allowlist",async()=>{
+ const total=(await Promise.all(localFiles.map(n=>readFile(new URL("assets/"+version+"/"+n,root))))).reduce((a,b)=>a+b.byteLength,0);
+ assert.ok(Buffer.byteLength(source)<total*.65,"compressed worker must be below 65% of raw assets");
+ assert.ok(Buffer.byteLength(source)<90000,"worker byte budget");
+ for(const name of localFiles){const content=await readFile(new URL("assets/"+version+"/"+name,root),"utf8");assert.ok(!/chinaProperties|chinaSummary|chinaPanel|chinaXi|chinaHz|chinaSz|同小区|projcode=|MarkZhuVUW/.test(content),"private data marker in "+name);}
+ assert.ok(!(await readdir(root)).some(x=>/test|fixture|private|personal/i.test(x)));
+});

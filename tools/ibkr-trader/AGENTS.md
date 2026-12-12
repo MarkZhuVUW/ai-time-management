@@ -1,0 +1,6 @@
+# Rad Trader engineering requirements
+- Read README.md and PROGRESS.md before modifications.
+- Every relevant CI run must execute all automated suites (Python, JS, Chromium, WebKit, Java native bridge, deployment, OCI and network guards). Do not skip tests, weaken assertions or lower coverage gates to obtain a pass.
+- Do not commit new unrelated changes while a tested release is deploying; preserve current-project guard and rollback.
+- Finish by verifying full CI and production acceptance. Distinguish synthetic fixtures from actual broker evidence; verify historical completeness and never manufacture missing P&L or NAV.
+- Preserve private account-bound report archive, secure device access and read-only broker boundary. No raw reports, credentials, cookies, account identifiers or financial values in CI logs or Git.

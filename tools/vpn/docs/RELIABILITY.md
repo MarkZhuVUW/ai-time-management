@@ -1,0 +1,7 @@
+# Mainland reliability acceptance (no production deployment)
+
+Candidate profiles: standard WireGuard, Xray VLESS/REALITY with RAW transport, AmneziaWG. Xray templates follow https://xtls.github.io/en/config/transports/reality.html and use owner-controlled TLS destination, explicit UUIDs, unique short ID and separate server/client secret handling. Pin an actual Xray release and run its config validator plus a localhost client/server handshake before enabling the candidate; current docs may include pre-release fields. No automatic third-party domain selection, no external probes, no deployment or claimed network bypass. An IPv4-only WireGuard connection does not establish IPv6 or DNS leak protection.
+
+For each transport: 3 mobile carriers (Telecom/Unicom/Mobile), fixed broadband and cellular, two or more cities, peak/off-peak, 7 days minimum. Record UTC timestamp, region/city, carrier, access, protocol/version, first connection success, connect/reconnect seconds, RTT ms, packet loss, download/upload Mbps, DNS/IPv6 leak outcome, observed outage. No IP addresses, browsing history or client secrets in the dataset. Report denominators, median, p95 and unknown/missing separately; distinguish real tests from fixtures. Do not promise mainland reachability or one-VM failover. No tests from mainland have been performed.
+
+Before commercial release review local telecommunications licensing, provider acceptable-use rules, customer privacy and payment-provider eligibility; no business launch from offline acceptance alone.

@@ -1,0 +1,195 @@
+package rad.gateway;
+
+import java.awt.*;
+import java.io.*;
+import java.lang.instrument.Instrumentation;
+import java.net.*;
+import java.nio.*;
+import java.nio.channels.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.util.*;
+import java.util.List;
+import java.util.concurrent.*;
+import javax.swing.*;
+
+/** Attended login only: a private local command fills the visible IBKR form.
+ * No IBKR internals, stored credentials, trading functions or keyboard events.
+ */
+public final class LoginAgent {
+    static String lastId = "";
+    static long lastSubmit = 0;
+    static final ArrayDeque<Long> attempts = new ArrayDeque<>();
+    static final Set<String> loginLabels = Set.of("Login", "Log In");
+
+    public static void premain(String path, Instrumentation unused) {
+        if (!"/run/rad-gateway-login/control.sock".equals(path)) return;
+        Thread worker = new Thread(() -> serve(Path.of(path)), "rad-attended-login");
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    static void serve(Path path) {
+        try (ServerSocketChannel server = ServerSocketChannel.open(StandardProtocolFamily.UNIX)) {
+            Files.deleteIfExists(path);
+            server.bind(UnixDomainSocketAddress.of(path));
+            Files.setPosixFilePermissions(path, PosixFilePermissions.fromString("rw-rw----"));
+            // Requests are bounded and serial; no credentials enter a work queue.
+            while (true) try (SocketChannel client = server.accept()) { exchange(client); }
+            catch (Exception ignored) { /* Never log requests, UI text or exception values. */ }
+        } catch (Exception ignored) { /* Optional bridge fails closed; official GUI still runs. */ }
+    }
+
+    static void read(SocketChannel channel, ByteBuffer buffer, long deadline) throws IOException {
+        try (Selector selector = Selector.open()) {
+            channel.register(selector, SelectionKey.OP_READ);
+            while (buffer.hasRemaining()) {
+                int count = channel.read(buffer);
+                if (count < 0) throw new EOFException();
+                if (System.nanoTime() > deadline) throw new IOException("Read timeout");
+                if (count == 0) selector.select(50);
+                selector.selectedKeys().clear();
+            }
+        }
+        buffer.flip();
+    }
+
+    static String field(SocketChannel channel, long deadline) throws IOException {
+        ByteBuffer size = ByteBuffer.allocate(4); read(channel, size, deadline);
+        int count = size.getInt();
+        if (count < 0 || count > 2048) throw new IOException("Invalid field size");
+        ByteBuffer value = ByteBuffer.allocate(count); read(channel, value, deadline);
+        return StandardCharsets.UTF_8.newDecoder().decode(value).toString();
+    }
+
+    static void exchange(SocketChannel channel) throws Exception {
+        channel.configureBlocking(false);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(4);
+        String command = field(channel, deadline);
+        String result;
+        if (command.equals("STATUS")) result = onUi(() -> state());
+        else if (command.equals("LOGIN")) {
+            String id = field(channel, deadline), user = field(channel, deadline), password = field(channel, deadline);
+            if (!id.matches("[0-9a-f-]{36}") || !valid(user) || !valid(password)) result = "invalid_request";
+            else result = onUi(() -> login(id, user, password));
+        } else result = "invalid_request";
+        byte[] bytes = result.getBytes(StandardCharsets.UTF_8);
+        ByteBuffer response = ByteBuffer.allocate(4 + bytes.length).putInt(bytes.length).put(bytes); response.flip();
+        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+        while (response.hasRemaining()) {
+            channel.write(response);
+            if (System.nanoTime() > end) throw new IOException("Write timeout");
+            if (response.hasRemaining()) Thread.sleep(5);
+        }
+    }
+
+    static boolean valid(String value) {
+        return !value.isEmpty() && value.length() <= 256 && value.chars().noneMatch(c -> c < 32 || c == 127);
+    }
+
+    static <T> T onUi(Callable<T> callback) throws Exception {
+        FutureTask<T> task = new FutureTask<>(callback);
+        EventQueue.invokeLater(task);
+        try { return task.get(3, TimeUnit.SECONDS); }
+        catch (Exception error) { task.cancel(false); throw error; }
+    }
+
+    static List<Component> visibleComponents(Container parent) {
+        List<Component> result = new ArrayList<>();
+        for (Component child : parent.getComponents()) if (child.isShowing()) {
+            result.add(child);
+            if (child instanceof Container nested) result.addAll(visibleComponents(nested));
+        }
+        return result;
+    }
+
+    static boolean gateway(Window window) {
+        if (!(window instanceof Frame frame) || !window.isShowing()) return false;
+        String title = frame.getTitle().toLowerCase(Locale.ROOT);
+        return title.contains("ib gateway") || title.contains("ibkr gateway") || title.contains("interactive brokers gateway");
+    }
+
+    static AbstractButton button(List<Component> components, Set<String> labels) {
+        List<AbstractButton> matches = components.stream().filter(c -> c instanceof AbstractButton)
+            .map(c -> (AbstractButton)c).filter(b -> b.getText() != null && labels.contains(b.getText())).toList();
+        return matches.size() == 1 ? matches.get(0) : null;
+    }
+
+    static Window loginWindow() {
+        List<Window> matches = Arrays.stream(Window.getWindows()).filter(LoginAgent::gateway)
+            .filter(w -> button(visibleComponents(w), Set.of("Login", "Log In", "Paper Log In")) != null).toList();
+        return matches.size() == 1 ? matches.get(0) : null;
+    }
+
+    static JDialog rejection() {
+        for (Window window : Window.getWindows()) if (window instanceof JDialog dialog && dialog.isShowing()) {
+            Window owner = dialog.getOwner();
+            while (owner != null && !(owner instanceof Frame)) owner = owner.getOwner();
+            if (owner == null || !gateway(owner)) continue;
+            String text = dialog.getTitle();
+            for (Component c : visibleComponents(dialog)) if (c instanceof JLabel label) text += " " + label.getText();
+            text = text.toLowerCase(Locale.ROOT);
+            if (text.contains("unrecognized username") || text.contains("invalid username") || text.contains("login failed")
+                    || text.contains("authentication failed") || text.contains("incorrect password")) return dialog;
+        }
+        return null;
+    }
+
+    static String state() {
+        if (rejection() != null) return "login_rejected";
+        Window window = loginWindow();
+        if (window != null) {
+            List<Component> components = visibleComponents(window);
+            long users = components.stream().filter(c -> c instanceof JTextField && !(c instanceof JPasswordField)).count();
+            long passwords = components.stream().filter(c -> c instanceof JPasswordField).count();
+            boolean enabled = components.stream().filter(c -> c instanceof JTextField).allMatch(Component::isEnabled);
+            if (!enabled) return "awaiting_confirmation";
+            if (users == 1 && passwords == 1) return "login_ready";
+            AbstractButton mode = button(components, Set.of("IB API", "TWS/API"));
+            if (mode instanceof JToggleButton && !mode.isSelected()) return "login_ready";
+            return "unsupported_layout";
+        }
+        return lastSubmit > 0 && System.currentTimeMillis() - lastSubmit < 180000 ? "awaiting_confirmation" : "window_starting";
+    }
+
+    static String login(String id, String user, String password) {
+        if (id.equals(lastId)) return "awaiting_confirmation";
+        long now = System.currentTimeMillis();
+        while (!attempts.isEmpty() && now - attempts.peekFirst() > 300000) attempts.removeFirst();
+        if (attempts.size() >= 3 || (lastSubmit > 0 && now - lastSubmit < 10000)) return "rate_limited";
+        JDialog error = rejection();
+        if (error != null) {
+            AbstractButton dismiss = button(visibleComponents(error), Set.of("OK", "Close"));
+            if (dismiss == null) return "unsupported_layout";
+            dismiss.doClick(0);
+        }
+        Window window = loginWindow();
+        if (window == null) return "window_starting";
+        List<Component> components = visibleComponents(window);
+        AbstractButton mode = button(components, Set.of("IB API", "TWS/API"));
+        if (mode instanceof JToggleButton && !mode.isSelected()) mode.doClick(0);
+        components = visibleComponents(window);
+        AbstractButton live = button(components, Set.of("Live Trading"));
+        if (live instanceof JToggleButton && !live.isSelected()) live.doClick(0);
+        components = visibleComponents(window);
+        List<JTextField> users = components.stream().filter(c -> c instanceof JTextField && !(c instanceof JPasswordField))
+            .map(c -> (JTextField)c).filter(c -> c.isEnabled() && c.isEditable()).toList();
+        List<JPasswordField> passwords = components.stream().filter(c -> c instanceof JPasswordField)
+            .map(c -> (JPasswordField)c).filter(c -> c.isEnabled() && c.isEditable()).toList();
+        AbstractButton submit = button(components, loginLabels);
+        if (users.size() != 1 || passwords.size() != 1 || submit == null) return "unsupported_layout";
+        users.get(0).setText(user);
+        passwords.get(0).setText(password);
+        // Some official forms enable Log In only after both documents change.
+        // A disabled button is recognisable, but must never count as a submit.
+        if (!submit.isEnabled()) {
+            passwords.get(0).setText(""); users.get(0).setText("");
+            return "unsupported_layout";
+        }
+        // Dedupe before the actual action; a lost response is never a new login.
+        lastId = id; lastSubmit = now; attempts.addLast(now);
+        submit.doClick(0);
+        return "awaiting_confirmation";
+    }
+}

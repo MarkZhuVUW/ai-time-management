@@ -1,0 +1,105 @@
+package rad.gateway;
+
+import java.awt.*;
+import java.util.*;
+import java.util.concurrent.atomic.AtomicInteger;
+import javax.swing.*;
+import javax.swing.event.DocumentEvent;
+import javax.swing.event.DocumentListener;
+
+/** Synthetic windows only; no account credentials, Gateway or broker connection. */
+public final class LoginAgentTest {
+    static JFrame frame;
+    static JTextField user;
+    static JPasswordField password;
+    static JButton login;
+    static AtomicInteger submitted;
+
+    static void reset(String title) {
+        for (Window window : Window.getWindows()) window.dispose();
+        LoginAgent.lastId = ""; LoginAgent.lastSubmit = 0; LoginAgent.attempts.clear();
+        frame = new JFrame(title); frame.setDefaultCloseOperation(JFrame.DISPOSE_ON_CLOSE);
+        frame.setLayout(new FlowLayout());
+        user = new JTextField(20); password = new JPasswordField(20);
+        login = new JButton("Log In"); submitted = new AtomicInteger();
+        login.addActionListener(event -> submitted.incrementAndGet());
+        frame.add(new JLabel("Username")); frame.add(user);
+        frame.add(new JLabel("Password")); frame.add(password); frame.add(login);
+        frame.add(new JButton((String)null)); // icon-only controls may have null text
+        frame.pack(); frame.setVisible(true);
+    }
+
+    static String id() { return UUID.randomUUID().toString(); }
+    static void check(boolean condition, String name) { if (!condition) throw new AssertionError(name); }
+
+    public static void main(String[] ignored) throws Exception {
+        try {
+            EventQueue.invokeAndWait(() -> {
+                reset("IB Gateway");
+                check(LoginAgent.state().equals("login_ready"), "recognise official login structure");
+                String request = id();
+                String text = "Bookkeeper1122!$\\\"汉😀 ";
+                check(LoginAgent.login(request, "synthetic-user", text).equals("awaiting_confirmation"), "attended submit");
+                check(user.getText().equals("synthetic-user"), "username exact");
+                check(Arrays.equals(password.getPassword(), text.toCharArray()), "password exact including repeated characters");
+                check(submitted.get() == 1, "one explicit click");
+                LoginAgent.login(request, "replacement", "replacement");
+                check(submitted.get() == 1 && user.getText().equals("synthetic-user"), "nonce prevents repeat and replacement");
+                check(LoginAgent.login(id(), "user", "pass").equals("rate_limited"), "rapid repeat denied");
+
+                reset("IB Gateway"); login.setEnabled(false);
+                DocumentListener validation = new DocumentListener() {
+                    void update() { login.setEnabled(!user.getText().isEmpty() && password.getPassword().length > 0); }
+                    public void insertUpdate(DocumentEvent event) { update(); }
+                    public void removeUpdate(DocumentEvent event) { update(); }
+                    public void changedUpdate(DocumentEvent event) { update(); }
+                };
+                user.getDocument().addDocumentListener(validation); password.getDocument().addDocumentListener(validation);
+                check(LoginAgent.state().equals("login_ready"), "empty form recognisable with disabled login button");
+                check(LoginAgent.login(id(), "user", "pass").equals("awaiting_confirmation") && submitted.get()==1, "document validation enables one login");
+                reset("IB Gateway"); login.setEnabled(false);
+                check(LoginAgent.login(id(), "user", "pass").equals("unsupported_layout") && submitted.get()==0, "persistently disabled button never claims success");
+                check(user.getText().isEmpty() && password.getPassword().length==0, "incomplete submit clears fields");
+
+                reset("Unrelated finance window");
+                check(!LoginAgent.state().equals("login_ready"), "unrelated title ignored");
+                LoginAgent.login(id(), "must-not-type", "must-not-type");
+                check(user.getText().isEmpty() && submitted.get() == 0, "wrong window untouched");
+
+                reset("IBKR Gateway");
+                frame.add(new JTextField(5)); frame.pack();
+                check(LoginAgent.login(id(), "must-not-type", "must-not-type").equals("unsupported_layout"), "ambiguous field rejected");
+                check(user.getText().isEmpty() && password.getPassword().length == 0, "ambiguous form untouched");
+
+                reset("IB Gateway");
+                user.setEnabled(false); password.setEnabled(false);
+                check(LoginAgent.state().equals("awaiting_confirmation"), "busy form is not ready");
+                check(LoginAgent.login(id(), "must-not-type", "must-not-type").equals("unsupported_layout"), "disabled form not overwritten");
+
+                reset("IB Gateway");
+                JDialog failure = new JDialog(frame, "Login failed", false);
+                JButton ok = new JButton("OK"); failure.add(ok); failure.pack(); failure.setVisible(true);
+                ok.addActionListener(event -> failure.dispose());
+                check(LoginAgent.state().equals("login_rejected"), "mapped error without echoing UI text");
+                check(LoginAgent.login(id(), "retry-user", "retry-pass").equals("awaiting_confirmation"), "explicit retry dismisses only recognised error");
+                check(submitted.get() == 1 && !failure.isShowing(), "retry once");
+
+                reset("Interactive Brokers Gateway");
+                for (int i = 0; i < 3; i++) {
+                    LoginAgent.lastSubmit = 0;
+                    check(LoginAgent.login(id(), "user", "pass").equals("awaiting_confirmation"), "bounded explicit attempts");
+                }
+                LoginAgent.lastSubmit = 0;
+                check(LoginAgent.login(id(), "user", "pass").equals("rate_limited") && submitted.get() == 3, "fourth attempt denied");
+                check(!LoginAgent.valid("line\nbreak") && !LoginAgent.valid("") && LoginAgent.valid(" a$ "), "credential shape preserves spaces");
+                for (Window window : Window.getWindows()) window.dispose();
+            });
+            check(LoginAgent.onUi(() -> EventQueue.isDispatchThread()), "mutations execute on Swing thread");
+            System.out.println("Synthetic Swing: exact field transfer, one click, nonce, rate limit, wrong/ambiguous/disabled forms, explicit retry PASS");
+            System.exit(0);
+        } catch (Throwable error) {
+            // Synthetic diagnostic contains assertions only, never real input.
+            error.printStackTrace(); System.exit(1);
+        }
+    }
+}

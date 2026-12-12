@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>IBKR 登录 · Rad Trader</title>
+  <link rel="stylesheet" href="./input.css">
+  <script type="module" src="./input.js"></script>
+</head>
+<body>
+  <header>
+    <div><strong>IBKR 官方窗口</strong><span id="gateway-state" role="status">连接中…</span></div>
+    <div class="tools"><button id="gateway-zoom" type="button" disabled>放大窗口</button><button id="gateway-reconnect" type="button" hidden>重新连接</button><a href="/" target="_top">返回看板</a></div>
+  </header>
+  <main id="desktop" aria-label="IBKR 官方远程窗口"></main>
+  <section id="keyboard" aria-label="手机文字输入">
+    <p id="input-help">先点上方 IBKR 的用户名或密码框，再在这里输入，点“发送”。可用 Tab 切换到下一个框。</p>
+    <form id="text-form" autocomplete="off">
+      <label for="native-text">发送到上方选中的输入框</label>
+      <div class="text-row"><input id="native-text" type="password" maxlength="256" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-describedby="input-help" disabled><button id="send-text" type="submit" disabled>发送</button></div>
+    </form>
+    <div class="keys"><label class="show-text"><input id="show-text" type="checkbox">显示文字</label><button type="button" data-key="clear" disabled>清空选中框</button><button type="button" data-key="tab" disabled>Tab 下一框</button><button type="button" data-key="enter" disabled>Enter 确认</button><button type="button" data-key="backspace" disabled>退格</button></div>
+    <p id="input-status" role="status">文字只在点击“发送”后传入官方窗口，发送后清空。登录后按 IBKR 提示在手机确认。</p>
+    <p class="credit">Remote display: noVNC 1.7.0 · 不保存输入内容</p>
+  </section>
+</body>
+</html>

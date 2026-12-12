@@ -1,0 +1,789 @@
+"""Read-only IB Gateway client. No order, cancellation or account-write calls.
+
+The official SDK is installed separately; credentials stay in the Gateway GUI.
+Account and quote values are held in memory only, never treated as a ledger.
+"""
+import copy
+import logging
+import re
+import threading
+import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
+from .risk import Rejected, number, positive
+from .eventlog import event
+
+RECOVERY_GRACE_SECONDS = 60
+HANDSHAKE_BUDGET_SECONDS = 30
+HANDSHAKE_RETRY_SECONDS = 1
+ATTENDED_UPSTREAM_RETRY_SECONDS = 2
+ATTENDED_RECOVERY_GRACE_SECONDS = 3
+
+# IBKR's Dec 6 2026 schedule: SMART extended hours; EARLY ATS bridge.
+def us_market_session(now):
+    local=datetime.fromtimestamp(now,ZoneInfo("America/New_York"))
+    day=local.weekday()
+    minute=local.hour*60+local.minute
+    if day==5 or (day==6 and minute<18*60) or (day==4 and minute>=20*60):
+        return "Closed"
+    if (day==6 and minute<21*60) or (20*60<=minute<21*60):
+        return "Early"
+    if minute>=21*60 or minute<4*60:return "Overnight"
+    if minute<570:return "Pre-market"
+    if minute<960:return "Regular"
+    return "After-hours"
+
+def quote_session_details(now, last, received, kind, daily, intraday, broker_close=None):
+    """RTH and extended-session quotes use distinct denominators and sources."""
+    local=datetime.fromtimestamp(now,ZoneInfo("America/New_York"))
+    phase=us_market_session(now)
+    date=local.strftime("%Y%m%d")
+    completed=sorted((d,p) for d,p in daily.items() if d<date or (d==date and local.hour>=16))
+    regular=completed[-1][1] if completed else None
+    prior=completed[-2][1] if len(completed)>1 else None
+    out={"regular_price":regular,"regular_change_percent":None,"extended_price":None,
+         "extended_change_percent":None,"extended_session":None,"extended_source":None,
+         "regular_source":"RTH close" if regular is not None else None,"quote_phase":phase}
+    def pct(price,reference):
+        return str((positive(price)/positive(reference)-1)*100) if price is not None and reference is not None else None
+    out["regular_change_percent"]=pct(regular,prior)
+    # A receipt time is not an exchange trade timestamp. For delayed ticks
+    # near session boundaries prefer a timestamped historical trade instead.
+    recent=last is not None and received is not None and 0<=now-received<=60 and kind in (1,3)
+    if recent:
+        observed_phase=us_market_session(received)
+        stable=us_market_session(received-(60 if kind==1 else 20*60))==observed_phase
+        if observed_phase!=phase or not stable:recent=False
+    source=("Streaming" if kind==1 else "Delayed") if recent else None
+    candidate=last if recent else None
+    if candidate is None:
+        usable=[(int(t),p) for t,p in intraday.items() if 60<=now-int(t)<=600 and us_market_session(int(t))==phase]
+        if usable:
+            _,candidate=max(usable)
+            source="Historical"
+    if phase=="Regular":
+        if candidate is not None:
+            out.update(regular_price=candidate,regular_change_percent=pct(candidate,regular or broker_close),regular_source=source)
+        else:
+            out.update(regular_price=None,regular_change_percent=None,regular_source=None)
+    elif phase in ("Pre-market","After-hours","Overnight","Early"):
+        out["extended_session"]=phase
+        if candidate is not None:
+            out.update(extended_price=candidate,extended_change_percent=pct(candidate,regular),extended_source=source)
+    return out
+
+def us_stock(contract):
+    return getattr(contract,"secType",None)=="STK" and contract.currency=="USD"
+
+def failure(code,message):
+    error=Rejected(message)
+    error.code=code
+    return error
+
+
+SUMMARY_TAGS = "NetLiquidation,GrossPositionValue,Leverage"
+
+def account_metric(summary, values, tag, currencies):
+    # Exact account-wide tags only; never use segment or currency-ledger totals.
+    # Leverage is dimensionless (the SDK can return an empty currency).
+    for source in (values, summary):
+        candidates=[]
+        for currency in currencies:
+            if (tag,currency) not in source:
+                continue
+            try:
+                value=number(source[(tag,currency)])
+            except Rejected:
+                continue
+            if value>=0:candidates.append(value)
+        if candidates and all(value==candidates[0] for value in candidates):
+            return candidates[0]
+    return None
+
+def account_leverage(summary, values, nav):
+    if nav<=0:return None
+    direct=account_metric(summary,values,"Leverage",("","NZD","BASE"))
+    if direct is not None:return str(direct)
+    gross=account_metric(summary,values,"GrossPositionValue",("NZD",))
+    return str(gross/nav) if gross is not None else None
+
+
+CALLBACKS = ("nextValidId", "managedAccounts", "connectionClosed", "error", "accountSummary",
+             "accountSummaryEnd", "updateAccountValue", "updatePortfolio", "accountDownloadEnd",
+             "marketDataType", "tickPrice", "currentTime", "pnlSingle", "historicalData", "historicalDataEnd")
+
+
+class Session:
+    def __init__(self, clock=time.time, timeout=10):
+        self.clock, self.timeout = clock, timeout
+        self.client = None
+        self.handshake, self.managed, self.summary_end, self.account_end = [threading.Event() for _ in range(4)]
+        self.mutex = threading.RLock()
+        self.accounts, self.values, self.positions, self.summary, self.quotes = [], {}, {}, {}, {}
+        self.selected = None
+        self.market_data_mode_pending = False
+        self.dead = False
+        self.upstream_down = False
+        self.upstream_since = None
+        self.market_data_down = False
+        self.quote_callbacks = 0
+        self.last_snapshot_signature = None
+        self.heartbeat_sent = None
+        self.heartbeat_reply = None
+        self.heartbeat_timeout = 3
+        self.disconnect_reported = False
+        self.subscribed_account = None
+        self.summary_requested = False
+        self.last_account_update = None
+        self.nav_time = None
+        self.summary_id = 73101
+        self.quote_sequence = 73200
+        self.pnl_requests = {}
+        self.history_requests = {}
+        self.history_cache = {}
+        self.history_attempts = {}
+
+    def nextValidId(self, unused):
+        self.handshake.set()
+        event('sdk_connected',stage='next_valid_id')
+
+    def managedAccounts(self, accounts):
+        self.accounts = [a for a in accounts.split(",") if a]
+        self.managed.set()
+        event('account_authorized',account_count=len(self.accounts))
+
+    def connectionClosed(self):
+        self.dead = True
+        event('sdk_closed')
+        for completion in (self.handshake, self.managed, self.summary_end, self.account_end):
+            completion.set()
+
+    def error(self, req_id, error_time, code, text, advanced=""):
+        # Broker error text can include account details. Never return or log it.
+        event('sdk_error',code=int(code),stage='broker_callback')
+        if code in (1100,2110):
+            # Upstream connectivity loss is not a local Gateway logout.
+            # Keep the transport alive to receive IBKR's recovery notification.
+            if not self.upstream_down:self.upstream_since=self.clock()
+            self.upstream_down = True
+            for completion in (self.handshake,self.managed,self.summary_end,self.account_end):completion.set()
+        elif code in (1101,1102):
+            # Re-establish a fresh subscription after IBKR restores connectivity.
+            if self.upstream_down:
+                self.upstream_down=False
+                self.upstream_since=None
+                self.connectionClosed()
+        elif code in (502, 504, 1300, 2100, 2101):
+            # Local heartbeat can succeed even after upstream connection fails.
+            self.connectionClosed()
+        with self.mutex:
+            if code == 2103:
+                self.market_data_down=True
+                for quote in self.quotes.values():
+                    quote["farm_disconnected"]=True
+            elif code == 2104:
+                self.market_data_down=False
+                # Fresh ticks must arrive before old prices are labelled live.
+
+            if req_id in self.quotes:
+                self.quotes[req_id]["error"] = int(code)
+            if req_id in self.pnl_requests:
+                self.pnl_requests[req_id].pop("amount", None)
+                self.pnl_requests[req_id].pop("received", None)
+            if req_id in self.history_requests and code in (162,165,166,200,354,366,420,10167,10168,10197):
+                self.history_requests.pop(req_id, None)
+
+    def accountSummary(self, req_id, account, tag, value, currency):
+        if req_id == self.summary_id and account == self.selected:
+            with self.mutex:
+                self.summary[(tag, currency)] = value
+                self.last_account_update = self.clock()
+                if tag == "NetLiquidation" and currency == "NZD": self.nav_time = self.last_account_update
+
+    def accountSummaryEnd(self, req_id):
+        if req_id == self.summary_id:
+            self.summary_end.set()
+            event('account_summary_end',summary_count=len(self.summary))
+
+    def updateAccountValue(self, key, value, currency, account):
+        if account == self.selected:
+            with self.mutex:
+                self.values[(key, currency)] = value
+                self.last_account_update = self.clock()
+                if key == "NetLiquidation" and currency == "NZD": self.nav_time = self.last_account_update
+
+    def updatePortfolio(self, contract, quantity, price, value, cost, unrealized, realized, account):
+        if account == self.selected:
+            with self.mutex:
+                self.positions[str(contract.conId)] = {"contract": contract, "quantity": str(quantity),
+                    "price": str(price), "value": str(value), "unrealized": str(unrealized), "received": self.clock()}
+                self.last_account_update = self.clock()
+
+    def accountDownloadEnd(self, account):
+        if account == self.selected:
+            with self.mutex:
+                self.last_account_update = self.clock()
+                self.account_end.set()
+                event('account_download_end',cash_count=sum(k[0] in ('CashBalance','TotalCashBalance','$LEDGER-CashBalance','$LEDGER-TotalCashBalance') and k[1]!='BASE' for k in self.values),position_count=len(self.positions))
+
+    def marketDataType(self, req_id, kind):
+        with self.mutex:
+            if req_id in self.quotes:
+                quote = self.quotes[req_id]
+                if quote.get("kind") != kind:
+                    for tick in (1,2,4,9,66,67,68,75): quote.pop(tick,None)
+                    quote.pop("times",None)
+                quote["kind"] = kind
+
+    def tickPrice(self, req_id, tick_type, price, attributes):
+        with self.mutex:
+            if req_id in self.quotes and tick_type in (1, 2, 4, 9, 66, 67, 68, 75):
+                if number(price) > 0:
+                    self.quote_callbacks+=1
+                    if tick_type in (4,68):
+                        self.quotes[req_id].pop("farm_disconnected",None)
+                    self.quotes[req_id][tick_type] = str(price)
+                    self.quotes[req_id].setdefault("times",{})[tick_type] = self.clock()
+                    self.quotes[req_id]["received"] = self.clock()
+                    self.quotes[req_id].pop("error", None)
+
+    def pnlSingle(self, req_id, pos, dailyPnL, unrealizedPnL, realizedPnL, value):
+        # Portfolio-window Daily P&L is in account base currency. Reject the
+        # SDK unset-double sentinel and stale or unknown request IDs.
+        with self.mutex:
+            row = self.pnl_requests.get(req_id)
+            if row is None:return
+            try:
+                amount = number(dailyPnL)
+            except Rejected:
+                row.pop("amount", None)
+                row.pop("received", None)
+                return
+            row.update(amount=str(amount), received=self.clock())
+
+    def cancel_daily_pnl(self, req_id):
+        self.pnl_requests.pop(req_id, None)
+        try:self.client.cancelPnLSingle(req_id)
+        except Exception as exc:
+            event("sdk_error",stage="pnl_cancel",error_type=type(exc).__name__)
+
+    def subscribe_daily_pnl(self, account, positions):
+        # Optional, nonblocking, read-only; separate from settled Flex MTM.
+        if not callable(getattr(self.client, "reqPnLSingle", None)):return
+        present = {str(p["contract"].conId) for p in positions.values()
+                   if number(p["quantity"]) != 0 and getattr(p["contract"], "secType", None) == "STK"}
+        with self.mutex:
+            for req_id, row in list(self.pnl_requests.items()):
+                if row["account"] != account or row["conid"] not in present:
+                    self.cancel_daily_pnl(req_id)
+            known = {p["conid"] for p in self.pnl_requests.values()}
+            for conid in sorted(present - known):
+                if len(self.pnl_requests) >= 40:break
+                req_id = self.quote_sequence
+                self.quote_sequence += 1
+                self.pnl_requests[req_id] = {"account": account, "conid": conid}
+                try:self.client.reqPnLSingle(req_id, account, "", int(conid))
+                except Exception as exc:
+                    event("sdk_error",stage="pnl_subscribe",error_type=type(exc).__name__)
+
+    def daily_pnl_values(self, account):
+        with self.mutex:
+            now = self.clock()
+            return {row["conid"]:copy.deepcopy(row) for row in self.pnl_requests.values()
+                    if row["account"] == account and "amount" in row
+                    and 0 <= now-row["received"] <= 60}
+
+    def historicalData(self, req_id, bar):
+        with self.mutex:
+            req=self.history_requests.get(req_id)
+            if req is None:return
+            try:
+                date=str(bar.date)
+                if req["kind"]=="daily":
+                    datetime.strptime(date,"%Y%m%d")
+                elif not date.isdigit() or int(date)>self.clock():
+                    return
+                req["bars"][date]=str(positive(bar.close))
+            except (Rejected,ValueError,AttributeError):return
+
+    def historicalDataEnd(self, req_id, start, end):
+        with self.mutex:
+            req=self.history_requests.pop(req_id,None)
+            if req is not None and req["bars"]:
+                self.history_cache[(req["conid"],req["kind"])]=req["bars"]
+
+    def request_quote_history(self, positions):
+        # Daily RTH bars are the independent close reference. All-hours
+        # one-minute trades are a bounded fallback, never a real-time quote.
+        if not callable(getattr(self.client,"reqHistoricalData",None)):return
+        now=self.clock()
+        market=us_market_session(now)
+        present={conid:p for conid,p in positions.items()
+                 if us_stock(p["contract"]) and number(p["quantity"])!=0}
+        with self.mutex:
+            for req_id,req in list(self.history_requests.items()):
+                if req["conid"] not in present or now-req["requested"]>60:
+                    self.history_requests.pop(req_id,None)
+                    try:self.client.cancelHistoricalData(req_id)
+                    except Exception as exc:event("sdk_error",stage="history_cancel",error_type=type(exc).__name__)
+            for store in (self.history_cache,self.history_attempts):
+                for key in list(store):
+                    if key[0] not in present:store.pop(key,None)
+            if len(self.history_requests)>=4:return
+            if self.history_attempts and now-max(self.history_attempts.values())<1:return
+            for conid,position in present.items():
+                quote=next((q for q in self.quotes.values() if q["conid"]==conid),{})
+                recent=max((quote.get("times",{}).get(t,0) for t in (4,68)),default=0)
+                missing=not recent or now-recent>60 or quote.get("error") or quote.get("farm_disconnected")
+                for kind in ("daily","intraday"):
+                    if kind=="intraday" and (market=="Closed" or not missing):continue
+                    key=(conid,kind)
+                    # Refresh quickly when the new regular session has closed but its daily bar has not arrived.
+                    local=datetime.fromtimestamp(now,ZoneInfo("America/New_York"))
+                    today=local.strftime("%Y%m%d")
+                    needs_close=local.weekday()<5 and local.hour>=16 and today not in self.history_cache.get(key,{})
+                    interval=900 if kind=="daily" and key in self.history_cache and not needs_close else 120
+                    if key in self.history_attempts and now-self.history_attempts[key]<interval:continue
+                    if any(q["conid"]==conid and q["kind"]==kind for q in self.history_requests.values()):continue
+                    self.history_attempts[key]=now
+                    req_id=self.quote_sequence;self.quote_sequence+=1
+                    self.history_requests[req_id]={"conid":conid,"kind":kind,"requested":now,"bars":{}}
+                    c=copy.deepcopy(position["contract"]);c.exchange=("EARLY" if market=="Early" else "SMART") if kind=="intraday" else "SMART"
+                    try:self.client.reqHistoricalData(req_id,c,"","7 D" if kind=="daily" else "1 D","1 day" if kind=="daily" else "1 min","TRADES",1 if kind=="daily" else 0,1 if kind=="daily" else 2,False,[])
+                    except Exception as exc:
+                        self.history_requests.pop(req_id,None)
+                        event("sdk_error",stage="quote_history",error_type=type(exc).__name__)
+                    return
+
+    def quote_history_values(self):
+        with self.mutex:return copy.deepcopy(self.history_cache)
+
+    def currentTime(self,unused):
+        with self.mutex:
+            if self.heartbeat_sent is not None:
+                self.heartbeat_reply=self.clock()
+                self.heartbeat_sent=None
+
+    def connected(self):
+        with self.mutex:
+            expired=self.heartbeat_sent is not None and self.clock()-self.heartbeat_sent>=self.heartbeat_timeout
+            return self.client is not None and self.client.isConnected() and not self.dead and not self.upstream_down and not expired
+
+    def heartbeat(self):
+        # At most one outstanding read-only request. No dependency on quotes
+        # or account values changing; closed markets are not disconnections.
+        if not self.connected():
+            raise failure("broker_disconnected","IBKR 已断开连接，请重新登录")
+        with self.mutex:
+            if self.heartbeat_sent is not None or (self.heartbeat_reply is not None and self.clock()-self.heartbeat_reply<1):
+                return
+            self.heartbeat_sent=self.clock()
+        try:
+            self.client.reqCurrentTime()
+        except Exception:
+            self.connectionClosed()
+            raise failure("broker_disconnected","IBKR 已断开连接，请重新登录") from None
+        if not self.connected():
+            raise failure("broker_disconnected","IBKR 已断开连接，请重新登录")
+
+    def wait(self, event, stage="连接", deadline=None):
+        started=time.monotonic()
+        # Disconnect/upstream failure may arrive before the expected callback.
+        # Stop waiting immediately instead of wasting the full handshake timeout.
+        deadline=min(deadline,started+self.timeout) if deadline is not None else started+self.timeout
+        while not event.is_set() and self.connected():
+            remaining=deadline-time.monotonic()
+            if remaining<=0:break
+            event.wait(min(.15,remaining))
+        ready=event.is_set() and self.connected()
+        code={"API 握手":"handshake_timeout","账户授权":"account_auth_timeout","账户及持仓下载":"account_download_timeout","净值下载":"summary_timeout"}.get(stage,"connection_timeout")
+        from .eventlog import event as emit
+        emit("sdk_wait" if ready else "sdk_timeout",stage=code,connected=self.connected(),duration_ms=int((time.monotonic()-started)*1000))
+        if not ready:
+            if self.upstream_down:
+                raise failure("broker_upstream_unavailable","IBKR 服务器连接已断开连接，Gateway 正在自动恢复")
+            raise failure(code,"IBKR " + stage + "未完成或连接失效")
+
+    def fetch(self, account):
+        # reqAccountUpdates and reqAccountSummary are subscriptions, not
+        # request/response polling. Keep the completed initial download alive.
+        if self.subscribed_account != account:
+            if self.subscribed_account is not None:
+                with self.mutex:
+                    for req_id in list(self.pnl_requests):self.cancel_daily_pnl(req_id)
+                self.client.reqAccountUpdates(False, self.subscribed_account)
+                if self.summary_requested:
+                    self.client.cancelAccountSummary(self.summary_id)
+                self.summary_requested = False
+                self.summary_id += 1
+            self.selected = account
+            with self.mutex:
+                self.summary, self.values, self.positions = {}, {}, {}
+                self.last_account_update = None
+                self.nav_time = None
+                self.summary_end.clear()
+                self.account_end.clear()
+            try:
+                event('account_subscription',stage='initial_download')
+                self.client.reqAccountUpdates(True, account)
+                self.wait(self.account_end, "账户及持仓下载")
+                # The selected account's aggregate NetLiquidation is already
+                # delivered by updateAccountValue. Do not require a second
+                # subscription when the first one contains an explicit NZD NAV.
+                with self.mutex:
+                    nav = self.values.get(("NetLiquidation","NZD"))
+                if nav is None:
+                    event("account_subscription",stage="summary_fallback")
+                    self.summary_requested = True
+                    self.client.reqAccountSummary(self.summary_id, "All", SUMMARY_TAGS)
+                    self.wait(self.summary_end, "净值下载")
+                else:
+                    event("account_subscription",stage="nav_from_account_updates")
+                    # Request missing official leverage data without delaying
+                    # the first verified NAV or waiting for summaryEnd.
+                    with self.mutex:
+                        missing_leverage=account_leverage({},self.values,number(nav)) is None
+                    if missing_leverage:
+                        self.summary_requested=True
+                        self.client.reqAccountSummary(self.summary_id,"All",SUMMARY_TAGS)
+                self.subscribed_account = account
+            except Exception:
+                # A late callback must never satisfy the next request. Discard
+                # this client, its subscriptions and partial state on failure.
+                self.connectionClosed()
+                self.client.disconnect()
+                raise
+        self.heartbeat()
+        with self.mutex:
+            summary = self.summary.copy()
+            # Exact unsuffixed account-wide tag only, not segment or per-currency NAV.
+            if ("NetLiquidation","NZD") in self.values:
+                summary = {k:v for k,v in summary.items() if k[0] != "NetLiquidation"}
+                summary[("NetLiquidation","NZD")] = self.values[("NetLiquidation","NZD")]
+            return copy.deepcopy((summary, self.values, self.positions))
+
+    def subscribe(self, positions):
+        present = {str(p["contract"].conId) for p in positions.values() if number(p["quantity"]) != 0}
+        now=self.clock()
+        market=us_market_session(now)
+        def venue(position):
+            contract=position["contract"]
+            return ("EARLY" if market=="Early" else "SMART") if us_stock(contract) else contract.exchange or "SMART"
+        with self.mutex:
+            for req_id, quote in list(self.quotes.items()):
+                conid=quote["conid"]
+                # Retry failed or empty feeds at a bounded rate; do not reset Gateway.
+                latest=max((quote.get("times",{}).get(t,0) for t in (4,68)),default=0)
+                failed=quote.get("error") or quote.get("farm_disconnected") or not any(t in quote for t in (4,68)) or now-latest>180
+                retry=market!="Closed" and failed and now-quote.get("requested",now)>=120
+                if conid not in present or quote.get("venue")!=venue(positions[conid]) or retry:
+                    self.client.cancelMktData(req_id)
+                    del self.quotes[req_id]
+            known = {q["conid"] for q in self.quotes.values()}
+            for conid, position in positions.items():
+                if conid in known or conid not in present or len(self.quotes) >= 40:
+                    continue
+                req_id = self.quote_sequence
+                self.quote_sequence += 1
+                exchange=venue(position)
+                self.quotes[req_id] = {"conid": conid, "kind": None, "farm_disconnected": self.market_data_down,"venue":exchange,"requested":now}
+                contract = copy.deepcopy(position["contract"])
+                contract.exchange=exchange
+                try:
+                    self.client.reqMktData(req_id, contract, "", False, False, [])
+                except Exception as exc:
+                    self.quotes[req_id]["error"] = -1
+                    event("sdk_error",stage="quote_subscribe",error_type=type(exc).__name__)
+
+    def quote_values(self):
+        with self.mutex:
+            return {q["conid"]: copy.deepcopy(q) for q in self.quotes.values()}
+
+
+def sdk_session(port, clock=time.time):
+    try:
+        from ibapi.client import EClient
+        from ibapi.wrapper import EWrapper
+    except ImportError:
+        raise Rejected("服务器尚未安装官方券商读取组件") from None
+    logger = logging.getLogger("ibapi")
+    logger.setLevel(logging.CRITICAL)
+    logger.propagate = False
+    if not logger.handlers:
+        logger.addHandler(logging.NullHandler())
+    session = Session(clock)
+    wrapper = EWrapper()
+    for name in CALLBACKS:
+        setattr(wrapper, name, getattr(session, name))
+    session.client = EClient(wrapper)
+    try:
+        event("sdk_connect",stage="socket_connect",client_id=73)
+        session.client.connect("127.0.0.1", port, 73)
+        event("sdk_connect",stage="socket_returned",connected=session.client.isConnected())
+        def reader_loop():
+            try:session.client.run()
+            except Exception as exc:
+                event("sdk_thread_failed",error_type=type(exc).__name__)
+            finally:session.connectionClosed()
+        threading.Thread(target=reader_loop, daemon=True).start()
+        # Do not tear down a live socket just because Gateway's first
+        # callbacks arrive late (notably after mobile authorization).
+        # The reader owns the bounded pending handshake across HTTP probes.
+        if not session.connected():
+            if session.upstream_down:
+                raise failure("broker_upstream_unavailable","IBKR 服务器连接已断开连接，Gateway 正在自动恢复")
+            raise failure("handshake_timeout","IBKR API 握手未完成或连接失效")
+        session.market_data_mode_pending=True
+        return session
+    except Rejected:
+        session.client.disconnect()
+        raise
+    except Exception:
+        session.client.disconnect()
+        event("sdk_connect",stage="connect_failed")
+        raise failure("sdk_connect_failed","IBKR API 建立连接失败") from None
+
+
+class TWSReader:
+    configured = True
+    contracts = {}
+
+    def __init__(self, account=None, port=4001, factory=sdk_session, clock=time.time, tenant=False):
+        if account is not None and (not isinstance(account, str) or not re.fullmatch(r"(?:DU|U)[0-9]+", account)):
+            raise Rejected("读取账户配置无效")
+        if type(port) is not int or (port not in range(4001,4200) if tenant else port not in (4001,4002)):
+            raise Rejected("仅允许本机 IB Gateway 标准端口")
+        self.account, self.port, self.factory, self.clock = account, port, factory, clock
+        self.session = None
+        self.handshake_started = None
+        self.retry_at = 0
+        self.retry_code = None
+        self.lock = threading.RLock()
+
+    @property
+    def paper(self):
+        return bool(self.account and self.account.startswith("DU"))
+
+    def ready(self, attended=False):
+        # The first attended authentication must not inherit the long outage
+        # backoff of a previously verified account. Never reset Gateway here.
+        fresh_login=attended and self.account is None
+        if self.session is None or not self.session.connected():
+            now=self.clock()
+            if self.session is not None:
+                if self.session.upstream_down:
+                    # Give the Gateway time to restore its upstream link.
+                    # Re-probe the local SDK after a bounded interval if no
+                    # recovery callback arrives. Never restart Gateway or replay credentials.
+                    grace=ATTENDED_RECOVERY_GRACE_SECONDS if fresh_login else RECOVERY_GRACE_SECONDS
+                    if self.session.upstream_since is None or now-self.session.upstream_since<grace:
+                        raise failure("broker_upstream_unavailable","IBKR 已断开连接，服务器正在自动恢复")
+                elif not self.session.disconnect_reported:
+                    self.session.disconnect_reported=True
+                    raise failure("broker_disconnected","IBKR 已断开连接，正在尝试恢复")
+                self.session.client.disconnect()
+                self.session=None
+            if now<self.retry_at:
+                raise failure(self.retry_code or "broker_upstream_unavailable","IBKR API 连接正在自动恢复")
+            try:
+                self.session = self.factory(self.port, self.clock)
+                self.handshake_started=self.clock()
+                self.retry_at=0;self.retry_code=None
+            except Rejected as exc:
+                code=getattr(exc,"code",None)
+                if code in {"broker_upstream_unavailable","sdk_connect_failed","handshake_timeout","account_auth_timeout"}:
+                    self.retry_code=code
+                    delay=(ATTENDED_UPSTREAM_RETRY_SECONDS if fresh_login else 30) if code=="broker_upstream_unavailable" else HANDSHAKE_RETRY_SECONDS
+                    self.retry_at=self.clock()+delay
+                    event("sdk_retry",code=code,delay_seconds=delay)
+                raise
+        # A connected socket is not yet an authenticated IBKR session.
+        # Keep it across requests until both official callbacks have arrived.
+        # This is non-blocking and leaves the callback reader thread running.
+        if not (self.session.handshake.is_set() and self.session.managed.is_set()):
+            code="handshake_timeout" if not self.session.handshake.is_set() else "account_auth_timeout"
+            message="IBKR API 握手未完成或连接失效" if code=="handshake_timeout" else "IBKR 账户授权未完成或连接失效"
+            elapsed=self.clock()-self.handshake_started
+            if elapsed>=HANDSHAKE_BUDGET_SECONDS:
+                self.session.client.disconnect()
+                self.session=None
+                self.handshake_started=None
+                self.retry_at=self.clock()+HANDSHAKE_RETRY_SECONDS
+                self.retry_code=code
+                event("sdk_timeout",stage=code,duration_ms=int(elapsed*1000))
+            raise failure(code,message)
+        if not self.session.connected():
+            raise failure("broker_disconnected","IBKR 已断开连接，正在尝试恢复")
+        if self.handshake_started is not None:
+            event("sdk_wait",stage="identity_callbacks",duration_ms=int((self.clock()-self.handshake_started)*1000),connected=True)
+            self.handshake_started=None
+        if self.session.market_data_mode_pending:
+            # Type 4 enables delayed/frozen data; live takes priority when entitled.
+            self.session.client.reqMarketDataType(4)
+            self.session.market_data_mode_pending=False
+        accounts = self.session.accounts
+        if self.account is None:
+            if len(accounts) != 1 or not re.fullmatch(r"(?:DU|U)[0-9]+", accounts[0]):
+                event("account_selection_failed",account_count=len(accounts),code="account_selection")
+                raise failure("account_selection","网关账户无法唯一识别，请指定只读账户")
+            self.account = accounts[0]
+        if self.account not in accounts:
+            event("account_selection_failed",code="account_not_authorized")
+            raise failure("account_not_authorized","网关当前未授权目标账户")
+
+    def close(self):
+        with self.lock:
+            if self.session is not None:self.session.client.disconnect()
+            self.session=None
+            self.handshake_started=None
+            self.retry_at=0;self.retry_code=None
+            self.account=None
+
+    def history_identity(self):
+        with self.lock:
+            if self.session is not None and self.session.connected() and self.session.handshake.is_set() and self.session.managed.is_set() and self.account in self.session.accounts:
+                return self.account
+            return None
+
+    def authenticate(self):
+        # Managed-account callback and API handshake prove the live broker
+        # session without waiting for the first complete account download.
+        with self.lock:
+            self.ready(attended=True)
+            return self.history_identity()
+
+    def snapshot(self):
+        with self.lock:
+            self.ready()
+            summary, values, positions = self.session.fetch(self.account)
+            navs = [(ccy, value) for (tag, ccy), value in summary.items() if tag == "NetLiquidation"]
+            if len(navs) != 1 or navs[0][0] != "NZD":
+                event("nav_missing",summary_count=len(navs),code="nav_currency_or_missing")
+                raise failure("nav_currency_or_missing","账户基币必须为 NZD，券商未返回唯一 NZD 净值")
+            nav = number(navs[0][1])
+            # Current Gateway versions can prefix currency ledger keys with
+            # $LEDGER-. Do not mix aggregate fields with currency-level data.
+            prefixed = any(tag.startswith("$LEDGER-") for tag, _ in values)
+            ledger = {(tag.removeprefix("$LEDGER-"), ccy): value
+                      for (tag, ccy), value in values.items()
+                      if tag.startswith("$LEDGER-") == prefixed}
+            cash = {}
+            for tag in ("CashBalance", "TotalCashBalance"):
+                for (key, ccy), value in ledger.items():
+                    if key != tag or ccy == "BASE" or ccy in cash:
+                        continue
+                    if not re.fullmatch(r"[A-Z]{3}", ccy):
+                        continue
+                    fx = "1" if ccy == "NZD" else ledger.get(("ExchangeRate", ccy))
+                    settled = ledger.get(("SettledCash", ccy))
+                    cash[ccy] = {"balance": str(number(value)), "settled": str(number(settled)) if settled is not None else None,
+                                 "fx_nzd": str(positive(fx)) if fx is not None else None}
+            total_cash = values.get(("TotalCashValue", "NZD"))
+            cash_total_nzd = str(number(total_cash)) if total_cash is not None else None
+            if cash_total_nzd is None and cash and all(row["fx_nzd"] is not None for row in cash.values()):
+                cash_total_nzd = str(sum(number(row["balance"])*number(row["fx_nzd"]) for row in cash.values()))
+            if not cash and cash_total_nzd is None:
+                # Missing cash must not hide verified NAV/holdings or trigger
+                # re-authentication. Unknown is distinct from a zero balance.
+                event("cash_missing",code="cash_missing")
+            self.session.subscribe(positions)
+            self.session.subscribe_daily_pnl(self.account, positions)
+            self.session.request_quote_history(positions)
+            daily_pnl=self.session.daily_pnl_values(self.account)
+            quote_history=self.session.quote_history_values()
+            quotes, holdings = self.session.quote_values(), []
+            marked_total, marked_complete, live_count = number(0), True, 0
+            delayed_count, last_count, quote_time = 0, 0, None
+            for conid, row in positions.items():
+                quantity, contract = number(row["quantity"]), row["contract"]
+                if quantity == 0:
+                    continue
+                fx = "1" if contract.currency == "NZD" else ledger.get(("ExchangeRate", contract.currency))
+                value = number(row["value"]) * positive(fx) if fx is not None else None
+                quote = quotes.get(conid, {})
+                times = quote.get("times", {})
+                kind=quote.get("kind")
+                tick=4 if kind in (1,2) else 68 if kind in (3,4) else None
+                received=times.get(tick)
+                valid=received is not None and self.clock()>=received and not quote.get("error") and not quote.get("farm_disconnected")
+                last=quote.get(tick) if valid else None
+                fresh=valid and self.clock()-received<=60
+                realtime=kind==1 and fresh
+                delayed=kind==3 and fresh
+                # A last trade does not become a different price after 60s.
+                # Keep the last known tick but label it as such, never live.
+                status="实时行情" if realtime else "延迟行情" if delayed else "收盘行情" if last is not None and kind in (2,4) else "最近成交价" if last is not None else "券商市值"
+                # A newer account valuation must not be masked indefinitely by an old last trade.
+                if last is not None and not fresh and row.get("received",0)>received and value is not None:
+                    last=None
+                    status="券商市值"
+                if last is not None:quote_time=max(quote_time or received,received)
+                marked=value
+                stock=last is not None and fx is not None and getattr(contract,"secType",None)=="STK"
+                live_mark=bool(realtime and stock)
+                delayed_mark=bool(delayed and stock)
+                if stock:
+                    marked=quantity*number(last)*positive(fx)
+                    live_count+=int(live_mark)
+                    delayed_count+=int(delayed_mark)
+                    last_count+=int(not live_mark and not delayed_mark)
+                if marked is None: marked_complete = False
+                else: marked_total += marked
+                unrealized=None
+                if fx is not None and getattr(contract,"secType",None)=="STK" and row.get("unrealized") is not None:
+                    try:unrealized=str(number(row["unrealized"])*positive(fx))
+                    except Rejected:pass
+                close_tick=9 if kind in (1,2) else 75 if kind in (3,4) else None
+                close=quote.get(close_tick) if last is not None else None
+                change=None
+                if close is not None and getattr(contract,"secType",None)=="STK":
+                    try:change=str((number(last)/positive(close)-1)*100)
+                    except Rejected:pass
+                # Keep the actual quote distinct from the broker valuation price.
+                # Without a valid last trade, show the native price from the same
+                # updatePortfolio callback as the broker market value.
+                market_price=last
+                if market_price is None:
+                    try:market_price=str(positive(row.get("price")))
+                    except Rejected:pass
+                day_pnl=daily_pnl.get(conid,{})
+                session_details=quote_session_details(self.clock(),last,received,kind,quote_history.get((conid,"daily"),{}),quote_history.get((conid,"intraday"),{}),close) if us_stock(contract) else {}
+                holdings.append({**session_details,"daily_pnl_nzd":day_pnl.get("amount"),"daily_pnl_timestamp":day_pnl.get("received"),"market_price":market_price,"change_percent":change,"unrealized_pnl_nzd":unrealized,"conid": conid, "symbol": contract.localSymbol or contract.symbol,
+                    "currency": contract.currency, "quantity": str(quantity),
+                    "value_nzd": str(value) if value is not None else None,
+                    "last_price": last, "quote_status": status, "marked_value_nzd": str(marked) if marked is not None else None,
+                    "live_mark":live_mark,"delayed_mark":delayed_mark})
+            # Preserve official NAV for history/accounting. A separate indicative
+            # estimate moves with streaming stock marks between broker NAV callbacks.
+            gross=account_metric(summary,values,"GrossPositionValue",("NZD",))
+            all_long_stocks=bool(holdings) and all(number(p["quantity"])>0 and getattr(positions[p["conid"]]["contract"],"secType",None)=="STK" for p in holdings)
+            estimated_nav=None
+            if marked_complete and all_long_stocks and gross is not None and gross>0 and (live_count or delayed_count):
+                candidate=nav+marked_total-gross
+                if candidate>0:estimated_nav=str(candidate)
+            signature=(str(nav),str(marked_total) if marked_complete else None)
+            changed=self.session.last_snapshot_signature is not None and signature!=self.session.last_snapshot_signature
+            self.session.last_snapshot_signature=signature
+            event("account_snapshot",outcome="ready",cash_count=len(cash),position_count=len(holdings),
+                  pnl_count=sum(p.get("unrealized_pnl_nzd") is not None for p in holdings),
+                  live_count=live_count,delayed_count=delayed_count,last_count=last_count,
+                  quote_callbacks=self.session.quote_callbacks,value_changed=changed,
+                  market_data_down=self.session.market_data_down)
+            return {"authenticated": True, "timestamp": str(self.session.last_account_update if self.session.last_account_update is not None else self.clock()), "cash": cash,
+                    "cash_total_nzd": cash_total_nzd, "holdings": holdings, "nav_nzd": str(nav), "leverage": account_leverage(summary,values,nav),
+                    "estimated_nav_nzd":estimated_nav,"market_session":us_market_session(self.clock()),
+                    "nav_timestamp": str(self.session.nav_time) if self.session.nav_time is not None else None,
+                    "positions_value_nzd": str(marked_total) if marked_complete else None, "live_mark_count":live_count,
+                    "delayed_mark_count":delayed_count,"last_mark_count":last_count,"market_data_down":self.session.market_data_down,"quote_timestamp":str(quote_time) if quote_time is not None else None,
+                    "source": "IBKR Gateway 只读推送；净值以券商为准，股票实时市值使用最新成交价及券商汇率",
+                    "quotes_partial": len(quotes) < len(holdings)}
+
+    def diagnostics(self):
+        try:
+            with self.lock:
+                self.ready()
+            return {"provider": "ibkr_tws_read_only", "code": "broker_session_ready", "session_ready": True,
+                    "read_only": True, "trading_verified": False}
+        except Rejected:
+            return {"provider": "ibkr_tws_read_only", "code": "gateway_unavailable", "session_ready": False,
+                    "read_only": True, "trading_verified": False}

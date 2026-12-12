@@ -1,0 +1,551 @@
+"""Authenticated, same-origin HTTP application for read-only portfolio access."""
+import hashlib
+import hmac
+import json
+import mimetypes
+import os
+import re
+from pathlib import Path
+import secrets
+import threading
+import time
+from http.cookies import SimpleCookie, CookieError
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit
+from contextlib import contextmanager
+from collections import deque
+from .broker import Broker, Transport, UnconfiguredBroker
+from .history import load
+from .diagnostics import diagnose_runtime
+from .risk import Rejected
+from .gateway_login import GatewayLogin, response as login_response
+from .eventlog import event, recent, request_context, start_memory_monitor
+from .history_import import PrivateHistory
+from .benchmark import BenchmarkCache
+from .flex_sync import FlexSync
+from .tenant import TenantPool, ResidentPool, ResetClient, provision_slot
+from .captcha import Turnstile, ORIGIN as CAPTCHA_ORIGIN
+
+RELEASE_ROOT = Path(__file__).resolve().parent.parent
+PRODUCTION_SITE = Path("/opt/rad-trader/current/site")
+# Only the fixed root-owned production symlink can hot-switch assets.
+SITE = PRODUCTION_SITE if RELEASE_ROOT.parent == Path("/opt/rad-trader/releases") else RELEASE_ROOT / "site"
+STATIC = {"/": "index.html", "/app.js": "app.js", "/model.js": "model.js", "/style.css": "style.css",
+          "/icon.svg": "icon.svg", "/manifest.webmanifest": "manifest.webmanifest"}
+GATEWAY_STATIC = {"/gateway/vnc.html": "gateway.html", "/gateway/input.js": "gateway.js",
+                  "/gateway/input.css": "gateway.css", "/gateway/input-model.js": "gateway-input.js"}
+
+
+class App:
+    def __init__(self, engine, password, origin, history_path=None, tailnet_user=None, gateway_login=None, history_store=None, benchmark_cache=None, flex_sync=None, tenant_pool=None):
+        if not isinstance(password, str) or not password or any(c in password for c in "\r\n\x00"):
+            raise Rejected("应用密码不能为空或包含换行、空字符")
+        parts = urlsplit(origin)
+        if parts.scheme != "https" and not (parts.scheme == "http" and parts.hostname in ("127.0.0.1", "localhost")):
+            raise Rejected("私有访问必须使用 HTTPS")
+        if parts.path or parts.query or parts.fragment or parts.username:
+            raise Rejected("应用 Origin 格式无效")
+        if tailnet_user is not None and (not isinstance(tailnet_user, str) or "@" not in tailnet_user
+                                        or any(c.isspace() for c in tailnet_user) or parts.scheme != "https"):
+            raise Rejected("Tailscale 身份必须限定为 HTTPS 下的指定用户")
+        self.engine, self.origin, self.history_path = engine, origin, history_path
+        self.tailnet_user = tailnet_user
+        self.salt = secrets.token_bytes(32)
+        self.password = hashlib.pbkdf2_hmac("sha256", password.encode(), self.salt, 200000)
+        self.sessions, self.attempts = {}, {}
+        self.auth_lock = threading.Lock()
+        self.public_attempts = {"start":deque(),"broker_login":deque()}
+        self.gateway_login = gateway_login
+        self.history_store, self.benchmark_cache = history_store, benchmark_cache
+        self.flex_sync=flex_sync
+        self.tenant_pool=tenant_pool
+        self.owner_key=None
+        self.captcha=None
+
+    def owner_device(self, token):
+        if not self.owner_key or not isinstance(token,str) or not re.fullmatch(r"[0-9]{10}[.][A-Za-z0-9_-]{43}[.][a-f0-9]{64}",token):return False
+        expiry,nonce,signature=token.split(".")
+        expected=hmac.new(self.owner_key,(expiry+"."+nonce).encode(),hashlib.sha256).hexdigest()
+        return int(expiry)>time.time() and hmac.compare_digest(signature,expected)
+
+    def owner_cookie(self):
+        age=30*86400
+        value=str(int(time.time())+age)+"."+secrets.token_urlsafe(32)
+        value+="."+hmac.new(self.owner_key,value.encode(),hashlib.sha256).hexdigest()
+        return "rad_device="+value+"; Path=/; HttpOnly; SameSite=Strict; Max-Age="+str(age)+("; Secure" if self.origin.startswith("https:") else "")
+
+    def unlock_owner(self,password,ip):
+        if not isinstance(password,str) or len(password)>256:
+            event("auth_stage",stage="owner_password",outcome="invalid_format");raise PermissionError()
+        try:token,_=self.login(password,ip)
+        except PermissionError:
+            event("auth_stage",stage="owner_password",outcome="denied");raise
+        except Rejected:
+            event("auth_stage",stage="owner_password",outcome="rate_limited");raise
+        event("auth_stage",stage="owner_password",outcome="accepted")
+        self.revoke_private(token)
+        return self.owner_cookie()
+
+    def revoke_private(self,token):
+        with self.auth_lock:self.sessions.pop(token,None)
+
+    def throttle(self, kind):
+        # Global per-service limits cannot be bypassed using spoofed forwarding
+        # headers, new browser cookies or a newly reset Gateway login bridge.
+        limit,window={"start":(12,60),"broker_login":(12,300)}[kind]
+        with self.auth_lock:
+            now=time.monotonic()
+            attempts=self.public_attempts[kind]
+            while attempts and now-attempts[0]>=window:attempts.popleft()
+            if len(attempts)>=limit:
+                error=Rejected("请求过多，请稍后重试")
+                error.code="rate_limited"
+                event("auth_stage",stage=kind,outcome="rate_limited")
+                raise error
+            attempts.append(now)
+
+    def login(self, password, ip):
+        with self.auth_lock:
+            now = time.time()
+            self.attempts = {k: [t for t in v if now - t < 300] for k, v in self.attempts.items() if any(now-t < 300 for t in v)}
+            attempts = self.attempts.setdefault(ip, [])
+            if len(attempts) >= 10 or len(self.attempts) > 256:
+                raise Rejected("尝试过多，请五分钟后再试")
+            attempts.append(now)
+            actual = hashlib.pbkdf2_hmac("sha256", str(password).encode(), self.salt, 200000)
+            if not hmac.compare_digest(actual, self.password):
+                raise PermissionError()
+            self.attempts.pop(ip, None)
+            return self.new_session(now)
+
+    def new_session(self, now=None):
+        # Called under auth_lock by password or the explicitly trusted loopback proxy path.
+        now = time.time() if now is None else now
+        self.sessions = {k: v for k, v in self.sessions.items() if v["expiry"] > now}
+        token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+        self.sessions[token] = {"expiry": now + 3600 * 12, "csrf": csrf}
+        return token, csrf
+
+    def session(self, token):
+        with self.auth_lock:
+            result = self.sessions.get(token)
+            if not result or result["expiry"] < time.time():
+                raise PermissionError()
+            return result
+
+    @contextmanager
+    def access(self, token):
+        if self.tenant_pool is None:
+            yield self.session(token),self,None
+        else:
+            with self.tenant_pool.access(token) as lease:
+                yield {"csrf":lease.csrf},lease.target,lease
+
+    def revoke(self,token):
+        if self.tenant_pool is not None:
+            self.tenant_pool.logout(token)
+        else:
+            with self.auth_lock:self.sessions.pop(token,None)
+
+    def history_account(self):
+        identity=getattr(self.engine.broker,"history_identity",None)
+        return identity() if identity else None
+
+    def history(self):
+        if self.history_store is not None:
+            account=self.history_account()
+            result=self.history_store.read(account) if account else load(None)
+        else:
+            result=load(self.history_path)
+        if self.benchmark_cache is not None:
+            series,status=self.benchmark_cache.read()
+            result["benchmarks"]=series
+            result["benchmark_status"]=status
+        result["sync_enabled"]=self.flex_sync is not None and self.history_account() is not None
+        if self.flex_sync is not None:
+            result["flex_sync"]=self.flex_sync.status(self.history_account())
+        return result
+
+    def configure_flex(self,body):
+        account=self.history_account()
+        if not account or self.flex_sync is None:raise Rejected("请先连接 IBKR 账户")
+        if body.get("disable") is True:self.flex_sync.disable(account)
+        elif body.get("retry") is True:self.flex_sync.retry(account)
+        else:self.flex_sync.configure(account,body.get("token"),body.get("query"))
+        return self.flex_sync.status(account)
+
+    def portfolio(self):
+        source = self.engine.broker.snapshot()
+        allowed = {"authenticated", "timestamp", "cash", "holdings", "nav_nzd", "leverage",
+                   "source", "quote_status", "quotes_partial", "cash_total_nzd", "nav_timestamp", "estimated_nav_nzd", "market_session", "positions_value_nzd", "live_mark_count", "delayed_mark_count", "last_mark_count", "market_data_down", "quote_timestamp"}
+        return {**{k: v for k, v in source.items() if k in allowed},
+                "paper": self.engine.broker.paper, "read_only": True}
+
+
+def handler(app):
+    class Handler(BaseHTTPRequestHandler):
+        ROUTES = {'/api/owner/unlock':'owner_unlock','/api/start':'tenant_start','/api/login':'website_login','/api/session':'website_session','/api/gateway-login':'broker_login','/api/gateway-login/reset':'broker_reauth','/api/gateway-login/status':'broker_status','/api/gateway-login/ready':'broker_ready','/api/dashboard':'dashboard','/api/diagnostics':'diagnostics','/api/events':'events','/api/logout':'logout','/api/disconnect':'broker_disconnect','/api/history':'history','/api/history/sync':'history_sync'}
+
+        def setup(self):
+            # Bound idle/partial request reads; broker operations have their
+            # own independent timeouts.
+            self.request.settimeout(15)
+            super().setup()
+
+        def handle_one_request(self):
+            # Initialise once at the HTTP dispatch boundary, including
+            # subclass routes and each request on an HTTP/1.1 connection.
+            self.active_lease=None
+            self.started = time.monotonic()
+            self.request_id = secrets.token_hex(8)
+            with request_context(self.request_id):
+                return super().handle_one_request()
+
+        def trace(self, status, code=None):
+            path = urlsplit(self.path).path
+            route = self.ROUTES.get(path, 'unknown_api' if path.startswith('/api/') else None)
+            if route and route != 'events':
+                if self.active_lease is not None:
+                    self.active_lease.logs.append({"event":"http_response","route":route,"status":status,"request_id":self.request_id,"code":code or "ok"})
+                event('http_response', route=route, method=self.command, status=status, request_id=self.request_id,
+                      duration_ms=int((time.monotonic()-self.started)*1000), code=code or 'ok')
+
+        def failure(self, status, code, message):
+            return self.output(status, {'error':message,'code':code,'request_id':self.request_id})
+        # Access logs must never become an account or order audit log.
+        def log_message(self, format, *args):
+            pass
+
+        def output(self, status, body, content_type="application/json", cookie=None, gateway=False):
+            if content_type == 'application/json' and isinstance(body,dict) and status >= 400:
+                body = {**body, 'request_id':self.request_id, 'code':body.get('code','request_failed')}
+            self.trace(status, body.get('code') if isinstance(body,dict) else None)
+            raw = json.dumps(body, ensure_ascii=False).encode() if content_type == "application/json" else body
+            self.send_response(status)
+            self.send_header("Content-Type", content_type + "; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header('X-Request-ID',self.request_id)
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            images = "'self' data: blob:" if gateway else "'self'"
+            connections = "'self' " + app.origin.replace('https:', 'wss:', 1).replace('http:', 'ws:', 1) if gateway else "'self'"
+            ancestors = "'self'" if gateway else "'none'"
+            captcha_src=" "+CAPTCHA_ORIGIN if app.captcha and not gateway else ""
+            self.send_header("Content-Security-Policy", f"default-src 'self'; script-src 'self'{captcha_src}; frame-src 'self'{captcha_src}; style-src 'self'; img-src {images}; connect-src {connections}{captcha_src}; object-src 'none'; frame-ancestors {ancestors}; base-uri 'none'; form-action 'self'")
+            self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
+            if not gateway:self.send_header("X-Frame-Options","DENY")
+            if app.origin.startswith("https:"):
+                self.send_header("Strict-Transport-Security","max-age=31536000")
+            self.send_header("Cross-Origin-Resource-Policy","same-origin")
+            if cookie:
+                for item in ([cookie] if isinstance(cookie,str) else cookie):
+                    self.send_header("Set-Cookie",item)
+            self.end_headers()
+            try:self.wfile.write(raw)
+            except (BrokenPipeError,ConnectionResetError):
+                event('http_exception',route=self.ROUTES.get(urlsplit(self.path).path,'other'),request_id=self.request_id,error_type='client_disconnected')
+
+        def device_token(self):
+            try:
+                cookie=SimpleCookie();cookie.load(self.headers.get("Cookie",""))
+                return cookie["rad_device"].value if "rad_device" in cookie else ""
+            except CookieError:return ""
+
+        def trusted_device_cookie(self,lease):
+            # Migrate only a previously verified resident lease, never an
+            # anonymous reservation. New leases must pass the device gate.
+            if app.owner_key and lease is not None and isinstance(app.tenant_pool,ResidentPool) and not app.owner_device(self.device_token()):
+                bound=lease.target.engine.broker
+                if bound.account and bound.submitted and bound.verified_session:
+                    return app.owner_cookie()
+            return None
+
+        def token(self):
+            cookie = SimpleCookie()
+            try:
+                cookie.load(self.headers.get("Cookie", ""))
+                return cookie["rad_session"].value if "rad_session" in cookie else ""
+            except CookieError:
+                raise PermissionError() from None
+
+        def body(self, limit=8192):
+            lengths=self.headers.get_all("Content-Length",[])
+            if self.headers.get_all("Transfer-Encoding",[]) or len(lengths)!=1 or not re.fullmatch(r"[0-9]{1,8}",lengths[0]):
+                raise Rejected("请求长度格式无效")
+            size=int(lengths[0])
+            if not 0 < size <= limit or self.headers.get_all("Content-Type",[])==[] or len(self.headers.get_all("Content-Type",[]))!=1 or self.headers.get_content_type() != "application/json":
+                raise Rejected("请求格式无效")
+            def unique(pairs):
+                obj={}
+                for key,value in pairs:
+                    if key in obj:raise Rejected("JSON 字段重复")
+                    obj[key]=value
+                return obj
+            raw=self.rfile.read(size)
+            if len(raw)!=size:raise Rejected("请求不完整")
+            value = json.loads(raw,object_pairs_hook=unique)
+            if not isinstance(value, dict):
+                raise Rejected("请求必须为对象")
+            return value
+
+        def do_GET(self):
+            try:
+                # Browser cross-origin API requests are never legitimate.
+                # Non-browser local diagnostics may omit Fetch Metadata.
+                if self.path.startswith("/api/") and (self.headers.get("Sec-Fetch-Site") in {"cross-site","same-site"} or self.headers.get("Origin") not in (None,app.origin)):
+                    return self.output(403,{"error":"请求来源无效"})
+                if self.path in STATIC:
+                    name = STATIC[self.path]
+                    mime = {".js": "text/javascript", ".webmanifest": "application/manifest+json"}.get(Path(name).suffix,
+                                                                                      mimetypes.guess_type(name)[0])
+                    return self.output(200, (SITE / name).read_bytes(), mime)
+                if self.path == "/health":
+                    return self.output(200, {"service": "rad-trader", "version": 2, "read_only": True,
+                                             "live_static": SITE == PRODUCTION_SITE,"login_mode":"broker" if app.tenant_pool is not None else "private","owner_gate":bool(app.owner_key),"captcha_sitekey":app.captcha.sitekey if app.captcha else None,"device_authorized":app.owner_device(self.device_token()),"resident_gateway":isinstance(app.tenant_pool,ResidentPool),"gateway_ready":not isinstance(app.tenant_pool,ResidentPool) or app.tenant_pool.warmed is not None or bool(app.tenant_pool.leases)})
+                if self.path == "/api/session" and app.tenant_pool is None and app.tailnet_user is not None:
+                    # Tailscale Serve strips incoming identity headers and injects the
+                    # authenticated user. Bind only to loopback; never use this behind Funnel.
+                    if (self.client_address[0] != "127.0.0.1" or
+                            self.headers.get_all("Tailscale-User-Login", []) != [app.tailnet_user]):
+                        raise PermissionError()
+                    try:
+                        session = app.session(self.token())
+                    except PermissionError:
+                        with app.auth_lock:
+                            token, csrf = app.new_session()
+                        return self.output(200, {"csrf": csrf}, cookie=f"rad_session={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=43200; Secure")
+                    return self.output(200, {"csrf": session["csrf"]})
+                with app.access(self.token()) as (session,target,lease):
+                    self.active_lease=lease
+                    path = urlsplit(self.path).path
+                    if lease is not None and (path.startswith('/gateway/') or path=='/api/proxy-auth'):
+                        return self.output(403, {'error':'共享 Gateway 桌面已禁用'})
+                    if path in GATEWAY_STATIC:
+                        if self.headers.get("Origin") not in (None, app.origin):
+                            return self.output(403, {"error": "请求来源无效"})
+                        name = GATEWAY_STATIC[path]
+                        mime = {".js": "text/javascript", ".css": "text/css", ".html": "text/html"}[Path(name).suffix]
+                        return self.output(200, (SITE / name).read_bytes(), mime, gateway=True)
+                    if self.path == "/api/session":
+                        cookie=None
+                        if isinstance(app.tenant_pool,ResidentPool):
+                            secure="; Secure" if app.origin.startswith("https:") else ""
+                            cookie=f"rad_session={self.token()}; Path=/; HttpOnly; SameSite=Strict; Max-Age={ResidentPool.cookie_age}{secure}"
+                        device=self.trusted_device_cookie(lease)
+                        result={"csrf":session["csrf"]}
+                        if isinstance(app.tenant_pool,ResidentPool) and lease is not None:
+                            result["broker_submitted"]=bool(lease.target.engine.broker.submitted)
+                        return self.output(200,result,cookie=[x for x in (cookie,device) if x])
+                    if self.path == "/api/gateway-login/ready":
+                        if not isinstance(app.tenant_pool,ResidentPool) or not app.owner_key or lease is None:
+                            return self.output(405,{"error":"仅限常驻账户验证"})
+                        data=lease.target.engine.broker.verify_login()
+                        return self.output(200,data,cookie=self.trusted_device_cookie(lease))
+                    if self.path == "/api/gateway-login/status":
+                        return self.output(200, target.gateway_login.status() if target.gateway_login else login_response("unavailable"))
+                    # The forward-auth rewrite preserves the Gateway URL query.
+                    # Query parameters configure noVNC; authentication uses the session.
+                    if urlsplit(self.path).path == "/api/proxy-auth":
+                        if self.headers.get("Origin") not in (None, app.origin):
+                            return self.output(403, {"error": "请求来源无效"})
+                        return self.output(200, {"authenticated": True})
+                    if self.path == "/api/events":
+                        return self.output(200, {"events":list(lease.logs) if lease is not None else recent()})
+                    if self.path == "/api/dashboard":
+                        data=target.portfolio()
+                        return self.output(200,data,cookie=self.trusted_device_cookie(lease))
+                    if self.path == "/api/diagnostics":
+                        with target.engine.lock:
+                            return self.output(200, target.engine.broker.diagnostics() if lease is not None else diagnose_runtime(target.engine.broker))
+                    if self.path == "/api/history":
+                        return self.output(200, target.history())
+                    self.output(404, {"error": "找不到页面"})
+            except PermissionError:
+                self.failure(401, "website_auth_required", "请先登录 Rad Trader")
+            except Rejected as error:
+                code=getattr(error,"code","broker_rejected")
+                self.failure(409,code,str(error))
+            except Exception as error:
+                event("http_exception",route=self.ROUTES.get(urlsplit(self.path).path,"other"),request_id=self.request_id,error_type=type(error).__name__)
+                self.failure(503,"internal_read_error","读取失败，请提供错误编号；未使用示例数据")
+
+        def do_POST(self):
+            try:
+                if self.headers.get_all("Origin",[]) != [app.origin] or self.headers.get("Sec-Fetch-Site") in {"cross-site","same-site"}:
+                    return self.output(403, {"error": "请求来源无效"})
+                body = self.body()
+                if self.path == "/api/owner/unlock":
+                    if not app.owner_key or set(body)!=( {"password","captcha"} if app.captcha else {"password"} ):return self.output(405,{"error":"设备授权不可用"})
+                    if app.captcha:app.captcha.require(body.get("captcha"))
+                    cookie=app.unlock_owner(body["password"],self.client_address[0])
+                    return self.output(200,{"trusted":True},cookie=cookie)
+                if self.path in ("/api/login","/api/start"):
+                    if self.path == "/api/start":
+                        if app.tenant_pool is None or (body and (set(body)!=( {"password","captcha"} if app.captcha else {"password"} ) or not app.owner_key or not isinstance(app.tenant_pool,ResidentPool))):
+                            return self.output(405,{"error":"独立登录模式尚未启用"})
+                        # A browser with an existing lease must not allocate another.
+                        try:
+                            with app.access(self.token()):
+                                return self.output(409,{"error":"请先退出已有的 IBKR 会话"})
+                        except PermissionError:pass
+                        fresh=False
+                        if body:
+                            # Fresh proof is required to claim a locked authenticated runtime.
+                            # A persistent device cookie alone is deliberately insufficient.
+                            if app.captcha:app.captcha.require(body.get("captcha"))
+                            app.unlock_owner(body["password"],self.client_address[0]);fresh=True
+                        if app.owner_key and not fresh and not app.owner_device(self.device_token()):
+                            event("auth_stage",stage="device_gate",outcome="denied")
+                            return self.failure(403,"owner_required","请先授权此设备；未授权访客无法占用 Gateway")
+                        app.throttle("start")
+                        started=time.monotonic()
+                        try:token,csrf=app.tenant_pool.start(reauthenticated=fresh) if isinstance(app.tenant_pool,ResidentPool) else app.tenant_pool.start()
+                        except Rejected as error:
+                            event("auth_stage",stage="lease_start",outcome="denied",code=getattr(error,"code","broker_rejected"),duration_ms=int((time.monotonic()-started)*1000));raise
+                        event("auth_stage",stage="lease_start",outcome="accepted",duration_ms=int((time.monotonic()-started)*1000))
+                    else:
+                        if app.tenant_pool is not None:return self.output(405,{"error":"请直接登录 IBKR"})
+                        token, csrf = app.login(body.get("password", ""), self.client_address[0])
+                    secure = "; Secure" if app.origin.startswith("https:") else ""
+                    age=ResidentPool.cookie_age if isinstance(app.tenant_pool,ResidentPool) else 43200
+                    cookie=f"rad_session={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={age}{secure}"
+                    result={"csrf":csrf}
+                    if self.path=="/api/start" and isinstance(app.tenant_pool,ResidentPool):
+                        with app.tenant_pool.access(token) as lease:
+                            result["broker_submitted"]=bool(lease.target.engine.broker.submitted)
+                    return self.output(200,result,cookie=[cookie,app.owner_cookie()] if self.path=="/api/start" and body else cookie)
+                with app.access(self.token()) as (session,target,lease):
+                    self.active_lease=lease
+                    csrf_headers=self.headers.get_all("X-CSRF-Token",[])
+                    if len(csrf_headers)!=1 or not re.fullmatch(r"[A-Za-z0-9_-]{43}",csrf_headers[0]) or not hmac.compare_digest(csrf_headers[0], session["csrf"]):
+                        return self.output(403, {"error": "请刷新后重试"})
+                    if self.path in ("/api/logout","/api/disconnect"):
+                        if body:return self.output(400,{"error":"请求格式无效"})
+                        device=self.trusted_device_cookie(lease)
+                        kept=False
+                        if self.path=="/api/logout" and app.owner_key and isinstance(app.tenant_pool,ResidentPool):
+                            kept=app.tenant_pool.lock_session(self.token())
+                        else:app.revoke(self.token())
+                        event("auth_stage",stage="website_logout",outcome="parked" if kept else "released")
+                        secure="; Secure" if app.origin.startswith("https:") else ""
+                        return self.output(200, {"broker_retained":kept}, cookie=[x for x in ("rad_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"+secure,device) if x])
+                    if self.path == "/api/history/sync":
+                        return self.output(200,target.configure_flex(body))
+                    if self.path == "/api/gateway-login/reset":
+                        if lease is None or not isinstance(app.tenant_pool,ResidentPool) or body:
+                            return self.output(405,{"error":"仅允许原会话所有者重置失效的 Gateway"})
+                        return self.output(200,target.gateway_login.reset_login(lease.slot.prepare))
+                    if self.path == "/api/gateway-login":
+                        if target.gateway_login is None:
+                            return self.output(503, login_response("unavailable"))
+                        app.throttle("broker_login")
+                        return self.output(202, target.gateway_login.login(body))
+                    return self.output(405, {"error": "此版本仅供查看；券商写入接口已移除"})
+            except PermissionError:
+                self.failure(401,"website_auth_required","登录失败或会话已过期")
+            except Rejected as error:
+                self.failure(409,getattr(error,"code","broker_rejected"),str(error))
+            except (json.JSONDecodeError, UnicodeDecodeError) as error:
+                event("http_exception",route=self.ROUTES.get(urlsplit(self.path).path,"other"),request_id=self.request_id,error_type=type(error).__name__)
+                self.failure(400,"invalid_json","请求格式无效")
+            except Exception as error:
+                event("http_exception",route=self.ROUTES.get(urlsplit(self.path).path,"other"),request_id=self.request_id,error_type=type(error).__name__)
+                self.failure(503,"internal_request_error","请求未确认，请勿重复提交；请提供错误编号")
+    return Handler
+
+
+class BoundedHTTPServer(ThreadingHTTPServer):
+    """Cap concurrent sockets before creating worker threads."""
+    def __init__(self,address,handler_cls):
+        self.slots=threading.BoundedSemaphore(32)
+        super().__init__(address,handler_cls)
+    def process_request(self,request,client_address):
+        if not self.slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:super().process_request(request,client_address)
+        except BaseException:
+            self.slots.release()
+            raise
+    def process_request_thread(self,request,client_address):
+        try:super().process_request_thread(request,client_address)
+        finally:self.slots.release()
+
+def configured_broker(config):
+    if config.get("live_enabled") is True:
+        raise Rejected("只读版本不能启用交易")
+    if config.get("broker_kind") == "tws":
+        from .tws import TWSReader
+        return TWSReader(config.get("account"), config.get("gateway_port", 4001))
+    if config.get("account") is None:
+        return UnconfiguredBroker()
+    class ReadTransport(Transport):
+        def __call__(self, method, path, body=None):
+            if method != "GET" or body is not None:
+                raise Rejected("只读连接不允许券商写入")
+            return super().__call__(method, path, body)
+    return Broker(ReadTransport(config["broker_url"], config.get("ca_file"), config.get("bearer_file")),
+                  config["account"], config["contracts"], config["max_order_nzd"])
+
+
+def main():
+    from types import SimpleNamespace
+    config = json.loads(Path(os.environ["RAD_CONFIG"]).read_text())
+    reader = SimpleNamespace(broker=configured_broker(config), lock=threading.RLock())
+    private=Path(os.environ["RAD_CONFIG"]).parent
+    history_store=PrivateHistory(private/"history")
+    flex_sync=FlexSync(private/"flex-sync.json",history_store)
+    app = App(reader, os.environ["RAD_PASSWORD"], config["origin"], config.get("history_file"), config.get("tailnet_user"), GatewayLogin(),
+              history_store=history_store, benchmark_cache=BenchmarkCache(),flex_sync=flex_sync)
+    slots=config.get("tenant_slots")
+    if slots is not None:
+        # Explicitly provisioned, isolated local runtimes only. No default
+        # shared Gateway or owner password fallback in broker-only mode.
+        if not isinstance(slots,list) or not slots:raise Rejected("独立 Gateway 尚未配置")
+        reset=ResetClient()
+        benchmarks=app.benchmark_cache
+        from .tenant_flex import AccountFlex
+        account_flex=AccountFlex(private/"flex-accounts",history_store,legacy=private/"flex-sync.json")
+        account_flex.start()
+        def make_target(bound):
+            return App(SimpleNamespace(broker=bound,lock=threading.RLock()),secrets.token_urlsafe(32),
+                       config["origin"],gateway_login=bound,history_store=history_store,
+                       benchmark_cache=benchmarks,flex_sync=account_flex)
+        ports=set();paths=set();prepared=[]
+        for slot in slots:
+            name,port,path=slot["name"],slot["port"],slot["bridge"]
+            if not isinstance(name,str) or not re.fullmatch(r"[a-z0-9]{1,16}",name):
+                raise Rejected("独立 Gateway 名称无效")
+            if type(port) is not int or port not in range(4001,4200) or port in ports:
+                raise Rejected("独立 Gateway 端口冲突")
+            if not isinstance(path,str) or not re.fullmatch(r"/run/rad-(?:gateway-login|tenant-[a-z0-9]{1,16})/control[.]sock",path) or path in paths:
+                raise Rejected("独立 Gateway 控制路径冲突")
+            ports.add(port);paths.add(path)
+            prepared.append(provision_slot(name,port,path,reset,make_target))
+        app.tenant_pool=ResidentPool(prepared,private/"resident-session.json") if config.get("resident_gateway") is True else TenantPool(prepared)
+        if isinstance(app.tenant_pool,ResidentPool):
+            # Separate random signing key, not derived from user password.
+            keypath=private/"owner-device.key"
+            try:
+                fd=os.open(keypath,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+            except FileExistsError:pass
+            else:
+                with os.fdopen(fd,"wb") as out:out.write(secrets.token_bytes(32));out.flush();os.fsync(out.fileno())
+            if keypath.is_symlink() or keypath.stat().st_mode&0o077:raise Rejected("设备密钥权限不安全")
+            app.owner_key=keypath.read_bytes()
+            if len(app.owner_key)!=32:raise Rejected("设备密钥无效")
+        sitekey=os.environ.get("RAD_TURNSTILE_SITEKEY");secret=os.environ.get("RAD_TURNSTILE_SECRET")
+        if sitekey or secret:
+            if not app.owner_key:raise Rejected("Turnstile requires owner authentication")
+            app.captcha=Turnstile(sitekey,secret,config["origin"])
+        app.tenant_pool.start_reaper()
+    else: flex_sync.start()
+    start_memory_monitor()
+    BoundedHTTPServer(("127.0.0.1", config.get("port", 8787)), handler(app)).serve_forever()
+
+
+if __name__ == "__main__":
+    main()
+
+

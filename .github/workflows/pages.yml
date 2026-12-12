@@ -1,0 +1,263 @@
+name: Deploy tools to GitHub Pages
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - ".github/workflows/pages.yml"
+      - "tools/wealth-calculator/**"
+      - "tools/portfolio/**"
+      - "tools/ferry-dashboard/**"
+      - ".github/scripts/pages_plan.py"
+      - "!tools/wealth-calculator/README.md"
+      - "!tools/wealth-calculator/AGENTS.md"
+      - "!tools/portfolio/README.md"
+      - "!tools/portfolio/AGENTS.md"
+      - "!tools/ferry-dashboard/README.md"
+  pull_request:
+    paths:
+      - ".github/workflows/pages.yml"
+      - "tools/wealth-calculator/**"
+      - "tools/portfolio/**"
+      - "tools/ferry-dashboard/**"
+      - ".github/scripts/pages_plan.py"
+      - "!tools/wealth-calculator/README.md"
+      - "!tools/wealth-calculator/AGENTS.md"
+      - "!tools/portfolio/README.md"
+      - "!tools/portfolio/AGENTS.md"
+      - "!tools/ferry-dashboard/README.md"
+  schedule:
+    - cron: '23 19 * * 0'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  # PR validation must never block production or another PR. Keep production
+  # releases/weekly tax writes serialized; GitHub coalesces pending runs.
+  group: ${{ github.event_name == 'pull_request' && format('wealth-pr-{0}', github.event.pull_request.number) || 'github-pages' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  refresh:
+    if: github.ref == 'refs/heads/master' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      revision: ${{ steps.snapshot.outputs.revision }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: master
+          sparse-checkout: tools/wealth-calculator
+      - name: Install official table readers
+        run: |
+          if ! /usr/bin/python3 -c 'import lxml' || ! command -v pdftotext >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y python3-lxml poppler-utils
+          fi
+      - name: Validate and persist public tax schedules
+        id: snapshot
+        run: |
+          /usr/bin/python3 tools/wealth-calculator/scripts/refresh_tax.py
+          node --test tools/wealth-calculator/calculator.test.mjs tools/wealth-calculator/sensitivity.unit.test.mjs tools/wealth-calculator/sensitivity.integration.test.mjs
+          file=tools/wealth-calculator/site/tax-data.mjs
+          if ! git diff --quiet -- "$file"; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git add -- "$file"
+            git commit -m 'Refresh verified government tax schedules'
+            git push origin HEAD:master
+          fi
+          echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+  plan:
+    needs: refresh
+    if: ${{ !cancelled() && (needs.refresh.result == 'skipped' || needs.refresh.result == 'success') && (github.ref == 'refs/heads/master' || github.event_name == 'pull_request') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      wealth: ${{ steps.select.outputs.wealth }}
+      portfolio: ${{ steps.select.outputs.portfolio }}
+      ferry: ${{ steps.select.outputs.ferry }}
+      needed: ${{ steps.select.outputs.needed }}
+      revision: ${{ steps.select.outputs.revision }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.refresh.outputs.revision || github.sha }}
+          sparse-checkout: .github
+          fetch-depth: 1
+      - name: Test release routing
+        run: python3 .github/scripts/pages_plan.py --self-test
+      - name: Select changed projects since last successful release
+        id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          selector=.github/scripts/pages_plan.py
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            python3 "$selector" --force </dev/null
+            exit 0
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            baseline="$PR_BASE"
+          else
+            # Failed intermediate pushes must not hide unshipped changes.
+            baseline=""
+            # A green workflow with skipped deployment is NOT a deployed baseline.
+            if runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/pages.yml/runs?branch=master&status=success&per_page=30" --jq '.workflow_runs[] | select(.event != "pull_request") | [.id,.head_sha] | @tsv')"; then
+              while IFS=$'\t' read -r run_id run_sha; do
+                [[ "$run_id" =~ ^[0-9]+$ ]] || continue
+                if ! deployed="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?filter=latest&per_page=100" --jq '[.jobs[] | select(.conclusion == "success" and (.name == "deploy" or (.name | startswith("Deploy / "))))][0].name // ""')"; then
+                  baseline=""
+                  break
+                fi
+                if [[ "$deployed" == "deploy" ]]; then
+                  baseline="$run_sha"
+                  break
+                elif [[ "$deployed" =~ ^Deploy\ /\ ([0-9a-f]{40})$ ]]; then
+                  baseline="${BASH_REMATCH[1]}"
+                  break
+                fi
+              done <<< "$runs"
+            fi
+          fi
+          if [[ ! "$baseline" =~ ^[0-9a-f]{40}$ ]] || ! git fetch --no-tags --depth=1 origin "$baseline"; then
+            echo "Baseline unavailable; running both suites."
+            python3 "$selector" --force </dev/null
+          elif git diff --name-only -z --no-renames "$baseline" HEAD -- tools/wealth-calculator tools/portfolio tools/ferry-dashboard .github/workflows/pages.yml .github/scripts/pages_plan.py > "$RUNNER_TEMP/pages-changes"; then
+            python3 "$selector" < "$RUNNER_TEMP/pages-changes"
+          else
+            echo "Diff unavailable; running both suites."
+            python3 "$selector" --force </dev/null
+          fi
+
+  package:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.needed == 'true' }}
+    name: Selected project checks & Pages package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # One official image supplies both browsers and their OS dependencies.
+    container:
+      image: mcr.microsoft.com/playwright/python:v1.58.0-noble
+      options: --ipc=host
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      CI: 'true'
+      PLAYWRIGHT_BROWSERS_PATH: /ms-playwright
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.plan.outputs.revision }}
+          persist-credentials: false
+          sparse-checkout: |
+            tools/wealth-calculator
+            tools/portfolio
+            tools/ferry-dashboard
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install only matching browser client libraries
+        env:
+          NEED_WEALTH: ${{ needs.plan.outputs.wealth }}
+          NEED_PORTFOLIO: ${{ needs.plan.outputs.portfolio }}
+          NEED_FERRY: ${{ needs.plan.outputs.ferry }}
+        run: |
+          set -euo pipefail
+          if [[ "$NEED_WEALTH" == true ]]; then
+            npm install --prefix tools/wealth-calculator --no-save --no-package-lock --no-audit --no-fund --ignore-scripts playwright@1.58.0
+          fi
+          if [[ "$NEED_PORTFOLIO" == true || "$NEED_FERRY" == true || "$GITHUB_EVENT_NAME" != pull_request ]]; then
+            python -m pip install --disable-pip-version-check playwright==1.58.0
+          fi
+      - name: Stage calculator (required for shared production artifact)
+        if: needs.plan.outputs.wealth == 'true' || github.event_name != 'pull_request'
+        run: python3 tools/wealth-calculator/scripts/stage.py dist/wealth-calculator
+      - name: Stage portfolio and generate PDF (required for shared production artifact)
+        if: needs.plan.outputs.portfolio == 'true' || github.event_name != 'pull_request'
+        run: python tools/portfolio/scripts/stage.py dist/portfolio
+      - name: Ferry — schedule regressions
+        if: needs.plan.outputs.ferry == 'true'
+        run: node --test tools/ferry-dashboard/*.test.mjs
+      - name: Ferry — Chromium and mobile WebKit refresh E2E
+        if: needs.plan.outputs.ferry == 'true'
+        run: python tools/ferry-dashboard/tests/browser.py
+      - name: Ferry — real AT or mirror browser fetch
+        if: needs.plan.outputs.ferry == 'true'
+        run: python tools/ferry-dashboard/tests/browser.py --live
+      - name: Stage Ferry Express (required for shared production artifact)
+        if: needs.plan.outputs.ferry == 'true' || github.event_name != 'pull_request'
+        env:
+          FERRY_REALTIME_URL: ${{ vars.FERRY_REALTIME_URL }}
+        run: python3 tools/ferry-dashboard/scripts/stage.py dist/ferry-dashboard
+      - name: Wealth L1 — unit and model regressions
+        if: needs.plan.outputs.wealth == 'true'
+        run: node --test tools/wealth-calculator/calculator.test.mjs tools/wealth-calculator/sensitivity.unit.test.mjs
+      - name: Wealth L2 — engine integration and offline release contract
+        if: needs.plan.outputs.wealth == 'true'
+        run: node --test tools/wealth-calculator/sensitivity.integration.test.mjs tools/wealth-calculator/offline.test.mjs
+      - name: Wealth L3 — Chromium and mobile WebKit user journeys
+        if: needs.plan.outputs.wealth == 'true'
+        run: |
+          set -euo pipefail
+          WEALTH_BROWSER=chromium WEALTH_MOBILE=0 node --test tools/wealth-calculator/browser.test.mjs
+          WEALTH_BROWSER=webkit WEALTH_MOBILE=1 node --test tools/wealth-calculator/browser.test.mjs
+      - name: Portfolio — static, Chromium and WebKit regression
+        if: needs.plan.outputs.portfolio == 'true'
+        run: |
+          node --check tools/portfolio/site/main.js
+          python tools/portfolio/tests/check_static.py
+          python tools/portfolio/tests/browser.py --engine all
+      - name: Assemble and verify shared public release
+        if: github.event_name != 'pull_request'
+        run: |
+          cat > dist/index.html <<'HTML'
+          <!doctype html>
+          <html lang="zh-CN">
+          <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>AI 效率工具</title>
+          </head>
+          <body>
+            <main><h1>AI 效率工具</h1><a href="./wealth-calculator/">澳新复利计算器</a> · <a href="./ferry-dashboard/">Ferry Express</a></main>
+          </body>
+          </html>
+          HTML
+          python -c "from pathlib import Path; assert {x.name for x in Path('dist').iterdir()} == {'index.html','wealth-calculator','portfolio','ferry-dashboard'}; assert not any(x.is_symlink() for x in Path('dist').rglob('*'))"
+      - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4
+        if: github.event_name != 'pull_request'
+        with:
+          path: dist
+
+  deploy:
+    name: Deploy / ${{ needs.plan.outputs.revision }}
+    needs: [plan, package]
+    if: ${{ github.event.repository.private == true && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.needed == 'true' && needs.package.result == 'success' && github.ref == 'refs/heads/master' && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
+      - id: deployment
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4

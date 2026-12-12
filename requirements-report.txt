@@ -1,0 +1,5 @@
+# Optional: the history importer and time model use only Python's standard library.
+matplotlib==3.10.8
+
+# Excel export for routine and historical opportunity reports.
+openpyxl==3.1.5

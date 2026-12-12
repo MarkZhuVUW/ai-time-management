@@ -1,0 +1,4 @@
+# Keep exact private backup bytes and avoid rendering chat previews as source diffs.
+history-data/** binary
+history-data/README.md text diff
+history-data/backup-manifest.json text diff

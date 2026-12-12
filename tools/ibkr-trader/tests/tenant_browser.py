@@ -1,0 +1,462 @@
+"""Two isolated browser contexts exercise broker-only authentication through HTTP."""
+import os
+import tempfile
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+from http.server import ThreadingHTTPServer
+from playwright.sync_api import sync_playwright,expect
+from rad.server import App,handler
+from rad.tenant import BoundBroker,Slot,TenantPool,ResidentPool
+from rad.gateway_login import response
+from rad.history_import import PrivateHistory
+from rad.tenant_flex import AccountFlex
+from fakes import FakeBroker
+
+class OwnBroker(FakeBroker):
+    def __init__(self):
+        super().__init__();self.offline=True;self.identity=None;self.nav=None
+    def snapshot(self):
+        return {**super().snapshot(),"nav_nzd":self.nav}
+    def history_identity(self):return self.identity if not self.offline else None
+    def authenticate(self):
+        self.ready();return self.history_identity()
+    def close(self):self.offline=True;self.identity=None;self.nav=None
+
+class OwnBridge:
+    def __init__(self,broker):
+        self.broker=broker;self.state="login_ready"
+    def status(self):return response(self.state)
+    def login(self,body):
+        identity,nav={"alice":("U123","1111"),"bob":("U456","2222")}[body["username"]]
+        self.broker.identity=identity;self.broker.nav=nav;self.broker.offline=False
+        self.state="awaiting_confirmation"
+        return response(self.state)
+
+def run():
+    with tempfile.TemporaryDirectory() as tmp,sync_playwright() as p:
+        root=Path(tmp);history=PrivateHistory(root/"history")
+        flex=AccountFlex(root/"flex",history)
+        owner=OwnBroker();owner.offline=False;owner.identity="U999";owner.nav="9999"
+        app=App(SimpleNamespace(broker=owner,lock=threading.RLock()),"legacy-pass","http://127.0.0.1")
+        counts={"prepare":0,"release":0}
+        def prepare():
+            counts["prepare"]+=1
+            broker=OwnBroker();bound=BoundBroker(broker,OwnBridge(broker))
+            return App(SimpleNamespace(broker=bound,lock=threading.RLock()),"unused-pass",app.origin,
+                       gateway_login=bound,history_store=history,flex_sync=flex)
+        def release():counts["release"]+=1
+        app.tenant_pool=TenantPool([Slot("a",prepare,release),Slot("b",prepare,release)])
+        server=ThreadingHTTPServer(("127.0.0.1",0),handler(app));app.origin=f"http://127.0.0.1:{server.server_port}"
+        thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+        try:
+            for name in os.environ.get("RAD_TEST_BROWSERS","chromium,webkit").split(","):
+                browser=getattr(p,name).launch(headless=True)
+                a,b,c=(browser.new_context(viewport={"width":402,"height":874},is_mobile=True,has_touch=True) for _ in range(3))
+                pages=[a.new_page(),b.new_page(),c.new_page()]
+                errors=[]
+                for page in pages:page.on("pageerror",lambda exc:errors.append(str(exc)))
+                try:
+                    for ctx,page in zip((a,b,c),pages):
+                        page.goto(app.origin)
+                        expect(page.locator("#password")).to_be_hidden()
+                        expect(page.locator("#entry-button")).to_have_text("登录 IBKR")
+                        assert ctx.request.get(app.origin+"/api/dashboard").status==401
+                    assert c.request.post(app.origin+"/api/login",data={"password":"legacy-pass"},headers={"Origin":app.origin}).status==405
+                    for ctx,page,user,nav in ((a,pages[0],"alice","1,111"),(b,pages[1],"bob","2,222")):
+                        page.locator("#entry-button").click()
+                        expect(page.locator("#gateway-dialog")).to_be_visible()
+                        expect(page.locator("#ibkr-connect")).to_be_enabled()
+                        expect(page.locator("#ibkr-recheck")).to_have_count(0)
+                        expect(page.locator("#gateway-finish")).to_be_hidden()
+                        assert ctx.request.get(app.origin+"/api/dashboard").status==409
+                        assert ctx.request.get(app.origin+"/api/proxy-auth").status==403
+                        assert ctx.request.get(app.origin+"/api/gateway-login/status").status==200
+                        assert ctx.request.get(app.origin+"/api/history").json()["portfolio"]==[]
+                        page.locator("#ibkr-username").fill(user)
+                        page.locator("#ibkr-password").fill("synthetic-password")
+                        page.locator("#ibkr-connect").click()
+                        expect(page.locator("#gateway-dialog")).to_be_hidden(timeout=20000)
+                        expect(page.locator("#nav")).to_have_text(nav)
+                    assert a.request.get(app.origin+"/api/dashboard").json()["nav_nzd"]=="1111"
+                    assert b.request.get(app.origin+"/api/dashboard").json()["nav_nzd"]=="2222"
+                    # Real mobile polling, no explicit refresh or scroll reset.
+                    page=pages[0]
+                    expect(page.locator("#history-source")).to_contain_text("来源：")
+                    rotor=page.locator(".header-logo .radiation-rotor")
+                    assert rotor.evaluate("(e)=>getComputedStyle(e).animationIterationCount")=="infinite"
+                    page.emulate_media(reduced_motion="reduce")
+                    assert rotor.evaluate("(e)=>getComputedStyle(e).animationName")=="none"
+                    page.emulate_media(reduced_motion="no-preference")
+                    page.locator("#holdings .position").wait_for()
+                    page.evaluate("window.__radTestPosition=document.querySelector('#holdings .position');window.scrollTo(0,document.querySelector('#holdings').offsetTop-100)")
+                    start_y=page.evaluate("window.scrollY")
+                    assert start_y>0
+                    quote={"nav":"2223","market":"2101","fallback":False,"estimate":None,"phase":"Overnight"}
+                    def live_quote(route):
+                        result=route.fetch()
+                        if result.ok:
+                            data=result.json()
+                            data["nav_nzd"]=quote["nav"]
+                            data["estimated_nav_nzd"]=quote["estimate"]
+                            data["market_session"]="Overnight"
+                            data["holdings"][0]["value_nzd"]=quote["market"]
+                            data["holdings"][0]["market_price"]=str(int(quote["market"])/20)
+                            data["holdings"][0]["last_price"]=None if quote["fallback"] else data["holdings"][0]["market_price"]
+                            data["holdings"][0]["change_percent"]=None if quote["fallback"] else "1.25"
+                            data["holdings"][0]["quote_status"]="券商市值" if quote["fallback"] else "实时行情"
+                            if not quote["fallback"]:
+                                data["holdings"][0].update(quote_phase="Overnight",regular_price="104",regular_change_percent="1.25",regular_source="RTH close",extended_session="Overnight",extended_price="105",extended_change_percent="0.96",extended_source="Streaming")
+                            if not quote["fallback"] and quote["phase"]=="Regular":
+                                data["holdings"][0].update(quote_phase="Regular",regular_price="106",regular_change_percent="2",regular_source="Streaming",extended_session=None,extended_price=None,extended_change_percent=None)
+                            route.fulfill(response=result,json=data)
+                        else:route.fulfill(response=result)
+                    page.route("**/api/dashboard",live_quote)
+                    try:
+                        for nav,market in (("2223","2101"),("2224","2102"),("2225","2103")):
+                            quote.update(nav=nav,market=market)
+                            expect(page.locator("#nav")).to_have_text(f"{int(nav):,}")
+                            expect(page.locator("#position-market-value-100")).to_have_text(f"NZ$ {int(market):,}")
+                            expect(page.locator("#holdings .position-change")).to_have_text("+1.25%")
+                            expect(page.locator("#holdings .position-last")).to_have_text("USD 104")
+                            expect(page.locator("#holdings .position-extended-price")).to_have_text("USD 105")
+                            expect(page.locator("#holdings .position-extended-change")).to_have_text("24h +0.96%")
+                            expect(page.locator("#holdings .position-weight")).to_have_text(f"{int(market)/int(nav)*100:.2f}%")
+                            assert page.evaluate("window.__radTestPosition===document.querySelector('#holdings .position')")
+                            assert abs(page.evaluate("window.scrollY")-start_y)<=2
+                        expect(page.get_by_role("columnheader",name="Trend")).to_have_count(0)
+                        expect(page.locator("#holdings .position").first.get_by_role("cell")).to_have_count(4)
+                        # Do not force the user back to an old scroll coordinate.
+                        page.evaluate("window.scrollTo(0,0)")
+                        quote.update(nav="2226",market="2104")
+                        expect(page.locator("#nav")).to_have_text("2,226")
+                        assert page.evaluate("window.scrollY")==0
+                        quote.update(nav="2227",market="2106",fallback=True)
+                        expect(page.locator("#nav")).to_have_text("2,227")
+                        expect(page.locator("#position-market-value-100")).to_have_text("NZ$ 2,106")
+                        expect(page.locator("#holdings .position-last")).to_have_text("USD 105.3")
+                        expect(page.locator("#holdings .position-change")).to_have_text("—")
+                        expect(page.locator("#holdings .position-trend")).to_have_count(0)
+                        quote.update(nav="2227",market="2110",estimate="2232",fallback=False)
+                        expect(page.locator("#nav")).to_have_text("2,232")
+                        expect(page.locator("#account-mode")).to_contain_text("IBKR Paper")
+                        expect(page.locator("#account-mode")).to_contain_text("Est. Net Liq")
+                        expect(page.locator("#account-mode")).to_contain_text("Overnight")
+                        expect(page.locator("#holdings .position-weight")).to_have_text(f"{2110/2232*100:.2f}%")
+                        quote.update(phase="Regular")
+                        expect(page.locator("#holdings .position-last")).to_have_text("USD 106")
+                        expect(page.locator("#holdings .position-change")).to_have_text("+2.00%")
+                        expect(page.locator("#holdings .position-extended-price")).to_be_hidden()
+                        expect(page.locator("#holdings .position-extended-change")).to_be_hidden()
+                    finally:
+                        page.unroute("**/api/dashboard",live_quote)
+                    expect(page.locator("#nav")).to_have_text("1,111")
+                    pages[0].locator("#flex-token").fill("synthetic-token")
+                    pages[0].locator("#flex-query").fill("1234")
+                    pages[0].locator("#flex-form button[type=submit]").click()
+                    expect(pages[0].locator("#flex-status")).to_contain_text("设置已保存")
+                    # The initial history read must have completed before testing persistence.
+                    expect(pages[0].locator("#history-source")).to_contain_text("来源：")
+                    pages[0].reload()
+                    expect(pages[0].locator("#nav")).to_have_text("1,111")
+                    expect(pages[0].locator("#flex-query")).to_have_value("1234")
+                    expect(pages[0].locator("#flex-token")).to_have_value("")
+                    assert b.request.get(app.origin+"/api/history").json()["flex_sync"]["status"]=="not_configured"
+                    flex.disable("U123")
+                    csrf=a.request.get(app.origin+"/api/session").json()["csrf"]
+                    assert b.request.post(app.origin+"/api/logout",data={},headers={"Origin":app.origin,"X-CSRF-Token":csrf}).status==403
+                    # Both active slots taken: a fresh visitor cannot inherit either.
+                    pages[2].locator("#entry-button").click()
+                    expect(pages[2].locator("#notice")).to_contain_text("正在使用")
+                    assert c.request.get(app.origin+"/api/dashboard").status==401
+                    pages[0].locator(".connection-tools summary").click()
+                    pages[0].locator("#logout").click()
+                    expect(pages[0].locator("#entry-button")).to_be_visible()
+                    assert a.request.get(app.origin+"/api/dashboard").status==401
+                    pages[2].locator("#entry-button").click()
+                    expect(pages[2].locator("#gateway-dialog")).to_be_visible()
+                    assert c.request.get(app.origin+"/api/dashboard").status==409
+                    assert b.request.get(app.origin+"/api/dashboard").json()["nav_nzd"]=="2222"
+                    for ctx in (b,c):
+                        sess=ctx.request.get(app.origin+"/api/session").json()
+                        assert ctx.request.post(app.origin+"/api/logout",data={},headers={"Origin":app.origin,"X-CSRF-Token":sess["csrf"]}).status==200
+                    assert not errors,errors
+                    assert owner.nav=="9999"
+                    print(f"{name}: broker-only entry, separate browser sessions, own login, no legacy password bypass, cross-session CSRF denial, capacity denial, fresh reallocation PASS")
+                finally:
+                    a.close();b.close();c.close();browser.close()
+        finally:server.shutdown();server.server_close();thread.join()
+
+def run_resident():
+    # Use the same browser cookie after a simulated day offline and an app
+    # restart, keeping the actual synthetic broker runtime alive.
+    with tempfile.TemporaryDirectory() as tmp,sync_playwright() as p:
+        state=Path(tmp)/"resident.json";now=[1000];counts={"prepare":0,"release":0}
+        owner=OwnBroker()
+        app=App(SimpleNamespace(broker=owner,lock=threading.RLock()),"legacy-pass","http://127.0.0.1")
+        runtime=[None]
+        def target(bound):
+            return App(SimpleNamespace(broker=bound,lock=threading.RLock()),"unused",app.origin,gateway_login=bound)
+        def prepare():
+            counts["prepare"]+=1
+            broker=OwnBroker();runtime[0]=broker
+            return target(BoundBroker(broker,OwnBridge(broker)))
+        def release():counts["release"]+=1;runtime[0].close()
+        def resume(account):
+            bound=BoundBroker(runtime[0],OwnBridge(runtime[0]))
+            bound.account=account;bound.submitted=True;bound.resident=True
+            return target(bound)
+        def pool():
+            return ResidentPool([Slot("primary",prepare,release,resume=resume)],state,clock=lambda:now[0],wall=lambda:now[0])
+        server=ThreadingHTTPServer(("127.0.0.1",0),handler(app));app.origin=f"http://127.0.0.1:{server.server_port}"
+        thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+        try:
+            for name in os.environ.get("RAD_TEST_BROWSERS","chromium,webkit").split(","):
+                app.owner_key=None
+                app.tenant_pool=pool()
+                app.tenant_pool.warm()  # BEFORE any page or login request
+                warmed=counts["prepare"]
+                browser=getattr(p,name).launch(headless=True)
+                context=browser.new_context()
+                guest=browser.new_context()
+                try:
+                    page=context.new_page();page.goto(app.origin)
+                    expect(page.locator("#entry-button")).to_be_enabled()
+                    page.locator("#entry-button").click()
+                    expect(page.locator("#ibkr-connect")).to_be_enabled()
+                    assert counts["prepare"]==warmed
+                    page.locator("#ibkr-username").fill("alice")
+                    page.locator("#ibkr-password").fill("synthetic-password")
+                    with page.expect_request(lambda req: req.method=="POST" and req.url.endswith("/api/gateway-login")):
+                        page.locator("#ibkr-connect").click()
+                    expect(page.locator("#gateway-dialog")).to_be_hidden(timeout=20000)
+                    expect(page.locator("#nav")).to_have_text("1,111")
+                    assert state.exists()
+                    expect(page.locator("#gateway-open")).to_be_hidden()
+                    # A previously authenticated connection can disappear
+                    # without any change to market prices or browser cookie.
+                    runtime[0].offline=True
+                    expect(page.locator("#connection")).to_have_text("未连接",timeout=5000)
+                    expect(page.locator("#notice")).to_contain_text("重新登录")
+                    expect(page.locator("#gateway-open")).to_be_visible()
+                    expect(page.locator("#nav")).to_have_text("—")
+                    # Simulate automatic recovery, without any login click.
+                    runtime[0].offline=False
+                    expect(page.locator("#nav")).to_have_text("1,111",timeout=8000)
+                    expect(page.locator("#gateway-open")).to_be_hidden()
+                    expect(page.locator("#gateway-dialog")).to_be_hidden()
+                    page.close()
+                    now[0]+=86400
+                    app.tenant_pool.reap()
+                    assert len(app.tenant_pool.leases)==1
+                    app.tenant_pool=pool();app.tenant_pool.warm()
+                    assert counts["prepare"]==warmed
+                    page=context.new_page();page.goto(app.origin)
+                    expect(page.locator("#nav")).to_have_text("1,111",timeout=20000)
+                    expect(page.locator("#gateway-dialog")).to_be_hidden()
+                    assert guest.request.get(app.origin+"/api/dashboard").status==401
+                    assert guest.request.post(app.origin+"/api/start",data={},headers={"Origin":app.origin}).status==409
+                    # Exact regression: an expired resident lease must reach a fresh
+                    # enabled login form, not a disabled Connect button.
+                    bound=next(iter(app.tenant_pool.leases.values())).target.engine.broker
+                    bound.verified_session=True
+                    runtime[0].offline=True
+                    # Do not force reauth_required: a real outage can leave the
+                    # native window in a non-login state indefinitely.
+                    bound.bridge.state='window_starting'
+                    expect(page.locator("#gateway-open")).to_be_visible(timeout=10000)
+                    expect(page.locator("#notice")).to_contain_text("重新登录")
+                    # Simulate a reverse-proxy reply lost AFTER the reset commits.
+                    def lose_reset_reply(route):
+                        response=route.fetch(timeout=20000)
+                        assert response.status==200
+                        route.abort("failed")
+                    page.route("**/api/gateway-login/reset",lose_reset_reply)
+                    page.locator("#gateway-open").click()
+                    expect(page.locator("#gateway-dialog")).to_be_visible()
+                    expect(page.locator("#ibkr-reset")).to_be_visible(timeout=10000)
+                    expect(page.locator("#ibkr-reset")).to_have_text("重新登录 IBKR")
+                    assert not bound.reauth_required
+                    assert counts["prepare"]==warmed
+                    expect(page.locator("#ibkr-login-spinner")).to_be_hidden()
+                    expect(page.locator("#ibkr-login-progress")).to_be_hidden()
+                    expect(page.locator("#ibkr-login-status")).to_contain_text("重新登录")
+                    # Manual mode must not issue additional readiness/status polls.
+                    reads=[]
+                    def record_read(request):
+                        if request.url.endswith(("/api/gateway-login/ready","/api/gateway-login/status")):reads.append(request.url)
+                    page.on("request",record_read)
+                    page.wait_for_timeout(1600)
+                    assert not reads, "Manual sign-in continued polling"
+                    expect(page.locator("#ibkr-login-spinner")).to_be_hidden()
+                    page.remove_listener("request",record_read)
+                    page.locator("#ibkr-reset").click()
+                    expect(page.locator("#ibkr-connect")).to_be_visible(timeout=20000)
+                    expect(page.locator("#ibkr-connect")).to_be_enabled(timeout=20000)
+                    expect(page.locator("#ibkr-username")).to_be_enabled()
+                    expect(page.locator("#ibkr-password")).to_be_enabled()
+                    assert counts["prepare"]==warmed+1
+                    page.unroute("**/api/gateway-login/reset",lose_reset_reply)
+                    page.locator("#ibkr-username").fill("alice")
+                    page.locator("#ibkr-password").fill("synthetic-password")
+                    page.locator("#ibkr-connect").click()
+                    expect(page.locator("#gateway-dialog")).to_be_hidden(timeout=20000)
+                    expect(page.locator("#nav")).to_have_text("1,111")
+                    # With credentials already filled, one explicit re-login click
+                    # prepares the runtime and submits once, without a second click.
+                    bound=next(iter(app.tenant_pool.leases.values())).target.engine.broker
+                    runtime[0].offline=True;bound.bridge.state="window_starting"
+                    expect(page.locator("#gateway-open")).to_be_visible(timeout=10000)
+                    page.locator("#gateway-open").click()
+                    expect(page.locator("#ibkr-reset")).to_be_visible(timeout=10000)
+                    expect(page.locator("#ibkr-login-spinner")).to_be_hidden()
+                    page.locator("#ibkr-username").fill("alice")
+                    page.locator("#ibkr-password").fill("synthetic-password")
+                    submissions=[]
+                    def record_submit(request):
+                        if request.method=="POST" and request.url.endswith("/api/gateway-login"):submissions.append(True)
+                    page.on("request",record_submit)
+                    page.locator("#ibkr-reset").click()
+                    expect(page.locator("#gateway-dialog")).to_be_hidden(timeout=20000)
+                    expect(page.locator("#nav")).to_have_text("1,111")
+                    assert submissions==[True]
+                    assert counts["prepare"]==warmed+2
+                    page.remove_listener("request",record_submit)
+                    # Enable the real production owner gate after the legacy
+                    # recovery regression above. Logout must not restart Gateway.
+                    app.owner_key=b"x"*32
+                    session=context.request.get(app.origin+"/api/session").json()
+                    old_cookie=next(c["value"] for c in context.cookies() if c["name"]=="rad_session")
+                    old_prepare=counts["prepare"];old_release=counts["release"]
+                    locked=context.request.post(app.origin+"/api/logout",data={},headers={"Origin":app.origin,"X-CSRF-Token":session["csrf"]})
+                    assert locked.status==200 and locked.json()["broker_retained"] is True
+                    assert counts["prepare"]==old_prepare and counts["release"]==old_release
+                    assert context.request.get(app.origin+"/api/dashboard").status==401
+                    assert guest.request.get(app.origin+"/api/history",headers={"Cookie":"rad_session="+old_cookie}).status==401
+                    assert guest.request.post(app.origin+"/api/start",data={},headers={"Origin":app.origin}).status==403
+                    denied=context.request.post(app.origin+"/api/start",data={},headers={"Origin":app.origin})
+                    assert denied.status==409 and denied.json()["code"]=="owner_reauth_required"
+                    wrong=context.request.post(app.origin+"/api/start",data={"password":"wrong"},headers={"Origin":app.origin})
+                    assert wrong.status==401
+                    page.reload()
+                    page.locator("#entry-button").click()
+                    expect(page.locator("#password")).to_be_visible()
+                    page.locator("#password").fill("legacy-pass")
+                    page.locator("#entry-button").click()
+                    expect(page.locator("#nav")).to_have_text("1,111",timeout=20000)
+                    expect(page.locator("#gateway-dialog")).to_be_hidden()
+                    assert counts["prepare"]==old_prepare and counts["release"]==old_release
+                    assert next(c["value"] for c in context.cookies() if c["name"]=="rad_session")!=old_cookie
+                    session=context.request.get(app.origin+"/api/session").json()
+                    assert context.request.post(app.origin+"/api/disconnect",data={},headers={"Origin":app.origin,"X-CSRF-Token":session["csrf"]}).status==200
+                    assert not state.exists()
+                    assert context.request.get(app.origin+"/api/dashboard").status==401
+                    app.tenant_pool.warm()
+                    assert counts["prepare"]==warmed+3
+                    assert guest.request.get(app.origin+"/health").json()["gateway_ready"] is True
+                    print(f"{name}: resident startup before login, one-day inactivity, cookie restore after backend restart, guest denial and rewarm PASS")
+                finally:context.close();guest.close();browser.close()
+        finally:server.shutdown();server.server_close();thread.join()
+
+def run_captcha():
+    # Real HTTP and both browser engines; deterministic Cloudflare stand-in.
+    # Production acceptance separately requires the real challenge iframe.
+    from rad.captcha import Turnstile
+    with tempfile.TemporaryDirectory() as tmp,sync_playwright() as p:
+        app=App(SimpleNamespace(broker=OwnBroker(),lock=threading.RLock()),"legacy-pass","http://127.0.0.1")
+        app.owner_key=b"x"*32
+        def prepare():
+            broker=OwnBroker();bound=BoundBroker(broker,OwnBridge(broker))
+            return App(SimpleNamespace(broker=bound,lock=threading.RLock()),"unused",app.origin,gateway_login=bound)
+        app.tenant_pool=ResidentPool([Slot("primary",prepare,lambda:None)],Path(tmp)/"resident.json")
+        server=ThreadingHTTPServer(("127.0.0.1",0),handler(app));app.origin=f"http://127.0.0.1:{server.server_port}"
+        redeemed=set()
+        def verify(token):
+            if token=="server-rejected":return {"success":False,"error-codes":["invalid-input-secret"]}
+            if token in redeemed:return {"success":False,"error-codes":["timeout-or-duplicate"]}
+            redeemed.add(token)
+            return {"success":token.startswith("synthetic-token"),"hostname":"127.0.0.1","action":"owner_login"}
+        app.captcha=Turnstile("synthetic_sitekey","synthetic_secret",app.origin,verify)
+        thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+        try:
+            for name in os.environ.get("RAD_TEST_BROWSERS","chromium,webkit").split(","):
+                browser=getattr(p,name).launch(headless=True);context=browser.new_context(viewport={"width":402,"height":874})
+                app.tenant_pool.warm()
+                page=context.new_page();attempts=[];errors=[]
+                redeemed.clear()
+                page.on("pageerror",lambda error:errors.append(str(error)))
+                script="""window.turnstile={render:(selector,opts)=>{window.challenge=opts;const frame=document.createElement('iframe');frame.title='synthetic challenge';document.querySelector(selector).append(frame);return 'widget';},remove:()=>{document.querySelector('#captcha-widget').replaceChildren();}};window.radTurnstileLoaded();"""
+                def route_script(route):
+                    attempts.append(1)
+                    if len(attempts)==1:route.abort("failed")
+                    else:route.fulfill(status=200,content_type="text/javascript",body=script)
+                page.route("https://challenges.cloudflare.com/turnstile/v0/api.js?*",route_script)
+                page.goto(app.origin)
+                expect(page.locator("#password")).to_be_visible()
+                expect(page.locator("#captcha-box")).to_be_visible()
+                expect(page.locator("#captcha-retry")).to_be_visible()
+                expect(page.locator("#entry-button")).to_be_disabled()
+                page.locator("#captcha-retry").click()
+                expect(page.locator("#captcha-widget iframe")).to_be_visible()
+                expect(page.locator("#entry-button")).to_be_disabled()
+                page.evaluate("window.challenge.callback('synthetic-token')")
+                expect(page.locator("#entry-button")).to_be_enabled()
+                page.evaluate("window.challenge['expired-callback']()")
+                expect(page.locator("#entry-button")).to_be_disabled()
+                expect(page.locator("#captcha-retry")).to_be_visible()
+                page.locator("#captcha-retry").click()
+                page.evaluate("window.challenge.callback('synthetic-token')")
+                page.locator("#password").fill("wrong")
+                page.locator("#entry-button").click()
+                expect(page.locator("#notice")).to_contain_text("设备授权密码错误")
+                expect(page.locator("#entry-button")).to_be_disabled()
+                assert context.request.get(app.origin+"/api/dashboard").status==401
+                # A green client widget must not mask server rejection.
+                page.evaluate("window.challenge.callback('server-rejected')")
+                page.locator("#password").fill("legacy-pass")
+                page.locator("#entry-button").click()
+                expect(page.locator("#captcha-status")).to_contain_text("invalid-input-secret")
+                expect(page.locator("#captcha-retry")).to_be_visible()
+                expect(page.locator("#entry-button")).to_be_disabled()
+                assert context.request.get(app.origin+"/api/dashboard").status==401
+                page.locator("#captcha-retry").click()
+                page.evaluate("window.challenge.callback('synthetic-token-fresh')")
+                page.locator("#password").fill("legacy-pass")
+                # Fresh leases must open the login form without first waiting
+                # for a full dashboard read (including an unavailable SDK).
+                premature_dashboard=[]
+                def reject_premature_dashboard(route):
+                    premature_dashboard.append(True)
+                    route.abort("failed")
+                page.route("**/api/dashboard",reject_premature_dashboard)
+                page.locator("#entry-button").click()
+                expect(page.locator("#gateway-dialog")).to_be_visible(timeout=5000)
+                expect(page.locator("#ibkr-connect")).to_be_enabled(timeout=5000)
+                assert not premature_dashboard
+                page.unroute("**/api/dashboard",reject_premature_dashboard)
+                page.locator("#ibkr-username").fill("alice")
+                page.locator("#ibkr-password").fill("synthetic-password")
+                page.locator("#ibkr-connect").click()
+                expect(page.locator("#nav")).to_have_text("1,111",timeout=20000)
+                session=context.request.get(app.origin+"/api/session").json()
+                assert context.request.post(app.origin+"/api/logout",data={},headers={"Origin":app.origin,"X-CSRF-Token":session["csrf"]}).json()["broker_retained"] is True
+                page.reload()
+                expect(page.locator("#entry-button")).to_be_enabled()
+                page.locator("#entry-button").click()
+                expect(page.locator("#captcha-widget iframe")).to_be_visible()
+                page.evaluate("window.challenge.callback('synthetic-token-recovery')")
+                page.locator("#password").fill("legacy-pass")
+                page.locator("#entry-button").click()
+                expect(page.locator("#nav")).to_have_text("1,111",timeout=20000)
+                assert redeemed=={"synthetic-token","synthetic-token-fresh","synthetic-token-recovery"}
+                session=context.request.get(app.origin+"/api/session").json()
+                assert context.request.post(app.origin+"/api/disconnect",data={},headers={"Origin":app.origin,"X-CSRF-Token":session["csrf"]}).status==200
+                assert not errors,errors
+                context.close();browser.close()
+                print(f"{name}: CAPTCHA load, expiry, denial, one-use successful entry and parked unlock PASS")
+        finally:server.shutdown();server.server_close();thread.join()
+
+if __name__=="__main__":
+    run()
+    run_resident()
+    run_captcha()

@@ -1,0 +1,30 @@
+{
+  "status": "illustrative_assumptions_not_user_measurements",
+  "candidates": [
+    {
+      "id": "demo",
+      "name_zh": "合成示例核查",
+      "name_chart": "Synthetic review",
+      "checks_per_week": {
+        "low": 1,
+        "central": 2,
+        "high": 3
+      },
+      "automation_fraction": {
+        "low": 0.25,
+        "central": 0.5,
+        "high": 0.75
+      },
+      "manual_minutes_per_check": 10,
+      "review_minutes_per_check": 2,
+      "maintenance_minutes_per_week": 1,
+      "exception_minutes_per_week": 1,
+      "build_minutes": {
+        "low": 10,
+        "central": 20,
+        "high": 30
+      },
+      "validation_gate": "Validate synthetic inputs before using private records."
+    }
+  ]
+}

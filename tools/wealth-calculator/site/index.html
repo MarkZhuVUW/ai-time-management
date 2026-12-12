@@ -1,0 +1,417 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#12253b" />
+    <meta
+      name="description"
+      content="比较留在奥克兰、卖房或移居澳洲的长期净资产与现金流。"
+    />
+    <meta name="release" content="dev" />
+    <title>澳新复利计算器</title>
+    <link rel="stylesheet" href="./styles.css" />
+    <script type="module" src="./app.mjs"></script>
+    <script>
+      document.addEventListener("DOMContentLoaded", () => {
+        const current=document.querySelector('meta[name="release"]').content;
+        const offline=document.getElementById("offlineStatus");
+        const supported="serviceWorker" in navigator&&window.isSecureContext&&current!=="dev"&&typeof DecompressionStream==="function";
+        const sw=supported?navigator.serviceWorker:null,scope=new URL("./",location.href).href;
+        let pending=false,registration=null,readyVersion=null,networkFailed=false,reloading=false,lastCheck=0,target=null,approved=null,offered=null,retryTimer=null,retryCount=0;
+        const valid=v=>typeof v==="string"&&/^[a-f0-9]{12}$/.test(v);
+        const versionOf=worker=>{if(!worker)return null;const u=new URL(worker.scriptURL);return u.searchParams.get("v")??u.pathname.match(/\/sw-([a-f0-9]{12})\.js$/)?.[1]??null;};
+        const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+        const snoozeKey="wealth-calculator:update-later:"+new URL(scope).pathname;
+        const noticeKey="wealth-calculator:pending-release:"+new URL(scope).pathname;
+        let dismissed=null,known=null;
+        function normalizeManifest(value){
+          if(!valid(value?.version))return null;
+          return {version:value.version,worker:value.worker==="sw-"+value.version+".js"?value.worker:"sw.js"};
+        }
+        try{dismissed=sessionStorage.getItem(snoozeKey);}catch{}
+        try{known=normalizeManifest(JSON.parse(localStorage.getItem(noticeKey)));}catch{}
+        function remember(manifest){
+          known=manifest.version===current?null:manifest;
+          try{if(known)localStorage.setItem(noticeKey,JSON.stringify(known));else localStorage.removeItem(noticeKey);}catch{}
+        }
+        function retryDiscovery(){
+          if(retryTimer||retryCount>=3||reloading||!navigator.onLine)return;
+          const delay=[1200,2500,5000][retryCount++];
+          retryTimer=setTimeout(()=>{retryTimer=null;lastCheck=0;if(!document.hidden)check();},delay);
+        }
+        const dialog=document.createElement("dialog");
+        dialog.id="updatePopup";dialog.className="update-popup";
+        dialog.setAttribute("aria-labelledby","updateTitle");
+        dialog.setAttribute("aria-describedby","updateDescription");
+        dialog.innerHTML='<h2 id="updateTitle">有新版本可用</h2><p id="updateDescription">更新后将保留你的全部参数、币种和缓存设置。</p><p id="updateMessage" role="status" class="muted"></p><div class="update-actions"><button type="button" class="button secondary" id="updateLater">稍后</button><button type="button" class="button primary" id="updateNow">立即更新</button></div>';
+        document.body.append(dialog);
+        const now=dialog.querySelector("#updateNow"),later=dialog.querySelector("#updateLater"),message=dialog.querySelector("#updateMessage");
+        function offer(version){
+          if(!valid(version)||version===current||reloading||approved===version)return;
+          offered=version;
+          if(dismissed===version||dialog.open)return;
+          const boot=document.querySelector(".pip-startup[open]");
+          if(boot||document.hidden)return;
+          message.textContent="";now.disabled=false;later.disabled=false;
+          // WebKit can delay the close event of the standby dialog. Retry an
+          // outstanding offer until the document is foregrounded and unblocked.
+          try{dialog.showModal();}catch{/* another modal is closing; retry */}
+        }
+        function postpone(){
+          if(now.disabled)return;
+          dismissed=offered;approved=null;
+          try{sessionStorage.setItem(snoozeKey,dismissed);}catch{}
+          dialog.close();
+        }
+        later.addEventListener("click",postpone);
+        dialog.addEventListener("cancel",e=>{e.preventDefault();postpone();});
+        now.addEventListener("click",async()=>{
+          if(!valid(offered)||reloading||now.disabled)return;
+          approved=offered;dismissed=null;
+          try{sessionStorage.removeItem(snoozeKey);}catch{}
+          now.disabled=true;later.disabled=true;message.textContent="正在准备新版…";
+          while(pending&&!reloading)await sleep(100);
+          if(!reloading)await check(true);
+        });
+        function status(){
+          const disconnected=!navigator.onLine||networkFailed;
+          offline.textContent=readyVersion===current
+            ? disconnected?"离线模式 · 本地计算可用":"离线缓存已就绪"
+            : supported?(disconnected?"离线缓存尚未就绪":"正在准备离线缓存…"):"此环境不支持离线缓存";
+          offline.dataset.ready=String(readyVersion===current);
+        }
+        async function complete(version){
+          if(!valid(version))return false;
+          const name="wealth-offline:"+scope+":"+version;
+          if(!await caches.has(name))return false;
+          const cache=await caches.open(name);
+          const files=await Promise.all(["index.html","retirement.html"].map(page=>cache.match(new URL("assets/"+version+"/"+page,scope).href)));
+          return files.every(Boolean);
+        }
+        function navigate(version){
+          if(reloading)return;
+          reloading=true;message.textContent="新版已就绪，正在重新加载…";
+          const url=new URL(location.href);
+          url.searchParams.set("v",version);url.searchParams.set("refresh",String(Date.now()));
+          location.replace(url.href);
+        }
+        async function inspect({allowPeer=false}={}){
+          if(!supported||reloading)return false;
+          const controllerVersion=versionOf(sw.controller);
+          readyVersion=await complete(controllerVersion)?controllerVersion:null;
+          status();
+          registration=await sw.getRegistration(scope)??registration;
+          const active=registration?.active;
+          const activeVersion=active?.state==="activated"?versionOf(active):null;
+          const desired=target??(allowPeer?activeVersion:null);
+          if(valid(desired)&&desired!==current&&(controllerVersion===desired||activeVersion===desired)&&await complete(desired)){
+            if(approved===desired){navigate(desired);return true;}
+            offer(desired);
+          }
+          return false;
+        }
+        async function check(install=false){
+          if(current==="dev"||reloading||pending)return;
+          if(!navigator.onLine){networkFailed=true;status();if(install){message.textContent="当前离线，恢复网络后可重试。";now.disabled=false;later.disabled=false;approved=null;}return;}
+          if(!install&&Date.now()-lastCheck<30000)return;
+          lastCheck=Date.now();pending=true;
+          try{
+            const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),6000);
+            let manifest;
+            try{
+              const response=await fetch("./release.json?t="+Date.now(),{cache:"no-store",signal:abort.signal});
+              if(!response.ok)throw Error("Release unavailable");
+              manifest=normalizeManifest(await response.json());
+              if(!manifest)throw Error("Invalid release");
+              remember(manifest);
+              retryCount=0;clearTimeout(retryTimer);retryTimer=null;
+            }catch(e){
+              // A previously discovered release remains actionable if a fresh
+              // manifest request transiently fails. The worker itself must
+              // still download, validate its version and complete installation.
+              if(!install||!known||known.version!==approved)throw e;
+              manifest=known;
+            }finally{clearTimeout(timer);}
+            const version=manifest.version;
+            networkFailed=false;target=version;
+            if(version===current){offered=null;if(dialog.open&&!install)dialog.close();}
+            if(version!==current&&approved!==version){
+              // A discovery is not approval. Keep the existing worker and cache.
+              approved=null;offer(version);
+              if(install)message.textContent="发现更新的版本，请再次确认。";
+              return;
+            }
+            if(!supported){
+              if(version!==current)navigate(version);
+              else if(install)dialog.close();
+              return;
+            }
+            if(await inspect())return;
+            const candidate=registration?.installing??registration?.waiting??registration?.active;
+            if(versionOf(candidate)!==version||(!registration?.installing&&!registration?.waiting&&!await complete(version))){
+              const path=manifest.worker==="sw-"+version+".js"?manifest.worker:"sw.js";
+              const retry=versionOf(candidate)===version?"&repair="+Date.now():"";
+              registration=await sw.register("./"+path+"?v="+version+retry,{scope:"./",updateViaCache:"none"});
+            }
+            const deadline=Date.now()+20000;
+            do{
+              if(await inspect())return;
+              if(version===current&&readyVersion===current){if(install)dialog.close();return;}
+              const worker=registration?.installing??registration?.waiting??registration?.active;
+              if(worker?.state==="redundant")throw Error("Worker installation failed");
+              if(version!==current)message.textContent="正在安装新版…";
+              await sleep(350);
+            }while(Date.now()<deadline&&!reloading);
+            if(!reloading&&install)message.textContent="更新尚未完成，请重试。";
+          }catch{
+            networkFailed=true;status();
+            if(install)message.textContent="更新未完成，当前版本仍可使用，请重试。";
+            else retryDiscovery();
+          }finally{
+            pending=false;status();
+            if(install&&!reloading){approved=null;now.disabled=false;later.disabled=false;}
+          }
+        }
+        status();
+        // Keep discovery across genuine close/reopen; postponement is session-only.
+        if(known&&known.version!==current&&navigator.onLine)setTimeout(()=>offer(known?.version),0);
+        if(supported){
+          const peer=()=>inspect({allowPeer:true}).catch(()=>{});
+          sw.addEventListener("controllerchange",peer);
+          sw.ready.then(()=>inspect({allowPeer:true})).catch(()=>{});
+          inspect({allowPeer:true}).catch(()=>{});
+        }
+        window.addEventListener("pageshow",()=>{if(supported)inspect({allowPeer:true}).catch(()=>{});check();});
+        window.addEventListener("offline",()=>{networkFailed=true;status();});
+        window.addEventListener("online",()=>{networkFailed=false;lastCheck=0;retryCount=0;status();if(known)offer(known.version);check();});
+        document.addEventListener("visibilitychange",()=>{if(!document.hidden){offer(offered);if(supported)inspect({allowPeer:true}).catch(()=>{});check();}});
+        // Foreground checks discover updates without touching FX or model state.
+        setInterval(()=>{if(!document.hidden)check();},60000);
+        setInterval(()=>{if(!document.hidden&&offered&&!dialog.open)offer(offered);},350);
+        window.addEventListener("focus",()=>{offer(offered);check();});
+        setTimeout(()=>check(),250);
+      });
+    </script>
+  <script src="./theme.js"></script>
+</head>
+  <body>
+<button class="theme-toggle" id="themeToggle" type="button" aria-label="切换显示主题">主题</button>
+    <header class="masthead">
+      <div class="shell intro">
+        <p class="eyebrow">
+          财务规划 <span aria-hidden="true">/</span> NZ · AU
+        </p>
+        <h1>澳新复利计算器</h1>
+        <p>比较四条居住路线下的长期净资产、每月现金流和房贷。</p>
+        <nav class="page-tabs" aria-label="页面导航"><a class="button secondary" href="./index.html" data-view="compare" aria-current="page">资产对比</a><a class="button secondary" href="#cash" data-view="cash">现金流与房贷</a><a class="button secondary" href="#annual" data-view="annual">年度资产构成</a><a class="button secondary" href="#sensitivity" data-view="sensitivity">敏感性分析</a><a class="button secondary" href="./retirement.html">财务自由</a></nav><div class="quick-links"><a href="#parameters" id="parameterLink">调整参数 ↓</a></div>
+        <p class="release"><span id="offlineStatus" role="status">正在检查离线缓存…</span> <button type="button" id="pipReplay" class="pip-replay" aria-label="重播 Pip-Boy 启动动画">☢ 重播动画</button></p>
+      </div>
+    </header>
+
+    <main class="shell dashboard">
+<section class="panel fx-panel" aria-labelledby="fxHeading">
+  <div class="section-heading"><h2 id="fxHeading">最新汇率</h2><p id="fxStatus" class="muted fx-status" role="status">正在读取汇率…</p></div>
+  <div class="fx-table-wrap"><table class="fx-table" aria-label="本币参考汇率"><caption id="fxBaseLabel">1 NZD 等于</caption><thead><tr><th scope="col">NZD</th><th scope="col">AUD</th><th scope="col">RMB</th><th scope="col">USD</th></tr></thead><tbody><tr><td data-fx-rate="NZD">—</td><td data-fx-rate="AUD">—</td><td data-fx-rate="RMB">—</td><td data-fx-rate="USD">—</td></tr></tbody></table></div>
+  <p class="muted fx-note">本币锁定输入金额；显示币种仅换算。ECB / Frankfurter 每日参考价（RMB 对应 CNY），每次新开会话只获取一次；切换 Tab、刷新、恢复联网不重新获取。离线使用最近缓存；汇率显示两位小数，基础参考汇率先四舍五入到两位再计算。长期模拟固定采用该汇率。</p>
+<div class="controls shared-display">            <label class="control" for="snapshotYear"
+              >对比年份
+              <select id="snapshotYear"></select>
+            </label>            <label class="control" for="currency"
+              >全局币种
+              <select id="currency">
+                <option value="NZD">NZD</option>
+                <option value="AUD">AUD</option>
+                <option value="RMB">RMB</option>
+                <option value="USD">USD</option>
+              </select>
+            </label>
+            <label class="toggle"><input type="checkbox" id="real" />以今天购买力显示（2% 通胀）</label></div>
+</section>
+      <p id="startup" class="notice" role="status">正在加载计算器…</p>
+      <p id="draftStatus" class="notice" role="status" hidden></p><button id="nextMissing" class="secondary" type="button" hidden></button>
+      <p id="modelStatus" class="notice" role="status" hidden></p>
+      <noscript
+        ><p class="notice">请启用 JavaScript 以运行计算器。</p></noscript
+      >
+
+      <section class="panel" id="comparePanel" aria-labelledby="horizon">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">路线对比</p>
+            <h2 id="horizon">净资产走势</h2>
+          </div>
+          <div class="controls">
+
+
+          </div>
+        </div>
+        <div class="chart-panel"><h3>四条路线长期净资产</h3><p class="muted" id="summaryUnit"></p><div id="summaryChart" class="chart" aria-label="四条路线净资产走势"></div></div>
+        <h3 class="table-heading">所选年份资产快照</h3><div id="kpis" class="kpis"></div>
+
+
+      </section>
+
+      <section class="panel" id="cash" aria-labelledby="cash-heading" hidden>
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">收支与房贷</p>
+            <h2 id="cash-heading">现金流与房贷核算</h2>
+          </div>
+          <label class="control" for="cashYear"
+            >查看年份
+            <select id="cashYear"></select>
+          </label>
+        </div>
+        <p class="muted">
+          按年度显示各路线的月均收支。卖房净额直接计入股票资产，搬家费用计入当期支出；房贷只按设定的定期还款金额偿还。
+        </p>
+        <div id="cashVisuals" class="analytics-grid"></div><h3 class="table-heading">月均现金流明细</h3><div
+          id="cashflow"
+          class="table-scroll"
+          tabindex="0"
+          role="region"
+          aria-label="现金流对比"
+        ></div>
+        <h3 class="table-heading">贷款还清与卖房</h3>
+        <div
+          id="mortgage"
+          class="table-scroll"
+          tabindex="0"
+          role="region"
+          aria-label="房贷与卖房对比"
+        ></div>
+      </section>
+
+      <section class="panel" id="annual" aria-labelledby="details-heading" hidden>
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">逐年明细</p>
+            <h2 id="details-heading">年度资产构成</h2>
+          </div>
+          <label class="control" for="detailRoute"
+            >查看路线
+            <select id="detailRoute"></select>
+          </label>
+        </div>
+        <p class="muted">所有资产、累计税费及供款以万所选货币显示；月均定投以所选货币/月显示。现金流及房贷金额也跟随全局币种。</p>
+        <div id="assetVisuals" class="analytics-grid"></div><h3 class="table-heading">逐年资产明细</h3><div
+          id="details"
+          class="table-scroll"
+          tabindex="0"
+          role="region"
+          aria-label="年度资产明细"
+        ></div>
+        <details class="data-disclosure" id="crossRouteAnalysis"><summary>跨路线资产指标与五年对比</summary>
+        <div class="chart-panel">
+          <div class="section-heading chart-heading">
+            <div>
+              <h3>长期资产走势</h3>
+              <p id="chartUnit" class="muted"></p>
+            </div>
+            <div class="chart-controls">
+              <label class="control" for="metric"
+                >图表指标
+                <select id="metric">
+                  <option value="total">总净资产</option>
+                  <option value="stock">可支配股票资产</option>
+                  <option value="super">退休金合计</option>
+                  <option value="avgDca">月均股票定投</option>
+                  <option value="debt">剩余房贷</option>
+                  <option value="equity">房产净权益（含中国）</option>
+                  <option value="china">中国资产</option>
+                </select>
+              </label>
+
+            </div>
+          </div>
+          <div id="chart" class="chart" aria-label="四条路线长期趋势"></div>
+        </div>
+        <details class="data-disclosure">
+          <summary>查看每 5 年的数据</summary>
+          <div
+            id="comparison"
+            class="table-scroll"
+            tabindex="0"
+            role="region"
+            aria-label="每五年路线对比"
+          ></div>
+        </details>
+        </details>
+        <div class="actions">
+          <button type="button" id="exportCsv">导出逐月 CSV（所选币种 · 名义金额）</button>
+        </div>
+      </section>
+
+      <section class="panel" id="sensitivity" aria-labelledby="sensitivityHeading" hidden>
+        <div class="section-heading"><div><p class="eyebrow">情景与风险</p><h2 id="sensitivityHeading">自动敏感性分析</h2></div></div>
+        <p class="muted">自动使用当前参数，按全局对比年份、币种及购买力计算。股票与退休金收益按原参数中的跟随关系变化；独立设定的退休金收益保持不变。分析不会修改已保存参数。</p>
+        <div id="sensitivityResults" aria-live="polite"></div>
+        <details class="data-disclosure"><summary>A / B · 持房与卖房差额来源</summary><div id="abComparison"></div></details>
+      </section>
+
+      <section
+        class="panel"
+        id="parameters"
+        aria-labelledby="parameter-heading"
+      >
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">情景设置</p>
+            <h2 id="parameter-heading">模型参数</h2>
+          </div>
+          <p id="storageStatus" class="storage-status" role="status">
+            有效输入自动保存到此浏览器
+          </p>
+        </div>
+        <p class="muted">
+          填写个人资产、收入、住房预算和移居计划即可比较四条路线。空框中的浅色数字是本次计算采用的默认值。「可选 · 单独调整情景」可分别修改卖房月份、退休金收益率和供款假设。
+        </p>
+        <p id="inputStatus" class="notice" role="status" hidden></p>
+        <details class="data-disclosure">
+          <summary>查看税表来源及更新日期</summary>
+          <p id="taxStatus" class="muted"></p>
+          <p class="muted">工资按全年居民年薪估算后逐月折算。新西兰按 4 月、澳洲按 7 月切换税年。超过已公布税表的年份沿用最近一期，早于收录范围时使用最早一期。澳洲按单人、非退休人士、无合规私人住院险估算 Medicare levy 和 MLS；税率、供款上限及投资税自动应用，无需填写税务参数。</p>
+          <div id="taxSources" class="actions"></div>
+        </details>
+        <div class="base-currency-setting">
+          <label class="control" for="baseCurrency">本币 · 锁定输入<select id="baseCurrency" aria-describedby="baseCurrencyHelp"><option>NZD</option><option>AUD</option><option>RMB</option><option>USD</option></select></label>
+          <p id="baseCurrencyHelp" class="muted">切换本币保留输入数值及精度，按新币种重算（100000 NZD → 100000 AUD）。财务自由支出同步，百分比和年份不变；显示币种仅换算结果。</p>
+        </div>
+        <div id="fields" class="parameter-groups"></div>
+        <details class="property-note" id="apartmentNote" aria-label="墨尔本公寓自动假设">
+          <summary>D · 墨尔本一室老公寓 · 全款</summary>
+          <p>卖出奥克兰房产并赴澳后立即全款购入，无澳洲房贷。参考价 <strong>A$390,000</strong>（<a href="https://upaustralia.com.au/research/q3-2026-melbourne-apartment-market/">2026年第三季内城一室公寓中位价</a>，作为均价代理，并非低层老公寓专门统计），购房前仍正常计租金。</p>
+          <p>物业费按 <strong>A$2,000/年</strong>（<a href="https://www.turnbullcook.com.au/body-corporate-fees-in-victoria-a-simple-guide-for-owners-corporations/">低层无电梯楼型 A$1,000–3,000 区间中点</a>）；另计市政费 A$1,100、水固定费 A$800、个人财物保险 A$300、自付维护准备 A$800，合计持有成本 <strong>A$5,000/年</strong>，每年增3.5%。后四项为规划预算，不是市场统计均值；楼宇保险通常已含物业费，不重复计入。</p>
+          <p>律师与登记等一次性费用按 A$2,500预算，印花税按维州普通自住税表自动计算。假设满足新西兰公民在澳居住条件，不加海外买家附加税，不预设首置优惠；公寓名义房价增长暂按0%，大额特别征费未单列。现金不足时如实显示缺口，不自动借款。</p>
+        </details>
+        <details class="property-note" id="automaticTaxNote" aria-label="自动税务与入籍说明">
+          <summary>税务与入籍 · 自动计算</summary>
+          <p>按工资、供款、资产和当地财年自动扣除所得税、ACC、ESCT、PIR／FIF、Medicare、MLS、Super供款税及适用的Division 293／296；官方已公布税表按生效日期切换，之后沿用最新一期，不假设税档自动上涨。NZ 自住收租继续按原有不缴税的情景假设。</p>
+          <p>默认持新西兰护照赴澳并符合非保护 SCV 的 temporary resident 条件（本人及配偶均非澳洲社会保障法居民）。<a href="https://immi.homeaffairs.gov.au/entering-and-leaving-australia/new-zealand-citizens/pathway-to-permanent-resident-and-citizenship">满四年且满足居住等条件即申请入籍</a>；模型以赴澳第48个月作为尽早入籍的计税近似，实际须审批并完成宣誓，可能更晚。届时海外股票按市值重置CGT成本，之后扣股息税和已实现资本利得税，Super继续独立计税。八年滚动持有和2027年7月CGT规则自动应用；不代表逐笔报税结果。</p>
+        </details>
+        <div class="actions">
+          <button type="button" id="importParameters">导入完整设置 JSON</button>
+          <button type="button" id="saveParameters">导出完整设置 JSON</button>
+          <button type="button" id="makeBaseline">设为个人默认</button>
+          <button type="button" id="reset">清空参数</button>
+          <input type="file" id="load" accept=".json,application/json" hidden />
+        </div>
+        <p id="baselineStatus" class="muted" role="status"></p>
+      </section>
+
+      <details class="panel model-notes" id="modelNotes">
+        <summary>模型口径与局限</summary>
+        <p>
+          净资产包括股票、退休金、当地房产和未出售的中国资产，扣除剩余房贷和未融资缺口。中国资产出售后回款划入 IBKR 或优先回补缺口，不重复计入房产。缺口在可动用股票耗尽后单独累计。房贷按每年实际还款次数模拟，银行计息日历可能不同。股票按税前总回报计算后单独扣税，模拟期内持续工作，未自动计入退休或政府养老金。
+        </p>
+        <p>
+          新西兰 IBKR 以初始余额近似历史成本，按财年比较 FDR 与 CV，未模拟 quick-sale。PIR 使用前两财年估算收入，缺少历史时从当前收入推算。澳洲按月年化估税，供款额度按财年累计；投资税采用成本池近似，不逐笔报税。模型未计国外预扣税抵免、KiwiSaver 政府补助、公共养老金或退休账户解锁。<a href="https://www.ato.gov.au/individuals-and-families/investments-and-assets/capital-gains-tax/calculating-your-cgt/cgt-discount">ATO CGT 折扣规则</a> · <a href="https://www.ato.gov.au/tax-rates-and-codes/key-superannuation-rates-and-thresholds/super-guarantee">澳洲雇主供款比例</a> · <a href="https://pages.stern.nyu.edu/~adamodar/New_Home_Page/datafile/histretSP.html">标普历史收益</a>。
+        </p>
+      </details>
+    </main>
+  </body>
+</html>

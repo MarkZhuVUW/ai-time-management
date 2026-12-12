@@ -1,0 +1,72 @@
+name: Ferry realtime isolated Oracle deployment
+on:
+  push:
+    branches: [master]
+    paths:
+      - '.github/workflows/ferry-realtime.yml'
+      - 'tools/ferry-dashboard/**'
+      - '!tools/ferry-dashboard/README.md'
+      - '!tools/ferry-dashboard/deploy/README.md'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ferry-realtime-oracle
+  cancel-in-progress: false
+jobs:
+  deploy:
+    if: >-
+      github.event.repository.private == true && (github.ref == 'refs/heads/master')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      - name: Ferry automated regressions
+        run: |
+          node --test tools/ferry-dashboard/*.test.mjs
+          python3 -m py_compile tools/ferry-dashboard/deploy/*.py
+      - name: Verify real AT API subscription and response shape
+        env:
+          AT_API_KEY: ${{ secrets.AT_API_KEY }}
+        run: |
+          python3 - <<'PY'
+          import json,os,time,urllib.request,urllib.error
+          key=os.environ.get("AT_API_KEY","")
+          if not key:raise SystemExit("AT_API_KEY missing")
+          for path in ("tripupdates","servicealerts"):
+              request=urllib.request.Request("https://api.at.govt.nz/realtime/legacy/"+path,headers={"Ocp-Apim-Subscription-Key":key,"Accept":"application/json"})
+              try:
+                  with urllib.request.urlopen(request,timeout=20) as r:
+                      raw=r.read(20_000_001)
+                  if len(raw)>20_000_000:raise ValueError("oversize")
+                  feed=json.loads(raw)
+                  if isinstance(feed,dict) and isinstance(feed.get('response'),dict):feed=feed['response']
+                  if not isinstance(feed,dict) or not isinstance(feed.get('entity'),list) or not isinstance(feed.get('header'),dict):raise ValueError('shape')
+                  age=time.time()-float(feed['header']['timestamp'])
+                  if not -30<=age<=300:raise ValueError('timestamp freshness')
+              except urllib.error.HTTPError as e:raise SystemExit(path+" HTTP "+str(e.code)) from None
+              except (ValueError,KeyError,TypeError) as e:raise SystemExit(path+' invalid shape, timestamp or size ('+type(e).__name__+')') from None
+              except Exception as e:raise SystemExit(path+' request failed ('+type(e).__name__+')') from None
+              print(path+" verified: "+str(len(feed["entity"]))+" entities")
+          PY
+      - name: Stage isolated Ferry site
+        run: python3 tools/ferry-dashboard/scripts/stage.py "${{ runner.temp }}/ferry-site"
+      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
+        with:
+          oauth-client-id: ${{ secrets.RAD_TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.RAD_TS_OAUTH_SECRET }}
+          tags: tag:rad-deploy
+      - name: Deploy independent Ferry service over pinned private transport
+        env:
+          AT_API_KEY: ${{ secrets.AT_API_KEY }}
+          RAD_DEPLOY_HOST: ${{ secrets.RAD_DEPLOY_HOST }}
+          RAD_DEPLOY_KNOWN_HOSTS: ${{ secrets.RAD_DEPLOY_KNOWN_HOSTS }}
+          RAD_OCI_ADMIN_SSH_KEY: ${{ secrets.RAD_OCI_ADMIN_SSH_KEY }}
+          RAD_OCI_PUBLIC_HOST: ${{ secrets.RAD_OCI_PUBLIC_HOST }}
+          FERRY_STAGE: ${{ runner.temp }}/ferry-site
+        run: python3 tools/ferry-dashboard/deploy/install.py
