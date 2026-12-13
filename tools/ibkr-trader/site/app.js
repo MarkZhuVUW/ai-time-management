@@ -54,7 +54,7 @@ function ensureCaptcha(){
         'error-callback':()=>{fail('Cloudflare 人机验证未完成，请重试。');return true;}
       });
       captchaLoading=false;
-      if(active()&&!captchaToken){clearTimeout(captchaTimer);captchaTimer=setTimeout(()=>fail('人机验证尚未完成，可以重试。'),45000);captchaStatus('请完成 Cloudflare 人机验证');}
+      if(active()&&!captchaToken){clearTimeout(captchaTimer);captchaTimer=setTimeout(()=>fail('人机验证尚未完成，可以重试；若在应用内打开，请改用 Safari 或 Chrome 直接打开此网址。'),45000);captchaStatus('请完成 Cloudflare 人机验证');}
     }catch{fail('Cloudflare 组件无法启动，请重试。');}
   };
   captchaTimer=setTimeout(()=>fail('Cloudflare 加载超时，请检查网络或内容拦截设置后重试。'),12000);
@@ -334,9 +334,9 @@ $('login-form').addEventListener('submit',event=>{event.preventDefault();action(
           break;
         }
         catch(error){
-          if(error.code==='owner_reauth_required'){
+          if(error.code==='owner_reauth_required'||(error.code==='tenant_capacity'&&residentMode)){
             showOwnerProof(true);$('password').focus();
-            throw new Error('请重新输入 Rad Trader 网站访问密码，恢复常驻 IBKR 连接。');
+            throw new Error('请验证 Rad Trader 网站访问密码以在此浏览器恢复连接；旧浏览器会话将退出，Gateway 保持运行。');
           }
           if(error.code==='owner_required'){
             showOwnerProof(Boolean(captchaSitekey&&residentMode));$('password').focus();
@@ -823,7 +823,7 @@ async function boot(){
     h=await api('/health',undefined,10000);captchaSitekey=h.captcha_sitekey||null;brokerOnly=h.login_mode==='broker';residentMode=h.resident_gateway&&h.owner_gate;$('disconnect-ibkr').hidden=!residentMode;
     if(brokerOnly){
       $('password-label').hidden=true;$('password').required=false;$('password').disabled=true;
-      $('entry-description').textContent=h.resident_gateway?'IBKR Gateway 常驻运行。同一浏览器可恢复已有会话；其他访客无法读取账户。':'直接登录自己的 IBKR 账户。每个连接使用独立的认证会话。';
+      $('entry-description').textContent=h.resident_gateway?'IBKR Gateway 常驻运行。更换浏览器时验证网站密码即可恢复；旧网页会话将退出，其他访客无法读取账户。':'直接登录自己的 IBKR 账户。每个连接使用独立的认证会话。';
       $('entry-button').textContent='登录 IBKR';
       $('gateway-advanced').hidden=true;
       $('gateway-help-copy').textContent='使用 IBKR 账号登录。';

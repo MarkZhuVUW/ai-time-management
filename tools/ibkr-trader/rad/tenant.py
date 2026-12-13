@@ -410,7 +410,23 @@ class ResidentPool(TenantPool):
                 self.leases[self.key(token)]=lease;self.parked=None;self.last_saved=self.wall()
                 event("tenant_slot",outcome="parked_reclaimed")
                 return token,csrf
-            if self.leases:raise TenantError("tenant_capacity","IBKR instance is in use（正在使用）；请使用原登录浏览器或先退出")
+            if self.leases:
+                if not reauthenticated:
+                    raise TenantError("tenant_capacity","IBKR instance is in use（正在使用）；请使用原登录浏览器或先退出")
+                if len(self.leases)!=1:
+                    raise TenantError("tenant_unavailable","常驻会话状态异常，请稍后重试")
+                old_key,lease=next(iter(self.leases.items()))
+                token,csrf=secrets.token_urlsafe(32),secrets.token_urlsafe(32)
+                now=self.clock();account=lease.target.engine.broker.account
+                # Fresh owner proof transfers the existing runtime. Persist the
+                # rotated identity before revoking the old browser's lease.
+                if account:
+                    atomic_json(self.state,{"key":self.key(token),"csrf":csrf,"account":account,"expires":self.wall()+self.cookie_age})
+                lease.csrf=csrf;lease.touched=now;lease.started=now
+                self.leases.pop(old_key);self.leases[self.key(token)]=lease
+                if account:self.last_saved=self.wall()
+                event("tenant_slot",outcome="owner_reclaimed")
+                return token,csrf
             if self.restoring or self.warmed is None:raise TenantError("tenant_starting","IBKR Gateway 正在启动，请稍后重试")
             now=self.clock()
             while self.allocations and now-self.allocations[0]>=60:self.allocations.popleft()

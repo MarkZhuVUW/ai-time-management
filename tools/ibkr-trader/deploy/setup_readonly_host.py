@@ -39,6 +39,21 @@ def gateway_installer(machine):
         raise RuntimeError("Unsupported native Gateway architecture") from None
 
 
+def gateway_runtime_options(contents, machine):
+    """Use the upstream legacy WebKit loader on native ARM.
+
+    The deployed bundled JavaFX crashes in HTTP2Loader's completion callback.
+    Keep the vendor runtime, TLS defaults, native sign-in agent and heap limits.
+    This is a targeted compatibility mitigation, not a broker session bypass.
+    """
+    gateway_installer(machine)  # Reject unreviewed processors before mutation.
+    if machine.lower() not in ("aarch64", "arm64"):
+        return contents
+    prefix = "-Dcom.sun.webkit.useHTTP2Loader="
+    lines = [line for line in contents.splitlines() if not line.strip().startswith(prefix)]
+    return "\n".join(lines + [prefix + "false"]) + "\n"
+
+
 BASE = Path("/opt/rad-ibgateway")
 HOME = Path("/var/lib/rad-ibgateway")
 WEB_FIREWALL = '''import shutil,subprocess
@@ -241,7 +256,8 @@ def setup(data):
     options = BASE / "gateway/ibgateway.vmoptions"
     if options.exists():
         lines = [line for line in options.read_text().splitlines() if not line.startswith(("-Xmx", "-Xms", "-javaagent:/opt/rad-ibgateway/login-agent.jar"))]
-        options.write_text("\n".join(lines + ["-Xmx256m", "-Xms64m", "-javaagent:" + str(agent) + "=/run/rad-gateway-login/control.sock"]) + "\n")
+        contents = "\n".join(lines + ["-Xmx256m", "-Xms64m", "-javaagent:" + str(agent) + "=/run/rad-gateway-login/control.sock"]) + "\n"
+        options.write_text(gateway_runtime_options(contents, platform.machine()))
     if not (BASE / "venv/bin/python").exists():
         run(["python3", "-m", "venv", str(BASE / "venv")])
     installed = BASE / "official-sdk-installed"

@@ -47,6 +47,25 @@ class ReadonlySetupTests(unittest.TestCase):
             self.assertTrue(url.startswith("https://download2.interactivebrokers.com/installers/ibgateway/"))
             self.assertRegex(digest, r"^[a-f0-9]{64}$")
 
+    def test_arm_webkit_fallback_preserves_heap_bridge_and_tls_options(self):
+        original = ("-Xmx1024m\n-Xms64m\n-Djavax.net.ssl.trustStore=/etc/ssl/private/vendor-store\n"
+                    "-javaagent:/opt/rad-ibgateway/login-agent.jar=/run/rad-gateway-login/control.sock\n"
+                    "-Dcom.sun.webkit.useHTTP2Loader=true\n-Dcom.sun.webkit.useHTTP2Loader=true\n")
+        for machine in ("aarch64", "arm64"):
+            result = host.gateway_runtime_options(original, machine)
+            self.assertEqual(result.count("-Dcom.sun.webkit.useHTTP2Loader="), 1)
+            self.assertIn("-Dcom.sun.webkit.useHTTP2Loader=false\n", result)
+            for line in original.splitlines()[:4]:
+                self.assertIn(line + "\n", result)
+            self.assertEqual(host.gateway_runtime_options(result, machine), result)
+
+    def test_webkit_mitigation_does_not_change_x64_or_accept_other_processors(self):
+        original = "-Xmx256m\n-Dcom.sun.webkit.useHTTP2Loader=true\n"
+        for machine in ("x86_64", "AMD64"):
+            self.assertEqual(host.gateway_runtime_options(original, machine), original)
+        with self.assertRaisesRegex(RuntimeError, "Unsupported native Gateway architecture"):
+            host.gateway_runtime_options(original, "ppc64le")
+
     def test_unsupported_processor_fails_before_host_setup_or_network_access(self):
         with patch.object(host.os, "geteuid", return_value=0), \
              patch.object(host.platform, "machine", return_value="ppc64le"), \

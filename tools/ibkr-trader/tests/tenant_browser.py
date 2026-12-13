@@ -365,10 +365,13 @@ def run_captcha():
     with tempfile.TemporaryDirectory() as tmp,sync_playwright() as p:
         app=App(SimpleNamespace(broker=OwnBroker(),lock=threading.RLock()),"legacy-pass","http://127.0.0.1")
         app.owner_key=b"x"*32
+        counts={"prepare":0,"release":0}
         def prepare():
+            counts["prepare"]+=1
             broker=OwnBroker();bound=BoundBroker(broker,OwnBridge(broker))
             return App(SimpleNamespace(broker=bound,lock=threading.RLock()),"unused",app.origin,gateway_login=bound)
-        app.tenant_pool=ResidentPool([Slot("primary",prepare,lambda:None)],Path(tmp)/"resident.json")
+        def release():counts["release"]+=1
+        app.tenant_pool=ResidentPool([Slot("primary",prepare,release)],Path(tmp)/"resident.json")
         server=ThreadingHTTPServer(("127.0.0.1",0),handler(app));app.origin=f"http://127.0.0.1:{server.server_port}"
         redeemed=set()
         def verify(token):
@@ -438,6 +441,41 @@ def run_captcha():
                 page.locator("#ibkr-password").fill("synthetic-password")
                 page.locator("#ibkr-connect").click()
                 expect(page.locator("#nav")).to_have_text("1,111",timeout=20000)
+                # A trusted device with a lost/different browser session must be
+                # offered fresh owner proof; its device cookie cannot take over.
+                old_context=context;old_csrf=context.request.get(app.origin+"/api/session").json()["csrf"]
+                before=counts.copy()
+                recovered=browser.new_context(viewport={"width":402,"height":874},is_mobile=True,has_touch=True)
+                recovered.add_cookies([cookie for cookie in context.cookies() if cookie["name"]=="rad_device"])
+                next_page=recovered.new_page()
+                next_page.on("pageerror",lambda error:errors.append(str(error)))
+                next_page.route("https://challenges.cloudflare.com/turnstile/v0/api.js?*",lambda route:route.fulfill(status=200,content_type="text/javascript",body=script))
+                next_page.goto(app.origin)
+                expect(next_page.locator("#password")).to_be_hidden()
+                next_page.locator("#entry-button").click()
+                expect(next_page.locator("#password")).to_be_visible()
+                expect(next_page.locator("#captcha-widget iframe")).to_be_visible()
+                expect(next_page.locator("#notice")).to_contain_text("旧浏览器会话将退出")
+                expect(next_page.locator("#entry-button")).to_be_disabled()
+                assert old_context.request.get(app.origin+"/api/dashboard").status==200
+                replay=recovered.request.post(app.origin+"/api/start",data={"password":"legacy-pass","captcha":"synthetic-token-fresh"},headers={"Origin":app.origin})
+                assert replay.status==409 and replay.json()["code"]=="captcha_required"
+                assert old_context.request.get(app.origin+"/api/dashboard").status==200
+                assert counts==before
+                next_page.evaluate("window.challenge.callback('synthetic-token-owner-wrong')")
+                next_page.locator("#password").fill("wrong")
+                next_page.locator("#entry-button").click()
+                expect(next_page.locator("#notice")).to_contain_text("设备授权密码错误")
+                assert old_context.request.get(app.origin+"/api/dashboard").status==200
+                next_page.evaluate("window.challenge.callback('synthetic-token-owner-recover')")
+                next_page.locator("#password").fill("legacy-pass")
+                next_page.locator("#entry-button").click()
+                expect(next_page.locator("#nav")).to_have_text("1,111",timeout=20000)
+                assert old_context.request.get(app.origin+"/api/dashboard").status==401
+                assert old_context.request.post(app.origin+"/api/logout",data={},headers={"Origin":app.origin,"X-CSRF-Token":old_csrf}).status==401
+                assert recovered.request.get(app.origin+"/api/dashboard").status==200
+                assert counts==before,"Owner recovery restarted the resident Gateway"
+                old_context.close();context=recovered;page=next_page
                 session=context.request.get(app.origin+"/api/session").json()
                 assert context.request.post(app.origin+"/api/logout",data={},headers={"Origin":app.origin,"X-CSRF-Token":session["csrf"]}).json()["broker_retained"] is True
                 page.reload()
@@ -448,12 +486,12 @@ def run_captcha():
                 page.locator("#password").fill("legacy-pass")
                 page.locator("#entry-button").click()
                 expect(page.locator("#nav")).to_have_text("1,111",timeout=20000)
-                assert redeemed=={"synthetic-token","synthetic-token-fresh","synthetic-token-recovery"}
+                assert redeemed=={"synthetic-token","synthetic-token-fresh","synthetic-token-owner-wrong","synthetic-token-owner-recover","synthetic-token-recovery"}
                 session=context.request.get(app.origin+"/api/session").json()
                 assert context.request.post(app.origin+"/api/disconnect",data={},headers={"Origin":app.origin,"X-CSRF-Token":session["csrf"]}).status==200
                 assert not errors,errors
                 context.close();browser.close()
-                print(f"{name}: CAPTCHA load, expiry, denial, one-use successful entry and parked unlock PASS")
+                print(f"{name}: CAPTCHA denial, fresh owner recovery across mobile browsers, old cookie revocation and parked unlock PASS")
         finally:server.shutdown();server.server_close();thread.join()
 
 if __name__=="__main__":

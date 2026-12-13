@@ -405,6 +405,82 @@ class ResidentLockTests(unittest.TestCase):
             self.assertEqual(release.call_count,2)
 
 
+
+class ResidentOwnerRecoveryTests(unittest.TestCase):
+    def make_pool(self,state):
+        prepare=Mock(side_effect=lambda:fixture()[0]);release=Mock()
+        def resume(account):
+            target,_,_=fixture();bound=target.engine.broker
+            bound.account=account;bound.submitted=True;bound.resident=True;bound.verified_session=True
+            return target
+        slot=Slot("primary",prepare,release,resume=Mock(side_effect=resume))
+        pool=ResidentPool([slot],state,clock=lambda:1000,wall=lambda:1000)
+        pool.warm();token,csrf=pool.start()
+        return pool,slot,token,csrf
+
+    def test_new_owner_proof_rotates_live_lease_and_survives_web_restart_without_gateway_reset(self):
+        with tempfile.TemporaryDirectory() as folder:
+            state=Path(folder)/"resident.json"
+            pool,slot,old,old_csrf=self.make_pool(state)
+            with pool.access(old) as lease:
+                target=lease.target;bound=target.engine.broker
+                bound.login({});bound.snapshot()
+            with self.assertRaises(Rejected) as denied:pool.start()
+            self.assertEqual(denied.exception.code,"tenant_capacity")
+            with pool.access(old) as current:self.assertIs(current.target,target)
+            new,csrf=pool.start(reauthenticated=True)
+            self.assertNotEqual(new,old);self.assertNotEqual(csrf,old_csrf)
+            with self.assertRaises(PermissionError):
+                with pool.access(old):pass
+            with pool.access(new) as current:
+                self.assertIs(current.target,target);self.assertEqual(current.csrf,csrf)
+                self.assertEqual(current.target.engine.broker.account,"U123")
+            saved=json.loads(state.read_text())
+            self.assertEqual(saved["key"],pool.key(new));self.assertEqual(saved["csrf"],csrf)
+            self.assertNotIn(new,state.read_text());self.assertNotIn(old,state.read_text())
+            restored=ResidentPool([slot],state,clock=lambda:1000,wall=lambda:1000)
+            restored.warm()
+            with restored.access(new) as current:self.assertEqual(current.target.engine.broker.account,"U123")
+            with self.assertRaises(PermissionError):
+                with restored.access(old):pass
+            slot.prepare.assert_called_once();slot.release.assert_not_called()
+            bound.broker.close.assert_not_called()
+
+    def test_owner_can_recover_pending_login_without_persisting_an_unverified_account(self):
+        with tempfile.TemporaryDirectory() as folder:
+            state=Path(folder)/"resident.json"
+            pool,slot,old,_=self.make_pool(state)
+            target=next(iter(pool.leases.values())).target
+            new,_=pool.start(reauthenticated=True)
+            self.assertFalse(state.exists())
+            with self.assertRaises(PermissionError):
+                with pool.access(old):pass
+            with pool.access(new) as lease:
+                self.assertIs(lease.target,target);self.assertIsNone(lease.target.engine.broker.account)
+            slot.prepare.assert_called_once();slot.release.assert_not_called()
+
+    def test_failed_state_write_preserves_old_ownership_and_csrf(self):
+        with tempfile.TemporaryDirectory() as folder:
+            state=Path(folder)/"resident.json"
+            pool,slot,old,csrf=self.make_pool(state)
+            with pool.access(old) as lease:
+                lease.target.engine.broker.login({});lease.target.engine.broker.snapshot()
+            saved=state.read_bytes()
+            with patch("rad.tenant.atomic_json",side_effect=OSError("synthetic write failure")):
+                with self.assertRaises(OSError):pool.start(reauthenticated=True)
+            self.assertEqual(state.read_bytes(),saved);self.assertEqual(list(pool.leases),[pool.key(old)])
+            with pool.access(old) as current:self.assertEqual(current.csrf,csrf)
+            slot.release.assert_not_called();slot.prepare.assert_called_once()
+
+    def test_ambiguous_resident_ownership_is_not_reassigned(self):
+        with tempfile.TemporaryDirectory() as folder:
+            pool,slot,old,_=self.make_pool(Path(folder)/"resident.json")
+            lease=next(iter(pool.leases.values()));pool.leases["unexpected"]=lease
+            with self.assertRaises(Rejected) as denied:pool.start(reauthenticated=True)
+            self.assertEqual(denied.exception.code,"tenant_unavailable")
+            self.assertIs(pool.leases[pool.key(old)],lease)
+            slot.release.assert_not_called()
+
 class FastIdentityTests(unittest.TestCase):
     def test_identity_precedes_full_account_download_and_requires_own_login(self):
         target,broker,bridge=fixture();bound=target.engine.broker
