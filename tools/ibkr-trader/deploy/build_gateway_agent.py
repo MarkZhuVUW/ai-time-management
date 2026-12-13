@@ -15,7 +15,7 @@ def build(output, revision):
     subprocess.run(["javac", "--release", "17", "-proc:none", "-g:none", "-d", str(classes),
                     str(root / "src/rad/gateway/LoginAgent.java")], check=True, timeout=60)
     subprocess.run(["javac", "--release", "17", "-proc:none", "-cp", str(classes), "-d", str(tests),
-                    str(root / "tests/rad/gateway/LoginAgentTest.java")], check=True, timeout=60)
+                    *map(str, sorted((root / "tests").rglob("*.java")))], check=True, timeout=60)
     subprocess.run(["xvfb-run", "-a", "java", "-ea", "-cp", str(classes)+":"+str(tests),
                     "rad.gateway.LoginAgentTest"], check=True, timeout=60)
     manifest = output / "MANIFEST.MF"

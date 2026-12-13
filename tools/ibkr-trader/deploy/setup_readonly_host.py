@@ -39,19 +39,13 @@ def gateway_installer(machine):
         raise RuntimeError("Unsupported native Gateway architecture") from None
 
 
-def gateway_runtime_options(contents, machine):
-    """Use the upstream legacy WebKit loader on native ARM.
-
-    The deployed bundled JavaFX crashes in HTTP2Loader's completion callback.
-    Keep the vendor runtime, TLS defaults, native sign-in agent and heap limits.
-    This is a targeted compatibility mitigation, not a broker session bypass.
-    """
-    gateway_installer(machine)  # Reject unreviewed processors before mutation.
-    if machine.lower() not in ("aarch64", "arm64"):
-        return contents
-    prefix = "-Dcom.sun.webkit.useHTTP2Loader="
-    lines = [line for line in contents.splitlines() if not line.strip().startswith(prefix)]
-    return "\n".join(lines + [prefix + "false"]) + "\n"
+def gateway_audio_package(os_release):
+    """JavaFX media capability queries need ALSA even when no audio is played."""
+    packages = {"20.04": "libasound2", "22.04": "libasound2",
+                "24.04": "libasound2t64", "26.04": "libasound2t64"}
+    if os_release.get("ID") != "ubuntu" or os_release.get("VERSION_ID") not in packages:
+        raise RuntimeError("Unsupported Gateway native package platform")
+    return packages[os_release["VERSION_ID"]]
 
 
 BASE = Path("/opt/rad-ibgateway")
@@ -187,11 +181,12 @@ def setup(data):
     if mem["MemTotal"] < 900 * 1024 or (first_install and mem["MemAvailable"] < 450 * 1024) or shutil.disk_usage("/opt").free < 3 * 1024**3:
         raise RuntimeError("Insufficient free host resources; no paid fallback")
     os.environ["DEBIAN_FRONTEND"] = "noninteractive"
+    audio_package = gateway_audio_package(platform.freedesktop_os_release())
     stage("installing_signed_ubuntu_packages")
     run(["apt-get", "update"])
     run(["apt-get", "install", "-y", "--no-install-recommends", "tigervnc-standalone-server",
          "openbox", "websockify", "xauth", "x11-xserver-utils", "python3-venv", "libxrender1", "libxtst6", "libxi6", "libnss3",
-         "gnupg", "debian-keyring", "debian-archive-keyring", "apt-transport-https"])
+         "gnupg", "debian-keyring", "debian-archive-keyring", "apt-transport-https", audio_package])
     # Ubuntu's bundled Caddy predates stream_timeout. Use the vendor's signed
     # stable repository from https://caddyserver.com/docs/install.
     stage("installing_vendor_stable_caddy")
@@ -257,7 +252,7 @@ def setup(data):
     if options.exists():
         lines = [line for line in options.read_text().splitlines() if not line.startswith(("-Xmx", "-Xms", "-javaagent:/opt/rad-ibgateway/login-agent.jar"))]
         contents = "\n".join(lines + ["-Xmx256m", "-Xms64m", "-javaagent:" + str(agent) + "=/run/rad-gateway-login/control.sock"]) + "\n"
-        options.write_text(gateway_runtime_options(contents, platform.machine()))
+        options.write_text(contents)
     if not (BASE / "venv/bin/python").exists():
         run(["python3", "-m", "venv", str(BASE / "venv")])
     installed = BASE / "official-sdk-installed"
