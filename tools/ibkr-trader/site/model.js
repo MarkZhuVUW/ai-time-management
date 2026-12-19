@@ -71,31 +71,57 @@ export function portfolioCurve(points,inception=false) {
   // prefix of a multi-year history for each incoming price tick.
   return points.map((p,i) => ({date:p.date,value:i===0 ? (inception&&finite(p.deposits)>0?(finite(p.value)-finite(p.deposits))/finite(p.deposits)*100:0) : gain([points[0],p],inception).percent})).filter(p=>p.value!==null);
 }
-export function comparison(portfolio, benchmark) {
-  const byDate = new Map(benchmark.map(p=>[p.date,finite(p.value)]));
-  const common = portfolio.filter(p=>byDate.has(p.date));
-  if (common.length<2) return [];
-  const base = byDate.get(common[0].date);
-  if (base<=0) throw new Error('指数基准无效');
-  // Chain cash-adjusted subperiod returns using all available NAV observations.
-  // Flows are assumed to occur at the beginning of each observed interval.
-  const returns=new Map([[common[0].date,0]]);
-  const observations=portfolio.filter(p=>p.date>=common[0].date);
-  let factor=1;
-  for(let i=1;i<observations.length;i++){
-    const a=observations[i-1],b=observations[i];
-    const capital=finite(a.value)+finite(b.deposits)-finite(a.deposits);
-    if(capital<=0)break;
-    factor*=finite(b.value)/capital;
-    returns.set(b.date,(factor-1)*100);
+// Use the latest observation at or before the valuation date. Never
+// extrapolate beyond the source's coverage, or bridge a long data outage.
+const dayNumber=date=>Date.parse(date+'T00:00:00Z')/86400000;
+function observationAt(points,date) {
+  let lo=0,hi=points.length;
+  while(lo<hi){const mid=(lo+hi)>>1;if(points[mid].date<=date)lo=mid+1;else hi=mid;}
+  const p=points[lo-1];
+  if(!p||date>points.at(-1).date||dayNumber(date)-dayNumber(p.asOf??p.date)>4)return null;
+  const v=finite(p.value);if(v<=0)throw new Error('指数基准无效');
+  return {...p,value:v};
+}
+const levelAt=(points,date)=>observationAt(points,date)?.value??null;
+
+/** Convert published local levels to NZD with same-day or preceding ECB
+ * reference rates. Carry only across short non-trading gaps, not stale tails. */
+export function benchmarkNzd(series) {
+  if(series.method==='TOTAL_RETURN_NZD'||series.currency==='NZD')return series.points;
+  const fx=series.fx_points||[],index=series.points;
+  if(!fx.length||!index.length)return [];
+  const dates=[...new Set([...index,...fx].map(p=>p.date))].sort();
+  return dates.flatMap(date=>{
+    const price=observationAt(index,date),rate=observationAt(fx,date);
+    return price===null||rate===null?[]:[{date,value:price.value*rate.value,asOf:price.date<rate.date?price.date:rate.date}];
+  });
+}
+
+/** Same simple cash-flow-adjusted return as gain(). Simulate units bought or
+ * sold at the observed date's NZD level, using the same net external flows.
+ * If an earlier unsupported flow prevents reconciliation, don't invent units. */
+export function comparison(portfolio, benchmark, inception=false) {
+  const firstIndex=portfolio.findIndex(p=>!p.provisional&&levelAt(benchmark,p.date)!==null);
+  if(firstIndex<0)return [];
+  const first=portfolio[firstIndex],fullInception=inception&&firstIndex===0;
+  const initial=fullInception?finite(first.deposits):finite(first.value);
+  let units=initial/levelAt(benchmark,first.date),valid=units>=0;
+  const result=[];
+  for(let i=firstIndex;i<portfolio.length;i++){
+    const p=portfolio[i],price=p.provisional?null:levelAt(benchmark,p.date);
+    const flow=i===firstIndex?0:finite(p.deposits)-finite(portfolio[i-1].deposits);
+    if(flow!==0){
+      if(price===null)valid=false;
+      else units+=flow/price;
+    }
+    if(units< -1e-9)valid=false; // hypothetical portfolio cannot fund withdrawal
+    const capital=initial+finite(p.deposits)-finite(first.deposits);
+    const percent=i===firstIndex?(fullInception&&initial>0?(finite(first.value)-initial)/initial*100:0):gain([first,p],fullInception).percent;
+    if(percent===null)continue;
+    const matched=valid&&price!==null&&(capital>0||i===firstIndex&&initial===0);
+    result.push({date:p.date,value:percent,...(matched?{benchmark:capital>0?(units*price-capital)/capital*100:0}:{}),...(p.provisional?{provisional:true}:{})});
   }
-  const curve=common.filter(p=>returns.has(p.date)).map(p=>({date:p.date,value:returns.get(p.date)}));
-  const result=curve.map(p=>({...p,benchmark:(byDate.get(p.date)/base-1)*100}));
-  const last=portfolio.at(-1);
-  if(last?.provisional&&last.date>common.at(-1).date){
-    if(returns.has(last.date))result.push({date:last.date,value:returns.get(last.date),provisional:true});
-  }
-  return result;
+  return result.filter(p=>p.benchmark!==undefined).length>=2?result:[];
 }
 export function indexCurve(points) {
   if(points.length<2)return [];
@@ -116,10 +142,16 @@ export function nearest(points, fraction) {
 }
 export function path(points, field, width=900, height=300, bounds=null, domainCount=points.length) {
   if (!points.length) return '';
-  const values=points.map(p=>finite(p[field]));
+  const values=points.filter(p=>p[field]!==undefined).map(p=>finite(p[field]));
+  if(!values.length)return '';
   const lo=bounds?.[0] ?? Math.min(0,...values), hi=bounds?.[1] ?? Math.max(0,...values);
   const span=hi-lo||1;
-  return points.map((p,i)=>`${i?'L':'M'}${(20+i*(width-40)/Math.max(1,domainCount-1)).toFixed(2)},${(20+(hi-finite(p[field]))*(height-40)/span).toFixed(2)}`).join(' ');
+  let previous=false;
+  return points.flatMap((p,i)=>{
+    if(p[field]===undefined){previous=false;return [];}
+    const segment=previous?'L':'M';previous=true;
+    return [`${segment}${(20+i*(width-40)/Math.max(1,domainCount-1)).toFixed(2)},${(20+(hi-finite(p[field]))*(height-40)/span).toFixed(2)}`];
+  }).join(' ');
 }
 
 /** Statement-close P&L, using verified cumulative external cash flows only.

@@ -1,4 +1,4 @@
-import {accountValuation,positionSessions,benchmarkNames,finite,range,gain,portfolioCurve,comparison,indexCurve,benchmarkSummary,liveHistory,nearest,path,sortPositions,netLiqPercent,accountDailyPnl,positionCostReturn,calendarPeriods,calendarTotal,calendarMonth,calendarSelection,rankLatestPnl,rankOpenPositions} from './model.js';
+import {accountValuation,positionSessions,benchmarkNames,finite,range,gain,portfolioCurve,comparison,benchmarkNzd,indexCurve,benchmarkSummary,liveHistory,nearest,path,sortPositions,netLiqPercent,accountDailyPnl,positionCostReturn,calendarPeriods,calendarTotal,calendarMonth,calendarSelection,rankLatestPnl,rankOpenPositions} from './model.js';
 const $=id=>document.getElementById(id);
 // Persist only explicitly chosen UI preferences, never credentials, account data,
 // broker identity, session tokens, or automatically inferred account history.
@@ -785,9 +785,9 @@ function renderChart(keepSelection=false) {
   updateValue('profit-return',percent,percent==null?'—':(percent>0?'+':'')+fmt.format(percent)+'%');
   $('profit-return').className='profit-return'+(percent==null?'':percent>=0?' positive':' negative');
   $('profit-detail').textContent=profit?`${partialAll?'Observed net cash flows (not lifetime net deposits)':'Net Deposits & Withdrawals'} ${money(profit.deposits)} · ${profit.start} — ${profit.end}${provisional?' · Intraday (cash flows pending)':''}${partialAll?' · Lifetime net deposits unverified':''}${statementOnly?' · Last confirmed statement':''} · Simple return`:'No performance data';
-  const benchmark=history.benchmarks.find(b=>b.id===selected),shared=benchmark?comparison(points,benchmark.points):[];
+  const benchmark=history.benchmarks.find(b=>b.id===selected),levels=benchmark?benchmarkNzd(benchmark):[],shared=benchmark?comparison(points,levels,inception):[];
   indexOnly=Boolean(benchmark&&points.length<2);
-  plotted=indexOnly?indexCurve(range(benchmark.points,currentRange)):shared.length?shared:portfolioCurve(points,inception);selectedPoint=0;
+  plotted=indexOnly?indexCurve(range(levels,currentRange)):shared.length?shared:portfolioCurve(points,inception);selectedPoint=0;
   const comparisonReturn=benchmark?benchmarkSummary(indexOnly?plotted:shared,indexOnly,provisional?points.at(-1).date:null):null;
   const signedPercent=n=>n==null?'—':(n>0?'+':'')+fmt.format(n)+'%';
   $('benchmark-summary').hidden=!benchmark;
@@ -796,17 +796,17 @@ function renderChart(keepSelection=false) {
   $('matched-portfolio-return').textContent=signedPercent(comparisonReturn?.portfolio);
   $('matched-portfolio-metric').hidden=indexOnly;
   $('benchmark-summary-period').textContent=comparisonReturn
-    ?`${comparisonReturn.start} — ${comparisonReturn.end} · ${indexOnly?'Index only · no portfolio history':'Common confirmed dates · Portfolio cash-adjusted chained return'}`
-    :'No common confirmed dates';
-  $('benchmark-label').textContent=benchmark?(benchmark.method==='INDEX_LEVEL_LOCAL'?'Benchmark · '+benchmark.currency+' Local Index':'Benchmark · NZD Index Return'):'Benchmark';
+    ?`${comparisonReturn.start} — ${comparisonReturn.end} · ${indexOnly?'Index only · no portfolio history':'Matched dates · NZD simple return · Same cash flows'}`
+    :(levels.length?'Insufficient matched data':'NZD benchmark data unavailable');
+  $('benchmark-label').textContent=benchmark?'Benchmark · NZD':'Benchmark';
   const values=plotted.flatMap(p=>[p.value,...(p.benchmark===undefined?[]:[p.benchmark])]),bounds=[Math.min(0,...values),Math.max(0,...values)];
   $('portfolio-path').setAttribute('d',indexOnly?'':path(plotted,'value',900,300,bounds));
-  $('benchmark-path').setAttribute('d',indexOnly?path(plotted,'value',900,300,bounds):shared.length?path(shared.filter(p=>p.benchmark!==undefined),'benchmark',900,300,bounds,plotted.length):'');
+  $('benchmark-path').setAttribute('d',indexOnly?path(plotted,'value',900,300,bounds):shared.length?path(plotted,'benchmark',900,300,bounds):'');
   $('chart-empty').hidden=plotted.length>1;$('crosshair').setAttribute('hidden','');
   const cursor=selectedDate?plotted.findIndex(p=>p.date===selectedDate):-1;
   if(cursor>=0)showPoint(cursor/Math.max(1,plotted.length-1));
   else $('chart-tooltip').textContent='Touch chart to view returns';
-  $('chart-dates').textContent=plotted.length?`${plotted[0].date} — ${plotted.at(-1).date}${benchmark&&!shared.length&&!indexOnly?' · No common benchmark dates':''}${benchmark?' · '+benchmark.source+' · '+(['dax','nzx50'].includes(benchmark.id)?'Published return index (includes dividends)':'Price index (excludes dividends)')+' · Local currency, not FX-adjusted':''}`:'';
+  $('chart-dates').textContent=plotted.length?`${plotted[0].date} — ${plotted.at(-1).date}${benchmark&&!shared.length&&!indexOnly?' · Benchmark unavailable':''}${benchmark?' · '+benchmark.source+' · '+(benchmark.method==='TOTAL_RETURN_NZD'||['dax','nzx50'].includes(benchmark.id)?'Published return index (includes dividends)':'Price index (excludes dividends)')+(benchmark.fx_source?' · FX: '+benchmark.fx_source:''):''}`:'';
   $('chart').setAttribute('tabindex','0');
 }
 function showPoint(fraction){const p=nearest(plotted,fraction);if(!p)return;selectedPoint=plotted.indexOf(p);$('chart-tooltip').textContent=`${p.date} · ${indexOnly?'Benchmark':'Portfolio'} ${fmt.format(p.value)}%${p.benchmark===undefined?'':` · Benchmark ${fmt.format(p.benchmark)}%`}`;const x=20+selectedPoint*860/Math.max(1,plotted.length-1);$('crosshair').setAttribute('x1',x);$('crosshair').setAttribute('x2',x);$('crosshair').removeAttribute('hidden');}

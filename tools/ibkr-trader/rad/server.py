@@ -21,7 +21,7 @@ from .risk import Rejected
 from .gateway_login import GatewayLogin, response as login_response
 from .eventlog import event, recent, request_context, start_memory_monitor
 from .history_import import PrivateHistory
-from .benchmark import BenchmarkCache
+from .benchmark import BenchmarkCache,fetch_fx_rates
 from .flex_sync import FlexSync
 from .tenant import TenantPool, ResidentPool, ResetClient, provision_slot
 from .captcha import Turnstile, ORIGIN as CAPTCHA_ORIGIN
@@ -497,7 +497,7 @@ def main():
     history_store=PrivateHistory(private/"history")
     flex_sync=FlexSync(private/"flex-sync.json",history_store)
     app = App(reader, os.environ["RAD_PASSWORD"], config["origin"], config.get("history_file"), config.get("tailnet_user"), GatewayLogin(),
-              history_store=history_store, benchmark_cache=BenchmarkCache(),flex_sync=flex_sync)
+              history_store=history_store, benchmark_cache=BenchmarkCache(fx_fetch=fetch_fx_rates),flex_sync=flex_sync)
     slots=config.get("tenant_slots")
     if slots is not None:
         # Explicitly provisioned, isolated local runtimes only. No default

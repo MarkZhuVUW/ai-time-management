@@ -4,6 +4,7 @@ import io
 import json
 import threading
 import time
+import zipfile
 from datetime import date,datetime
 from urllib.parse import urlencode,quote
 from urllib.request import Request,urlopen
@@ -22,11 +23,14 @@ SOURCES={
  "nzx50":("yahoo","^NZ50","NZD")
 }
 
-def download(url):
+def download_bytes(url):
     with urlopen(Request(url,headers={"User-Agent":"RadTrader/1.0"}),timeout=10) as response:
         body=response.read(2_000_001)
         if len(body)>2_000_000: raise ValueError("response size")
-        return body.decode("utf-8")
+        return body
+
+def download(url):
+    return download_bytes(url).decode("utf-8")
 
 def fetch_primary(key, downloader=download, source_override=None):
     provider,symbol,ccy=source_override or SOURCES[key]
@@ -40,7 +44,7 @@ def fetch_primary(key, downloader=download, source_override=None):
             if val not in (None,"","."): rows.append((d,val))
         source="FRED / "+symbol
     else:
-        url="https://query1.finance.yahoo.com/v8/finance/chart/"+quote(symbol,safe="")+"?range=5y&interval=1d"
+        url="https://query1.finance.yahoo.com/v8/finance/chart/"+quote(symbol,safe="")+"?"+urlencode({"period1":1609459200,"period2":int(time.time())+86400,"interval":"1d"})
         result=json.loads(downloader(url))["chart"]["result"][0]
         meta=result["meta"]
         if meta.get("symbol")!=symbol or meta.get("currency")!=ccy: raise ValueError("series identity")
@@ -114,17 +118,55 @@ def fetch_index(key, downloader=download):
     # Preserve the published index methodology; never substitute an ETF.
     return fetch_local_index(key,downloader)
 
+# One official, public daily FX history for all markets. ECB quotes units
+# of each currency per EUR; NZD per local currency is NZD / local.
+FX_SOURCE="ECB daily reference rates"
+FX_URL="https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist.zip"
+
+def fetch_fx_rates(downloader=download_bytes):
+    currencies={ccy for _,_,ccy in SOURCES.values()}-{"NZD"}
+    points={ccy:{} for ccy in currencies}
+    with zipfile.ZipFile(io.BytesIO(downloader(FX_URL))) as archive:
+        entry=archive.getinfo("eurofxref-hist.csv")
+        if entry.file_size>4_000_000:raise ValueError("FX history size")
+        rows=csv.DictReader(io.StringIO(archive.read(entry).decode("utf-8-sig")))
+        if not (currencies-{"EUR"}|{"Date","NZD"})<=set(rows.fieldnames or []):
+            raise ValueError("FX columns")
+        for row in rows:
+            day=date.fromisoformat(row["Date"]).isoformat()
+            if day<"2020-12-25" or row["NZD"] in ("N/A",""):continue
+            nzd=positive(row["NZD"])
+            for ccy in currencies:
+                local="1" if ccy=="EUR" else row[ccy]
+                if local in ("N/A",""):continue
+                points[ccy][day]=str(nzd/positive(local))
+    if not all(len(series)>=2 for series in points.values()):
+        raise ValueError("insufficient FX data")
+    return {ccy:[{"date":day,"value":v} for day,v in sorted(series.items())] for ccy,series in points.items()}
+
 BENCHMARK_REFRESH_INTERVAL=3600
 
 class BenchmarkCache:
-    def __init__(self,fetch=fetch_index,clock=time.monotonic):
-        self.fetch,self.clock=fetch,clock
+    def __init__(self,fetch=fetch_index,clock=time.monotonic,fx_fetch=None):
+        self.fetch,self.clock,self.fx_fetch=fetch,clock,fx_fetch
+        self.fx={}
         self.lock=threading.Lock()
         self.data={}
         self.last=None
         self.running=False
     def refresh(self):
         try:
+            if self.fx_fetch is not None:
+                try:
+                    rates=self.fx_fetch()
+                    with self.lock:
+                        for ccy,points in rates.items():
+                            previous=self.fx.get(ccy)
+                            if not previous or (points[0]["date"]<=previous[0]["date"] and points[-1]["date"]>=previous[-1]["date"]):
+                                self.fx[ccy]=points
+                    event("benchmark_fetch",stage="fx",outcome="ready")
+                except Exception as exc:
+                    event("benchmark_fetch",stage="fx",outcome="failed",error_type=type(exc).__name__)
             for key in SOURCES:
                 try:
                     series=self.fetch(key)
@@ -134,6 +176,10 @@ class BenchmarkCache:
                         if previous and series["points"][-1]["date"]<previous["points"][-1]["date"]:
                             event("benchmark_fetch",stage=key,outcome="older_response")
                             continue
+                        if previous and all(previous.get(field)==series.get(field) for field in ("source","currency","method")):
+                            joined={p["date"]:p for p in previous["points"]}
+                            joined.update({p["date"]:p for p in series["points"]})
+                            series={**series,"points":[joined[d] for d in sorted(joined)]}
                         self.data[key]=series
                     event("benchmark_fetch",stage=key,outcome="ready")
                 except Exception as exc:
@@ -145,4 +191,6 @@ class BenchmarkCache:
             if not self.running and (self.last is None or self.clock()-self.last>=BENCHMARK_REFRESH_INTERVAL):
                 self.running=True
                 threading.Thread(target=self.refresh,daemon=True).start()
-            return list(self.data.values()),"loading" if self.running else "ready" if self.data else "unavailable"
+            series=[{**s,"fx_points":self.fx[s["currency"]],"fx_source":FX_SOURCE}
+                    if s["currency"] in self.fx else s for s in self.data.values()]
+            return series,"loading" if self.running else "ready" if self.data else "unavailable"

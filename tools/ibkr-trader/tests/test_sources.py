@@ -1,9 +1,11 @@
 import json
 import gzip
+import io
+import zipfile
 import tempfile
 import unittest
 from rad.history_import import parse_flex,PrivateHistory
-from rad.benchmark import fetch_index,fetch_local_index,BenchmarkCache
+from rad.benchmark import fetch_index,fetch_local_index,fetch_fx_rates,BenchmarkCache
 from rad.risk import Rejected
 from unittest.mock import patch
 
@@ -138,6 +140,25 @@ class SourceTests(unittest.TestCase):
             empty=BenchmarkCache(fetch=fetch)
             self.assertEqual(empty.read()[1],"loading")
             thread.return_value.start.assert_called_once()
+
+    def test_fx_reference_rates_cover_all_markets_and_cache_survives_failure(self):
+        payload=io.BytesIO()
+        with zipfile.ZipFile(payload,"w") as archive:
+            archive.writestr("eurofxref-hist.csv","Date,NZD,USD,JPY,CNY,HKD,KRW,AUD,\n2026-01-02,2,1,200,8,8,1600,1.8,\n2026-01-01,2,1.25,160,8,8,1600,1.6,\n")
+        rates=fetch_fx_rates(lambda url:payload.getvalue())
+        self.assertEqual(set(rates),{"USD","EUR","JPY","CNY","HKD","KRW","AUD"})
+        self.assertEqual(rates["USD"],[{"date":"2026-01-01","value":"1.6"},{"date":"2026-01-02","value":"2"}])
+        self.assertEqual(rates["EUR"][-1]["value"],"2")
+        self.assertEqual(rates["JPY"][-1]["value"],"0.01")
+        series=fetch_index("sp500",lambda url:"observation_date,SP500\n2026-01-01,100\n2026-01-02,110\n")
+        cache=BenchmarkCache(fetch=lambda key:series,fx_fetch=lambda:rates)
+        cache.refresh()
+        self.assertEqual(cache.read()[0][0]["fx_points"],rates["USD"])
+        def failed():raise OSError()
+        cache.fx_fetch=failed
+        cache.refresh()
+        self.assertEqual(cache.read()[0][0]["fx_points"],rates["USD"])
+        with self.assertRaises(zipfile.BadZipFile):fetch_fx_rates(lambda url:b"invalid")
 
     def test_benchmark_hourly_refresh_and_no_date_regression(self):
         now=[0]

@@ -1,5 +1,5 @@
 import {test} from 'node:test';import assert from 'node:assert/strict';
-import {finite,range,gain,portfolioCurve,comparison,benchmarkSummary,nearest,path,benchmarkNames,liveHistory,sortPositions,netLiqPercent,accountDailyPnl,positionCostReturn,calendarPeriods,calendarTotal,calendarMonth} from '../site/model.js';
+import {finite,range,gain,portfolioCurve,comparison,benchmarkNzd,benchmarkSummary,nearest,path,benchmarkNames,liveHistory,sortPositions,netLiqPercent,accountDailyPnl,positionCostReturn,calendarPeriods,calendarTotal,calendarMonth} from '../site/model.js';
 const p=[{date:'2025-12-31',value:'10000',deposits:'0'},{date:'2026-01-15',value:'12500',deposits:'2000'},{date:'2026-03-01',value:'13000',deposits:'2000'}];
 test('cash adjusted deposits withdrawals and nonpositive denominator',()=>{
  assert.equal(gain(p).amount,1000);assert.equal(gain(p).percent,1000/12000*100);
@@ -12,8 +12,8 @@ test('cash adjusted deposits withdrawals and nonpositive denominator',()=>{
 test('date ranges use last actual NAV date and shared observed days',()=>{
  assert.equal(range([],30).length,0);assert.equal(range(p,'ALL'),p);assert.equal(range(p,'YTD').length,3);
  assert.equal(range(p,'30').length,1);assert.equal(range(p,'365').length,3);
- const b=[{date:p[0].date,value:100},{date:p[2].date,value:110}];
- const c=comparison(p,b);assert.equal(c.length,2);assert.ok(Math.abs(c[1].benchmark-10)<1e-10);
+ const b=[{date:p[0].date,value:100},{date:p[1].date,value:100},{date:p[2].date,value:110}];
+ const c=comparison(p,b);assert.equal(c.length,3);assert.ok(Math.abs(c.at(-1).benchmark-10)<1e-10);
  assert.equal(comparison(p,[]).length,0);assert.throws(()=>comparison(p,b.map(x=>({...x,value:0}))));
  assert.equal(gain(p).amount,1000);
 });
@@ -34,11 +34,11 @@ test('only fresh confirmed flow history receives a provisional live point',()=>{
  assert.equal(liveHistory(p,'14000','2026-12-08','2026-03-01'),p);
  assert.equal(liveHistory(p,'14000','2026-03-01','2026-03-01'),p);
  assert.equal(liveHistory(p,'NaN','2026-03-02','2026-03-01'),p);
- const b=[{date:p[0].date,value:100},{date:p[2].date,value:110}];
- const c=comparison(dated,b);assert.equal(c.length,3);
+ const b=[{date:p[0].date,value:100},{date:p[1].date,value:100},{date:p[2].date,value:110}];
+ const c=comparison(dated,b);assert.equal(c.length,4);
  assert.equal(c.at(-1).benchmark,undefined);
  assert.equal(c.at(-1).provisional,true);
- assert.match(path(c.filter(x=>x.benchmark!==undefined),'benchmark',900,300,[0,20],c.length),/L450.00,/);
+ assert.match(path(c.filter(x=>x.benchmark!==undefined),'benchmark',900,300,[0,20],c.length),/L593.33,/);
 });
 
 test('positions sort by displayed NZD market value descending, unknown last',()=>{
@@ -68,7 +68,7 @@ test('calendar subtracts cash flows and never fabricates missing dates or intrad
 });
 
 test('benchmark summary shares chart dates and excludes unmatched or provisional NAV',()=>{
- const b=[{date:p[0].date,value:100},{date:p[2].date,value:110}];
+ const b=[{date:p[0].date,value:100},{date:p[1].date,value:100},{date:p[2].date,value:110}];
  const live=liveHistory(p,'14000','2026-03-02','2026-03-01');
  const summary=benchmarkSummary(comparison(live,b),false,'2026-03-02');
  assert.equal(summary.start,p[0].date);assert.equal(summary.end,p[2].date);
@@ -99,11 +99,45 @@ test('position return uses open cost and current mark, not day price change or a
  assert.equal(positionCostReturn({cost_basis_local:100,marked_value_local:null}),null);
 });
 
-test('benchmark chains returns across unmatched NAV dates with external flows',()=>{
+test('benchmark uses identical cash-flow simple return across unmatched NAV dates',()=>{
  const points=[{date:'2026-01-01',value:100,deposits:100},{date:'2026-01-02',value:110,deposits:100},{date:'2026-01-03',value:231,deposits:200}];
  const benchmark=[{date:'2026-01-01',value:100},{date:'2026-01-03',value:120}];
  const result=comparison(points,benchmark);
- assert.equal(result.length,2);
- assert.ok(Math.abs(result[1].value-21)<1e-9);
- assert.ok(Math.abs(result[1].benchmark-20)<1e-9);
+ assert.equal(result.length,3);
+ assert.ok(Math.abs(result.at(-1).value-15.5)<1e-9);
+ assert.ok(Math.abs(result.at(-1).benchmark-10)<1e-9);
+});
+
+test('inception with zero opening capital does not truncate the chart and matches headline',()=>{
+ const dates=['2022-03-21','2022-03-22','2022-03-23','2022-03-24','2022-03-25'];
+ const portfolio=dates.map((date,i)=>({date,value:[0,0,100,240,210][i],deposits:[0,0,100,200,170][i]}));
+ const levels=dates.map((date,i)=>({date,value:[100,100,100,120,125][i]}));
+ const curve=comparison(portfolio,levels,true),summary=benchmarkSummary(curve);
+ assert.equal(summary.start,dates[0]);assert.equal(summary.end,dates[4]);
+ assert.equal(summary.portfolio,gain(portfolio,true).percent);
+ const hypothetical=(100/100+100/120-30/125)*125;
+ assert.ok(Math.abs(summary.benchmark-(hypothetical-170)/170*100)<1e-9);
+});
+test('FX aligns local-currency benchmarks across different holiday calendars without extrapolation',()=>{
+ const index={method:'INDEX_LEVEL_LOCAL',currency:'USD',points:[{date:'2026-01-01',value:100},{date:'2026-01-05',value:110}]};
+ assert.deepEqual(benchmarkNzd(index),[]);
+ const fx_points=[{date:'2026-01-01',value:2},{date:'2026-01-02',value:1.9},{date:'2026-01-05',value:1.8},{date:'2026-01-06',value:1.7}];
+ const nzd=benchmarkNzd({...index,fx_points});
+ assert.deepEqual(nzd.map(({date,value})=>[date,value]),[['2026-01-01',200],['2026-01-02',190],['2026-01-05',198]]);
+ const p=nzd.map(({date,value})=>({date,value,deposits:200}));
+ const s=benchmarkSummary(comparison(p,nzd,true));
+ assert.ok(Math.abs(s.benchmark+1)<1e-9);assert.equal(s.portfolio,-1);
+ assert.equal(benchmarkNzd({...index,currency:'NZD'}),index.points);
+ assert.equal(benchmarkNzd({...index,method:'TOTAL_RETURN_NZD'}),index.points);
+});
+test('uncovered cash flows cannot be priced and missing tail never erases actual NAV',()=>{
+ const levels=[{date:'2026-01-01',value:100},{date:'2026-01-02',value:101},{date:'2026-01-20',value:110}];
+ const p=[{date:'2026-01-01',value:100,deposits:100},{date:'2026-01-02',value:101,deposits:100},{date:'2026-01-10',value:200,deposits:200},{date:'2026-01-20',value:220,deposits:200},{date:'2026-01-21',value:221,deposits:200,provisional:true}];
+ const c=comparison(p,levels,true);
+ assert.equal(benchmarkSummary(c).end,'2026-01-02');
+ assert.equal(c.at(-1).value,gain(p,true).percent);
+ assert.equal(c[3].benchmark,undefined);
+ assert.match(path([{value:1},{value:2},{benchmark:3,value:3},{benchmark:4,value:4}], 'benchmark'),/^M593.33,.*L880.00,/);
+ assert.equal(path([{value:0}],'benchmark'),'');
+ assert.equal(comparison(p,levels.slice(0,1)).length,0);
 });

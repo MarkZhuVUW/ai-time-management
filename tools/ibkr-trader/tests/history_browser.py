@@ -55,7 +55,8 @@ class LiveFixture(FakeBroker):
 class Indices:
     def read(self):
         return [{"id":key,"name":key,"source":"SYNTHETIC TEST ONLY","currency":"USD","method":"INDEX_LEVEL_LOCAL",
-                 "points":[{"date":"2026-01-01","value":"100"},{"date":"2026-01-03","value":"110"}]}
+                 "points":[{"date":"2026-01-01","value":"100"},{"date":"2026-01-03","value":"110"}],
+                 "fx_points":[{"date":"2026-01-01","value":"2"},{"date":"2026-01-03","value":"2"}]}
                 for key in ("sp500","nasdaq100")],"ready"
 
 def login(page,origin):
@@ -227,7 +228,8 @@ def run():
                     expect(page.locator("#profit-return")).to_have_text("+30%",timeout=15000)
                     page.locator("#benchmark").select_option("nasdaq100")
                     expect(page.locator("#benchmark-path")).to_have_attribute("d",re.compile("^M.*L"))
-                    expect(page.locator("#benchmark-return")).to_have_text("+10%")
+                    expect(page.locator("#benchmark-return")).to_have_text("+5%")
+                    expect(page.locator("#matched-portfolio-return")).to_have_text("+10%")
                     expect(page.locator("#matched-portfolio-metric")).to_be_visible()
                     expect(page.locator("#benchmark-summary-name")).to_have_text("Nasdaq 100")
                     expect(page.locator("#benchmark-summary-period")).to_contain_text("2026-01-01 — 2026-01-03")
