@@ -95,7 +95,7 @@ def fetch_tencent_csi300(downloader):
     return {"id":"csi300","name":BENCHMARKS["csi300"],"source":"Tencent Finance / sh000300 (unofficial feed)","currency":"CNY",
             "method":"INDEX_LEVEL_LOCAL","points":[{"date":d,"value":v} for d,v in sorted(points.items())]}
 
-def fetch_index(key, downloader=download):
+def fetch_local_index(key, downloader=download):
     try:
         return fetch_primary(key,downloader)
     except (OSError,ValueError,KeyError,IndexError,TypeError):
@@ -109,6 +109,23 @@ def fetch_index(key, downloader=download):
         try:return fetch_tencent_csi300(downloader)
         except (OSError,ValueError,KeyError,IndexError,TypeError) as exc:
             raise ValueError("All CSI 300 index feeds unavailable") from exc
+
+def fetch_index(key, downloader=download):
+    series=fetch_local_index(key,downloader)
+    ccy=series["currency"]
+    if ccy!="NZD":
+        from decimal import Decimal
+        symbol="NZD"+ccy+"=X"
+        url="https://query1.finance.yahoo.com/v8/finance/chart/"+quote(symbol,safe="")+"?range=5y&interval=1d"
+        result=json.loads(downloader(url))["chart"]["result"][0]
+        if result["meta"].get("symbol")!=symbol:raise ValueError("FX series identity")
+        tz=ZoneInfo(result["meta"]["exchangeTimezoneName"])
+        rates={datetime.fromtimestamp(t,tz).date().isoformat():Decimal(str(positive(v))) for t,v in zip(result["timestamp"],result["indicators"]["quote"][0]["close"]) if v is not None}
+        points=[{"date":p["date"],"value":str(Decimal(p["value"])/rates[p["date"]])} for p in series["points"] if p["date"] in rates]
+        if len(points)<2:raise ValueError("insufficient matched FX history")
+        series.update(points=points,source=series["source"]+" / Yahoo FX "+symbol)
+    series.update(currency="NZD",method="INDEX_LEVEL_NZD")
+    return series
 
 BENCHMARK_REFRESH_INTERVAL=3600
 
