@@ -8,7 +8,7 @@ import logging
 import re
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from .risk import Rejected, number, positive
 from .eventlog import event
@@ -19,61 +19,158 @@ HANDSHAKE_RETRY_SECONDS = 1
 ATTENDED_UPSTREAM_RETRY_SECONDS = 2
 ATTENDED_RECOVERY_GRACE_SECONDS = 3
 
+# Published NYSE calendar, https://www.nyse.com/trade/hours-calendars
+# Regular exchange hours; individual instruments may have narrower sessions.
+US_HOLIDAYS=frozenset("""
+20260101 20260119 20260216 20260403 20260525 20260619 20260703 20260907 20261126 20261225
+20270101 20270118 20270215 20270326 20270531 20270618 20270705 20270906 20271125 20271224
+20280117 20280221 20280414 20280529 20280619 20280704 20280904 20281123 20281225
+""".split())
+US_EARLY_CLOSE=frozenset("20261127 20261224 20271126 20280703 20281124".split())
+NY=ZoneInfo("America/New_York")
+
+def trading_day(day):
+    return day.weekday()<5 and day.strftime("%Y%m%d") not in US_HOLIDAYS
+
+def regular_end(day):
+    return 13 if day.strftime("%Y%m%d") in US_EARLY_CLOSE else 16
+
+def previous_trading_day(day):
+    day-=timedelta(days=1)
+    while not trading_day(day):day-=timedelta(days=1)
+    return day
+
 # IBKR's Dec 6 2026 schedule: SMART extended hours; EARLY ATS bridge.
 def us_market_session(now):
-    local=datetime.fromtimestamp(now,ZoneInfo("America/New_York"))
-    day=local.weekday()
+    local=datetime.fromtimestamp(now,NY)
+    day=local.date()
     minute=local.hour*60+local.minute
-    if day==5 or (day==6 and minute<18*60) or (day==4 and minute>=20*60):
+    tomorrow=day+timedelta(days=1)
+    if minute>=20*60 or not trading_day(day):
+        early_start=18*60 if day.weekday()==6 else 20*60
+        if minute>=early_start and trading_day(tomorrow):
+            return "Early" if minute<21*60 else "Overnight"
         return "Closed"
-    if (day==6 and minute<21*60) or (20*60<=minute<21*60):
-        return "Early"
-    if minute>=21*60 or minute<4*60:return "Overnight"
+    if day.strftime("%Y%m%d") in US_EARLY_CLOSE and minute>=17*60:return "Closed"
+    if minute<240:return "Overnight"
     if minute<570:return "Pre-market"
-    if minute<960:return "Regular"
+    if minute<regular_end(day)*60:return "Regular"
     return "After-hours"
 
-def quote_session_details(now, last, received, kind, daily, intraday, broker_close=None):
-    """RTH and extended-session quotes use distinct denominators and sources."""
-    local=datetime.fromtimestamp(now,ZoneInfo("America/New_York"))
-    phase=us_market_session(now)
-    date=local.strftime("%Y%m%d")
-    completed=sorted((d,p) for d,p in daily.items() if d<date or (d==date and local.hour>=16))
-    regular=completed[-1][1] if completed else None
-    prior=completed[-2][1] if len(completed)>1 else None
+def session_key(stamp):
+    local=datetime.fromtimestamp(stamp,NY)
+    phase=us_market_session(stamp)
+    day=local.date()
+    if phase=="Overnight" and local.hour<4:day-=timedelta(days=1)
+    return phase,day.strftime("%Y%m%d")
+
+def last_regular_day(now):
+    local=datetime.fromtimestamp(now,NY)
+    day=local.date()
+    if trading_day(day) and local.hour>=regular_end(day):return day
+    return previous_trading_day(day)
+
+def quote_session_details(now, last, received, kind, daily, intraday, broker_close=None, trade_time=None):
+    """Keep RTH and outside-hours observations on their own bases.
+
+    A receipt clock is not a trade clock. During a closure retain the last
+    verified after-hours trade/bar from the last actual regular trading day,
+    never a fresh receipt of an unqualified mark.
+    """
+    phase,session_day=session_key(now)
+    completed=last_regular_day(now)
+    close_day=completed.strftime("%Y%m%d")
+    regular=daily.get(close_day)
+    prior=daily.get(previous_trading_day(completed).strftime("%Y%m%d"))
     out={"regular_price":regular,"regular_change_percent":None,"extended_price":None,
-         "extended_change_percent":None,"extended_session":None,"extended_source":None,
-         "regular_source":"RTH close" if regular is not None else None,"quote_phase":phase}
+         "regular_reference":prior if regular is not None else None,"change_timestamp":None,
+         "change_time_kind":None,"extended_change_percent":None,"extended_session":None,
+         "extended_source":None,"regular_source":"RTH close" if regular is not None else None,
+         "quote_phase":phase}
     def pct(price,reference):
         return str((positive(price)/positive(reference)-1)*100) if price is not None and reference is not None else None
     out["regular_change_percent"]=pct(regular,prior)
-    # A receipt time is not an exchange trade timestamp. For delayed ticks
-    # near session boundaries prefer a timestamped historical trade instead.
-    recent=last is not None and received is not None and 0<=now-received<=60 and kind in (1,3)
-    if recent:
-        observed_phase=us_market_session(received)
-        stable=us_market_session(received-(60 if kind==1 else 20*60))==observed_phase
-        if observed_phase!=phase or not stable:recent=False
-    source=("Streaming" if kind==1 else "Delayed") if recent else None
-    candidate=last if recent else None
-    if candidate is None:
-        usable=[(int(t),p) for t,p in intraday.items() if 60<=now-int(t)<=600 and us_market_session(int(t))==phase]
-        if usable:
-            _,candidate=max(usable)
-            source="Historical"
+    # Match the exact session (including its trading date) rather than just
+    # the session name, which repeats on successive trading days.
+    target=("After-hours",close_day) if phase=="Closed" else (phase,session_day)
+    candidate=None;stamp=None;source=None;stamp_kind=None
+    if last is not None and received is not None and 0<=now-received and kind in (1,2,3,4):
+        if trade_time is not None and 0<trade_time<=now and session_key(trade_time)==target:
+            candidate=last;stamp=trade_time;stamp_kind="trade"
+            if phase=="Closed" or kind in (2,4):source="Last trade"
+            elif kind==1 and now-trade_time<=60 and now-received<=60:source="Streaming"
+            elif kind==3 and now-trade_time<=21*60 and now-received<=60:source="Delayed"
+            else:source="Last trade"
+        elif trade_time is None and phase!="Closed" and kind in (1,3) and now-received<=60:
+            # An un-timestamped callback may be from the preceding phase.
+            # Only use it sufficiently far from a session boundary.
+            lag=60 if kind==1 else 20*60
+            if session_key(received)==target and session_key(received-lag)==target:
+                candidate=last;stamp=received;stamp_kind="received";source="Streaming" if kind==1 else "Delayed"
+    # Prefer newer completed trade bars over old/delayed quotes. Bar time is
+    # the beginning of the minute; don't relabel a history response as live.
+    usable=[(int(t),p) for t,p in intraday.items()
+            if t.isdigit() and int(t)+60<=now and session_key(int(t))==target]
+    if usable:
+        bar_time,bar_price=max(usable)
+        comparison=stamp-(900 if source=="Delayed" and stamp_kind=="received" else 0) if stamp is not None else None
+        if comparison is None or (source!="Streaming" and bar_time>comparison):
+            candidate=bar_price;stamp=bar_time;stamp_kind="bar";source="Historical"
+    if candidate is not None:out.update(change_timestamp=stamp,change_time_kind=stamp_kind)
     if phase=="Regular":
-        if candidate is not None:
-            out.update(regular_price=candidate,regular_change_percent=pct(candidate,regular or broker_close),regular_source=source)
-        else:
-            out.update(regular_price=None,regular_change_percent=None,regular_source=None)
-    elif phase in ("Pre-market","After-hours","Overnight","Early"):
-        out["extended_session"]=phase
+        # IBKR's adjusted prior-close tick takes precedence over daily history.
+        reference=broker_close or regular
+        out.update(regular_price=candidate,regular_reference=reference,
+                   regular_change_percent=pct(candidate,reference),regular_source=source)
+    else:
+        out["extended_session"]="After-hours" if phase=="Closed" and candidate is not None else phase
         if candidate is not None:
             out.update(extended_price=candidate,extended_change_percent=pct(candidate,regular),extended_source=source)
     return out
 
 def us_stock(contract):
     return getattr(contract,"secType",None)=="STK" and contract.currency=="USD"
+
+def daily_pnl_date(now, received, contract):
+    """Only assign a broker daily reset value to an unambiguous US trading day.
+
+    Overnight/early session reset boundaries are instrument specific. Exclude
+    those observations rather than adding them to the wrong statement date.
+    """
+    if not us_stock(contract) or received is None or not 0<=now-received<=60:
+        return None
+    local=datetime.fromtimestamp(now,ZoneInfo("America/New_York"))
+    observed=datetime.fromtimestamp(received,ZoneInfo("America/New_York"))
+    if local.date()!=observed.date() or not trading_day(local.date()):
+        return None
+    minute=local.hour*60+local.minute
+    observation_minute=observed.hour*60+observed.minute
+    if not 240<=observation_minute<=minute<19*60+50 or us_market_session(now)=="Closed":
+        return None
+    return local.date().isoformat()
+
+
+def reconciled_position_value(pnl, quantity, local_cost, fx, now):
+    """Return a local-currency mark only for the same open stock position.
+
+    Both P&L fields must refer to the same quantity and cost. Their ratio
+    cancels a common FX conversion. Reject unrecognised or mixed units.
+    """
+    if "valuation" not in pnl or not 0<=now-pnl["received"]<=10:
+        return None
+    size,market,unrealized=pnl["valuation"]
+    basis=market-unrealized
+    if quantity<=0 or size!=quantity or basis<=0 or market<=0:
+        return None
+    if abs(basis-local_cost)<=number("0.02"):
+        return market
+    if fx is not None:
+        converted=local_cost*positive(fx)
+        # IBKR's FX callbacks can trail the position stream. Small differences
+        # are acceptable only when both amounts reconcile in base currency.
+        if abs(basis-converted)<=max(number("0.02"),converted*number("0.0005")):
+            return local_cost*market/basis
+    return None
 
 def failure(code,message):
     error=Rejected(message)
@@ -110,7 +207,7 @@ def account_leverage(summary, values, nav):
 
 CALLBACKS = ("nextValidId", "managedAccounts", "connectionClosed", "error", "accountSummary",
              "accountSummaryEnd", "updateAccountValue", "updatePortfolio", "accountDownloadEnd",
-             "marketDataType", "tickPrice", "currentTime", "pnlSingle", "historicalData", "historicalDataEnd")
+             "marketDataType", "tickPrice", "tickString", "currentTime", "pnlSingle", "historicalData", "historicalDataEnd")
 
 
 class Session:
@@ -142,6 +239,9 @@ class Session:
         self.history_requests = {}
         self.history_cache = {}
         self.history_attempts = {}
+        # Only the latest timestamped after-hours trade per held security.
+        # Survives feed-mode changes, not account/session changes.
+        self.after_hours_trades = {}
 
     def nextValidId(self, unused):
         self.handshake.set()
@@ -189,6 +289,7 @@ class Session:
                 self.quotes[req_id]["error"] = int(code)
             if req_id in self.pnl_requests:
                 self.pnl_requests[req_id].pop("amount", None)
+                self.pnl_requests[req_id].pop("valuation", None)
                 self.pnl_requests[req_id].pop("received", None)
             if req_id in self.history_requests and code in (162,165,166,200,354,366,420,10167,10168,10197):
                 self.history_requests.pop(req_id, None)
@@ -198,7 +299,10 @@ class Session:
             with self.mutex:
                 self.summary[(tag, currency)] = value
                 self.last_account_update = self.clock()
-                if tag == "NetLiquidation" and currency == "NZD": self.nav_time = self.last_account_update
+                # fetch() prefers the account stream. A fallback summary must
+                # never re-date an older value from that stream.
+                if (tag, currency) == ("NetLiquidation", "NZD") and (tag, currency) not in self.values:
+                    self.nav_time = self.last_account_update
 
     def accountSummaryEnd(self, req_id):
         if req_id == self.summary_id:
@@ -216,7 +320,7 @@ class Session:
         if account == self.selected:
             with self.mutex:
                 self.positions[str(contract.conId)] = {"contract": contract, "quantity": str(quantity),
-                    "price": str(price), "value": str(value), "unrealized": str(unrealized), "received": self.clock()}
+                    "price": str(price), "value": str(value), "cost": str(cost), "unrealized": str(unrealized), "received": self.clock()}
                 self.last_account_update = self.clock()
 
     def accountDownloadEnd(self, account):
@@ -230,9 +334,10 @@ class Session:
         with self.mutex:
             if req_id in self.quotes:
                 quote = self.quotes[req_id]
-                if quote.get("kind") != kind:
+                if quote.get("kind") is not None and quote["kind"] != kind:
                     for tick in (1,2,4,9,66,67,68,75): quote.pop(tick,None)
                     quote.pop("times",None)
+                    quote.pop("trade_times",None)
                 quote["kind"] = kind
 
     def tickPrice(self, req_id, tick_type, price, attributes):
@@ -247,19 +352,29 @@ class Session:
                     self.quotes[req_id]["received"] = self.clock()
                     self.quotes[req_id].pop("error", None)
 
+    def tickString(self, req_id, tick_type, value):
+        tick={45:4,88:68}.get(tick_type)
+        if tick is None:return
+        with self.mutex:
+            quote=self.quotes.get(req_id)
+            if quote is None:return
+            now=self.clock()
+            if not re.fullmatch(r"[0-9]{1,11}",str(value)) or not 0<int(value)<=now:return
+            quote.setdefault("trade_times",{})[tick]=(int(value),now)
+
     def pnlSingle(self, req_id, pos, dailyPnL, unrealizedPnL, realizedPnL, value):
         # Portfolio-window Daily P&L is in account base currency. Reject the
         # SDK unset-double sentinel and stale or unknown request IDs.
         with self.mutex:
             row = self.pnl_requests.get(req_id)
             if row is None:return
-            try:
-                amount = number(dailyPnL)
-            except Rejected:
-                row.pop("amount", None)
-                row.pop("received", None)
-                return
-            row.update(amount=str(amount), received=self.clock())
+            # The daily reset can leave Daily P&L unset while the valuation
+            # is valid. Never reuse an older field with a newer receipt time.
+            row["received"]=self.clock()
+            try:row["amount"]=str(number(dailyPnL))
+            except Rejected:row.pop("amount",None)
+            try:row["valuation"]=(number(pos),positive(value),number(unrealizedPnL))
+            except Rejected:row.pop("valuation",None)
 
     def cancel_daily_pnl(self, req_id):
         self.pnl_requests.pop(req_id, None)
@@ -272,16 +387,24 @@ class Session:
         if not callable(getattr(self.client, "reqPnLSingle", None)):return
         present = {str(p["contract"].conId) for p in positions.values()
                    if number(p["quantity"]) != 0 and getattr(p["contract"], "secType", None) == "STK"}
+        now=self.clock()
         with self.mutex:
+            retried=False
             for req_id, row in list(self.pnl_requests.items()):
                 if row["account"] != account or row["conid"] not in present:
                     self.cancel_daily_pnl(req_id)
+                elif (not retried and now-row.get("received",row["requested"])>=120
+                      and us_market_session(now)!="Closed"):
+                    # An initial request failure or silent subscription must not
+                    # pin a holding to account-window prices until next login.
+                    self.cancel_daily_pnl(req_id)
+                    retried=True
             known = {p["conid"] for p in self.pnl_requests.values()}
             for conid in sorted(present - known):
                 if len(self.pnl_requests) >= 40:break
                 req_id = self.quote_sequence
                 self.quote_sequence += 1
-                self.pnl_requests[req_id] = {"account": account, "conid": conid}
+                self.pnl_requests[req_id] = {"account": account, "conid": conid, "requested":now}
                 try:self.client.reqPnLSingle(req_id, account, "", int(conid))
                 except Exception as exc:
                     event("sdk_error",stage="pnl_subscribe",error_type=type(exc).__name__)
@@ -290,7 +413,7 @@ class Session:
         with self.mutex:
             now = self.clock()
             return {row["conid"]:copy.deepcopy(row) for row in self.pnl_requests.values()
-                    if row["account"] == account and "amount" in row
+                    if row["account"] == account and ("amount" in row or "valuation" in row)
                     and 0 <= now-row["received"] <= 60}
 
     def historicalData(self, req_id, bar):
@@ -301,6 +424,11 @@ class Session:
                 date=str(bar.date)
                 if req["kind"]=="daily":
                     datetime.strptime(date,"%Y%m%d")
+                    # A daily bar requested during RTH is a partial observation.
+                    # Never let the clock turning 16:00 promote it into a close.
+                    requested=datetime.fromtimestamp(req["requested"],ZoneInfo("America/New_York"))
+                    day=requested.strftime("%Y%m%d")
+                    if date>day or (date==day and requested.hour<regular_end(requested.date())):return
                 elif not date.isdigit() or int(date)>self.clock():
                     return
                 req["bars"][date]=str(positive(bar.close))
@@ -334,22 +462,30 @@ class Session:
             for conid,position in present.items():
                 quote=next((q for q in self.quotes.values() if q["conid"]==conid),{})
                 recent=max((quote.get("times",{}).get(t,0) for t in (4,68)),default=0)
-                missing=not recent or now-recent>60 or quote.get("error") or quote.get("farm_disconnected")
+                missing=(not recent or now-recent>60 or quote.get("kind")!=1
+                         or quote.get("error") or quote.get("farm_disconnected"))
                 for kind in ("daily","intraday"):
-                    if kind=="intraday" and (market=="Closed" or not missing):continue
+                    if kind=="intraday" and market!="Closed" and not missing:continue
                     key=(conid,kind)
                     # Refresh quickly when the new regular session has closed but its daily bar has not arrived.
-                    local=datetime.fromtimestamp(now,ZoneInfo("America/New_York"))
-                    today=local.strftime("%Y%m%d")
-                    needs_close=local.weekday()<5 and local.hour>=16 and today not in self.history_cache.get(key,{})
-                    interval=900 if kind=="daily" and key in self.history_cache and not needs_close else 120
+                    last_day=last_regular_day(now)
+                    needs_close=last_day.strftime("%Y%m%d") not in self.history_cache.get(key,{})
+                    # Closed-market data do not need to be continuously re-requested.
+                    # Allow the final session to settle and retry at a bounded rate.
+                    interval=900 if market=="Closed" or (kind=="daily" and not needs_close) else 120
                     if key in self.history_attempts and now-self.history_attempts[key]<interval:continue
                     if any(q["conid"]==conid and q["kind"]==kind for q in self.history_requests.values()):continue
                     self.history_attempts[key]=now
                     req_id=self.quote_sequence;self.quote_sequence+=1
                     self.history_requests[req_id]={"conid":conid,"kind":kind,"requested":now,"bars":{}}
                     c=copy.deepcopy(position["contract"]);c.exchange=("EARLY" if market=="Early" else "SMART") if kind=="intraday" else "SMART"
-                    try:self.client.reqHistoricalData(req_id,c,"","7 D" if kind=="daily" else "1 D","1 day" if kind=="daily" else "1 min","TRADES",1 if kind=="daily" else 0,1 if kind=="daily" else 2,False,[])
+                    end=""
+                    if market=="Closed" and kind=="intraday":
+                        # Anchor the query on the last trading date, not a weekend
+                        # day whose trailing 24 hours may contain no transactions.
+                        hour=17 if last_day.strftime("%Y%m%d") in US_EARLY_CLOSE else 20
+                        end=datetime.combine(last_day,datetime.min.time(),NY).replace(hour=hour).astimezone(timezone.utc).strftime("%Y%m%d %H:%M:%S UTC")
+                    try:self.client.reqHistoricalData(req_id,c,end,"7 D" if kind=="daily" else "1 D","1 day" if kind=="daily" else "1 min","TRADES",1 if kind=="daily" else 0,1 if kind=="daily" else 2,False,[])
                     except Exception as exc:
                         self.history_requests.pop(req_id,None)
                         event("sdk_error",stage="quote_history",error_type=type(exc).__name__)
@@ -419,6 +555,7 @@ class Session:
             self.selected = account
             with self.mutex:
                 self.summary, self.values, self.positions = {}, {}, {}
+                self.after_hours_trades.clear()
                 self.last_account_update = None
                 self.nav_time = None
                 self.summary_end.clear()
@@ -460,7 +597,8 @@ class Session:
             if ("NetLiquidation","NZD") in self.values:
                 summary = {k:v for k,v in summary.items() if k[0] != "NetLiquidation"}
                 summary[("NetLiquidation","NZD")] = self.values[("NetLiquidation","NZD")]
-            return copy.deepcopy((summary, self.values, self.positions))
+            # Copy times with the corresponding values under the same lock.
+            return copy.deepcopy((summary, self.values, self.positions, self.nav_time, self.last_account_update))
 
     def subscribe(self, positions):
         present = {str(p["contract"].conId) for p in positions.values() if number(p["quantity"]) != 0}
@@ -470,6 +608,7 @@ class Session:
             contract=position["contract"]
             return ("EARLY" if market=="Early" else "SMART") if us_stock(contract) else contract.exchange or "SMART"
         with self.mutex:
+            for conid in set(self.after_hours_trades)-present:self.after_hours_trades.pop(conid,None)
             for req_id, quote in list(self.quotes.items()):
                 conid=quote["conid"]
                 # Retry failed or empty feeds at a bounded rate; do not reset Gateway.
@@ -494,6 +633,21 @@ class Session:
                 except Exception as exc:
                     self.quotes[req_id]["error"] = -1
                     event("sdk_error",stage="quote_subscribe",error_type=type(exc).__name__)
+
+    def after_hours_quote(self,conid,last,received,kind,trade_time,now):
+        """Retain an observed print through Friday close and frozen-mode switches."""
+        with self.mutex:
+            if last is not None and trade_time is not None and session_key(trade_time)[0]=="After-hours":
+                old=self.after_hours_trades.get(conid)
+                if old is None or trade_time>=old[0]:
+                    self.after_hours_trades[conid]=(trade_time,last,received,kind)
+            cached=self.after_hours_trades.get(conid)
+            if us_market_session(now)=="Closed" and cached is not None:
+                stamp,price,receipt,feed=cached
+                if session_key(stamp)==("After-hours",last_regular_day(now).strftime("%Y%m%d")):
+                    if trade_time is None or trade_time<=stamp or session_key(trade_time)!=session_key(stamp):
+                        return price,receipt,feed,stamp
+            return last,received,kind,trade_time
 
     def quote_values(self):
         with self.mutex:
@@ -618,8 +772,9 @@ class TWSReader:
             event("sdk_wait",stage="identity_callbacks",duration_ms=int((self.clock()-self.handshake_started)*1000),connected=True)
             self.handshake_started=None
         if self.session.market_data_mode_pending:
-            # Type 4 enables delayed/frozen data; live takes priority when entitled.
-            self.session.client.reqMarketDataType(4)
+            # Request streaming data (live where entitled, otherwise delayed).
+            # Frozen closing prices must not stand in for intraday changes.
+            self.session.client.reqMarketDataType(3)
             self.session.market_data_mode_pending=False
         accounts = self.session.accounts
         if self.account is None:
@@ -655,7 +810,7 @@ class TWSReader:
     def snapshot(self):
         with self.lock:
             self.ready()
-            summary, values, positions = self.session.fetch(self.account)
+            summary, values, positions, nav_time, account_time = self.session.fetch(self.account)
             navs = [(ccy, value) for (tag, ccy), value in summary.items() if tag == "NetLiquidation"]
             if len(navs) != 1 or navs[0][0] != "NZD":
                 event("nav_missing",summary_count=len(navs),code="nav_currency_or_missing")
@@ -694,6 +849,8 @@ class TWSReader:
             quotes, holdings = self.session.quote_values(), []
             marked_total, marked_complete, live_count = number(0), True, 0
             delayed_count, last_count, quote_time = 0, 0, None
+            pnl_count, mark_time = 0, None
+            now=self.clock()
             for conid, row in positions.items():
                 quantity, contract = number(row["quantity"]), row["contract"]
                 if quantity == 0:
@@ -705,50 +862,127 @@ class TWSReader:
                 kind=quote.get("kind")
                 tick=4 if kind in (1,2) else 68 if kind in (3,4) else None
                 received=times.get(tick)
-                valid=received is not None and self.clock()>=received and not quote.get("error") and not quote.get("farm_disconnected")
+                valid=received is not None and now>=received and not quote.get("error") and not quote.get("farm_disconnected")
                 last=quote.get(tick) if valid else None
-                fresh=valid and self.clock()-received<=60
+                trade_time,time_received=quote.get("trade_times",{}).get(tick,(None,None))
+                # TickString and TickPrice arrive separately. Do not attach
+                # a prior trade's timestamp to an unrelated new price.
+                if not valid or time_received is None or abs(time_received-received)>2:
+                    trade_time=None
+                fresh=valid and now-received<=60 and (trade_time is None or 0<=now-trade_time<=(21*60 if kind==3 else 60))
                 realtime=kind==1 and fresh
                 delayed=kind==3 and fresh
-                # A last trade does not become a different price after 60s.
-                # Keep the last known tick but label it as such, never live.
                 status="实时行情" if realtime else "延迟行情" if delayed else "收盘行情" if last is not None and kind in (2,4) else "最近成交价" if last is not None else "券商市值"
-                # A newer account valuation must not be masked indefinitely by an old last trade.
-                if last is not None and not fresh and row.get("received",0)>received and value is not None:
+                session_last=last
+                if last is not None and not fresh and row.get("received",0)>(trade_time or received) and value is not None:
                     last=None
                     status="券商市值"
                 if last is not None:quote_time=max(quote_time or received,received)
-                marked=value
-                stock=last is not None and fx is not None and getattr(contract,"secType",None)=="STK"
-                live_mark=bool(realtime and stock)
-                delayed_mark=bool(delayed and stock)
-                if stock:
-                    marked=quantity*number(last)*positive(fx)
-                    live_count+=int(live_mark)
-                    delayed_count+=int(delayed_mark)
-                    last_count+=int(not live_mark and not delayed_mark)
-                if marked is None: marked_complete = False
-                else: marked_total += marked
-                unrealized=None
-                if fx is not None and getattr(contract,"secType",None)=="STK" and row.get("unrealized") is not None:
+                close_tick=9 if kind in (1,2) else 75 if kind in (3,4) else None
+                close=quote.get(close_tick) if not quote.get("error") and not quote.get("farm_disconnected") else None
+                if close is not None and us_stock(contract):
+                    zone=ZoneInfo("America/New_York")
+                    if datetime.fromtimestamp(times[close_tick],zone).date()!=datetime.fromtimestamp(now,zone).date():
+                        close=None
+                is_stock=getattr(contract,"secType",None)=="STK"
+                session_details={}
+                if us_stock(contract):
+                    observed=self.session.after_hours_quote(conid,session_last,received,kind,trade_time,now)
+                    session_details=quote_session_details(now,*observed[:3],quote_history.get((conid,"daily"),{}),
+                        quote_history.get((conid,"intraday"),{}),close,observed[3])
+
+                # Value and cost return use the same selected valuation. A
+                # genuinely live session trade takes priority over the broker
+                # mark; delayed trades cannot override a newer reconciled mark.
+                day_pnl=daily_pnl.get(conid,{})
+                cost_basis_local=marked_value_local=unrealized=None
+                position_value=None
+                if quantity>0 and is_stock:
+                    try:
+                        cost=quantity*positive(row.get("cost"))
+                        cost_basis_local=str(cost)
+                        position_value=reconciled_position_value(day_pnl,quantity,cost,fx,now)
+                    except Rejected:pass
+                if fx is not None and is_stock and row.get("unrealized") is not None:
                     try:unrealized=str(number(row["unrealized"])*positive(fx))
                     except Rejected:pass
-                close_tick=9 if kind in (1,2) else 75 if kind in (3,4) else None
-                close=quote.get(close_tick) if last is not None else None
+                local_value=number(row["value"])
+                market_price=None
+                try:
+                    market_price=str(positive(row.get("price")))
+                    if is_stock and quantity>0 and local_value>0:
+                        market_price=str(local_value/quantity)
+                except Rejected:pass
+                source="IBKR portfolio"
+                mark_received=row.get("received")
+                live_mark=delayed_mark=False
+                active_trade=(session_details.get("regular_source")=="Streaming" and session_details.get("quote_phase")=="Regular"
+                              or session_details.get("extended_source")=="Streaming")
+                if position_value is not None and not active_trade:
+                    source="IBKR P&L"
+                    local_value=position_value
+                    market_price=str(local_value/quantity)
+                    mark_received=day_pnl["received"]
+                    if fx is not None:
+                        unrealized=str((local_value-cost)*positive(fx))
+                        pnl_count+=1
+                elif is_stock and last is not None and not (kind in (2,3,4) and row.get("received",0)>(trade_time or (received-900 if kind==3 else received))):
+                    local_value=quantity*positive(last)
+                    market_price=last
+                    mark_received=received
+                    live_mark=bool(realtime and fx is not None)
+                    delayed_mark=bool(delayed and fx is not None)
+                    source="Streaming" if realtime else "Delayed" if delayed else "Frozen" if kind in (2,4) else "Last trade"
+                    if fx is not None:
+                        live_count+=int(live_mark)
+                        delayed_count+=int(delayed_mark)
+                        last_count+=int(not live_mark and not delayed_mark)
                 change=None
-                if close is not None and getattr(contract,"secType",None)=="STK":
-                    try:change=str((number(last)/positive(close)-1)*100)
+                phase=session_details.get("quote_phase")
+                reference=close
+                if phase=="Regular":
+                    reference=session_details.get("regular_reference")
+                elif phase in ("Pre-market","After-hours","Overnight","Early"):
+                    reference=session_details.get("regular_price")
+                elif phase=="Closed":
+                    reference=session_details.get("regular_reference")
+                    regular=session_details.get("regular_price")
+                    if market_price is not None and regular is not None and number(market_price)!=number(regular):
+                        reference=regular
+                if is_stock and market_price is not None and reference is not None:
+                    try:change=str((positive(market_price)/positive(reference)-1)*100)
                     except Rejected:pass
-                # Keep the actual quote distinct from the broker valuation price.
-                # Without a valid last trade, show the native price from the same
-                # updatePortfolio callback as the broker market value.
-                market_price=last
-                if market_price is None:
-                    try:market_price=str(positive(row.get("price")))
-                    except Rejected:pass
-                day_pnl=daily_pnl.get(conid,{})
-                session_details=quote_session_details(self.clock(),last,received,kind,quote_history.get((conid,"daily"),{}),quote_history.get((conid,"intraday"),{}),close) if us_stock(contract) else {}
-                holdings.append({**session_details,"daily_pnl_nzd":day_pnl.get("amount"),"daily_pnl_timestamp":day_pnl.get("received"),"market_price":market_price,"change_percent":change,"unrealized_pnl_nzd":unrealized,"conid": conid, "symbol": contract.localSymbol or contract.symbol,
+                # Where a session trade is unavailable, expose a clearly
+                # labelled valuation estimate. In a closed market this is a
+                # closed-market mark, not an invented after-hours last trade.
+                if phase and market_price is not None and mark_received is not None and source.startswith("IBKR"):
+                    mark_current=(0<=now-mark_received<=60 and session_key(mark_received)==session_key(now))
+                    if phase=="Regular" and (session_details.get("regular_price") is None or
+                            (session_details.get("regular_source")=="Delayed" and source=="IBKR P&L" and mark_current)) and mark_current:
+                        session_details.update(regular_price=market_price,regular_change_percent=change,regular_source="IBKR mark" if source.startswith("IBKR") else source,
+                            change_timestamp=mark_received,change_time_kind="mark")
+                    elif phase!="Regular" and session_details.get("extended_price") is None and (mark_current or phase=="Closed"):
+                        if phase=="Closed":
+                            regular=session_details.get("regular_price")
+                            ext_change=str((positive(market_price)/positive(regular)-1)*100) if regular is not None else None
+                        else:ext_change=change
+                        # A mark is explicitly separate from a market trade.
+                        session_details.update(extended_price=market_price,extended_change_percent=ext_change,
+                            extended_source="Last mark" if phase=="Closed" else "IBKR mark" if source.startswith("IBKR") else source,
+                            extended_session=phase,change_timestamp=mark_received,change_time_kind="mark")
+                if cost_basis_local is not None and fx is not None:
+                    unrealized=str((local_value-number(cost_basis_local))*positive(fx))
+                if (source=="IBKR P&L" or live_mark or delayed_mark) and mark_received is not None:
+                    mark_time=max(mark_time or mark_received,mark_received)
+                if cost_basis_local is not None:
+                    marked_value_local=str(local_value)
+                marked=local_value*positive(fx) if fx is not None else None
+                if marked is None:marked_complete=False
+                else:marked_total+=marked
+                holdings.append({**session_details,"return_source":source,"return_timestamp":mark_received,
+                    "cost_basis_local":cost_basis_local,"marked_value_local":marked_value_local,"daily_pnl_nzd":day_pnl.get("amount"),"daily_pnl_timestamp":day_pnl.get("received") if "amount" in day_pnl else None,
+                    "daily_pnl_date":daily_pnl_date(now,day_pnl.get("received"),contract) if "amount" in day_pnl else None,
+                    "market_price":market_price,"change_percent":change,"unrealized_pnl_nzd":unrealized,"conid": conid, "symbol": contract.localSymbol or contract.symbol,
                     "currency": contract.currency, "quantity": str(quantity),
                     "value_nzd": str(value) if value is not None else None,
                     "last_price": last, "quote_status": status, "marked_value_nzd": str(marked) if marked is not None else None,
@@ -758,7 +992,7 @@ class TWSReader:
             gross=account_metric(summary,values,"GrossPositionValue",("NZD",))
             all_long_stocks=bool(holdings) and all(number(p["quantity"])>0 and getattr(positions[p["conid"]]["contract"],"secType",None)=="STK" for p in holdings)
             estimated_nav=None
-            if marked_complete and all_long_stocks and gross is not None and gross>0 and (live_count or delayed_count):
+            if marked_complete and all_long_stocks and gross is not None and gross>0 and (live_count or delayed_count or pnl_count):
                 candidate=nav+marked_total-gross
                 if candidate>0:estimated_nav=str(candidate)
             signature=(str(nav),str(marked_total) if marked_complete else None)
@@ -769,13 +1003,14 @@ class TWSReader:
                   live_count=live_count,delayed_count=delayed_count,last_count=last_count,
                   quote_callbacks=self.session.quote_callbacks,value_changed=changed,
                   market_data_down=self.session.market_data_down)
-            return {"authenticated": True, "timestamp": str(self.session.last_account_update if self.session.last_account_update is not None else self.clock()), "cash": cash,
+            return {"authenticated": True, "timestamp": str(account_time if account_time is not None else self.clock()), "cash": cash,
                     "cash_total_nzd": cash_total_nzd, "holdings": holdings, "nav_nzd": str(nav), "leverage": account_leverage(summary,values,nav),
-                    "estimated_nav_nzd":estimated_nav,"market_session":us_market_session(self.clock()),
-                    "nav_timestamp": str(self.session.nav_time) if self.session.nav_time is not None else None,
+                    "estimated_nav_nzd":estimated_nav,"market_session":us_market_session(now),
+                    "pnl_mark_count":pnl_count,"mark_timestamp":mark_time,
+                    "nav_timestamp": str(nav_time) if nav_time is not None else None,
                     "positions_value_nzd": str(marked_total) if marked_complete else None, "live_mark_count":live_count,
                     "delayed_mark_count":delayed_count,"last_mark_count":last_count,"market_data_down":self.session.market_data_down,"quote_timestamp":str(quote_time) if quote_time is not None else None,
-                    "source": "IBKR Gateway 只读推送；净值以券商为准，股票实时市值使用最新成交价及券商汇率",
+                    "source": "IBKR Gateway 只读推送；净值以券商为准，股票市值优先使用券商持仓估值，再使用可用成交价及券商汇率",
                     "quotes_partial": len(quotes) < len(holdings)}
 
     def diagnostics(self):

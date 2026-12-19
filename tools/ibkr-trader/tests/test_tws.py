@@ -81,8 +81,173 @@ class TWSReadTests(unittest.TestCase):
         self.assertEqual(data["nav_nzd"],"4000")
         self.s.marketDataType(req,3)
         self.assertIsNone(reader.snapshot()["estimated_nav_nzd"])
+        self.s.clock=reader.clock=lambda:1001
         self.s.tickPrice(req,68,106,None)
+        self.s.tickString(req,88,"101")
         self.assertEqual(reader.snapshot()["estimated_nav_nzd"],"4120")
+
+    def test_mark_only_tick_and_secondary_summary_do_not_redate_official_nav(self):
+        reader=self.reader()
+        self.assertEqual(reader.snapshot()["nav_timestamp"],"100")
+        self.s.clock=reader.clock=lambda:110
+        self.s.updateAccountValue("NetLiquidation","4100","NZD","U123")
+        self.s.clock=reader.clock=lambda:120
+        self.s.accountSummary(self.s.summary_id,"U123","NetLiquidation","4000","NZD")
+        self.s.clock=reader.clock=lambda:130
+        self.s.tickPrice(next(iter(self.s.quotes)),4,105,None)
+        data=reader.snapshot()
+        self.assertEqual((data["nav_nzd"],data["nav_timestamp"]),("4100","110"))
+        self.assertEqual((data["estimated_nav_nzd"],data["quote_timestamp"]),("4200","130"))
+        self.assertEqual(data["timestamp"],"120")
+        # A later callback during quote subscription belongs to the next poll.
+        self.s.clock=reader.clock=lambda:140
+        self.s.subscribe=lambda positions:self.s.updateAccountValue("NetLiquidation","4150","NZD","U123")
+        first=reader.snapshot()
+        self.assertEqual((first["nav_nzd"],first["nav_timestamp"]),("4100","110"))
+        second=reader.snapshot()
+        self.assertEqual((second["nav_nzd"],second["nav_timestamp"]),("4150","140"))
+
+    def test_broker_pnl_mark_drives_value_price_and_change_instead_of_delayed_trade(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        reader=self.reader()
+        now=int(datetime(2026,12,10,11,0,tzinfo=ZoneInfo("America/New_York")).timestamp())
+        self.s.clock=reader.clock=lambda:now
+        self.s.client.reqPnLSingle=Mock()
+        self.s.client.reqMarketDataType=Mock()
+        self.s.market_data_mode_pending=True
+        reader.snapshot()
+        self.s.client.reqMarketDataType.assert_called_once_with(3)
+        q=next(iter(self.s.quotes))
+        req=next(iter(self.s.pnl_requests))
+        self.s.marketDataType(q,3)
+        self.s.tickPrice(q,68,88,None)
+        self.s.tickString(q,88,str(now-900))
+        self.s.tickPrice(q,75,100,None)
+        self.s.history_cache[("100","daily")]={"20261209":"105"}
+        # Base currency P&L implies 1800 cost, consistent with ten shares
+        # at 90 in local currency and an FX rate of 2.
+        self.s.pnlSingle(req,10,-14,360,0,2160)
+        data=reader.snapshot()
+        p=data["holdings"][0]
+        self.assertEqual((p["return_source"],p["return_timestamp"]),("IBKR P&L",now))
+        self.assertEqual(float(p["marked_value_local"]),1080)
+        self.assertEqual(float(p["marked_value_nzd"]),2160)
+        self.assertEqual(float(p["unrealized_pnl_nzd"]),360)
+        self.assertEqual(float(data["estimated_nav_nzd"]),4160)
+        self.assertEqual((data["pnl_mark_count"],data["mark_timestamp"]),(1,now))
+        self.assertEqual(p["regular_price"],"108")
+        self.assertEqual(p["regular_reference"],"100")
+        self.assertEqual(float(p["regular_change_percent"]),8)
+        self.assertEqual((p["regular_source"],p["change_timestamp"],p["change_time_kind"]),("IBKR mark",now,"mark"))
+        self.assertEqual(p["daily_pnl_nzd"],"-14")
+        self.assertEqual(p["daily_pnl_date"],"2026-12-10")
+        self.assertEqual(float(p["market_price"]),108)
+        self.assertEqual(float(p["change_percent"]),8)
+        # A price-only broker valuation still works during the daily reset.
+        self.s.pnlSingle(req,10,1.7976931348623157e308,90,0,990)
+        p=reader.snapshot()["holdings"][0]
+        self.assertEqual(p["marked_value_local"],"990")
+        self.assertIsNone(p["daily_pnl_nzd"])
+        self.assertIsNone(p["daily_pnl_timestamp"])
+        self.assertEqual(float(p["market_price"]),99)
+        self.assertEqual(float(p["change_percent"]),-1)
+        # No valid fresh P&L. A delayed trade from before the portfolio
+        # callback must not overwrite the newer broker mark.
+        self.s.clock=reader.clock=lambda:now+11
+        p=reader.snapshot()["holdings"][0]
+        self.assertEqual((p["return_source"],p["marked_value_local"]),("IBKR portfolio","1000"))
+        self.assertEqual(p["last_price"],"88")
+        self.assertEqual(float(p["market_price"]),100)
+        self.assertEqual(float(p["change_percent"]),0)
+        self.s.client.reqMarketDataType.assert_called_once()
+
+    def test_daily_pnl_date_excludes_ambiguous_reset_and_stale_callbacks(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        from rad.tws import daily_pnl_date
+        def t(day,hour,minute):
+            return datetime(2026,12,day,hour,minute,tzinfo=ZoneInfo("America/New_York")).timestamp()
+        for now in (t(10,4,0),t(10,12,0),t(10,19,49)):
+            self.assertEqual(daily_pnl_date(now,now,contract()),"2026-12-10")
+        for now in (t(10,3,59),t(10,19,50),t(10,21,0),t(12,12,0)):
+            self.assertIsNone(daily_pnl_date(now,now,contract()))
+        self.assertIsNone(daily_pnl_date(t(10,4,0),t(10,3,59),contract()))
+        self.assertIsNone(daily_pnl_date(t(10,12,0),t(10,11,58),contract()))
+        self.assertIsNone(daily_pnl_date(t(10,12,0),t(10,12,0),contract(currency="NZD")))
+
+    def test_portfolio_mark_rejects_mismatches_stale_values_and_unset_doubles(self):
+        reader=self.reader()
+        self.s.client.reqPnLSingle=Mock()
+        reader.snapshot()
+        req=next(iter(self.s.pnl_requests))
+        for size,unrealized,value in ((9,100,1000),(10,-500,1000),(10,1000,1000),
+                                      (10,1.7976931348623157e308,1000),(10,100,0),(10,100,float("nan"))):
+            self.s.pnlSingle(req,size,10,unrealized,0,value)
+            p=reader.snapshot()["holdings"][0]
+            self.assertEqual((p["marked_value_local"],p["return_source"]),("1010","Streaming"))
+        # A live session print is a better price observation than an account mark.
+        self.s.pnlSingle(req,10,5,-100,0,800)
+        self.assertEqual(reader.snapshot()["holdings"][0]["marked_value_local"],"1010")
+        q=next(iter(self.s.quotes))
+        self.s.marketDataType(q,3)
+        self.assertEqual(reader.snapshot()["holdings"][0]["marked_value_local"],"800")
+        self.s.marketDataType(q,1);self.s.tickPrice(q,4,101,None)
+        self.s.error(req,0,354,"unavailable")
+        self.assertEqual(reader.snapshot()["holdings"][0]["marked_value_local"],"1010")
+
+    def test_trade_time_does_not_leak_between_price_ticks_or_feed_modes(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        reader=self.reader()
+        now=int(datetime(2026,12,10,9,30,5,tzinfo=ZoneInfo("America/New_York")).timestamp())
+        self.s.clock=reader.clock=lambda:now
+        reader.snapshot()
+        q=next(iter(self.s.quotes))
+        self.s.tickPrice(q,9,100,None)
+        self.s.tickString(q,45,str(now-30))
+        p=reader.snapshot()["holdings"][0]
+        self.assertEqual((p["regular_price"],p["regular_source"],p["change_time_kind"]),(None,None,None))
+        self.s.tickString(q,45,str(now-1))
+        p=reader.snapshot()["holdings"][0]
+        self.assertEqual((p["regular_price"],p["change_timestamp"]),("101",now-1))
+        self.s.marketDataType(q,3)
+        self.s.tickPrice(q,68,99,None)
+        p=reader.snapshot()["holdings"][0]
+        self.assertEqual((p["regular_price"],p["regular_source"],p["change_time_kind"]),("100","IBKR mark","mark"))
+        self.s.marketDataType(q,1)
+        self.s.clock=reader.clock=lambda:now+180
+        self.s.tickPrice(q,4,102,None)
+        self.s.tickString(q,45,str(now-300))
+        self.assertIsNone(reader.snapshot()["holdings"][0]["regular_price"])
+        self.s.clock=reader.clock=lambda:now+185
+        self.s.tickPrice(q,4,104,None)
+        for value in ("bad","0",str(now+200)):
+            self.s.tickString(q,45,value)
+        self.s.tickString(999,45,str(now))
+        self.s.tickString(q,99,str(now))
+        p=reader.snapshot()["holdings"][0]
+        self.assertEqual((p["regular_price"],p["change_timestamp"],p["change_time_kind"]),("104",now+185,"received"))
+
+    def test_silent_position_subscription_recovers_without_restarting_gateway(self):
+        reader=self.reader()
+        self.s.client.reqPnLSingle=Mock(side_effect=[RuntimeError(),None])
+        self.s.client.cancelPnLSingle=Mock()
+        reader.snapshot()
+        original=next(iter(self.s.pnl_requests))
+        self.s.clock=reader.clock=lambda:219
+        reader.snapshot()
+        self.s.client.reqPnLSingle.assert_called_once()
+        self.s.clock=reader.clock=lambda:220
+        reader.snapshot()
+        current=next(iter(self.s.pnl_requests))
+        self.assertNotEqual(current,original)
+        self.s.client.cancelPnLSingle.assert_called_once_with(original)
+        self.s.pnlSingle(original,10,1,200,0,1100)
+        self.assertNotIn(original,self.s.pnl_requests)
+        self.s.pnlSingle(current,10,1,300,0,1200)
+        self.assertEqual(reader.snapshot()["holdings"][0]["marked_value_local"],"1200")
+        self.assertEqual(self.s.client.account_requests,1)
 
     def test_quote_retry_is_bounded(self):
         reader=self.reader()
@@ -173,8 +338,97 @@ class TWSReadTests(unittest.TestCase):
         self.assertIsNone(quote_session_details(t(10,5),"112",t(10,5),2,d,{})["extended_price"])
         self.assertIsNone(quote_session_details(t(10,5),"112",t(10,4,58),1,d,{})["extended_price"])
         self.assertIsNone(quote_session_details(t(10,5),"112",t(10,5),1,{}, {})["extended_change_percent"])
-        self.assertIsNone(quote_session_details(t(12,12),None,None,None,d,{})["extended_session"])
-        self.assertEqual(quote_session_details(t(12,12),None,None,None,d,{})["regular_price"],"115")
+        self.assertEqual(quote_session_details(t(12,12),None,None,None,d,{})["extended_session"],"Closed")
+        self.assertIsNone(quote_session_details(t(12,12),None,None,None,d,{})["regular_price"])
+        self.assertEqual(quote_session_details(t(12,12),None,None,None,{**d,"20261211":"116"},{})["regular_price"],"116")
+
+    def test_closed_market_retains_last_after_hours_trade_and_does_not_mix_bases(self):
+        from rad.tws import quote_session_details
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        def t(day,h,m=0):return int(datetime(2026,12,day,h,m,tzinfo=ZoneInfo("America/New_York")).timestamp())
+        closes={"20261217":"275.29","20261218":"278.61"}
+        # Friday's actual last after-hours print remains meaningful on Saturday.
+        closed=t(19,12)
+        r=quote_session_details(closed,"280.379",t(18,19,59),3,closes,{},trade_time=t(18,19,44))
+        self.assertEqual((r["quote_phase"],r["regular_price"],r["extended_session"],r["extended_price"],r["extended_source"]),
+                         ("Closed","278.61","After-hours","280.379","Last trade"))
+        self.assertAlmostEqual(float(r["regular_change_percent"]),(278.61/275.29-1)*100)
+        self.assertAlmostEqual(float(r["extended_change_percent"]),(280.379/278.61-1)*100)
+        # A newer, verified after-hours bar wins over an older delayed print.
+        r=quote_session_details(closed,"280.379",t(18,19,59),3,closes,{str(t(18,19,58)):"280.5"},trade_time=t(18,19,44))
+        self.assertEqual((r["extended_price"],r["extended_source"]),("280.5","Historical"))
+        # Never assign a same-named session from an earlier day to today's phase.
+        stale=quote_session_details(closed,"999",closed,1,closes,{},trade_time=t(17,19,59))
+        self.assertIsNone(stale["extended_price"])
+        self.assertEqual(stale["extended_session"],"Closed")
+        self.assertIsNone(quote_session_details(closed,"999",closed,1,closes,{})["extended_change_percent"])
+        # A missing Friday close cannot silently substitute Thursday's close.
+        missing=quote_session_details(closed,None,None,None,{"20261217":"275.29"},{str(t(18,19,58)):"280.5"})
+        self.assertIsNone(missing["extended_change_percent"])
+        self.assertIsNone(missing["regular_price"])
+
+    def test_closed_market_queries_last_trading_day_and_keeps_after_hours_print(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        def t(day,h,m=0):return int(datetime(2026,12,day,h,m,tzinfo=ZoneInfo("America/New_York")).timestamp())
+        reader=self.reader();self.s.clock=reader.clock=lambda:t(18,19,59)
+        reader.snapshot()
+        self.s.history_cache[("100","daily")]={"20261217":"100","20261218":"105"}
+        req=next(iter(self.s.quotes))
+        self.s.tickPrice(req,4,106,None);self.s.tickString(req,45,str(t(18,19,58)))
+        p=reader.snapshot()["holdings"][0]
+        self.assertEqual(p["extended_price"],"106")
+        # Frozen mode changes clear tick fields. Keep verified previous print.
+        self.s.marketDataType(req,4)
+        self.s.clock=reader.clock=lambda:t(19,12)
+        self.s.client.reqHistoricalData=Mock()
+        p=reader.snapshot()["holdings"][0]
+        self.assertEqual((p["regular_price"],p["extended_price"],p["extended_source"]),("105","106","Last trade"))
+        self.s.clock=reader.clock=lambda:t(19,12,1)
+        reader.snapshot()
+        call=self.s.client.reqHistoricalData.call_args.args
+        self.assertEqual((call[2],call[3],call[4],call[6]),("20261219 01:00:00 UTC","1 D","1 min",0))
+        self.s.after_hours_trades.clear()
+        p=reader.snapshot()["holdings"][0]
+        self.assertEqual((p["extended_session"],p["extended_source"]),("Closed","Last mark"))
+        self.assertAlmostEqual(float(p["extended_change_percent"]),(100/105-1)*100)
+
+    def test_holiday_and_early_close_session_boundaries(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        def t(day,h):return datetime(2026,12,day,h,tzinfo=ZoneInfo("America/New_York")).timestamp()
+        for day,h,phase in ((24,12,"Regular"),(24,13,"After-hours"),(24,17,"Closed"),
+                            (24,22,"Closed"),(25,12,"Closed"),(27,18,"Early")):
+            self.assertEqual(us_market_session(t(day,h)),phase)
+
+    def test_partial_daily_bar_cannot_become_the_after_hours_reference(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        from rad.tws import quote_session_details
+        reader=self.reader()
+        self.s.client.reqHistoricalData=Mock()
+        t=datetime(2026,12,10,15,58,tzinfo=ZoneInfo("America/New_York")).timestamp()
+        self.s.clock=reader.clock=lambda:t
+        reader.snapshot()
+        req=next(iter(self.s.history_requests))
+        self.s.clock=reader.clock=lambda:t+300
+        for day,close in (("20261209",100),("20261210",110)):
+            self.s.historicalData(req,SimpleNamespace(date=day,close=close))
+        self.s.historicalDataEnd(req,"","")
+        bars=self.s.history_cache[("100","daily")]
+        self.assertEqual(bars,{"20261209":"100"})
+        pending=quote_session_details(t+300,"126",t+300,1,bars,{})
+        self.assertIsNone(pending["regular_price"])
+        self.assertIsNone(pending["extended_change_percent"])
+        self.s.request_quote_history(self.s.positions)
+        req=next(iter(self.s.history_requests))
+        for day,close in (("20261209",100),("20261210",120)):
+            self.s.historicalData(req,SimpleNamespace(date=day,close=close))
+        self.s.historicalDataEnd(req,"","")
+        final=quote_session_details(t+300,"126",t+300,1,self.s.history_cache[("100","daily")],{})
+        self.assertEqual(float(final["extended_change_percent"]),5)
+        self.assertEqual(float(final["regular_change_percent"]),20)
 
     def test_quote_history_error_timeout_validation_and_intraday_fallback(self):
         reader=self.reader()
@@ -286,7 +540,9 @@ class TWSReadTests(unittest.TestCase):
         self.assertEqual(reader.account,'U123');self.assertFalse(reader.paper)
         self.assertEqual(data['nav_nzd'],'4000');self.assertEqual(data['cash']['USD']['fx_nzd'],'2')
         self.assertEqual(data['holdings'][0]['value_nzd'],'2000')
-        self.assertEqual(data['holdings'][0]['unrealized_pnl_nzd'],'200')
+        self.assertEqual(data['holdings'][0]['unrealized_pnl_nzd'],'220')
+        self.assertEqual(data['holdings'][0]['cost_basis_local'],'900')
+        self.assertEqual(data['holdings'][0]['marked_value_local'],'1010')
         self.assertEqual(data['holdings'][0]['last_price'],'101')
         self.assertEqual(data['holdings'][0]['quote_status'],'实时行情')
         self.assertEqual(data['leverage'],'0.5')
@@ -381,15 +637,17 @@ class TWSReadTests(unittest.TestCase):
         self.assertEqual(data['positions_value_nzd'],'2020')
         self.assertEqual(data['live_mark_count'],1)
         self.assertEqual(data['nav_nzd'],'4000')
+        self.s.clock=reader.clock=lambda:1001
         self.s.marketDataType(req,3);self.s.tickPrice(req,68,103,None)
+        self.s.tickString(req,88,"101")
         data=reader.snapshot()
         self.assertEqual(data["positions_value_nzd"],"2060")
         self.assertEqual(data["delayed_mark_count"],1)
         self.assertEqual(data["live_mark_count"],0)
         self.s.marketDataType(req,1);self.s.tickPrice(req,4,101,None)
         self.assertEqual(reader.history_identity(),'U123')
-        reader.clock=lambda:200
-        self.s.clock=lambda:200
+        reader.clock=lambda:1102
+        self.s.clock=lambda:1102
         self.s.tickPrice(req,1,99,None)
         data=reader.snapshot()
         self.assertEqual(data['live_mark_count'],0)
@@ -408,15 +666,26 @@ class TWSReadTests(unittest.TestCase):
         self.s.connectionClosed()
         self.assertIsNone(reader.history_identity())
 
-    def test_position_change_requires_real_close_and_last(self):
-        reader=self.reader();reader.snapshot()
+    def test_position_change_requires_real_close_and_selected_mark(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        reader=self.reader()
+        self.s.clock=reader.clock=lambda:datetime(2026,12,10,12,tzinfo=ZoneInfo("America/New_York")).timestamp()
+        reader.snapshot()
         req=next(iter(self.s.quotes))
         self.assertIsNone(reader.snapshot()['holdings'][0]['change_percent'])
         self.s.tickPrice(req,9,100,None)
         self.assertEqual(float(reader.snapshot()['holdings'][0]['change_percent']),1.0)
+        # Delayed receipt does not make the trade newer than the broker mark.
         self.s.marketDataType(req,3);self.s.tickPrice(req,68,95,None)
         self.assertIsNone(reader.snapshot()['holdings'][0]['change_percent'])
         self.s.tickPrice(req,75,100,None)
+        self.assertEqual(float(reader.snapshot()['holdings'][0]['change_percent']),0.0)
+        # When the last trade really is newer, its price and change agree.
+        now=reader.clock()+901
+        self.s.clock=reader.clock=lambda:now
+        self.s.tickPrice(req,68,95,None)
+        self.s.tickString(req,88,str(int(now-900)))
         self.assertEqual(float(reader.snapshot()['holdings'][0]['change_percent']),-5.0)
 
     def test_new_broker_position_value_supersedes_stale_trade(self):

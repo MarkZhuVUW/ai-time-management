@@ -444,6 +444,36 @@ class HTTPTests(unittest.TestCase):
         self.assertNotIn('synthetic-private-token',str(events))
         self.assertNotIn(PASSWORD,str(events))
 
+    def test_stalled_approval_requires_owner_post_and_cannot_be_replayed(self):
+        from rad.tenant import ResidentPool,Slot
+        from test_tenant import fixture
+        target,broker,bridge=fixture();fresh,_,next_bridge=fixture()
+        bound=target.engine.broker;target.gateway_login=bound
+        now=[100];bound.clock=lambda:now[0]
+        broker.history_identity.return_value=None
+        prepare=Mock(side_effect=[target,fresh])
+        pool=ResidentPool([Slot("primary",prepare,Mock())],Path(self.tmp.name)/"resident.json")
+        self.app.tenant_pool=pool;self.app.owner_key=b'x'*32;pool.warm()
+        _,h,_=self.request('/api/owner/unlock',{'password':PASSWORD})
+        device=h['Set-Cookie'].split(';')[0];self.cookie=device
+        _,h,data=self.request('/api/start',{})
+        self.cookie=device+'; '+h['Set-Cookie'].split(';')[0];self.csrf=data['csrf']
+        path='/api/gateway-login/reset'
+        self.assertTrue(self.request('/api/gateway-login',{})[2]['broker_pending'])
+        self.assertEqual(self.request(path,{})[0],409)
+        now[0]+=20
+        self.assertEqual(self.request('/api/session')[2]['expires_in'],70)
+        self.assertEqual(self.request(path,{},headers={'Origin':'https://evil.example'})[0],403)
+        self.assertEqual(self.request(path,{},headers={'Cookie':''})[0],401)
+        self.assertEqual(self.request(path,{},headers={'X-CSRF-Token':'bad'})[0],403)
+        self.assertEqual(self.request(path,{'force':True})[0],405)
+        prepare.assert_called_once()
+        self.assertTrue(self.request(path,{})[2]['can_submit'])
+        self.assertFalse(self.request('/api/session')[2]['broker_pending'])
+        self.assertEqual(self.request(path,{})[0],409)
+        self.assertEqual(prepare.call_count,2)
+        bridge.login.assert_called_once();next_bridge.login.assert_not_called()
+
     def test_resident_fast_identity_http_gate(self):
         from rad.tenant import ResidentPool,Slot
         from test_tenant import fixture

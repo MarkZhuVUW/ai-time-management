@@ -19,6 +19,28 @@ export function finite(value) {
   if (value === null || value === undefined || value === '' || !Number.isFinite(Number(value))) throw new Error('数据无效');
   return Number(value);
 }
+const valuationClock = new Intl.DateTimeFormat('en-CA',{
+  timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit',
+  hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'
+});
+// One valuation per dashboard response. Use only timestamps of inputs to
+// that valuation. A later cash callback or HTTP poll is not a newer mark.
+export function accountValuation(account) {
+  const estimate=account?.estimated_nav_nzd;
+  const estimated=Number.isFinite(Number(estimate))&&Number(estimate)>0;
+  const nav=estimated?estimate:account?.nav_nzd;
+  const seconds=value=>{
+    const n=Number(value);
+    return n>0&&Number.isFinite(new Date(n*1000).getTime())?n:0;
+  };
+  const broker=seconds(account?.nav_timestamp);
+  const quote=estimated?seconds(account.mark_timestamp??account.quote_timestamp):0;
+  const stamp=Math.max(broker,quote)||seconds(account?.timestamp);
+  if(!stamp)return {nav,estimated,date:'',time:''};
+  const parts=Object.fromEntries(valuationClock.formatToParts(stamp*1000).map(p=>[p.type,p.value]));
+  return {nav,estimated,date:[parts.year,parts.month,parts.day].join('-'),
+    time:[parts.hour,parts.minute,parts.second].join(':')};
+}
 export function range(points, days, now = new Date()) {
   if (!points.length || days === 'ALL') return points;
   const last = new Date(points.at(-1).date+'T00:00:00Z');
@@ -30,7 +52,8 @@ export function liveHistory(points,nav,date,confirmedThrough) {
   if(!points.length||nav==null||typeof date!=='string'||date<=points.at(-1).date||typeof confirmedThrough!=='string')return points;
   const gap=(Date.parse(date+'T00:00:00Z')-Date.parse(confirmedThrough+'T00:00:00Z'))/86400000;
   // At most a normal long weekend; old reports must not imply zero new flows.
-  if(!Number.isFinite(gap)||gap<0||gap>4||confirmedThrough<points.at(-1).date)return points;
+  if(!Number.isFinite(gap)||gap<=0||gap>4||confirmedThrough<points.at(-1).date)return points;
+  if(Date.parse(date)-Date.parse(points.at(-1).date)>4*86400000)return points;
   if(!Number.isFinite(Number(nav))||Number(nav)<=0)return points;
   return [...points,{date,value:String(nav),deposits:points.at(-1).deposits,provisional:true}];
 }
@@ -44,7 +67,9 @@ export function gain(points, inception=false) {
 }
 export function portfolioCurve(points,inception=false) {
   if (points.length < 2) return [];
-  return points.map((p,i) => ({date:p.date,value:i===0 ? (inception&&finite(p.deposits)>0?(finite(p.value)-finite(p.deposits))/finite(p.deposits)*100:0) : gain(points.slice(0,i+1),inception).percent})).filter(p=>p.value!==null);
+  // Cumulative flows are already stored on each point. Avoid copying every
+  // prefix of a multi-year history for each incoming price tick.
+  return points.map((p,i) => ({date:p.date,value:i===0 ? (inception&&finite(p.deposits)>0?(finite(p.value)-finite(p.deposits))/finite(p.deposits)*100:0) : gain([points[0],p],inception).percent})).filter(p=>p.value!==null);
 }
 export function comparison(portfolio, benchmark) {
   const byDate = new Map(benchmark.map(p=>[p.date,finite(p.value)]));
@@ -160,9 +185,82 @@ export function rankOpenPositions(holdings){
   return {...rankPnl(rows.length?[{date:'current',rows}]:[]),available:rows.length,missing:holdings.length-rows.length};
 }
 
-// Never mix the broker's instrument-reset live day with settled MTM intervals.
-export function rankDailyPositions(holdings){
-  const eligible=holdings.filter(p=>p.daily_pnl_nzd!=null&&p.daily_pnl_timestamp!=null&&Number.isFinite(Number(p.daily_pnl_timestamp))&&Number(p.daily_pnl_timestamp)>0);
-  const result=rankOpenPositions(eligible.map(p=>({...p,unrealized_pnl_nzd:p.daily_pnl_nzd})));
-  return {...result,missing:holdings.length-result.available,timestamp:eligible.length?Math.max(...eligible.map(p=>Number(p.daily_pnl_timestamp))):null};
+/** Overlay only a fresh, date-qualified broker daily P&L on the latest
+ * uncovered trading day. A settled interval always wins, even if a period
+ * selector excludes that interval. Intraday coverage is provisional and
+ * limited to positions still open. */
+export function rankLatestPnl(days,holdings,period='ALL',now=Date.now()/1000){
+  const day=accountValuation({timestamp:now}).date;
+  const settled=rankPnl(days,period);
+  if(days.some(d=>d.date>=day)||
+     (period!=='ALL'&&!day.startsWith(period)))return {...settled,provisional:false,liveMissing:0};
+  const rows=[];
+  for(const p of holdings){
+    const age=now-Number(p.daily_pnl_timestamp);
+    if(p.daily_pnl_date!==day||p.daily_pnl_timestamp==null||age<0||age>60||!Number.isFinite(age))continue;
+    try{rows.push({conid:String(p.conid),symbol:p.symbol,amount:finite(p.daily_pnl_nzd)});}catch{/* unknown is not zero */}
+  }
+  if(!rows.length)return {...settled,provisional:false,liveMissing:holdings.length};
+  return {...rankPnl([...days,{date:day,rows}],period),provisional:true,liveMissing:holdings.length-rows.length};
+}
+
+/** NZD account-level change, not a sum of security-level daily P&L. The
+ * live figure uses the same marked NAV as the headline, so FX is included.
+ * Unconfirmed flows are never represented as known zero. */
+export function accountDailyPnl(points, nav, day, confirmedThrough) {
+  if(!Array.isArray(points)||!points.length||typeof day!=='string'||typeof confirmedThrough!=='string')return null;
+  const last=points.at(-1),days=(a,b)=>(Date.parse(a+'T00:00:00Z')-Date.parse(b+'T00:00:00Z'))/86400000;
+  const gap=days(day,last.date);
+  if(!Number.isInteger(gap)||gap<0||gap>4||confirmedThrough<last.date)return null;
+  try {
+    const sameDay=gap===0,base=sameDay?points.at(-2):last;
+    if(!base||base.provisional||last.provisional)return null;
+    // The statement replaces the provisional day on all three views at once.
+    const ending=finite(sameDay?last.value:nav);if(ending<=0)return null;
+    if(!sameDay&&day<=confirmedThrough)return null;
+    const interval=days(day,base.date);if(!Number.isInteger(interval)||interval<1||interval>4)return null;
+    const starting=finite(base.value);if(starting<=0)return null;
+    const flow=sameDay?finite(last.deposits)-finite(base.deposits):0;
+    const capital=starting+flow;if(capital<=0)return null;
+    const amount=ending-starting-flow;
+    const startWeekday=new Date(base.date+'T00:00:00Z').getUTCDay();
+    const multiDay=Array.from({length:interval-1},(_,i)=>(startWeekday+i+1)%7).some(d=>d>0&&d<6);
+    return {amount,percent:amount/capital*100,start:base.date,end:day,provisional:!sameDay,cashFlowsPending:!sameDay,multiDay};
+  }catch{return null;}
+}
+
+/** Open-position price return in its trading currency, excluding historical FX,
+ * dividends and realized trades. Current FX is not a historical cost basis. */
+export function positionCostReturn(position){
+  try{const cost=finite(position.cost_basis_local),value=finite(position.marked_value_local);if(cost<=0||value<0)return null;const pct=(value-cost)/cost*100;return Number.isFinite(pct)?pct:null;}catch{return null;}
+}
+
+/** One source label for the selected valuation, not two competing clocks.
+ * A broker mark is not an exchange-entitled real-time last trade. */
+export function positionSource(p,now=Date.now()/1000){
+  const source=p.return_source;
+  const age=now-Number(p.return_timestamp);
+  const current=Number.isFinite(age)&&age>=0&&age<=60;
+  const label=source==='IBKR P&L'&&current?'IBKR mark':
+    source==='Streaming'&&current?'Real-time':
+    source==='Delayed'&&current?'Delayed':
+    source==='IBKR portfolio'&&current?'IBKR mark':
+    source==='Frozen'?'Close':'Last mark';
+  return label;
+}
+
+/** RTH and the active/last outside-hours session are different returns.
+ * The position's valuation and cost return still use the broker mark. */
+export function positionSessions(p,now=Date.now()/1000){
+  if(!p.quote_phase)return {price:p.market_price,pct:p.change_percent,extended:false,source:positionSource(p,now)};
+  const extended=p.quote_phase!=='Regular';
+  const session=p.extended_session||p.quote_phase;
+  const rawSource=extended?p.extended_source:p.regular_source;
+  const source= p.quote_phase==='Closed'?'Closed':
+    ({Streaming:'Real-time',Delayed:'Delayed','Last trade':'Last trade',Historical:'Last quote',
+      'IBKR mark':'IBKR mark','Last mark':'Last mark','RTH close':'Close'}[rawSource]||'No quote');
+  return {price:p.regular_price,pct:p.regular_change_percent,extended,
+    extendedPrice:p.extended_price,extendedPct:p.extended_change_percent,
+    label:({ 'After-hours':'盘后','Pre-market':'盘前',Overnight:'24h',Early:'24h',Closed:p.extended_source==='Last mark'?'闭市估值':'闭市'}[session]||'闭市'),
+    source,quoteSource:rawSource};
 }

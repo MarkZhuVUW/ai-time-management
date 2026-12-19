@@ -177,7 +177,7 @@ class App:
     def portfolio(self):
         source = self.engine.broker.snapshot()
         allowed = {"authenticated", "timestamp", "cash", "holdings", "nav_nzd", "leverage",
-                   "source", "quote_status", "quotes_partial", "cash_total_nzd", "nav_timestamp", "estimated_nav_nzd", "market_session", "positions_value_nzd", "live_mark_count", "delayed_mark_count", "last_mark_count", "market_data_down", "quote_timestamp"}
+                   "source", "quote_status", "quotes_partial", "cash_total_nzd", "nav_timestamp", "estimated_nav_nzd", "market_session", "positions_value_nzd", "live_mark_count", "delayed_mark_count", "last_mark_count", "market_data_down", "quote_timestamp", "mark_timestamp", "pnl_mark_count"}
         return {**{k: v for k, v in source.items() if k in allowed},
                 "paper": self.engine.broker.paper, "read_only": True}
 
@@ -335,7 +335,7 @@ def handler(app):
                         device=self.trusted_device_cookie(lease)
                         result={"csrf":session["csrf"]}
                         if isinstance(app.tenant_pool,ResidentPool) and lease is not None:
-                            result["broker_submitted"]=bool(lease.target.engine.broker.submitted)
+                            result.update(lease.target.engine.broker.login_info())
                         return self.output(200,result,cookie=[x for x in (cookie,device) if x])
                     if self.path == "/api/gateway-login/ready":
                         if not isinstance(app.tenant_pool,ResidentPool) or not app.owner_key or lease is None:
@@ -413,7 +413,7 @@ def handler(app):
                     result={"csrf":csrf}
                     if self.path=="/api/start" and isinstance(app.tenant_pool,ResidentPool):
                         with app.tenant_pool.access(token) as lease:
-                            result["broker_submitted"]=bool(lease.target.engine.broker.submitted)
+                            result.update(lease.target.engine.broker.login_info())
                     return self.output(200,result,cookie=[cookie,app.owner_cookie()] if self.path=="/api/start" and body else cookie)
                 with app.access(self.token()) as (session,target,lease):
                     self.active_lease=lease

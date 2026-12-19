@@ -31,8 +31,13 @@ def recent_retry_delay(data,now):
     ranking_latest=max((r["date"] for r in data.get("ranking_days",[]) if r.get("rows")),default="")
     if latest<target or ranking_latest>latest or any(d>=target for d in ranking_missing(data)):
         return RECENT_RETRY_INTERVAL
-    # Check again within six hours so a daily report arriving just after a
-    # successful request does not remain invisible until the following day.
+    # A successful afternoon check only confirms yesterday's report. Do not
+    # sleep through the next New York statement window. Retain the normal
+    # retry cadence for unavailable reports and the separate rate-limit fence.
+    local=datetime.fromtimestamp(now,ZoneInfo("America/New_York"))
+    if local.weekday()<5 and local.hour<18 and latest<local.date().isoformat():
+        window=local.replace(hour=18,minute=0,second=0,microsecond=0)
+        return min(21600,max(RANKING_BATCH_INTERVAL,window.timestamp()-now))
     return 21600
 
 class NoRedirect(HTTPRedirectHandler):

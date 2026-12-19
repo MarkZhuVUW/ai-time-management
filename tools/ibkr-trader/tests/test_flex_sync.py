@@ -10,6 +10,19 @@ from rad.risk import Rejected
 from test_sources import XML
 
 class SyncTests(unittest.TestCase):
+    def test_success_before_evening_does_not_defer_todays_report_for_six_hours(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        for month,day in ((1,6),(7,7)):
+            t=datetime(2026,month,day,17,30,tzinfo=ZoneInfo("America/New_York"))
+            previous=t.replace(day=day-1).date().isoformat()
+            data={"confirmed_through":previous,"portfolio":[{"date":previous}],
+                  "ranking_days":[{"date":previous,"rows":[{"symbol":"TEST"}]}]}
+            self.assertEqual(recent_retry_delay(data,t.timestamp()),1800)
+            self.assertEqual(recent_retry_delay(data,t.replace(minute=59,second=58).timestamp()),60)
+            self.assertEqual(recent_retry_delay(data,t.replace(hour=9).timestamp()),21600)
+            self.assertEqual(recent_retry_delay(data,t.replace(hour=18).timestamp()),3600)
+
     def test_recent_report_freshness_uses_new_york_and_retries_lag(self):
         from datetime import datetime,timezone
         now=datetime(2026,12,10,0,36,tzinfo=timezone.utc).timestamp()

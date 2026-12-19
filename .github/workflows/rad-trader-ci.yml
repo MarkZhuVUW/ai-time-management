@@ -173,6 +173,7 @@ jobs:
         env:
           RELEASE_SHA: ${{ github.sha }}
           RAD_DEPLOY_HOST: ${{ secrets.RAD_DEPLOY_HOST }}
+          RAD_DEPLOY_JUMP_HOST: ${{ secrets.RAD_DEPLOY_JUMP_HOST }}
           RAD_DEPLOY_KNOWN_HOSTS: ${{ secrets.RAD_DEPLOY_KNOWN_HOSTS }}
           RAD_DEPLOY_SSH_KEY: ${{ secrets.RAD_DEPLOY_SSH_KEY }}
           RAD_OCI_ADMIN_SSH_KEY: ${{ secrets.RAD_OCI_ADMIN_SSH_KEY }}
@@ -203,6 +204,7 @@ jobs:
       - name: Check deployment configuration
         env:
           RAD_DEPLOY_HOST: ${{ secrets.RAD_DEPLOY_HOST }}
+          RAD_DEPLOY_JUMP_HOST: ${{ secrets.RAD_DEPLOY_JUMP_HOST }}
           RAD_DEPLOY_SSH_KEY: ${{ secrets.RAD_DEPLOY_SSH_KEY }}
           RAD_DEPLOY_KNOWN_HOSTS: ${{ secrets.RAD_DEPLOY_KNOWN_HOSTS }}
           RAD_TS_OAUTH_CLIENT_ID: ${{ secrets.RAD_TS_OAUTH_CLIENT_ID }}
@@ -227,6 +229,7 @@ jobs:
       - name: Install, restart, health check and roll back on failure
         env:
           RAD_DEPLOY_HOST: ${{ secrets.RAD_DEPLOY_HOST }}
+          RAD_DEPLOY_JUMP_HOST: ${{ secrets.RAD_DEPLOY_JUMP_HOST }}
           RAD_DEPLOY_SSH_KEY: ${{ secrets.RAD_DEPLOY_SSH_KEY }}
           RAD_DEPLOY_KNOWN_HOSTS: ${{ secrets.RAD_DEPLOY_KNOWN_HOSTS }}
         run: bash tools/ibkr-trader/deploy/ci.sh "${{ runner.temp }}/rad-release/rad-trader.tar.gz"
@@ -264,6 +267,7 @@ jobs:
         env:
           RELEASE_SHA: ${{ github.sha }}
           RAD_DEPLOY_HOST: ${{ secrets.RAD_DEPLOY_HOST }}
+          RAD_DEPLOY_JUMP_HOST: ${{ secrets.RAD_DEPLOY_JUMP_HOST }}
           RAD_DEPLOY_KNOWN_HOSTS: ${{ secrets.RAD_DEPLOY_KNOWN_HOSTS }}
           RAD_OCI_ADMIN_SSH_KEY: ${{ secrets.RAD_OCI_ADMIN_SSH_KEY }}
           RAD_TURNSTILE_SITEKEY: ${{ secrets.RAD_TURNSTILE_SITEKEY }}
@@ -334,6 +338,7 @@ jobs:
           RAD_GATEWAY_AGENT_JAR: ${{ runner.temp }}/rad-agent/gateway-agent.jar
           RELEASE_SHA: ${{ github.sha }}
           RAD_DEPLOY_HOST: ${{ secrets.RAD_DEPLOY_HOST }}
+          RAD_DEPLOY_JUMP_HOST: ${{ secrets.RAD_DEPLOY_JUMP_HOST }}
           RAD_DEPLOY_KNOWN_HOSTS: ${{ secrets.RAD_DEPLOY_KNOWN_HOSTS }}
           RAD_OCI_ADMIN_SSH_KEY: ${{ secrets.RAD_OCI_ADMIN_SSH_KEY }}
           RAD_OCI_PUBLIC_HOST: ${{ secrets.RAD_OCI_PUBLIC_HOST }}

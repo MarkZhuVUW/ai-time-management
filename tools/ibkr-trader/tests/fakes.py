@@ -29,7 +29,7 @@ class FakeBroker:
     def snapshot(self):
         self.ready()
         return {"authenticated": True, "timestamp": str(self.clock()), "cash": copy.deepcopy(self.cash),
-                "positions": {"100": "10"}, "holdings": [{"conid": "100", "symbol": "TEST", "currency": "USD", "quantity": "10", "value_nzd": "2000", "unrealized_pnl_nzd":"150"}],
+                "positions": {"100": "10"}, "holdings": [{"conid": "100", "symbol": "TEST", "currency": "USD", "quantity": "10", "value_nzd": "2000", "cost_basis_local":"800", "marked_value_local":"1000", "unrealized_pnl_nzd":"150"}],
                 "nav_nzd": "4000", "leverage": ".5", "orders": copy.deepcopy(self.rows), "open_orders": [r for r in self.rows if r["active"]],
                 "contracts": self.contracts, "max_order_nzd": "5000"}
 

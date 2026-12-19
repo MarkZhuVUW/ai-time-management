@@ -1,4 +1,4 @@
-// Synthetic test data; no personal financial settings.
+// Synthetic test-only data, never published.
 import {automaticParameters} from "./site/parameters.mjs";
 import {sp500HistoricalReturn} from "./site/model.mjs";
 export const testParameters=Object.freeze({

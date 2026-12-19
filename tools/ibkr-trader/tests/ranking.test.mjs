@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {rankPnl,rankOpenPositions} from '../site/model.js';
+import {rankPnl,rankOpenPositions,rankLatestPnl} from '../site/model.js';
 const row=(conid,symbol,amount)=>({conid,symbol,amount});
 const a={date:'2025-12-31',rows:[row('1','ABC',100),row('2','DEF',-500),row('3','XYZ',0)]};
 const b={date:'2026-01-01',rows:[row('1','ABC',-20),row('2','DEF',100),row('4','ABC',90),row('5','GHI',-500)]};
@@ -18,4 +18,23 @@ test('open holdings ranking excludes unavailable P&L and never counts market val
 
 test('multi-day MTM totals never double count overlap or split cross-month reports',()=>{const report={start:'2026-01-01',date:'2026-01-03',rows:[row('1','ABC',100)]};const prior={start:'2025-12-28',date:'2025-12-31',rows:[row('1','ABC',20)]};const overlap={date:'2026-01-03',rows:[row('1','ABC',40)]};assert.equal(rankPnl([report,prior,overlap]).profit,120);assert.equal(rankPnl([report,prior,overlap],'2026-01').profit,100);assert.equal(rankPnl([{...report,start:'2025-12-31'}],'2026-01').days.length,0);});
 
- test('live daily ranking excludes missing amounts, uses base currency and never adds history',async()=>{const {rankDailyPositions}=await import('../site/model.js');const result=rankDailyPositions([{conid:'1',symbol:'A',daily_pnl_nzd:'12',daily_pnl_timestamp:100,unrealized_pnl_nzd:'900'},{conid:'2',symbol:'B',daily_pnl_nzd:'-3',daily_pnl_timestamp:101},{conid:'3',symbol:'C',daily_pnl_nzd:null},{conid:'4',symbol:'D',daily_pnl_nzd:'44'}]);assert.equal(result.profit,12);assert.equal(result.loss,-3);assert.equal(result.timestamp,101);assert.equal(result.missing,2);assert.equal(rankDailyPositions([]).timestamp,null);});
+test('latest daily P&L automatically extends history and is replaced by a settled report',()=>{
+ const now=Date.parse('2026-12-18T17:35:00Z')/1000,day='2026-12-18';
+ const history=[{date:'2026-12-17',rows:[row('1','A',100),row('2','B',-20)]}];
+ const live=(conid,symbol,amount,time=now,date=day)=>({conid,symbol,daily_pnl_nzd:amount,daily_pnl_timestamp:time,daily_pnl_date:date,unrealized_pnl_nzd:900});
+ const positions=[live('1','A',12),live('2','B',-3),live('3','C',null),live('4','D',44,now-61),live('5','E',500,now,'2026-12-17'),live('6','F',4,now+1)];
+ for(const period of ['ALL','2026','2026-12']){
+   const r=rankLatestPnl(history,positions,period,now);
+   assert.equal(r.profit,112);assert.equal(r.loss,-23);assert.equal(r.provisional,true);
+   assert.equal(r.liveMissing,4);assert.equal(r.ranges.at(-1).end,day);
+ }
+ assert.equal(rankLatestPnl(history,positions,'2026-11',now).days.length,0);
+ assert.equal(rankLatestPnl(history,positions,'ALL',now+62).profit,100);
+ assert.equal(rankLatestPnl(history,[],'ALL',now).provisional,false);
+ assert.equal(rankLatestPnl([],positions,'ALL',now).profit,12);
+ const settled=[...history,{date:day,rows:[row('1','A',30),row('2','B',-5)]}];
+ const r=rankLatestPnl(settled,positions,'ALL',now);
+ assert.equal(r.profit,130);assert.equal(r.loss,-25);assert.equal(r.provisional,false);
+ const overlapping=[{start:'2026-11-30',date:day,rows:[row('1','A',100)]}];
+ assert.equal(rankLatestPnl(overlapping,positions,'2026-12',now).days.length,0);
+});

@@ -8,7 +8,8 @@ import shutil
 import sys
 
 SITE = Path(__file__).resolve().parents[1] / 'site'
-ASSETS = ['app.mjs', 'retirement.mjs', 'model.mjs', 'parameters.mjs', 'view.mjs', 'tax.mjs', 'tax-data.mjs', 'styles.css', 'theme.js', 'investment.mjs', 'fx.mjs', 'sensitivity.mjs']
+# Group related assets so gzip can reuse content within its compression window.
+ASSETS = ['theme.js', 'styles.css', 'tax-data.mjs', 'tax.mjs', 'model.mjs', 'investment.mjs', 'parameters.mjs', 'fx.mjs', 'app.mjs', 'retirement.mjs', 'view.mjs', 'sensitivity.mjs']
 target = Path(sys.argv[1])
 digest = sha256()
 PAGES = ['index.html', 'retirement.html']

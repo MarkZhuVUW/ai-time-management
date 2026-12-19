@@ -11,6 +11,15 @@ BODY={'attempt_id':'a'*36,'username':'synthetic-user','password':' Bookkeeper112
 
 
 class GatewayLoginTests(unittest.TestCase):
+    def test_busy_preflight_does_not_claim_submission_or_consume_the_attempt(self):
+        login=GatewayLogin()
+        with patch.object(login,'exchange',side_effect=[response('awaiting_confirmation'),response('login_ready'),response('awaiting_confirmation')]) as call:
+            self.assertIs(login.login(BODY)['submitted'],False)
+            call.assert_called_once_with('STATUS')
+            self.assertFalse(login.attempts)
+            self.assertEqual(login.login(BODY)['state'],'awaiting_confirmation')
+            self.assertEqual(call.call_count,3)
+
     def test_explicit_transfer_preserves_password_and_deduplicates_without_storing_credentials(self):
         login=GatewayLogin(clock=lambda:1000)
         with patch.object(login,'exchange',side_effect=[response('login_ready'),response('awaiting_confirmation')]) as call:

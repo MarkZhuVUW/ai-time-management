@@ -20,6 +20,76 @@ export const checkpoints = (years) =>
     (year) => year % 5 === 0 || year === years,
   );
 
+function showSliderYear(input) {
+  const year = input.valueAsNumber;
+  const start = Number(input.dataset.startYear);
+  const label = year === 0 ? "第 0 年（当前）" : `第 ${year} 年${start ? ` · ${start + year} 年末` : ""}`;
+  input.closest(".year-slider").querySelector("[data-year-value]").textContent = input.disabled ? "—" : label;
+  input.setAttribute("aria-valuetext", label);
+}
+
+export function setYearSlider(input, { years, start }, year, ready) {
+  input.max = years ?? 0;
+  input.value = year ?? years ?? 0;
+  input.dataset.startYear = start ?? "";
+  input.disabled = !ready;
+  input.closest(".year-slider").querySelector("[data-year-max]").textContent = years ? `第 ${years} 年` : "—";
+  showSliderYear(input);
+}
+
+export function bindYearSlider(input, preview, commit) {
+  let frame;
+  function draw() {
+    frame = undefined;
+    if (!input.disabled) preview(input.valueAsNumber);
+  }
+  input.addEventListener("input", () => {
+    showSliderYear(input);
+    frame ??= requestAnimationFrame(draw);
+  });
+  input.addEventListener("change", () => {
+    if (frame !== undefined) {
+      cancelAnimationFrame(frame);
+      draw();
+    }
+    commit();
+  });
+}
+
+// Keep SVG nodes and their running animations when a year changes.
+export function updateContent(target, markup) {
+  if (!target.ownerDocument) {
+    target.innerHTML = markup;
+    return;
+  }
+  const template = target.ownerDocument.createElement("template");
+  template.innerHTML = markup;
+  reconcileChildren(target, template.content);
+}
+
+function reconcileChildren(target, source) {
+  for (const [index, incoming] of [...source.childNodes].entries()) {
+    const current = target.childNodes[index];
+    if (current?.isEqualNode(incoming)) continue;
+    if (!current) {
+      target.append(incoming.cloneNode(true));
+    } else if (current.nodeType !== incoming.nodeType || current.nodeName !== incoming.nodeName) {
+      current.replaceWith(incoming.cloneNode(true));
+    } else if (current.nodeType !== 1) {
+      if (current.nodeValue !== incoming.nodeValue) current.nodeValue = incoming.nodeValue;
+    } else {
+      for (const { name } of [...current.attributes]) {
+        if (!incoming.hasAttribute(name)) current.removeAttribute(name);
+      }
+      for (const { name, value } of incoming.attributes) {
+        if (current.getAttribute(name) !== value) current.setAttribute(name, value);
+      }
+      reconcileChildren(current, incoming);
+    }
+  }
+  while (target.childNodes.length > source.childNodes.length) target.lastChild.remove();
+}
+
 // Table cells are composed only from fixed labels and formatted numbers.
 function table(headers, rows) {
   return `<table>
@@ -54,6 +124,8 @@ function displayScale(parameters, { metric, currency, real, yearOffset=0 }) {
 
 export function renderChart(target, results, parameters, options) {
   const { metric, snapshotYear } = options;
+  const markerYear = snapshotYear ?? 0;
+  const markerVisibility = snapshotYear == null ? "hidden" : "visible";
   const width = target.clientWidth;
   const height = target.clientHeight;
   if (!width || !height) return;
@@ -106,13 +178,13 @@ export function renderChart(target, results, parameters, options) {
       .join(" ");
     return `<polyline pathLength="1" points="${points}" fill="none" stroke="${color}" stroke-width="2.5"
       stroke-linecap="round" stroke-linejoin="round"/>
-      ${snapshotYear==null?"":`<circle cx="${x(snapshotYear)}" cy="${y(series[snapshotYear])}" r="4"
-      fill="${color}" stroke="var(--surface)" stroke-width="1.5"/>`}`;
+      <circle cx="${x(markerYear)}" cy="${y(series[markerYear])}" r="4"
+      fill="${color}" stroke="var(--surface)" stroke-width="1.5" visibility="${markerVisibility}"/>`;
   });
-  target.innerHTML = `<svg viewBox="0 0 ${width} ${height}" aria-hidden="true" fill="var(--muted)" font-size="11">
+  updateContent(target, `<svg viewBox="0 0 ${width} ${height}" aria-hidden="true" fill="var(--muted)" font-size="11">
     ${grid.join("")}${labels.join("")}
-    ${snapshotYear==null?"":`<path d="M ${x(snapshotYear)} ${top} V ${bottom}" stroke="#849bb3" stroke-dasharray="4 4"/>`}
-    ${lines.join("")}</svg>`;
+    <path d="M ${x(markerYear)} ${top} V ${bottom}" stroke="#849bb3" stroke-dasharray="4 4" visibility="${markerVisibility}"/>
+    ${lines.join("")}</svg>`);
 }
 
 export const wealthRanks=results=>results.map(r=>r.annual.map((a,i)=>1+results.filter(other=>other.annual[i].total>a.total+.005).length));
@@ -129,7 +201,7 @@ export function renderOverview(elements, results, parameters, options) {
   elements.chartUnit.textContent = chartUnit + basis;
   if(elements.summaryUnit)elements.summaryUnit.textContent=`万 ${currency}`+basis;
   if(elements.summaryChart)renderChart(elements.summaryChart,results,parameters,{...options,metric:"total"});
-  elements.kpis.innerHTML = results
+  updateContent(elements.kpis, results
     .map((route) => {
       const row = route.annual[year];
       return `<article class="kpi" style="--route:${route.color}">
@@ -139,9 +211,9 @@ export function renderOverview(elements, results, parameters, options) {
       <div><dt>退休金</dt><dd>${display(sumSuper(row))}</dd></div><div><dt>当地房产净值</dt><dd>${display(row.home-row.debt)}</dd></div><div><dt>中国资产余值</dt><dd data-china-value>${display(row.china??0)}</dd></div>${row.short>0?`<div><dt>资金缺口</dt><dd>${display(row.short)}</dd></div>`:""}<div><dt>相对 A 差额</dt><dd>${display(row.total-results[0].annual[year].total)}</dd></div></dl>
     </article>`;
     })
-    .join("");
+    .join(""));
   const scale = displayScale(parameters, options);
-  elements.comparison.innerHTML = analyticPlot("年度净资产排名（1 为第一，并列同名次）","名次",wealthRanks(results).map((values,i)=>({name:results[i].id,color:results[i].color,values})),results[0].annual.map(a=>a.year),year,"line",null,true)+table(
+  updateContent(elements.comparison, analyticPlot("年度净资产排名（1 为第一，并列同名次）","名次",wealthRanks(results).map((values,i)=>({name:results[i].id,color:results[i].color,values})),results[0].annual.map(a=>a.year),year,"line",null,true)+table(
     [`年份 · ${chartUnit}`, ...results.map(({ id }) => id)],
     checkpoints(parameters.years).map((checkpoint) => {
       const values = results.map(({ annual }) =>
@@ -163,7 +235,7 @@ export function renderOverview(elements, results, parameters, options) {
         }),
       ];
     }),
-  );
+  ));
   renderChart(elements.chart, results, parameters, options);
 }
 
@@ -200,7 +272,7 @@ function cashAnalytics(target,results,year,parameters,views){
  const balance=all("debt",10000),interest=all("cumInterest",10000),dca=annual("dca"),cum=all("cumDca",10000),route=results[0];
  const principal=["principal","interest"].map((key,i)=>series(i?"利息":"本金",palette[i],labels.map(y=>flow(route,key,y)*12/10000)));
  const sources=[["税后到手","net"],["父母资助","gift"],["收到租金","rent"],["房贷还款","mortgage",-1],["住房及生活费","life",-1],["其他住房与一次性费用","special",-1]].map(([name,key,sign=1],i)=>series(name,palette[i],results.map(r=>sign*(flow(r,key,year)+(key==="life"?flow(r,"propertyCost",year)+flow(r,"ownRent",year):key==="special"?flow(r,"purchaseEquity",year):0)))));
- target.innerHTML=analyticPlot("月均股票净投入",unit+"/月",dca,labels,year)+analyticPlot("月均现金来源与支出",unit+"/月（不含资产出售回款）",sources,results.map(r=>r.id),0,"stack")+analyticPlot("剩余房贷", "万 "+unit,balance,labels,year)+analyticPlot("A · 每年偿还本金与利息","万 "+unit,principal,labels,year,"stack")+analyticPlot("累计房贷利息","万 "+unit,interest,labels,year)+analyticPlot("累计股票净投入","万 "+unit,cum,labels,year)+analyticPlot("A · 累计还本与付息","万 "+unit,[series("本金",palette[0],all("cumPrincipal",10000)[0].values),series("利息",palette[1],interest[0].values)],labels,year)+analyticPlot("期末未融资缺口","万 "+unit,all("short",10000),labels,year);
+ updateContent(target, analyticPlot("月均股票净投入",unit+"/月",dca,labels,year)+analyticPlot("月均现金来源与支出",unit+"/月（不含资产出售回款）",sources,results.map(r=>r.id),0,"stack")+analyticPlot("剩余房贷", "万 "+unit,balance,labels,year)+analyticPlot("A · 每年偿还本金与利息","万 "+unit,principal,labels,year,"stack")+analyticPlot("累计房贷利息","万 "+unit,interest,labels,year)+analyticPlot("累计股票净投入","万 "+unit,cum,labels,year)+analyticPlot("A · 累计还本与付息","万 "+unit,[series("本金",palette[0],all("cumPrincipal",10000)[0].values),series("利息",palette[1],interest[0].values)],labels,year)+analyticPlot("期末未融资缺口","万 "+unit,all("short",10000),labels,year));
  target.querySelectorAll(".analytic-card")[1].querySelector(".analytics-legend").remove();
  target.querySelectorAll(".analytic-card")[1].insertAdjacentHTML("beforeend",'<div class="analytics-legend">'+sources.map(s=>'<span><i style="background:'+s.color+'"></i>'+s.name+'</span>').join("")+'</div>');
 }
@@ -209,7 +281,7 @@ function assetAnalytics(target,route,parameters,views){
  const make=(name,key,color)=>series(name,color,route.annual.map(a=>scale(a[key]??0,a.year,10000)));
  const assets=[["IBKR / 股票","stock",0],["KiwiSaver","ks",1],["AU Super","au",3],["当地房产","home",4],["中国资产","china",5]].map(([name,key,j])=>make(name,key,palette[j]));
  const value=key=>scale(row[key]??0,i,10000);
- target.innerHTML=allocation(assets,i,unit,value("total"),value("debt"),value("short"))+analyticPlot("年度正资产构成",unit,assets,labels,i,"area")+analyticPlot("净资产与可动用金融资产",unit,[make("净资产","total",palette[0]),make("可动用金融资产","liquid",palette[1])],labels,i)+analyticPlot("房产、房贷及资金缺口",unit,[make("当地房产","home",palette[4]),make("房贷","debt",palette[2]),make("资金缺口","short",palette[5])],labels,i)+analyticPlot("退休金账户余额",unit,assets.slice(1,3),labels,i)+analyticPlot("累计投资税及税后 Super 供款",unit,[make("投资税","cumInvestmentTax",palette[4]),make("税后供款","cumNcc",palette[1])],labels,i)+analyticPlot("负债及未融资缺口",unit,[make("房贷","debt",palette[2]),make("缺口","short",palette[4])],labels,i,"stack");
+ updateContent(target, allocation(assets,i,unit,value("total"),value("debt"),value("short"))+analyticPlot("年度正资产构成",unit,assets,labels,i,"area")+analyticPlot("净资产与可动用金融资产",unit,[make("净资产","total",palette[0]),make("可动用金融资产","liquid",palette[1])],labels,i)+analyticPlot("房产、房贷及资金缺口",unit,[make("当地房产","home",palette[4]),make("房贷","debt",palette[2]),make("资金缺口","short",palette[5])],labels,i)+analyticPlot("退休金账户余额",unit,assets.slice(1,3),labels,i)+analyticPlot("累计投资税及税后 Super 供款",unit,[make("投资税","cumInvestmentTax",palette[4]),make("税后供款","cumNcc",palette[1])],labels,i)+analyticPlot("负债及未融资缺口",unit,[make("房贷","debt",palette[2]),make("缺口","short",palette[4])],labels,i,"stack"));
 }
 
 const cashItems = [
@@ -247,7 +319,9 @@ export function renderCash(elements, results, year, years, parameters, {currency
     months.slice((year - 1) * 12, year * 12),
   );
   const routeIds = results.map(({ id }) => id);
-  elements.cashflow.innerHTML = table(
+  updateContent(elements.cashflow, year === 0
+    ? '<p class="muted">第 0 年为模拟起点，尚无月度现金流。</p>'
+    : table(
     ["月均 · "+currency+basis, ...routeIds],
     cashItems.map(([label, key, sign = 1]) => [
       label,
@@ -258,7 +332,7 @@ export function renderCash(elements, results, year, years, parameters, {currency
         return key === "dca" ? { value } : value;
       }),
     ]),
-  );
+  ));
   const mortgageItems = [
     [
       "奥克兰房贷清偿",
@@ -279,10 +353,10 @@ export function renderCash(elements, results, year, years, parameters, {currency
     ["期末房贷余额", ({ annual }) => format(discount(annual[years].debt,years))],
   ];
   cashAnalytics(elements.cashVisuals,results,year,parameters,{currency,real});
-  elements.mortgage.innerHTML = table(
+  updateContent(elements.mortgage, table(
     ["金额 · "+currency+basis, ...routeIds],
     mortgageItems.map(([label, value]) => [label, ...results.map(value)]),
-  );
+  ));
 }
 
 export function renderDetails(element, route, start, parameters, views) {
@@ -302,14 +376,14 @@ export function renderDetails(element, route, start, parameters, views) {
     ["累计税后 Super 供款", "cumNcc"],
     ["总净资产", "total"],
   ];
-  element.innerHTML = table(
+  updateContent(element, table(
     ["年份 · 万 "+currency+(real?" · 今天购买力":""), ...categories.map(([label]) => label), "月均定投（"+currency+"/月）"],
     route.annual.map((row) => [
       start + row.year,
       ...categories.map(([, key]) => format(discount(row[key],row.year) / 10000, 1)),
       row.year ? format(discount(row.avgDca,row.year)) : "—",
     ]),
-  );
+  ));
 }
 
 export function monthlyCsv(results, parameters, currency="NZD") {

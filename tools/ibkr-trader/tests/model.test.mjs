@@ -1,5 +1,5 @@
 import {test} from 'node:test';import assert from 'node:assert/strict';
-import {finite,range,gain,portfolioCurve,comparison,benchmarkSummary,nearest,path,benchmarkNames,liveHistory,sortPositions,netLiqPercent,calendarPeriods,calendarTotal,calendarMonth} from '../site/model.js';
+import {finite,range,gain,portfolioCurve,comparison,benchmarkSummary,nearest,path,benchmarkNames,liveHistory,sortPositions,netLiqPercent,accountDailyPnl,positionCostReturn,calendarPeriods,calendarTotal,calendarMonth} from '../site/model.js';
 const p=[{date:'2025-12-31',value:'10000',deposits:'0'},{date:'2026-01-15',value:'12500',deposits:'2000'},{date:'2026-03-01',value:'13000',deposits:'2000'}];
 test('cash adjusted deposits withdrawals and nonpositive denominator',()=>{
  assert.equal(gain(p).amount,1000);assert.equal(gain(p).percent,1000/12000*100);
@@ -78,4 +78,23 @@ test('benchmark summary shares chart dates and excludes unmatched or provisional
  assert.equal(benchmarkSummary([],false),null);
  assert.equal(benchmarkSummary([{date:p[0].date,value:0,benchmark:0}]),null);
  assert.deepEqual(benchmarkSummary([{date:p[0].date,value:0},{date:p[2].date,value:-4}],true),{start:p[0].date,end:p[2].date,benchmark:-4,portfolio:null});
+});
+
+test('account day P&L uses total NZD NAV, including FX-only moves and pending flows',()=>{
+ const p=[{date:'2026-12-10',value:'100000',deposits:'90000'},{date:'2026-12-11',value:'102000',deposits:'91000'}];
+ const fxOnly=accountDailyPnl(p,'104040','2026-12-13','2026-12-11');
+ assert.equal(fxOnly.amount,2040);assert.equal(fxOnly.percent,2);assert.equal(fxOnly.cashFlowsPending,true);
+ const confirmed=accountDailyPnl(p,'102000','2026-12-11','2026-12-11');
+ assert.equal(confirmed.amount,1000);assert.equal(confirmed.provisional,false);assert.equal(confirmed.percent,1000/101000*100);
+ assert.equal(accountDailyPnl(p,'100980','2026-12-14','2026-12-11').percent,-1);
+ for(const day of ['','2026-12-20','2026-12-09'])assert.equal(accountDailyPnl(p,104040,day,'2026-12-11'),null);
+ for(const nav of [null,'',0,'NaN'])assert.equal(accountDailyPnl(p,nav,'2026-12-13','2026-12-11'),null);
+ assert.equal(accountDailyPnl(p,104040,'2026-12-13',null),null);
+});
+test('position return uses open cost and current mark, not day price change or allocation',()=>{
+ assert.equal(positionCostReturn({cost_basis_local:100,marked_value_local:125,change_percent:1}),25);
+ assert.equal(positionCostReturn({cost_basis_local:100,marked_value_local:90}),-10);
+ assert.equal(positionCostReturn({cost_basis_local:100,marked_value_local:0}),-100);
+ for(const cost of [null,'',0,-1,'bad'])assert.equal(positionCostReturn({cost_basis_local:cost,marked_value_local:125}),null);
+ assert.equal(positionCostReturn({cost_basis_local:100,marked_value_local:null}),null);
 });

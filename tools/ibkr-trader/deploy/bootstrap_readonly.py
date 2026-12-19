@@ -40,6 +40,8 @@ with tempfile.TemporaryDirectory(prefix="rad-readonly-setup-") as folder:
 
 
 def payload():
+    if os.environ.get("RAD_DEPLOY_JUMP_HOST"):
+        raise ValueError("ARM runtime uses the reviewed migration setup; shared-host bootstrap is disabled")
     if not re.fullmatch(r"[0-9a-f]{40}", os.environ["RELEASE_SHA"]):
         raise ValueError("Expected tested release SHA")
     host = os.environ["RAD_DEPLOY_HOST"]

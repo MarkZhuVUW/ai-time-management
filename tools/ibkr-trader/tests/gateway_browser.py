@@ -112,6 +112,10 @@ def run(vendor):
             accept=base64.b64encode(hashlib.sha1((key+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()
             self.send_response(101);self.send_header('Upgrade','websocket');self.send_header('Connection','Upgrade')
             self.send_header('Sec-WebSocket-Accept',accept);self.end_headers();self.wfile.flush()
+            # HTTP request reads have a 15s timeout, but an upgraded RFB
+            # connection is intentionally idle while browser assertions run.
+            # Bound the fixture separately; do not change production HTTP timeouts.
+            self.connection.settimeout(120)
             socket=NativeSocket(self);fixture=SyntheticRFB(socket);sockets.append(fixture)
             try:
                 while True:

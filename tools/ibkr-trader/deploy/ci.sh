@@ -13,8 +13,13 @@ chmod 0700 "$secret_dir"
 printf '%s\n' "$RAD_DEPLOY_SSH_KEY" > "$secret_dir/key"
 printf '%s\n' "$RAD_DEPLOY_KNOWN_HOSTS" > "$secret_dir/known_hosts"
 chmod 0600 "$secret_dir/key" "$secret_dir/known_hosts"
+proxy_options=()
+if [[ -n "${RAD_DEPLOY_JUMP_HOST:-}" ]]; then
+  python3 "$(dirname "$0")/ssh_transport.py" "$secret_dir"
+  proxy_options=(-F "$secret_dir/ssh-config")
+fi
 # The server enforces the command; CI cannot request a shell, sudo args or a tunnel.
-ssh -T -i "$secret_dir/key" \
+ssh -T "${proxy_options[@]}" -i "$secret_dir/key" \
   -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
   -o "UserKnownHostsFile=$secret_dir/known_hosts" -o ConnectTimeout=20 \
   -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \

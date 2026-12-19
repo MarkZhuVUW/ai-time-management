@@ -39,6 +39,35 @@ def run():
                     route.fulfill(status=200,content_type='text/html',body='<html><body><h1>Synthetic gateway fixture</h1></body></html>')
                 page.route('**/gateway/**',gateway_fixture)
                 page.goto(app.origin)
+                # Native iOS compositing needs a real device; assert the edge
+                # surface contract and its lack of interaction in both engines.
+                edge=page.locator('.ios-status-edge')
+                expect(edge).to_have_count(1)
+                expect(edge).to_have_attribute('aria-hidden','true')
+                expect(edge).to_be_hidden()
+                edge_rule=page.evaluate("""()=>{
+                    function find(rules){for(const r of rules){
+                        if(r.selectorText==='.ios-status-edge' && r.style.position==='fixed') return r.cssText;
+                        if(r.cssRules){const nested=find(r.cssRules);if(nested)return nested;}
+                    }return null;}
+                    for(const sheet of document.styleSheets){const rule=find(sheet.cssRules);if(rule)return rule;}
+                    return null;
+                }""")
+                assert edge_rule, 'missing standalone edge surface'
+                # Exercise the existing same-origin stylesheet through CSSOM. Do not
+                # inject an inline <style> or bypass the production CSP.
+                forced_edge=page.evaluate("""rule=>{
+                    const sheet=document.querySelector('link[href="./style.css"]').sheet;
+                    return sheet.insertRule(rule,sheet.cssRules.length);
+                }""",edge_rule)
+                assert edge.evaluate("""e=>{const s=getComputedStyle(e),r=e.getBoundingClientRect();
+                    return e.childNodes.length===0 && s.position==='fixed' && s.pointerEvents==='none' &&
+                        s.backgroundClip==='text' && s.backgroundColor!=='rgba(0, 0, 0, 0)' &&
+                        r.top===0 && r.left===0 && r.width===innerWidth && r.height>10 &&
+                        document.elementFromPoint(innerWidth/2,4)!==e;
+                }"""), 'edge must be full-width, non-interactive and non-painting'
+                page.evaluate("""index=>document.querySelector('link[href="./style.css"]').sheet.deleteRule(index)""",forced_edge)
+                expect(edge).to_be_hidden()
                 expect(page.locator('#gateway-open')).to_be_hidden()
                 assert page.locator('#gateway-frame').get_attribute('src') in (None,'about:blank')
                 assert not gateway_requests
@@ -56,6 +85,10 @@ def run():
                 expect(page.locator('.nav-card')).not_to_contain_text('Market Value')
                 expect(page.get_by_role('table',name='Positions sorted by market value')).to_be_visible()
                 expect(page.get_by_role('columnheader',name='Value ↓')).to_be_visible()
+                expect(page.locator('.position-return-label')).to_have_text('USD return')
+                expect(page.locator('.position-return')).to_have_text('+25.00%')
+                expect(page.locator('#daily-pnl-amount')).to_have_text('—')
+                expect(page.locator('#daily-pnl-return')).to_be_visible()
                 expect(page.locator('.methodology')).not_to_have_attribute('open','')
                 for control in ('#refresh','[data-page="overview"]'):
                     bounds=page.locator(control).bounding_box()
@@ -168,11 +201,38 @@ def run():
                 expect(page.locator('#ranking-profit')).to_have_text('+450.00')
                 expect(page.locator('#ranking-loss')).to_have_text('−300.00')
                 expect(page.locator('#ranking-list .ranking-symbol')).to_have_text('AAA')
-                expect(page.locator('#ranking-coverage')).to_contain_text('Partial coverage')
+                expect(page.locator('#ranking-coverage')).to_contain_text('report days missing')
+                # One live amount must update All automatically without a
+                # separate daily ranking and without a manual refresh.
+                from datetime import datetime
+                from zoneinfo import ZoneInfo
+                live_amount=["25"]
+                live_day=datetime.now(ZoneInfo("America/New_York")).date().isoformat()
+                def ranking_live(route):
+                    response=route.fetch()
+                    if response.ok:
+                        payload=response.json()
+                        payload["holdings"][0].update(daily_pnl_nzd=live_amount[0],
+                            daily_pnl_date=live_day,daily_pnl_timestamp=datetime.now().timestamp())
+                        route.fulfill(response=response,json=payload)
+                    else:route.fulfill(response=response)
+                page.route("**/api/dashboard",ranking_live)
+                try:
+                    expect(page.locator('#ranking-profit')).to_have_text('+475.00')
+                    expect(page.locator('#ranking-coverage')).to_contain_text('Today estimated')
+                    live_amount[0]="-7"
+                    expect(page.locator('#ranking-loss')).to_have_text('−307.00')
+                finally:page.unroute("**/api/dashboard",ranking_live)
+                expect(page.locator('#ranking-loss')).to_have_text('−300.00')
                 page.locator('[data-ranking-mode="losses"]').click()
                 expect(page.locator('#ranking-list .ranking-symbol')).to_have_text(['CCC','BBB'])
                 page.locator('#ranking-period').select_option('MTD')
-                expect(page.locator('#ranking-loss')).to_have_text('−300.00')
+                # MTD means the actual New York calendar month, not the last
+                # archived report month. The fixed March fixture may be older.
+                current_month=page.evaluate("new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit'}).format(new Date())")
+                expect(page.locator('#ranking-loss')).to_have_text('−300.00' if current_month=='2026-03' else '—')
+                expect(page.locator('#ranking-live-shortcut')).to_have_count(0)
+                expect(page.locator('#ranking-period option[value=LIVE]')).to_have_count(0)
                 for width in (320,402,1440):
                     page.set_viewport_size({'width':width,'height':874})
                     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')

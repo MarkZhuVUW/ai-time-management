@@ -38,11 +38,13 @@ class LiveFixture(FakeBroker):
         super().__init__(clock=lambda:datetime(2026,1,4,16,tzinfo=timezone.utc).timestamp())
         self.nav="250"
         self.mark="200"
+        self.estimate=None
     def history_identity(self):
         return None if self.offline else "U123"
     def snapshot(self):
         result=super().snapshot()
         return {**result,"nav_nzd":self.nav,"nav_timestamp":str(self.clock()),
+                "estimated_nav_nzd":self.estimate,"quote_timestamp":str(self.clock()+10),
                 "positions_value_nzd":self.mark,"live_mark_count":1,
                 "holdings":[
                     {**result["holdings"][0],"marked_value_nzd":self.mark,"quote_status":"实时行情","last_price":"100"},
@@ -143,6 +145,33 @@ def run():
                     expect(page.locator("#profit-return")).to_have_text("+25%")
                     expect(page.locator("#profit-return")).to_have_class("profit-return positive")
                     expect(page.locator("#profit-detail")).to_contain_text("Intraday (cash flows pending)")
+                    # Only the indicative quote moves. No new statement, account
+                    # callback, manual refresh, navigation or history reload.
+                    broker.estimate="260"
+                    expect(page.locator("#nav")).to_have_text("260",timeout=10000)
+                    expect(page.locator("#valuation-stamp")).to_contain_text("IBKR NAV NZ$ 250")
+                    expect(page.locator("#valuation-stamp")).to_contain_text("2026-01-04 11:00:10 ET")
+                    expect(page.locator("#profit")).to_have_text("NZ$ 60")
+                    expect(page.locator("#profit-return")).to_have_text("+30%")
+                    expect(page.locator("#daily-pnl-amount")).to_have_text("NZ$ +40.00")
+                    expect(page.locator("#daily-pnl-return")).to_have_text("+18.18%")
+                    page.locator("#chart").press("ArrowRight")
+                    page.locator("#chart").press("ArrowRight")
+                    expect(page.locator("#chart-tooltip")).to_contain_text("2026-01-04 · Portfolio 30%")
+                    broker.estimate="270"
+                    expect(page.locator("#profit-return")).to_have_text("+35%",timeout=10000)
+                    expect(page.locator("#chart-tooltip")).to_contain_text("2026-01-04 · Portfolio 35%")
+                    page.locator('[data-page="calendar"]').click()
+                    expect(page.locator('[data-date="2026-01-04"] .pnl-cell-return')).to_have_text("+22.73%")
+                    broker.estimate="242"
+                    expect(page.locator('[data-date="2026-01-04"] .pnl-cell-return')).to_have_text("+10.00%",timeout=10000)
+                    page.locator('[data-page="overview"]').click()
+                    expect(page.locator("#daily-pnl-return")).to_have_text("+10.00%")
+                    expect(page.locator("#profit-return")).to_have_text("+21%")
+                    broker.estimate=None
+                    expect(page.locator("#nav")).to_have_text("250",timeout=10000)
+                    expect(page.locator("#profit-return")).to_have_text("+25%")
+                    expect(page.locator("#valuation-stamp")).to_contain_text("2026-01-04 11:00:00 ET")
                     page.locator('[data-range="YTD"]').click()
                     expected_profit=page.locator("#profit").inner_text()
                     expected_return=page.locator("#profit-return").inner_text()
@@ -248,6 +277,9 @@ def run():
                     page.reload()
                     expect(page.locator("#flex-status")).to_contain_text("自动同步正常")
                     expect(page.locator("#profit")).to_have_text("NZ$ 35")
+                    expect(page.locator("#daily-pnl-amount")).to_have_text("NZ$ +15.00")
+                    expect(page.locator("#daily-pnl-return")).to_have_text("+6.00%")
+                    expect(page.locator("#daily-pnl-detail")).to_contain_text("Confirmed 2026-01-04")
                     expect(page.locator("#profit-detail")).to_contain_text("Net Deposits & Withdrawals NZ$ 230")
                     expect(page.locator("#profit-detail")).not_to_contain_text("Intraday (cash flows pending)")
                     assert store.read("U123")["portfolio"][-1]["deposits"]=="230"
@@ -275,6 +307,8 @@ def run():
                     expect(page.locator("#profit")).to_have_text("—")
                     expect(page.locator("#profit-return")).to_have_text("—")
                     expect(page.locator("#nav")).to_have_text("—")
+                    expect(page.locator("#valuation-stamp")).to_have_text("")
+                    expect(page.locator("#account-mode")).not_to_have_attribute("title",re.compile(".+"))
                     assert context.request.get(app.origin+"/api/history").status==401
                     assert not errors,errors
                     print(f"{name}: history empty/index-only, wrong account denial, Flex configure/sync, live NAV/holdings/gain, index touch, failure/retry/disable, CSRF/guest denial, redacted logs and logout PASS")

@@ -97,6 +97,32 @@ class TenantTests(unittest.TestCase):
         self.assertEqual(b.history_identity(),"U123")
         with self.assertRaises(Rejected):b.reset_login(lambda:fresh)
 
+    def test_resident_reprobes_after_native_login_warning(self):
+        from rad.tenant import TenantError
+        target,broker,bridge=fixture();b=target.engine.broker;b.resident=True
+        b.login({});b.snapshot()
+        broker.history_identity.return_value=None
+        broker.snapshot.side_effect=TenantError("broker_disconnected","offline")
+        bridge.status.return_value=response("login_ready")
+        with self.assertRaisesRegex(Rejected,"重新登录"):b.snapshot()
+        self.assertTrue(b.reauth_required)
+        bridge.status.return_value=response("window_starting")
+        with self.assertRaisesRegex(Rejected,"重新登录"):b.snapshot()
+        # An automatic restart has restored the socket. Even if the SDK
+        # has not yet learned the identity, snapshot must drive its handshake.
+        broker.snapshot.side_effect=None
+        broker.history_identity.return_value="U999"
+        with self.assertRaisesRegex(Rejected,"身份发生变化"):b.snapshot()
+        self.assertTrue(b.reauth_required)
+        self.assertIsNone(b.history_identity())
+        broker.history_identity.return_value="U123"
+        self.assertTrue(b.snapshot()["authenticated"])
+        self.assertFalse(b.reauth_required)
+        self.assertIsNone(b.lost_since)
+        self.assertEqual(b.history_identity(),"U123")
+        bridge.login.assert_called_once()
+        broker.close.assert_not_called()
+
     def test_explicit_relogin_available_during_outage_without_automatic_reset(self):
         from rad.tenant import TenantError
         target,broker,bridge=fixture();b=target.engine.broker;b.resident=True
@@ -122,22 +148,23 @@ class TenantTests(unittest.TestCase):
         self.assertEqual(b.account,"U123")
         self.assertFalse(b.submitted)
 
-    def test_explicit_relogin_rechecks_native_form_after_sdk_close(self):
+    def test_explicit_relogin_prepares_clean_runtime_after_sdk_close(self):
         target,broker,bridge=fixture();b=target.engine.broker;b.resident=True
         b.login({});b.snapshot()
         b.lost_since=b.clock()
         broker.history_identity.return_value=None
         bridge.status.side_effect=[response("window_starting"),response("login_ready")]
-        prepare=Mock()
+        fresh,_,_=fixture()
+        prepare=Mock(return_value=fresh)
         result=b.reset_login(prepare)
         self.assertTrue(result["can_submit"])
         self.assertTrue(result["relogin_ready"])
-        prepare.assert_not_called()
+        prepare.assert_called_once()
         broker.close.assert_called_once()
         self.assertEqual(b.account,"U123")
         self.assertFalse(b.submitted)
 
-    def test_explicit_relogin_reuses_native_form_when_it_appears(self):
+    def test_explicit_relogin_replaces_native_form_when_it_appears(self):
         from rad.tenant import TenantError
         target,broker,bridge=fixture();b=target.engine.broker;b.resident=True
         b.login({});b.snapshot()
@@ -147,15 +174,16 @@ class TenantTests(unittest.TestCase):
         with self.assertRaises(Rejected):b.verify_login()
         self.assertTrue(b.status()["can_relogin"])
         bridge.status.return_value=response("login_ready")
-        prepare=Mock()
+        fresh,_,_=fixture()
+        prepare=Mock(return_value=fresh)
         result=b.reset_login(prepare)
         self.assertTrue(result["can_submit"])
         self.assertTrue(result["relogin_ready"])
-        prepare.assert_not_called()
+        prepare.assert_called_once()
         broker.close.assert_called_once()
         self.assertEqual(b.account,"U123")
 
-    def test_native_relogin_reuses_gateway_and_preserves_account_pin(self):
+    def test_native_relogin_requires_clean_runtime_and_preserves_account_pin(self):
         from rad.tenant import TenantError
         target,broker,bridge=fixture();b=target.engine.broker;b.resident=True
         b.login({});b.snapshot()
@@ -163,16 +191,24 @@ class TenantTests(unittest.TestCase):
         broker.snapshot.side_effect=TenantError("broker_disconnected","offline")
         bridge.status.return_value=response("login_ready")
         with self.assertRaisesRegex(Rejected,"重新登录"):b.snapshot()
-        self.assertEqual(b.status()["state"],"login_ready")
+        self.assertEqual(b.status()["state"],"reauth_required")
+        self.assertTrue(b.submitted)
+        self.assertTrue(b.verified_session)
+        broker.close.assert_not_called()
+        fresh,new_broker,new_bridge=fixture()
+        self.assertEqual(b.reset_login(lambda:fresh)["state"],"login_ready")
         self.assertFalse(b.submitted)
         self.assertFalse(b.verified_session)
         self.assertEqual(b.account,"U123")
         broker.close.assert_called_once()
         with self.assertRaises(Rejected):b.snapshot()
-        b.login({});broker.snapshot.side_effect=None
-        broker.history_identity.return_value="U999"
+        new_broker.history_identity.return_value=None
+        b.login({})
+        bridge.login.assert_called_once()
+        new_bridge.login.assert_called_once()
+        new_broker.history_identity.return_value="U999"
         with self.assertRaisesRegex(Rejected,"身份发生变化"):b.snapshot()
-        broker.history_identity.return_value="U123"
+        new_broker.history_identity.return_value="U123"
         self.assertTrue(b.snapshot()["authenticated"])
 
     def test_leases_capacity_expiry_quarantine(self):
@@ -245,6 +281,18 @@ class TenantTests(unittest.TestCase):
             channel.recv.return_value=b"no\n"
             with self.assertRaises(RuntimeError):ResetClient().call("release","a")
         with self.assertRaises(ValueError):ResetClient().call("bad","a")
+    def test_native_readiness_must_remain_stable(self):
+        reset=Mock()
+        factory=Mock(side_effect=lambda bound:SimpleNamespace(engine=SimpleNamespace(broker=bound)))
+        now=[0.]
+        with patch("rad.tenant.GatewayLogin") as bridge,patch("rad.tenant.port_closed",return_value=True):
+            states=iter(["login_ready","window_starting","login_ready"])
+            bridge.return_value.status.side_effect=lambda:response(next(states,"login_ready"))
+            slot=provision_slot("a",4101,"/run/test.sock",reset,factory,lambda:now[0],lambda duration:now.__setitem__(0,now[0]+duration))
+            slot.prepare()
+            self.assertEqual(now[0],1.5)
+            self.assertEqual(bridge.return_value.status.call_count,7)
+
     def test_unknown_cookie_does_not_block_on_active_broker_lock(self):
         with tempfile.TemporaryDirectory() as tmp:
             pool=ResidentPool([Slot("primary",lambda:fixture()[0],Mock())],Path(tmp)/"resident.json")
@@ -480,6 +528,140 @@ class ResidentOwnerRecoveryTests(unittest.TestCase):
             self.assertEqual(denied.exception.code,"tenant_unavailable")
             self.assertIs(pool.leases[pool.key(old)],lease)
             slot.release.assert_not_called()
+
+class AttendedRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        self.now=100
+        target,self.broker,self.bridge=fixture()
+        self.bound=target.engine.broker
+        self.bound.resident=True
+        self.bound.clock=lambda:self.now
+        self.broker.history_identity.return_value=None
+        fresh,self.replacement,self.new_bridge=fixture()
+        self.replacement.history_identity.return_value=None
+        self.prepare=Mock(return_value=fresh)
+    def connect(self):
+        self.bound.login({})
+        self.broker.history_identity.return_value="U123"
+        self.bound.snapshot()
+        self.bridge.status.return_value=response("awaiting_confirmation")
+    def test_stalled_first_login_deadline_and_clean_retry_with_no_replay(self):
+        from rad.tenant import TenantError
+        b=self.bound
+        self.assertEqual(b.login({})["retry_in"],15)
+        self.broker.authenticate.side_effect=TenantError("handshake_timeout","pending")
+        self.bridge.status.return_value=response("window_starting")
+        with self.assertRaises(Rejected):b.verify_login()
+        self.now+=14
+        self.assertEqual(b.status()["expires_in"],76)
+        self.assertEqual(b.login({})["retry_in"],1)
+        with self.assertRaises(Rejected):b.reset_login(self.prepare)
+        self.now+=1
+        self.assertEqual(b.status()["retry_in"],0)
+        self.now+=80
+        self.assertEqual(b.login_info()["expires_in"],0)
+        self.prepare.assert_not_called()
+        self.bridge.login.assert_called_once()
+        self.broker.close.assert_not_called()
+        self.bridge.status.return_value=response("login_ready")
+        self.assertTrue(b.reset_login(self.prepare)["can_submit"])
+        self.assertFalse(b.login_info()["broker_pending"])
+        self.prepare.assert_called_once()
+        self.new_bridge.login.assert_not_called()
+        with self.assertRaises(Rejected):b.reset_login(self.prepare)
+        with self.assertRaises(Rejected):b.verify_login()
+        b.login({});self.replacement.authenticate.return_value="U123"
+        self.assertTrue(b.verify_login()["identity_verified"])
+        self.assertFalse(b.login_info()["broker_pending"])
+        self.new_bridge.login.assert_called_once()
+
+    def test_busy_window_without_submit_never_claims_phone_challenge(self):
+        b=self.bound
+        self.bridge.status.return_value=response("awaiting_confirmation")
+        self.bridge.login.return_value={**response("awaiting_confirmation"),"submitted":False}
+        result=b.login({})
+        self.assertFalse(result["submitted"])
+        self.assertFalse(b.submitted)
+        self.assertEqual(b.status()["state"],"window_starting")
+        self.assertFalse(b.status()["can_relogin"])
+        with self.assertRaises(Rejected):b.verify_login()
+        with self.assertRaises(Rejected):b.reset_login(self.prepare)
+        self.now+=15
+        self.assertTrue(b.status()["can_relogin"])
+        self.assertTrue(b.reset_login(self.prepare)["can_submit"])
+        self.assertIsNone(b.account)
+        self.broker.authenticate.assert_not_called()
+        self.new_bridge.login.assert_not_called()
+        self.new_bridge.status.return_value=response("unavailable")
+        self.assertFalse(b.status()["can_relogin"])
+        self.new_bridge.status.return_value=response("login_ready")
+        self.assertTrue(b.status()["can_submit"])
+
+    def test_stale_identity_cannot_mask_loss_or_override_account_pin(self):
+        self.connect();b=self.bound
+        self.broker.snapshot.side_effect=Rejected("stale")
+        with self.assertRaises(Rejected):b.snapshot()
+        self.now+=65
+        self.assertEqual(b.login_info()["recovery_seconds"],65)
+        self.assertIsNone(b.history_identity())
+        self.assertTrue(b.status()["can_relogin"])
+        with self.assertRaises(Rejected):b.verify_login()
+        self.broker.authenticate.assert_not_called()
+        self.broker.history_identity.return_value="U999"
+        with self.assertRaisesRegex(Rejected,"身份发生变化"):b.reset_login(self.prepare)
+        self.prepare.assert_not_called()
+        self.broker.history_identity.return_value="U123"
+        self.assertTrue(b.reset_login(self.prepare)["can_submit"])
+        self.assertEqual(b.account,"U123")
+        b.login({})
+        self.replacement.authenticate.return_value="U999"
+        with self.assertRaisesRegex(Rejected,"身份发生变化"):b.verify_login()
+        self.assertIsNone(b.history_identity())
+        self.now+=16
+        self.replacement.history_identity.return_value="U123"
+        self.assertTrue(b.reset_login(self.prepare)["check_session"])
+        self.assertTrue(b.snapshot()["authenticated"])
+        self.assertEqual(b.history_identity(),"U123")
+        self.prepare.assert_called_once()
+
+    def test_actual_recovery_beats_reset_and_clears_the_outage(self):
+        self.connect();b=self.bound
+        self.assertTrue(b.status()["check_session"])
+        for via in ("ready","reset"):
+            self.broker.snapshot.return_value={"authenticated":False}
+            with self.assertRaises(Rejected):b.snapshot()
+            self.broker.snapshot.return_value={"authenticated":True}
+            if via=="ready":self.assertTrue(b.verify_login()["identity_verified"])
+            else:self.assertTrue(b.reset_login(self.prepare)["check_session"])
+            self.assertIsNone(b.lost_since)
+            self.assertFalse(b.login_info()["broker_pending"])
+        self.prepare.assert_not_called()
+        self.broker.close.assert_not_called()
+
+    def test_native_rejection_and_failed_preparation_leave_manual_exit(self):
+        b=self.bound
+        self.bridge.login.return_value=response("uncertain")
+        self.assertTrue(b.login({})["uncertain"])
+        self.bridge.status.return_value=response("login_rejected")
+        self.assertTrue(b.status()["can_submit"])
+        self.assertFalse(b.login_info()["broker_pending"])
+        with self.assertRaises(Rejected):b.snapshot()
+        b.login({})
+        self.now+=20
+        self.bridge.status.return_value=response("unavailable")
+        with self.assertRaisesRegex(Rejected,"重置失败"):b.reset_login(Mock(side_effect=OSError()))
+        self.assertEqual(b.status()["state"],"reauth_required")
+        with self.assertRaises(Rejected):b.login({})
+        self.assertTrue(b.reset_login(self.prepare)["can_submit"])
+        self.new_bridge.login.assert_not_called()
+
+    def test_pending_retry_is_resident_only(self):
+        b=self.bound
+        b.login({})
+        self.now+=100
+        b.resident=False
+        with self.assertRaises(Rejected):b.reset_login(self.prepare)
+        self.prepare.assert_not_called()
 
 class FastIdentityTests(unittest.TestCase):
     def test_identity_precedes_full_account_download_and_requires_own_login(self):

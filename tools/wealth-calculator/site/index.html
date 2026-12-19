@@ -207,7 +207,7 @@
         </p>
         <h1>澳新复利计算器</h1>
         <p>比较四条居住路线下的长期净资产、每月现金流和房贷。</p>
-        <nav class="page-tabs" aria-label="页面导航"><a class="button secondary" href="./index.html" data-view="compare" aria-current="page">资产对比</a><a class="button secondary" href="#cash" data-view="cash">现金流与房贷</a><a class="button secondary" href="#annual" data-view="annual">年度资产构成</a><a class="button secondary" href="#sensitivity" data-view="sensitivity">敏感性分析</a><a class="button secondary" href="./retirement.html">财务自由</a></nav><div class="quick-links"><a href="#parameters" id="parameterLink">调整参数 ↓</a></div>
+        <nav class="page-tabs" aria-label="页面导航"><a class="button secondary" href="./index.html" data-view="annual" aria-current="page">年度资产构成</a><a class="button secondary" href="#compare" data-view="compare">参数对比</a><a class="button secondary" href="#cash" data-view="cash">现金流与房贷</a><a class="button secondary" href="#sensitivity" data-view="sensitivity">敏感性分析</a><a class="button secondary" href="./retirement.html">财务自由</a></nav><div class="quick-links"><a href="#parameters" id="parameterLink">调整参数 ↓</a></div>
         <p class="release"><span id="offlineStatus" role="status">正在检查离线缓存…</span> <button type="button" id="pipReplay" class="pip-replay" aria-label="重播 Pip-Boy 启动动画">☢ 重播动画</button></p>
       </div>
     </header>
@@ -217,10 +217,16 @@
   <div class="section-heading"><h2 id="fxHeading">最新汇率</h2><p id="fxStatus" class="muted fx-status" role="status">正在读取汇率…</p></div>
   <div class="fx-table-wrap"><table class="fx-table" aria-label="本币参考汇率"><caption id="fxBaseLabel">1 NZD 等于</caption><thead><tr><th scope="col">NZD</th><th scope="col">AUD</th><th scope="col">RMB</th><th scope="col">USD</th></tr></thead><tbody><tr><td data-fx-rate="NZD">—</td><td data-fx-rate="AUD">—</td><td data-fx-rate="RMB">—</td><td data-fx-rate="USD">—</td></tr></tbody></table></div>
   <p class="muted fx-note">本币锁定输入金额；显示币种仅换算。ECB / Frankfurter 每日参考价（RMB 对应 CNY），每次新开会话只获取一次；切换 Tab、刷新、恢复联网不重新获取。离线使用最近缓存；汇率显示两位小数，基础参考汇率先四舍五入到两位再计算。长期模拟固定采用该汇率。</p>
-<div class="controls shared-display">            <label class="control" for="snapshotYear"
-              >对比年份
-              <select id="snapshotYear"></select>
-            </label>            <label class="control" for="currency"
+<div class="controls shared-display">
+            <div class="control year-slider" id="cashYearControl" hidden>
+              <div class="year-slider-heading">
+                <label for="cashYear">现金流年份</label>
+                <span class="year-slider-value" data-year-value aria-hidden="true">—</span>
+              </div>
+              <input type="range" id="cashYear" min="0" max="0" step="1" value="0" disabled />
+              <div class="year-slider-endpoints"><span>第 0 年（当前）</span><span data-year-max>—</span></div>
+            </div>
+            <label class="control" for="currency"
               >全局币种
               <select id="currency">
                 <option value="NZD">NZD</option>
@@ -238,33 +244,12 @@
         ><p class="notice">请启用 JavaScript 以运行计算器。</p></noscript
       >
 
-      <section class="panel" id="comparePanel" aria-labelledby="horizon">
-        <div class="section-heading">
-          <div>
-            <p class="eyebrow">路线对比</p>
-            <h2 id="horizon">净资产走势</h2>
-          </div>
-          <div class="controls">
-
-
-          </div>
-        </div>
-        <div class="chart-panel"><h3>四条路线长期净资产</h3><p class="muted" id="summaryUnit"></p><div id="summaryChart" class="chart" aria-label="四条路线净资产走势"></div></div>
-        <h3 class="table-heading">所选年份资产快照</h3><div id="kpis" class="kpis"></div>
-
-
-      </section>
-
       <section class="panel" id="cash" aria-labelledby="cash-heading" hidden>
         <div class="section-heading">
           <div>
             <p class="eyebrow">收支与房贷</p>
             <h2 id="cash-heading">现金流与房贷核算</h2>
           </div>
-          <label class="control" for="cashYear"
-            >查看年份
-            <select id="cashYear"></select>
-          </label>
         </div>
         <p class="muted">
           按年度显示各路线的月均收支。卖房净额直接计入股票资产，搬家费用计入当期支出；房贷只按设定的定期还款金额偿还。
@@ -286,12 +271,27 @@
         ></div>
       </section>
 
-      <section class="panel" id="annual" aria-labelledby="details-heading" hidden>
+      <section class="panel" id="annual" aria-labelledby="details-heading">
         <div class="section-heading">
           <div>
             <p class="eyebrow">逐年明细</p>
             <h2 id="details-heading">年度资产构成</h2>
           </div>
+
+        </div>
+        <div id="snapshotYearSlot">
+            <div class="control year-slider" id="snapshotYearControl">
+              <div class="year-slider-heading">
+                <label for="snapshotYear">对比年份</label>
+                <span class="year-slider-value" data-year-value aria-hidden="true">—</span>
+              </div>
+              <input type="range" id="snapshotYear" min="0" max="0" step="1" value="0" disabled />
+              <div class="year-slider-endpoints"><span>第 0 年（当前）</span><span data-year-max>—</span></div>
+            </div>
+        </div>
+        <h3 id="horizon" class="table-heading">所选年份资产快照</h3><div id="kpis" class="kpis"></div>
+        <div class="chart-panel"><h3>四条路线长期净资产</h3><p class="muted" id="summaryUnit"></p><div id="summaryChart" class="chart" aria-label="四条路线净资产走势"></div></div>
+        <div class="section-heading"><h3>逐年资产构成</h3>
           <label class="control" for="detailRoute"
             >查看路线
             <select id="detailRoute"></select>
@@ -348,6 +348,7 @@
 
       <section class="panel" id="sensitivity" aria-labelledby="sensitivityHeading" hidden>
         <div class="section-heading"><div><p class="eyebrow">情景与风险</p><h2 id="sensitivityHeading">自动敏感性分析</h2></div></div>
+        <div id="sensitivityYearSlot"></div>
         <p class="muted">自动使用当前参数，按全局对比年份、币种及购买力计算。股票与退休金收益按原参数中的跟随关系变化；独立设定的退休金收益保持不变。分析不会修改已保存参数。</p>
         <div id="sensitivityResults" aria-live="polite"></div>
         <details class="data-disclosure"><summary>A / B · 持房与卖房差额来源</summary><div id="abComparison"></div></details>
@@ -356,7 +357,7 @@
       <section
         class="panel"
         id="parameters"
-        aria-labelledby="parameter-heading"
+        aria-labelledby="parameter-heading" hidden
       >
         <div class="section-heading">
           <div>
@@ -403,7 +404,7 @@
         <p id="baselineStatus" class="muted" role="status"></p>
       </section>
 
-      <details class="panel model-notes" id="modelNotes">
+      <details class="panel model-notes" id="modelNotes" hidden>
         <summary>模型口径与局限</summary>
         <p>
           净资产包括股票、退休金、当地房产和未出售的中国资产，扣除剩余房贷和未融资缺口。中国资产出售后回款划入 IBKR 或优先回补缺口，不重复计入房产。缺口在可动用股票耗尽后单独累计。房贷按每年实际还款次数模拟，银行计息日历可能不同。股票按税前总回报计算后单独扣税，模拟期内持续工作，未自动计入退休或政府养老金。

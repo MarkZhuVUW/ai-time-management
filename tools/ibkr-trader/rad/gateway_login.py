@@ -11,7 +11,7 @@ STATES = {"login_ready", "awaiting_confirmation", "login_rejected", "unsupported
           "window_starting", "rate_limited", "invalid_request"}
 MESSAGES = {
     "login_ready": "填写 IBKR 账号密码后连接，随后在手机 App 批准验证。",
-    "awaiting_confirmation": "已提交到官方窗口，请在 IBKR Mobile 批准。正在检查账户读取连接。",
+    "awaiting_confirmation": "正在等待 IBKR 确认连接。",
     "login_rejected": "IBKR 未接受本次登录，请检查账号密码后手动重试。",
     "unsupported_layout": "官方登录窗口暂无法完成本次填写，未提交登录。",
     "window_starting": "正在等待官方登录窗口就绪。",
@@ -85,7 +85,9 @@ class GatewayLogin:
             self.attempts = [value for value in self.attempts if now-value < 300]
             if len(self.attempts) >= 3: return response("rate_limited")
             ready = self.status()
-            if not ready["can_submit"]: return ready
+            # A busy native form also reports awaiting_confirmation. A STATUS
+            # reply cannot acknowledge a LOGIN we never sent.
+            if not ready["can_submit"]: return {**ready,"submitted":False}
             self.attempts.append(now)
             # Record uncertainty BEFORE transmission. Never retry a lost reply.
             self.results[attempt] = (now, response("uncertain"))

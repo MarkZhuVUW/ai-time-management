@@ -311,7 +311,7 @@ export function normalizeViews(input,parameters=defaults,previous=viewDefaults,{
     const valid=x=>choices[key]?choices[key].includes(x):
       key==="real"||key==="fiReal"?typeof x==="boolean":
       key==="snapshotYear"||key==="overviewYear"?x===null||Number.isInteger(x)&&x>=0&&x<=100:
-      key==="cashYear"?Number.isInteger(x)&&x>=1&&x<=100:
+      key==="cashYear"?Number.isInteger(x)&&x>=0&&x<=100:
       Number.isInteger(x)&&x>=0&&x<=3;
     if(valid(previous?.[key]))merged[key]=previous[key];
     if(Object.hasOwn(input??{},key)){
@@ -330,7 +330,7 @@ export function normalizeViews(input,parameters=defaults,previous=viewDefaults,{
   const years=parameters.years;
   if(Number.isInteger(years)&&years>=1){
     const year=merged.snapshotYear;
-    if(year!==null&&(year>years||year!==years&&year%5!==0))merged.snapshotYear=null;
+    if(year!==null&&year>years)merged.snapshotYear=null;
     merged.cashYear=Math.min(merged.cashYear,years);
   }
   merged.overviewYear=merged.snapshotYear;

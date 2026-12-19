@@ -13,7 +13,9 @@ import {
   validValue, calculationReadiness, monetaryInputs, refreshMoneyInput, parseInputValue, recordMoneyEdit, reconcileFxSettings, displayInputValue, oneDecimal,
 } from "./parameters.mjs";
 import {
-  checkpoints,
+  bindYearSlider,
+  updateContent,
+  setYearSlider,
   currencyFactor, moneyScale, waterfall,
   monthlyCsv,
   renderCash,
@@ -58,14 +60,17 @@ function showBaseline() {
 
 function showView(){
   const hash=location.hash.slice(1);
-  const active=["cash","annual","sensitivity"].includes(hash)?hash:"compare";
-  elements.comparePanel.hidden=active!=="compare";
+  const active=hash==="parameters"||hash==="compare"?"compare":["cash","sensitivity"].includes(hash)?hash:"annual";
+  const yearSlot=active==="sensitivity"?elements.sensitivityYearSlot:elements.snapshotYearSlot;
+  if(elements.snapshotYearControl.parentElement!==yearSlot)yearSlot.append(elements.snapshotYearControl);
   elements.cash.hidden=active!=="cash";
+  elements.cashYearControl.hidden=active!=="cash";
+  elements.snapshotYearControl.hidden=active!=="annual"&&active!=="sensitivity";
   elements.annual.hidden=active!=="annual";
   elements.sensitivity.hidden=active!=="sensitivity";
   elements.parameters.hidden=active!=="compare";
   elements.modelNotes.hidden=active!=="compare";
-  elements.parameterLink.parentElement.hidden=active!=="compare";
+  elements.parameterLink.parentElement.hidden=active==="compare";
   for(const link of document.querySelectorAll("nav [data-view]")){
     if(link.dataset.view===active)link.setAttribute("aria-current","page");
     else link.removeAttribute("aria-current");
@@ -87,7 +92,7 @@ function renderAB(){
   const ab=compareAuckland(results[0],results[1],at);
   const signed=v=>(v>0?"+":"")+money(v);
   const pairs=[["卖房净回款",ab.bridge.sale],["中国资产净差额",ab.bridge.china],["住房现金流差额（含租金及还贷）",ab.bridge.housing],["IBKR 累计投资税差额",ab.bridge.investmentTax],["其他净现金流差额",ab.bridge.otherCash],["股票投资增长差额",ab.bridge.growth],["期末房产净值差额",ab.bridge.equity],["退休金差额",ab.bridge.pension]];
-  document.querySelector("#abComparison").innerHTML=waterfall(pairs.map(([label,v])=>[label.replace("差额","").replace("（含租金及还贷）",""),scale(v,at,10000)]),"万 "+cur+(views.real?" · 今天购买力":""))+`<p class="ab-head">B 卖房租住 − A 持房：<strong>${signed(ab.total)} ${cur}</strong></p><div class="ab-grid">${pairs.map(([label,v])=>`<div><span>${label}</span><b class="${v<0?"ab-negative":v>0?"ab-positive":""}">${signed(v)}</b></div>`).join("")}</div><p class="muted">A 累计收到租金 ${money(ab.A.rentalIncome)}，还贷 ${money(ab.A.mortgage)}（其中利息 ${money(ab.A.interest)}），持房费用 ${money(ab.A.holding)}；B 累计自租 ${money(ab.B.rentPaid)}。A ${ab.A.cleared===null?"所选时点尚未还清房贷":`第 ${ab.A.cleared.toFixed(1)} 年还清房贷`}。租金固定涨1%/年、收租扣10%空置，自租全年付费；租金不缴税（模拟假设），不计入 FIF 应税收入基数。以上为${views.real?"今天购买力（累计金额按所选期末统一折现）":"名义金额"} ${cur}，差额逐项加总等于净资产差额。</p>`;
+  updateContent(document.querySelector("#abComparison"), waterfall(pairs.map(([label,v])=>[label.replace("差额","").replace("（含租金及还贷）",""),scale(v,at,10000)]),"万 "+cur+(views.real?" · 今天购买力":""))+`<p class="ab-head">B 卖房租住 − A 持房：<strong>${signed(ab.total)} ${cur}</strong></p><div class="ab-grid">${pairs.map(([label,v])=>`<div><span>${label}</span><b class="${v<0?"ab-negative":v>0?"ab-positive":""}">${signed(v)}</b></div>`).join("")}</div><p class="muted">A 累计收到租金 ${money(ab.A.rentalIncome)}，还贷 ${money(ab.A.mortgage)}（其中利息 ${money(ab.A.interest)}），持房费用 ${money(ab.A.holding)}；B 累计自租 ${money(ab.B.rentPaid)}。A ${ab.A.cleared===null?"所选时点尚未还清房贷":`第 ${ab.A.cleared.toFixed(1)} 年还清房贷`}。租金固定涨1%/年、收租扣10%空置，自租全年付费；租金不缴税（模拟假设），不计入 FIF 应税收入基数。以上为${views.real?"今天购买力（累计金额按所选期末统一折现）":"名义金额"} ${cur}，差额逐项加总等于净资产差额。</p>`);
 }
 function renderOptions() {
   return {
@@ -143,20 +148,18 @@ function recalculate() {
   elements.nextMissing.hidden=!next;
   elements.nextMissing.textContent=next?"填写"+inputs.get(next).closest("label").querySelector(".field-label").textContent:"";
   if(readiness.missing.some(key=>!inputs.has(key)))elements.draftStatus.textContent+=" 汇率尚未就绪，请联网重新打开或导入备份。";
-  for(const control of ["real","metric","snapshotYear","cashYear","detailRoute","exportCsv"])elements[control].disabled=!readiness.ready;
+  setYearSlider(elements.snapshotYear, parameters, views.snapshotYear, readiness.ready);
+  setYearSlider(elements.cashYear, parameters, views.cashYear, readiness.ready);
+  for(const control of ["real","metric","detailRoute","exportCsv"])elements[control].disabled=!readiness.ready;
   if(!readiness.ready){
     results=[];calculated=null;lastSimulationKey=null;sensitivityKey=null;sensitivityData=null;elements.sensitivityResults.replaceChildren();elements.abComparison.replaceChildren();renderSensitivity();
-    for(const key of ["kpis","chart","summaryChart","summaryUnit","comparison","cashflow","mortgage","details","cashVisuals","assetVisuals","chartUnit","snapshotYear","cashYear","detailRoute"])elements[key].replaceChildren();
+    for(const key of ["kpis","chart","summaryChart","summaryUnit","comparison","cashflow","mortgage","details","cashVisuals","assetVisuals","chartUnit","detailRoute"])elements[key].replaceChildren();
     document.getElementById("nzAutoTaxHelp").textContent="";
     const help="在「模型参数」中填写必填项后，这里会自动显示计算结果。";
     for(const key of ["cashflow","mortgage","details"]){const note=document.createElement("p");note.className="muted";note.textContent=help;elements[key].append(note);}
-    elements.horizon.textContent="净资产走势";report(elements.modelStatus,"");return;
+    elements.horizon.textContent="所选年份资产快照";report(elements.modelStatus,"");return;
   }
   calculated=readiness.parameters;
-  elements.snapshotYear.innerHTML = options(checkpoints(years).map(year=>[year,year?`第 ${year} 年`:"当前"]));
-  elements.snapshotYear.value=String(views.snapshotYear??years);
-  elements.cashYear.innerHTML=options(Array.from({length:years},(_,index)=>[index+1,`${start+index+1}（第 ${index+1} 年）`]));
-  elements.cashYear.value=String(views.cashYear);
   const simulationKey=JSON.stringify(calculated);
   if(simulationKey!==lastSimulationKey){results=routeDefs.map(route=>simulate(calculated,route));lastSimulationKey=simulationKey;}
   const nz=results[0].months[0];
@@ -298,25 +301,31 @@ function init() {
   showView();
   window.addEventListener("hashchange",showView);
   window.addEventListener("pageshow",showView);
-  document.querySelector("nav [data-view=compare]").addEventListener("click",event=>{if(event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;event.preventDefault();location.hash="compare";showView();});
+  document.querySelector("nav [data-view=annual]").addEventListener("click",event=>{if(event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;event.preventDefault();location.hash="annual";showView();});
   elements.nextMissing.addEventListener("click",()=>{
     const input=inputs.get(calculationReadiness(parameters).missing.find(key=>inputs.has(key)));
     if(input){if(elements.parameters.hidden){location.hash="parameters";showView();}input.closest("details").open=true;input.focus();}
   });
   elements.fields.addEventListener("input", onParameterInput);
   elements.fields.addEventListener("focusout",e=>{const input=e.target,key=input.dataset.key;if(input.type==="number"&&inputs.has(key)&&input.getAttribute("aria-invalid")!=="true")input.value=displayInputValue(key,parameters[key],parameters,views.baseCurrency);});
-  for(const control of ["currency","real","metric","snapshotYear"]){
+  for(const control of ["currency","real","metric"]){
     elements[control].addEventListener("change",()=>{
-      const value=control==="real"?elements.real.checked:control==="snapshotYear"?(Number(elements.snapshotYear.value)===parameters.years?null:Number(elements.snapshotYear.value)):elements[control].value;
+      const value=control==="real"?elements.real.checked:elements[control].value;
       views=normalizeViews({[control]:value},parameters,views);
       showSaveStatus();
-      if(results.length){renderOverview(elements,results,calculated,renderOptions());if(control!=="metric"){renderAB();renderSensitivity();}if(control==="real"||control==="currency"){renderCash(elements,results,views.cashYear,parameters.years,calculated,views);renderDetails(elements.details,results[views.detailRoute],parameters.start,calculated,views);}else if(control==="snapshotYear"){renderDetails(elements.details,results[views.detailRoute],parameters.start,calculated,views);}}
+      if(results.length){renderOverview(elements,results,calculated,renderOptions());if(control!=="metric"){renderAB();renderSensitivity();renderCash(elements,results,views.cashYear,parameters.years,calculated,views);renderDetails(elements.details,results[views.detailRoute],parameters.start,calculated,views);}}
     });
   }
-  elements.cashYear.addEventListener("change",()=>{
-    views=normalizeViews({cashYear:Number(elements.cashYear.value)},parameters,views);
-    showSaveStatus();if(results.length)renderCash(elements,results,views.cashYear,parameters.years,calculated,views);
-  });
+  bindYearSlider(elements.snapshotYear, year => {
+    views=normalizeViews({snapshotYear:year===parameters.years?null:year},parameters,views);
+    renderOverview(elements,results,calculated,renderOptions());
+    renderAB();renderSensitivity();
+    renderDetails(elements.details,results[views.detailRoute],parameters.start,calculated,views);
+  }, showSaveStatus);
+  bindYearSlider(elements.cashYear, year => {
+    views=normalizeViews({cashYear:year},parameters,views);
+    renderCash(elements,results,year,parameters.years,calculated,views);
+  }, showSaveStatus);
   elements.detailRoute.addEventListener("change",()=>{
     views=normalizeViews({detailRoute:Number(elements.detailRoute.value)},parameters,views);
     showSaveStatus();if(results.length)renderDetails(elements.details,results[views.detailRoute],parameters.start,calculated,views);

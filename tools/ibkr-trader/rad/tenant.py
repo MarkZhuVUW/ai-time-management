@@ -23,6 +23,8 @@ class TenantError(Rejected):
 class BoundBroker:
     """No snapshot or account identity is available before this lease's own login."""
     configured=True
+    retry_after=15
+    approval_timeout=90
     def __init__(self,broker,bridge,clock=time.monotonic):
         self.broker,self.bridge=broker,bridge
         self.submitted=False
@@ -32,89 +34,141 @@ class BoundBroker:
         self.lost_since=None
         self.reauth_required=False
         self.verified_session=False
+        self.attempt_started=None
+        self.attempt_uncertain=False
+        self.blocked_since=None
+        self.identity_at_loss=False
         self.lock=threading.RLock()
     @property
     def paper(self):
         return self.broker.paper if self.account else False
+    def login_info(self):
+        # Only a tracked, attended LOGIN can start the phone approval clock.
+        # A resumed account pin and a disabled native form are not proof.
+        with self.lock:
+            info={"broker_submitted":self.submitted,"broker_pending":self.attempt_started is not None}
+            if self.lost_since is not None:
+                info["recovery_seconds"]=int(self.clock()-self.lost_since)
+            if self.attempt_started is not None:
+                age=int(self.clock()-self.attempt_started)
+                info.update(retry_in=max(0,self.retry_after-age),expires_in=max(0,self.approval_timeout-age),
+                            uncertain=self.attempt_uncertain)
+            return info
+    def _form_ready(self,native):
+        self.submitted=self.verified_session=self.reauth_required=False
+        self.lost_since=self.attempt_started=self.blocked_since=None
+        self.attempt_uncertain=self.identity_at_loss=False
+        return {**native,"relogin_ready":True}
+    def _session_check(self):
+        return {**response("awaiting_confirmation"),"check_session":True,"broker_pending":False}
     def status(self):
         with self.lock:
-            if self.reauth_required:
-                if self.submitted and self.broker.history_identity()==self.account:
-                    self.reauth_required=False;self.lost_since=None
-                    return response("awaiting_confirmation")
-                result=self.bridge.status()
-                if self.resident and result.get("can_submit"):
-                    # The official login form is already present. Close only
-                    # the SDK connection, not the Gateway process.
+            if not self.resident:
+                return self._session_check() if self.account else self.bridge.status()
+            if self.submitted and self.verified_session and self.lost_since is None and not self.reauth_required:
+                return self._session_check()
+            native=self.bridge.status()
+            if self.reauth_required or (self.submitted and self.verified_session):
+                if native.get("can_submit") and not self.broker.history_identity():
+                    # A native form after session displacement is not proof
+                    # that the old authentication runtime can send a new MFA.
+                    self.reauth_required=True
+                if self.reauth_required:return response("reauth_required")
+                # Offer a manual action even if a stale SDK identity survives.
+                return {**response("window_starting"),"can_relogin":True}
+            if self.attempt_started is not None:
+                if native["state"]=="login_rejected":
                     self.broker.close()
-                    self.submitted=False;self.verified_session=False
-                    self.reauth_required=False;self.lost_since=None
-                    return {**result,"relogin_ready":True}
-                return response("reauth_required")
-            if self.account is not None and (not self.resident or (self.submitted and self.broker.history_identity())):return response("awaiting_confirmation")
-            result=self.bridge.status()
-            if self.resident and self.verified_session and self.submitted and self.lost_since is not None and result["state"] in {"login_ready","login_rejected"}:
-                self.broker.close()
-                self.submitted=False;self.verified_session=False;self.lost_since=None
-                return {**result,"relogin_ready":True}
-            if self.resident and self.verified_session and self.account is not None and self.lost_since is not None and not self.broker.history_identity():
-                # An observed outage permits an explicit owner recovery action;
-                # elapsed time alone never restarts the Gateway.
-                return {**result,"can_relogin":True}
-            return result
+                    return self._form_ready(native)
+                return {**response("awaiting_confirmation"),**self.login_info()}
+            if native.get("can_submit"):
+                self.blocked_since=None
+                return native
+            if self.blocked_since is None:self.blocked_since=self.clock()
+            # An unsubmitted form can get stuck behind a displaced session.
+            if native["state"]=="awaiting_confirmation":native=response("window_starting")
+            return {**native,"broker_pending":False,"can_relogin":self.clock()-self.blocked_since>=self.retry_after}
+
     def reset_login(self,prepare):
-        # Called only by the authenticated, CSRF-checked resident owner after
-        # recovery has failed. Keep ownership and expected account pinned.
+        # Only the CSRF-checked lease owner may prepare a new native window.
+        # Recheck under the same lock as /ready and snapshot before tearing down.
         with self.lock:
-            if not self.resident or self.account is None or not (self.reauth_required or (self.verified_session and self.submitted and self.lost_since is not None)):
+            pending=self.attempt_started is not None
+            blocked=self.blocked_since is not None and self.clock()-self.blocked_since>=self.retry_after
+            stalled=pending and self.clock()-self.attempt_started>=self.retry_after
+            interrupted=self.account and self.verified_session and self.submitted and self.lost_since is not None
+            if not self.resident or not (self.reauth_required or interrupted or stalled or blocked):
                 raise TenantError("reauth_not_required","当前会话不需要重置")
-            if self.broker.history_identity()==self.account:
-                self.reauth_required=False;self.lost_since=None
-                return response("awaiting_confirmation")
+            identity=self.broker.history_identity()
+            if identity and self.submitted:
+                if self.account and identity!=self.account:
+                    raise TenantError("broker_identity_changed","账户身份发生变化，请退出并重新登录")
+                # If identity just came back, let an authenticated read win
+                # the race. A continuously cached identity needs a fresh read.
+                if not self.identity_at_loss:
+                    self.identity_at_loss=True
+                    return self._session_check()
+                try:
+                    self.snapshot()
+                except Rejected as exc:
+                    if getattr(exc,"code",None)=="broker_identity_changed":raise
+                else:
+                    return self._session_check()
             started=self.clock()
             try:
-                native=self.bridge.status()
-                event("resident_reauth",stage="native_probe",duration_ms=int((self.clock()-started)*1000))
                 closed_at=self.clock()
                 self.broker.close()
                 event("resident_reauth",stage="sdk_close",duration_ms=int((self.clock()-closed_at)*1000))
-                # A native form may appear as the stale SDK is disconnected.
-                # Reuse it rather than unnecessarily restarting the whole runtime.
-                if native.get("state")=="window_starting":
-                    native=self.bridge.status()
-                if native.get("can_submit"):
-                    self.submitted=False;self.verified_session=False
-                    self.reauth_required=False;self.lost_since=None
-                    event("resident_reauth",outcome="login_ready",stage="native_reused",duration_ms=int((self.clock()-started)*1000))
-                    return {**native,"relogin_ready":True}
-                # A full reset is the fallback only after this explicit owner action.
+                # Always start with a clean native runtime after displacement
+                # or a stalled approval; don't submit into the previous form.
                 self.reauth_required=True
                 prepare_at=self.clock()
                 fresh=prepare().engine.broker
                 event("resident_reauth",stage="fresh_runtime",duration_ms=int((self.clock()-prepare_at)*1000))
                 if fresh.submitted or fresh.account is not None:raise RuntimeError("Reset not clean")
                 self.broker,self.bridge=fresh.broker,fresh.bridge
-                self.submitted=False;self.verified_session=False
-                self.reauth_required=False;self.lost_since=None
                 event("resident_reauth",outcome="login_ready",stage="fresh_ready",duration_ms=int((self.clock()-started)*1000))
-                return response("login_ready")
+                return self._form_ready(response("login_ready"))
             except Exception as exc:
                 event("resident_reauth",outcome="reset_failed",error_type=type(exc).__name__)
                 raise TenantError("reauth_reset_failed","Gateway 重置失败，请再次点击重新登录") from None
     def login(self,body):
         with self.lock:
             if self.reauth_required:raise TenantError("reauth_required","IBKR 会话已失效，请重新登录")
-            if self.account is not None and (not self.resident or self.broker.history_identity() or self.bridge.status().get("state") not in {"login_ready","login_rejected"}):
+            if self.resident and self.attempt_started is not None:
+                return {**response("awaiting_confirmation"),**self.login_info()}
+            if self.account is not None and (not self.resident or self.submitted or self.broker.history_identity()):
                 raise TenantError("already_connected","该会话已经连接；切换账户前请退出")
             result=self.bridge.login(body)
+            if result.get("submitted") is False:
+                if self.resident and self.blocked_since is None:self.blocked_since=self.clock()
+                return result
             if result.get("state") in {"awaiting_confirmation","uncertain"}:
                 self.submitted=True
-                self.lost_since=None
+                self.lost_since=self.blocked_since=None
+                if self.resident:
+                    self.attempt_started=self.clock()
+                    self.attempt_uncertain=result["state"]=="uncertain"
+                    return {**result,**self.login_info()}
             return result
+
+    def _verified(self,identity):
+        if not isinstance(identity,str) or not re.fullmatch(r"(?:U|DU)[0-9]+",identity):
+            raise TenantError("broker_identity_unverified","尚未核实该会话的 IBKR 账户")
+        if self.account is not None and identity!=self.account:
+            raise TenantError("broker_identity_changed","账户身份发生变化，请退出并重新登录")
+        self.account=identity
+        self.verified_session=True
+        self.lost_since=self.attempt_started=self.blocked_since=None
+        self.reauth_required=self.identity_at_loss=self.attempt_uncertain=False
     def verify_login(self):
         with self.lock:
             if self.reauth_required:raise TenantError("reauth_required","IBKR 会话已失效，请重新登录")
             if not self.submitted:raise TenantError("broker_login_required","请先登录自己的 IBKR 账户")
+            if self.resident and self.verified_session and self.lost_since is not None:
+                # A cached handshake alone cannot end a reported outage.
+                self.snapshot()
+                return {"identity_verified":True}
             started=self.clock()
             try:
                 identity=self.broker.authenticate()
@@ -123,45 +177,42 @@ class BoundBroker:
                     self.lost_since=self.clock()
                 event("resident_identity",outcome="pending",code=getattr(exc,"code","broker_rejected"),duration_ms=int((self.clock()-started)*1000))
                 raise
-            if not isinstance(identity,str) or not re.fullmatch(r"(?:U|DU)[0-9]+",identity):
-                raise TenantError("broker_identity_unverified","尚未核实该会话的 IBKR 账户")
-            if self.account is not None and identity!=self.account:
-                raise TenantError("broker_identity_changed","账户身份发生变化；请退出并重新登录")
-            self.account=identity;self.verified_session=True;self.lost_since=None
+            self._verified(identity)
             event("resident_identity",outcome="verified",duration_ms=int((self.clock()-started)*1000))
             return {"identity_verified":True}
 
     def snapshot(self):
         with self.lock:
-            if self.reauth_required:
+            # A native login form can appear during an automatic restart.
+            # Keep probing the read-only SDK for the pinned, previously verified
+            # resident account even after showing a reauthentication warning.
+            # Never replay credentials or restart Gateway from background polling.
+            if self.reauth_required and not (self.resident and self.verified_session and self.submitted and self.account):
                 raise TenantError("reauth_required","IBKR 会话已失效，请重新登录")
             if not self.submitted:
                 raise TenantError("broker_login_required","请先登录自己的 IBKR 账户")
             try:
                 data=self.broker.snapshot()
+                self._verified(self.broker.history_identity() if data.get("authenticated") is True else None)
             except Rejected as exc:
+                if getattr(exc,"code",None)=="broker_identity_changed":raise
                 if self.resident and self.verified_session and self.account is not None:
                     now=self.clock()
                     if self.lost_since is None:self.lost_since=now
+                    self.identity_at_loss=self.broker.history_identity()==self.account
                     # Transport loss is not proof of authentication loss. Only
                     # the native login form can establish that credentials are needed.
                     native=self.bridge.status().get("state")
-                    if native in {"login_ready","login_rejected"}:
+                    if native in {"login_ready","login_rejected"} or self.reauth_required:
+                        if not self.reauth_required:
+                            event("resident_reauth",outcome="required",duration_ms=int((now-self.lost_since)*1000))
                         self.reauth_required=True
-                        event("resident_reauth",outcome="required",duration_ms=int((now-self.lost_since)*1000))
                         raise TenantError("reauth_required","IBKR 会话无法恢复，请重新登录") from None
                 raise
-            identity=self.broker.history_identity()
-            if data.get("authenticated") is not True or not isinstance(identity,str) or not re.fullmatch(r"(?:U|DU)[0-9]+",identity):
-                raise TenantError("broker_identity_unverified","尚未核实该会话的 IBKR 账户")
-            if self.account is not None and identity!=self.account:
-                raise TenantError("broker_identity_changed","账户身份发生变化；请退出并重新登录")
-            self.account=identity
-            self.verified_session=True;self.lost_since=None;self.reauth_required=False
             return data
     def history_identity(self):
         with self.lock:
-            if not self.account or not self.submitted or self.reauth_required:return None
+            if not self.account or not self.submitted or not self.verified_session or self.reauth_required or self.lost_since is not None:return None
             return self.account if self.broker.history_identity()==self.account else None
     def diagnostics(self):
         if self.history_identity():
@@ -169,7 +220,8 @@ class BoundBroker:
         return {"provider":"ibkr_tws_read_only","code":"gateway_unavailable","session_ready":False,"read_only":True}
     def close(self):
         with self.lock:
-            self.account=None;self.submitted=False
+            self.account=None
+            self._form_ready({})
             close=getattr(self.broker,"close",None)
             if close:close()
 
@@ -301,13 +353,19 @@ def provision_slot(name,port,bridge_path,reset,target_factory,clock=time.monoton
         event("resident_runtime",stage="controller_ready",duration_ms=int((clock()-started)*1000))
         bridge=GatewayLogin(bridge_path)
         deadline=clock()+45
+        ready_since=None
         while clock()<deadline:
             if not port_closed(port):
                 raise RuntimeError("Broker API already listening before credential submission")
             if bridge.status().get("state")=="login_ready":
-                from .tws import TWSReader
-                event("resident_runtime",stage="native_ready",duration_ms=int((clock()-started)*1000))
-                return target_factory(BoundBroker(TWSReader(port=port,tenant=True),bridge))
+                if ready_since is None:ready_since=clock()
+                # Swing can expose a form while initialization is still in
+                # flight. Require stable readiness before enabling submission.
+                if clock()-ready_since>=1:
+                    from .tws import TWSReader
+                    event("resident_runtime",stage="native_ready",duration_ms=int((clock()-started)*1000))
+                    return target_factory(BoundBroker(TWSReader(port=port,tenant=True),bridge))
+            else:ready_since=None
             sleep(.25)
         raise RuntimeError("Fresh native login screen not ready")
     def prepare():

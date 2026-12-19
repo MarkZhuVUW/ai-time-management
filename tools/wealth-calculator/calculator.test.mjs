@@ -425,9 +425,9 @@ test("contribution slider ceilings and limiting reasons follow salary and legal 
 });
 
 test("parent gifts have fixed annual amount for exactly 20 years; legacy duration and growth ignored",()=>{
- const p={...defaults,years:22,gift:80000,rmbfx:4,giftyears:1,giftgrowth:30};
+ const p={...defaults,years:22,gift:200000,rmbfx:4,giftyears:1,giftgrowth:30};
  const rows=simulate(p,routeDefs[0]).months;
- assert.ok(Math.abs(rows.slice(0,240).reduce((sum,r)=>sum+r.gift,0)-400000)<1e-6);
+ assert.ok(Math.abs(rows.slice(0,240).reduce((sum,r)=>sum+r.gift,0)-1000000)<1e-6);
  assert.equal(rows[0].gift,rows[239].gift);assert.equal(rows[240].gift,0);
  assert.equal(Object.hasOwn(defaults,"giftyears"),false);assert.equal(Object.hasOwn(defaults,"giftgrowth"),false);assert.equal(Object.hasOwn(defaults,"auBonusBasis"),false);
 });
@@ -713,7 +713,9 @@ test("view settings validate zero, false, year range and follow-end semantics",(
  const reduced=normalizeViews(v,{...p,years:4});
  assert.equal(reduced.snapshotYear,0);assert.equal(reduced.overviewYear,0);assert.equal(reduced.cashYear,4);
  assert.equal(normalizeViews({snapshotYear:12},p).snapshotYear,12);
- assert.equal(normalizeViews({snapshotYear:11},p).snapshotYear,null);
+ assert.equal(normalizeViews({snapshotYear:11},p).snapshotYear,11);
+ assert.equal(normalizeViews({snapshotYear:13},p).snapshotYear,null);
+ assert.equal(normalizeViews({cashYear:0},p,viewDefaults,{strict:true}).cashYear,0);
  assert.equal(normalizeViews({snapshotYear:null},{...p,years:50}).snapshotYear,null);
  assert.equal(normalizeViews({currency:"bad"},p).currency,"NZD");
  assert.throws(()=>normalizeViews({detailRoute:4},p,viewDefaults,{strict:true}));
@@ -871,7 +873,7 @@ test("money views and nominal exports share FX, preserve dates/flags and convert
 
 test("global currency monetary inputs roundtrip without changing native storage", async()=>{
  const {monetaryInputs,displayInputValue,parseInputValue,inputMoneyFactor,groups,retirementFields}=await import("./site/parameters.mjs");
- const p={...defaults,chinaAsset:3212500,gift:80000,aptDutyOverride:-1};
+ const p={...defaults,chinaAsset:3212500,gift:200000,aptDutyOverride:-1};
  const labelled=[...groups.flatMap(g=>g[2]),...retirementFields].filter(([key,label])=>/NZD|AUD|RMB/.test(label)&&!["fx","rmbfx","usdfx","auuplift"].includes(key));
  assert.deepEqual(labelled.map(x=>x[0]).sort(),Object.keys(monetaryInputs).filter(k=>!Object.hasOwn(automaticParameters,k)&&!["rates","insurance","repair"].includes(k)).sort());
  for(const key of Object.keys(monetaryInputs))for(const cur of ["NZD","AUD","RMB","USD"]){

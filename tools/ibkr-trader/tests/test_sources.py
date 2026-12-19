@@ -63,17 +63,17 @@ class SourceTests(unittest.TestCase):
 
     def test_first_deposit_from_single_day_broker_statement(self):
         from rad.history_import import merge_history
-        report="""<FlexQueryResponse><FlexStatements><FlexStatement accountId="U123" fromDate="20230202" toDate="20230202"><AccountInformation accountId="U123" currency="NZD" dateOpened="20230203"/><EquitySummaryInBase><EquitySummaryByReportDateInBase accountId="U123" currency="NZD" reportDate="20230202" total="1000"/></EquitySummaryInBase><ChangeInNAV accountId="U123" fromDate="20230202" toDate="20230202" startingValue="0" endingValue="1000" depositsWithdrawals="1000" internalCashTransfers="0" assetTransfers="0" linkingAdjustments="0"/></FlexStatement></FlexStatements></FlexQueryResponse>"""
+        report="""<FlexQueryResponse><FlexStatements><FlexStatement accountId="U123" fromDate="20240109" toDate="20240109"><AccountInformation accountId="U123" currency="NZD" dateOpened="20240110"/><EquitySummaryInBase><EquitySummaryByReportDateInBase accountId="U123" currency="NZD" reportDate="20240109" total="1234"/></EquitySummaryInBase><ChangeInNAV accountId="U123" fromDate="20240109" toDate="20240109" startingValue="0" endingValue="1234" depositsWithdrawals="1234" internalCashTransfers="0" assetTransfers="0" linkingAdjustments="0"/></FlexStatement></FlexStatements></FlexQueryResponse>"""
         opening=parse_flex(report,"U123")
         self.assertTrue(opening["inception"])
-        self.assertEqual(opening["portfolio"][0],{"date":"2023-02-01","value":"0","deposits":"0"})
-        partial={**opening,"inception":False,"confirmed_through":"2026-12-07","portfolio":[{"date":"2023-02-02","value":"1000","deposits":"0"},{"date":"2026-12-07","value":"88000","deposits":"55000"}]}
+        self.assertEqual(opening["portfolio"][0],{"date":"2024-01-08","value":"0","deposits":"0"})
+        partial={**opening,"inception":False,"confirmed_through":"2024-02-01","portfolio":[{"date":"2024-01-09","value":"1234","deposits":"0"},{"date":"2024-02-01","value":"50000","deposits":"40000"}]}
         merged=merge_history(partial,opening)
         self.assertTrue(merged["inception"])
-        self.assertEqual(merged["portfolio"][-1]["deposits"],"56000")
-        self.assertEqual(merge_history(merged,opening)["portfolio"][-1]["deposits"],"56000")
+        self.assertEqual(merged["portfolio"][-1]["deposits"],"41234")
+        self.assertEqual(merge_history(merged,opening)["portfolio"][-1]["deposits"],"41234")
         with self.assertRaises(Rejected):parse_flex(report.replace('startingValue="0"','startingValue="10"'),"U123")
-        with self.assertRaises(Rejected):parse_flex(report.replace('endingValue="1000"','endingValue="999"'),"U123")
+        with self.assertRaises(Rejected):parse_flex(report.replace('endingValue="1234"','endingValue="1233"'),"U123")
 
     def test_csi300_independent_price_index_fallback(self):
         def download(url):

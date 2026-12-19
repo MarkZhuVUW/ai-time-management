@@ -1,5 +1,6 @@
 """Two isolated browser contexts exercise broker-only authentication through HTTP."""
 import os
+import time
 import tempfile
 import threading
 from pathlib import Path
@@ -101,14 +102,25 @@ def run():
                             data["estimated_nav_nzd"]=quote["estimate"]
                             data["market_session"]="Overnight"
                             data["holdings"][0]["value_nzd"]=quote["market"]
-                            data["holdings"][0]["market_price"]=str(int(quote["market"])/20)
-                            data["holdings"][0]["last_price"]=None if quote["fallback"] else data["holdings"][0]["market_price"]
-                            data["holdings"][0]["change_percent"]=None if quote["fallback"] else "1.25"
-                            data["holdings"][0]["quote_status"]="券商市值" if quote["fallback"] else "实时行情"
-                            if not quote["fallback"]:
-                                data["holdings"][0].update(quote_phase="Overnight",regular_price="104",regular_change_percent="1.25",regular_source="RTH close",extended_session="Overnight",extended_price="105",extended_change_percent="0.96",extended_source="Streaming")
-                            if not quote["fallback"] and quote["phase"]=="Regular":
-                                data["holdings"][0].update(quote_phase="Regular",regular_price="106",regular_change_percent="2",regular_source="Streaming",extended_session=None,extended_price=None,extended_change_percent=None)
+                            pos=data["holdings"][0]
+                            price=quote.get("price") or str(int(quote["market"])/20)
+                            phase=quote["phase"]
+                            pos.update(market_price=price,last_price=None if quote["fallback"] else price,
+                                change_percent=None if quote["fallback"] else "1.25",
+                                quote_phase=phase,return_source="IBKR portfolio" if quote["fallback"] else "Streaming",
+                                return_timestamp=time.time())
+                            if phase=="Regular":
+                                pos.update(regular_price=price,regular_change_percent="2",regular_source="Streaming")
+                            else:
+                                pos.update(regular_price="104",regular_change_percent="1.25",regular_source="RTH close",
+                                    extended_session="After-hours" if phase=="Closed" else phase,
+                                    extended_price=price,extended_change_percent=None if quote["fallback"] else "-12.34" if phase=="Early" else "0.96",
+                                    extended_source="IBKR mark" if quote["fallback"] else "Last trade" if phase=="Closed" else "Streaming")
+                            if quote.get("valuation"):
+                                mark=float(quote["valuation"])/10
+                                pos.update(cost_basis_local="900",marked_value_local=quote["valuation"],marked_value_nzd=str(mark*20),
+                                    return_source="IBKR P&L",market_price=str(mark),change_percent=str(mark-100),
+                                    regular_price=str(mark),regular_reference="100",regular_change_percent=str(mark-100),regular_source="IBKR mark")
                             route.fulfill(response=result,json=data)
                         else:route.fulfill(response=result)
                     page.route("**/api/dashboard",live_quote)
@@ -119,8 +131,10 @@ def run():
                             expect(page.locator("#position-market-value-100")).to_have_text(f"NZ$ {int(market):,}")
                             expect(page.locator("#holdings .position-change")).to_have_text("+1.25%")
                             expect(page.locator("#holdings .position-last")).to_have_text("USD 104")
-                            expect(page.locator("#holdings .position-extended-price")).to_have_text("USD 105")
-                            expect(page.locator("#holdings .position-extended-change")).to_have_text("24h +0.96%")
+                            expect(page.locator("#holdings .position-extended-price")).to_have_text(f"USD {int(market)/20:g}")
+                            expect(page.locator("#holdings .position-extended-change")).to_have_text("+0.96%")
+                            expect(page.locator("#holdings .position-session")).to_have_text("24h")
+                            expect(page.locator("#holdings .position-quote")).to_have_text("Real-time")
                             expect(page.locator("#holdings .position-weight")).to_have_text(f"{int(market)/int(nav)*100:.2f}%")
                             assert page.evaluate("window.__radTestPosition===document.querySelector('#holdings .position')")
                             assert abs(page.evaluate("window.scrollY")-start_y)<=2
@@ -134,8 +148,9 @@ def run():
                         quote.update(nav="2227",market="2106",fallback=True)
                         expect(page.locator("#nav")).to_have_text("2,227")
                         expect(page.locator("#position-market-value-100")).to_have_text("NZ$ 2,106")
-                        expect(page.locator("#holdings .position-last")).to_have_text("USD 105.3")
-                        expect(page.locator("#holdings .position-change")).to_have_text("—")
+                        expect(page.locator("#holdings .position-last")).to_have_text("USD 104")
+                        expect(page.locator("#holdings .position-extended-price")).to_have_text("USD 105.3")
+                        expect(page.locator("#holdings .position-extended-change")).to_have_text("—")
                         expect(page.locator("#holdings .position-trend")).to_have_count(0)
                         quote.update(nav="2227",market="2110",estimate="2232",fallback=False)
                         expect(page.locator("#nav")).to_have_text("2,232")
@@ -144,10 +159,39 @@ def run():
                         expect(page.locator("#account-mode")).to_contain_text("Overnight")
                         expect(page.locator("#holdings .position-weight")).to_have_text(f"{2110/2232*100:.2f}%")
                         quote.update(phase="Regular")
-                        expect(page.locator("#holdings .position-last")).to_have_text("USD 106")
+                        expect(page.locator("#holdings .position-last")).to_have_text("USD 105.5")
                         expect(page.locator("#holdings .position-change")).to_have_text("+2.00%")
                         expect(page.locator("#holdings .position-extended-price")).to_be_hidden()
                         expect(page.locator("#holdings .position-extended-change")).to_be_hidden()
+                        # Value, price, daily change and cost return share the same mark.
+                        quote.update(valuation="1080")
+                        expect(page.locator(".position-return")).to_have_text("+20.00%")
+                        expect(page.locator(".position-change")).to_have_text("+8.00%")
+                        expect(page.locator(".position-last")).to_have_text("USD 108")
+                        expect(page.locator("#position-market-value-100")).to_have_text("NZ$ 2,160")
+                        expect(page.locator(".position-quote")).to_have_text("IBKR mark")
+                        expect(page.locator(".position-sources")).to_have_count(0)
+                        page.set_viewport_size({"width":320,"height":874})
+                        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+                        quote.update(valuation="855")
+                        expect(page.locator(".position-return")).to_have_text("−5.00%")
+                        expect(page.locator(".position-last")).to_have_text("USD 85.5")
+                        expect(page.locator(".position-change")).to_have_text("-14.50%")
+                        assert page.evaluate("window.__radTestPosition===document.querySelector('#holdings .position')")
+                        quote.update(valuation=None)
+                        for width,phase,label,pct_text in ((320,"Early","24h","-12.34%"),(402,"Pre-market","盘前","+0.96%"),(402,"After-hours","盘后","+0.96%"),(320,"Closed","盘后","+0.96%")):
+                            page.set_viewport_size({"width":width,"height":874})
+                            quote.update(phase=phase,price="105.379")
+                            change=page.locator("#holdings .position-extended-change")
+                            expect(page.locator("#holdings .position-change")).to_have_text("+1.25%")
+                            expect(change).to_have_text(pct_text)
+                            expect(page.locator("#holdings .position-extended-price")).to_have_text("USD 105.379")
+                            expect(page.locator("#holdings .position-session")).to_have_text(label)
+                            if phase=="Closed":expect(page.locator("#holdings .position-quote")).to_have_text("Closed")
+                            assert change.evaluate("(el)=>el.scrollWidth <= el.clientWidth + 1")
+                            assert page.locator("#holdings .position-session").evaluate("(el)=>el.scrollWidth <= el.clientWidth + 1")
+                            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
+                        page.set_viewport_size({"width":402,"height":874})
                     finally:
                         page.unroute("**/api/dashboard",live_quote)
                     expect(page.locator("#nav")).to_have_text("1,111")
@@ -358,6 +402,112 @@ def run_resident():
                 finally:context.close();guest.close();browser.close()
         finally:server.shutdown();server.server_close();thread.join()
 
+def run_displaced():
+    """Production owner mode, synthetic native login and read-only SDK."""
+    from rad.tenant import TenantError
+    class Displaced(OwnBroker):
+        displaced=False
+        def snapshot(self):
+            if self.displaced:raise TenantError("account_download_timeout","stale")
+            return super().snapshot()
+        def authenticate(self):
+            if self.offline:raise TenantError("handshake_timeout","pending")
+            return super().authenticate()
+    class Attended(OwnBridge):
+        def login(self,body):
+            result=super().login(body)
+            submissions.append(True)
+            # Only first sign-in succeeds immediately. All retries need approval.
+            self.broker.offline=len(submissions)>1
+            return result
+    def submit(page,button):
+        page.locator("#ibkr-username").fill("alice")
+        page.locator("#ibkr-password").fill("synthetic-password")
+        page.locator(button).click()
+    with tempfile.TemporaryDirectory() as tmp,sync_playwright() as p:
+        app=App(SimpleNamespace(broker=OwnBroker(),lock=threading.RLock()),"legacy-pass","http://127.0.0.1")
+        app.owner_key=b"x"*32
+        server=ThreadingHTTPServer(("127.0.0.1",0),handler(app));app.origin=f"http://127.0.0.1:{server.server_port}"
+        thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+        try:
+            for name in os.environ.get("RAD_TEST_BROWSERS","chromium,webkit").split(","):
+                now=[100];runtimes=[];submissions=[];errors=[]
+                def prepare():
+                    broker=Displaced();runtimes.append(broker)
+                    bound=BoundBroker(broker,Attended(broker),clock=lambda:now[0])
+                    return App(SimpleNamespace(broker=bound,lock=threading.RLock()),"unused",app.origin,gateway_login=bound)
+                app.tenant_pool=ResidentPool([Slot("primary",prepare,lambda:None)],Path(tmp)/(name+".json"))
+                app.tenant_pool.warm()
+                browser=getattr(p,name).launch(headless=True)
+                context=browser.new_context(viewport={"width":402,"height":874},is_mobile=True,has_touch=True)
+                try:
+                    page=context.new_page()
+                    page.on("pageerror",lambda exc:errors.append(str(exc)))
+                    page.goto(app.origin)
+                    expect(page.locator("#entry-button")).to_have_text("解锁 Rad Trader")
+                    page.locator("#password").fill("legacy-pass")
+                    page.locator("#entry-button").click()
+                    expect(page.locator("#ibkr-connect")).to_be_enabled()
+                    submit(page,"#ibkr-connect")
+                    expect(page.locator("#nav")).to_have_text("1,111")
+                    # The stale SDK still has a matching identity, but no account read.
+                    runtimes[-1].displaced=True
+                    expect(page.locator("#notice")).to_contain_text("60 秒")
+                    now[0]+=61
+                    page.reload()
+                    expect(page.locator("#notice")).to_contain_text("自动检查已暂停")
+                    expect(page.locator("#nav")).to_have_text("—")
+                    page.locator("#gateway-open").click()
+                    expect(page.locator("#ibkr-reset")).to_be_visible()
+                    assert len(runtimes)==len(submissions)==1
+                    submit(page,"#ibkr-reset")
+                    expect(page.locator("#ibkr-login-status")).to_contain_text("IBKR Mobile")
+                    expect(page.locator("#ibkr-login-form")).to_be_hidden()
+                    expect(page.locator("#ibkr-retry")).to_be_hidden()
+                    expect(page.locator("#ibkr-time")).to_contain_text("秒后可重试")
+                    with page.expect_response("**/api/gateway-login/ready") as pending:
+                        page.wait_for_timeout(550)
+                    assert pending.value.json()["code"]=="handshake_timeout"
+                    expect(page.locator("#ibkr-step")).to_have_text("等待手机验证")
+                    now[0]+=16
+                    page.reload()
+                    expect(page.locator("#ibkr-retry")).to_be_visible()
+                    expect(page.locator("#ibkr-password")).to_have_value("")
+                    assert len(runtimes)==len(submissions)==2
+                    page.set_viewport_size({"width":320,"height":700})
+                    assert page.locator("#gateway-auth").evaluate("e=>e.scrollWidth<=e.clientWidth")
+                    page.locator("#ibkr-retry").click()
+                    expect(page.locator("#ibkr-connect")).to_be_enabled()
+                    assert len(runtimes)==3 and len(submissions)==2
+                    expect(page.locator("#ibkr-username")).to_have_value("")
+                    submit(page,"#ibkr-connect")
+                    expect(page.locator("#ibkr-wait")).to_be_visible()
+                    # Simulate iOS suspension past the deadline. No new challenge.
+                    now[0]+=91
+                    page.evaluate("""() => {
+                        const original=Date.now;
+                        Date.now=()=>original()+91000;
+                        document.dispatchEvent(new Event('visibilitychange'));
+                    }""")
+                    expect(page.locator("#ibkr-login-status")).to_contain_text("超时")
+                    expect(page.locator("#ibkr-login-spinner")).to_be_hidden()
+                    expect(page.locator("#ibkr-reset")).to_be_enabled()
+                    expect(page.locator("#ibkr-retry")).to_contain_text("检查连接")
+                    page.locator("#ibkr-retry").click()
+                    expect(page.locator("#ibkr-login-status")).to_contain_text("未能恢复")
+                    assert len(runtimes)==len(submissions)==3
+                    submit(page,"#ibkr-reset")
+                    expect(page.locator("#ibkr-login-status")).to_contain_text("IBKR Mobile")
+                    runtimes[-1].offline=False
+                    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+                    expect(page.locator("#gateway-dialog")).to_be_hidden(timeout=5000)
+                    expect(page.locator("#nav")).to_have_text("1,111")
+                    assert len(runtimes)==len(submissions)==4
+                    assert not errors,errors
+                    print(f"{name}: displaced account, stalled phone approval, bounded recovery, reload, deliberate retry and foreground approval PASS")
+                finally:context.close();browser.close()
+        finally:server.shutdown();server.server_close();thread.join()
+
 def run_captcha():
     # Real HTTP and both browser engines; deterministic Cloudflare stand-in.
     # Production acceptance separately requires the real challenge iframe.
@@ -497,4 +647,5 @@ def run_captcha():
 if __name__=="__main__":
     run()
     run_resident()
+    run_displaced()
     run_captcha()
