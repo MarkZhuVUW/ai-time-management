@@ -806,7 +806,7 @@ function renderChart(keepSelection=false) {
   const cursor=selectedDate?plotted.findIndex(p=>p.date===selectedDate):-1;
   if(cursor>=0)showPoint(cursor/Math.max(1,plotted.length-1));
   else $('chart-tooltip').textContent='Touch chart to view returns';
-  $('chart-dates').textContent=plotted.length?`${plotted[0].date} — ${plotted.at(-1).date}${benchmark&&!shared.length&&!indexOnly?' · No common benchmark dates':''}${benchmark?' · '+benchmark.source:''}`:'';
+  $('chart-dates').textContent=plotted.length?`${plotted[0].date} — ${plotted.at(-1).date}${benchmark&&!shared.length&&!indexOnly?' · No common benchmark dates':''}${benchmark?' · '+benchmark.source+' · '+(['dax','nzx50'].includes(benchmark.id)?'Published return index (includes dividends)':'Price index (excludes dividends)')+' · Local currency, not FX-adjusted':''}`:'';
   $('chart').setAttribute('tabindex','0');
 }
 function showPoint(fraction){const p=nearest(plotted,fraction);if(!p)return;selectedPoint=plotted.indexOf(p);$('chart-tooltip').textContent=`${p.date} · ${indexOnly?'Benchmark':'Portfolio'} ${fmt.format(p.value)}%${p.benchmark===undefined?'':` · Benchmark ${fmt.format(p.benchmark)}%`}`;const x=20+selectedPoint*860/Math.max(1,plotted.length-1);$('crosshair').setAttribute('x1',x);$('crosshair').setAttribute('x2',x);$('crosshair').removeAttribute('hidden');}
