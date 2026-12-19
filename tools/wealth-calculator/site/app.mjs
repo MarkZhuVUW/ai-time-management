@@ -69,6 +69,7 @@ function showView(){
   elements.annual.hidden=active!=="annual";
   elements.sensitivity.hidden=active!=="sensitivity";
   elements.parameters.hidden=active!=="compare";
+  document.querySelector(".fx-panel").hidden=active==="compare";
   elements.modelNotes.hidden=active!=="compare";
   elements.parameterLink.parentElement.hidden=active==="compare";
   for(const link of document.querySelectorAll("nav [data-view]")){
