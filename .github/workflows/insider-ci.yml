@@ -30,3 +30,7 @@ jobs:
         run: mvn -B -ntp package -DskipTests
       - name: Test Discord notification formatting
         run: java -cp target/classes:target/test-classes com.example.DiscordMessageFormatterTest
+      - name: Test upgraded JSON, XML and HTTP dependencies
+        run: |
+          mvn -B -ntp dependency:build-classpath -Dmdep.outputFile=target/test-classpath.txt -DincludeScope=test
+          java -cp "target/classes:target/test-classes:$(cat target/test-classpath.txt)" com.example.DependencyCompatibilityTest
