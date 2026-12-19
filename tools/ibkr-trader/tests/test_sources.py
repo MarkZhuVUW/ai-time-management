@@ -107,17 +107,17 @@ class SourceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             fetch_local_index("csi300",lambda url:json.dumps({"code":0,"data":{"sh000300":{"day":[["2000-01-01","1","2"]]}}}))
 
-    def test_dividend_adjusted_nzd_benchmark(self):
+    def test_published_index_does_not_require_fx_or_etf(self):
+        calls=[]
         def fixture(url):
-            fx="NZDUSD" in url
-            return json.dumps({"chart":{"result":[{"meta":{"symbol":"NZDUSD=X" if fx else "SPY","currency":"USD","exchangeTimezoneName":"UTC"},"timestamp":[1767225600,1767312000],"indicators":{"quote":[{"close":[0.5,0.55] if fx else [100,100]}],"adjclose":[{"adjclose":[90,99]}]}}]}})
+            calls.append(url)
+            return "observation_date,SP500\n2026-01-01,100\n2026-01-02,110\n"
         result=fetch_index("sp500",fixture)
-        self.assertEqual(result["method"],"ETF_TOTAL_RETURN_NZD")
-        self.assertEqual(result["currency"],"NZD")
-        self.assertAlmostEqual(float(result["points"][0]["value"]),180)
-        self.assertAlmostEqual(float(result["points"][1]["value"]),180)
-        with self.assertRaises(ValueError):fetch_index("hsi",fixture)
-        with self.assertRaises(KeyError):fetch_index("sp500",lambda url:fixture(url).replace("adjclose","missing"))
+        self.assertEqual(result["method"],"INDEX_LEVEL_LOCAL")
+        self.assertEqual(result["currency"],"USD")
+        self.assertEqual(result["points"][-1]["value"],"110")
+        self.assertEqual(len(calls),1)
+        self.assertIn("fred.stlouisfed.org",calls[0])
 
     def test_benchmarks(self):
         data=fetch_local_index("sp500",lambda url:"observation_date,SP500\n2026-01-01,100\n2026-01-02,.\n2026-01-03,110\n")
