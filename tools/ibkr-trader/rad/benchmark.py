@@ -110,8 +110,31 @@ def fetch_local_index(key, downloader=download):
         except (OSError,ValueError,KeyError,IndexError,TypeError) as exc:
             raise ValueError("All CSI 300 index feeds unavailable") from exc
 
+# US-listed unhedged ETF proxies: adjusted closes include distributions,
+# net of fund expenses. These are not official gross total-return indices.
+# EWH/EWJ/EWY/EWA track different country indices; do not substitute them.
+TOTAL_RETURN_PROXIES={"sp500":"SPY","nasdaq100":"QQQ","csi300":"ASHR"}
+def fetch_total_return(key,downloader):
+    if key in ("dax","nzx50"):
+        series=fetch_local_index(key,downloader)
+        return series
+    if key not in TOTAL_RETURN_PROXIES:
+        raise ValueError("No verified total-return series")
+    symbol=TOTAL_RETURN_PROXIES[key]
+    url="https://query1.finance.yahoo.com/v8/finance/chart/"+quote(symbol,safe="")+"?range=5y&interval=1d"
+    result=json.loads(downloader(url))["chart"]["result"][0]
+    meta=result["meta"]
+    if meta.get("symbol")!=symbol or meta.get("currency")!="USD":raise ValueError("ETF identity")
+    tz=ZoneInfo(meta["exchangeTimezoneName"])
+    closes=result["indicators"]["adjclose"][0]["adjclose"]
+    timestamps=result["timestamp"]
+    if len(closes)!=len(timestamps):raise ValueError("adjusted series length")
+    points={datetime.fromtimestamp(t,tz).date().isoformat():str(positive(v)) for t,v in zip(timestamps,closes) if v is not None}
+    if len(points)<2:raise ValueError("insufficient adjusted history")
+    return {"id":key,"name":BENCHMARKS[key],"source":"Yahoo Finance / "+symbol+" (adjusted ETF proxy)","currency":"USD","method":"ETF_TOTAL_RETURN","points":[{"date":d,"value":v} for d,v in sorted(points.items())]}
+
 def fetch_index(key, downloader=download):
-    series=fetch_local_index(key,downloader)
+    series=fetch_total_return(key,downloader)
     ccy=series["currency"]
     if ccy!="NZD":
         from decimal import Decimal
@@ -124,7 +147,7 @@ def fetch_index(key, downloader=download):
         points=[{"date":p["date"],"value":str(Decimal(p["value"])/rates[p["date"]])} for p in series["points"] if p["date"] in rates]
         if len(points)<2:raise ValueError("insufficient matched FX history")
         series.update(points=points,source=series["source"]+" / Yahoo FX "+symbol)
-    series.update(currency="NZD",method="INDEX_LEVEL_NZD")
+    series.update(currency="NZD",method="ETF_TOTAL_RETURN_NZD" if series["method"]=="ETF_TOTAL_RETURN" else "INDEX_TOTAL_RETURN_NZD")
     return series
 
 BENCHMARK_REFRESH_INTERVAL=3600
