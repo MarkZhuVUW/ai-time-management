@@ -12,6 +12,7 @@ from pathlib import Path
 from .risk import Rejected, number, positive
 from .history import load
 from .eventlog import event
+from .live_pnl import LivePnlStore
 
 def day(value):
     if not isinstance(value,str): raise Rejected("报表缺少日期")
@@ -192,6 +193,7 @@ class PrivateHistory:
     def __init__(self, root):
         self.root=Path(root)
         self.lock=threading.RLock()
+        self.live_pnl=LivePnlStore(self.root/"live-pnl",atomic_json)
     def path(self, account):
         if not isinstance(account,str) or not re.fullmatch(r"(?:U|DU)[0-9]+",account):
             raise Rejected("账户未就绪")

@@ -57,7 +57,7 @@ class AccountFlex:
             with self.lock:jobs=list(self.jobs.values())
             for job in jobs:
                 try:
-                    if not job.run_once() and not job.run_gap_once():job.run_ranking_once()
+                    job.run_work_once()
                 except Exception as exc:event("flex_sync",outcome="worker_error",error_type=type(exc).__name__)
             if stop.wait(60):break
     def start(self):

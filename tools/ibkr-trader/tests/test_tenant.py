@@ -53,6 +53,19 @@ class TenantTests(unittest.TestCase):
         b.close()
         broker.close.assert_called_once()
         self.assertIsNone(b.account)
+    def test_position_observer_only_receives_verified_account(self):
+        target,broker,_=fixture()
+        bound=target.engine.broker;observer=Mock()
+        bound.snapshot_observer=observer
+        with self.assertRaises(Rejected):bound.snapshot()
+        observer.assert_not_called()
+        bound.login({})
+        bound.snapshot()
+        observer.assert_called_once_with("U123",{"authenticated":True})
+        broker.history_identity.return_value="U999"
+        with self.assertRaises(Rejected):bound.snapshot()
+        self.assertEqual(observer.call_count,1)
+
     def test_resident_outage_does_not_require_reauth_and_preserves_owner(self):
         from rad.tenant import TenantError
         now=[0]

@@ -38,3 +38,21 @@ test('latest daily P&L automatically extends history and is replaced by a settle
  const overlapping=[{start:'2026-11-30',date:day,rows:[row('1','A',100)]}];
  assert.equal(rankLatestPnl(overlapping,positions,'2026-12',now).days.length,0);
 });
+
+test('persisted estimates bridge weekends and multiple unreported days without double counting',()=>{
+ const friday='2026-12-18',monday='2026-12-21',now=Date.parse(monday+'T18:00:00Z')/1000;
+ const snapshot={date:friday,as_of:Date.parse(friday+'T20:59:00Z')/1000,missing:1,rows:[row('1','A',12)]};
+ const older={date:'2026-12-17',as_of:Date.parse('2026-12-17T20:59:00Z')/1000,missing:0,rows:[row('1','A',9)]};
+ const official=[{date:'2026-12-17',rows:[row('1','A',100)]}];
+ const live=[{conid:'1',symbol:'A',daily_pnl_nzd:30,daily_pnl_timestamp:now,daily_pnl_date:monday}];
+ let r=rankLatestPnl(official,[], 'ALL', now,[older,snapshot]);
+ assert.equal(r.profit,112);assert.equal(r.estimate.date,friday);assert.equal(r.liveMissing,1);
+ r=rankLatestPnl(official,live,'2026-12',now,[older,snapshot]);
+ assert.equal(r.profit,142);assert.equal(r.estimateDays,2);assert.equal(r.estimate.live,true);
+ assert.equal(rankLatestPnl(official,live,'2026-11',now,[snapshot]).profit,0);
+ const confirmed=[{start:'2026-12-17',date:friday,rows:[row('1','A',125)]}];
+ r=rankLatestPnl(confirmed,live,'ALL',now,[older,snapshot]);
+ assert.equal(r.profit,155);assert.equal(r.estimateDays,1);
+ const olderToday={date:monday,as_of:now-1,missing:0,rows:[row('1','A',2)]};
+ assert.equal(rankLatestPnl([],live,'ALL',now,[olderToday]).profit,30);
+});

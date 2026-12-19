@@ -86,7 +86,15 @@ const levelAt=(points,date)=>observationAt(points,date)?.value??null;
 
 /** Convert published local levels to NZD with same-day or preceding ECB
  * reference rates. Carry only across short non-trading gaps, not stale tails. */
+const convertedBenchmarks=new WeakMap();
+// History responses replace their immutable series objects. Avoid recomputing
+// all historical FX joins on every one-second portfolio price update.
 export function benchmarkNzd(series) {
+  if(convertedBenchmarks.has(series))return convertedBenchmarks.get(series);
+  const result=convertBenchmarkNzd(series);
+  convertedBenchmarks.set(series,result);return result;
+}
+function convertBenchmarkNzd(series) {
   if(series.method==='TOTAL_RETURN_NZD'||series.currency==='NZD')return series.points;
   const fx=series.fx_points||[],index=series.points;
   if(!fx.length||!index.length)return [];
@@ -199,7 +207,7 @@ export function rankPnl(days,period='ALL'){
   const byId=new Map(),covered=new Set(),ranges=[];
   // Broker totals cover whole inclusive statement intervals. Never split
   // a multi-day amount across dates or add overlapping intervals.
-  const eligible=days.filter(d=>period==='ALL'||(d.date.startsWith(period)&&(d.start||d.date).startsWith(period)));
+  const eligible=days.filter(d=>d.rows.length&&(period==='ALL'||(d.date.startsWith(period)&&(d.start||d.date).startsWith(period))));
   // Choose latest ending interval, preferring longer coverage at equal end.
   // Preserve any earlier nonoverlapping statements; report gaps explicitly.
   eligible.sort((a,b)=>b.date.localeCompare(a.date)||(a.start||a.date).localeCompare(b.start||b.date));
@@ -232,19 +240,29 @@ export function rankOpenPositions(holdings){
  * uncovered trading day. A settled interval always wins, even if a period
  * selector excludes that interval. Intraday coverage is provisional and
  * limited to positions still open. */
-export function rankLatestPnl(days,holdings,period='ALL',now=Date.now()/1000){
+export function rankLatestPnl(days,holdings,period='ALL',now=Date.now()/1000,snapshots=[]){
   const day=accountValuation({timestamp:now}).date;
-  const settled=rankPnl(days,period);
-  if(days.some(d=>d.date>=day)||
-     (period!=='ALL'&&!day.startsWith(period)))return {...settled,provisional:false,liveMissing:0};
-  const rows=[];
-  for(const p of holdings){
-    const age=now-Number(p.daily_pnl_timestamp);
-    if(p.daily_pnl_date!==day||p.daily_pnl_timestamp==null||age<0||age>60||!Number.isFinite(age))continue;
-    try{rows.push({conid:String(p.conid),symbol:p.symbol,amount:finite(p.daily_pnl_nzd)});}catch{/* unknown is not zero */}
+  // Never let provisional rows displace a broker statement, including a
+  // multi-day interval that covers the estimate but is excluded by a filter.
+  const settledCovers=date=>days.some(d=>d.rows.length&&(d.start||d.date)<=date&&date<=d.date);
+  const eligible=date=>date<=day&&(period==='ALL'||date.startsWith(period))&&!settledCovers(date);
+  const pending=new Map(snapshots.filter(d=>eligible(d.date)&&d.rows.length).map(d=>[d.date,d]));
+  if(eligible(day)){
+    const rows=[],stamps=[];
+    for(const p of holdings){
+      const age=now-Number(p.daily_pnl_timestamp);
+      if(p.daily_pnl_date!==day||p.daily_pnl_timestamp==null||age<0||age>60||!Number.isFinite(age))continue;
+      try{rows.push({conid:String(p.conid),symbol:p.symbol,amount:finite(p.daily_pnl_nzd)});stamps.push(Number(p.daily_pnl_timestamp));}catch{/* unknown is not zero */}
+    }
+    if(rows.length){
+      const as_of=Math.min(...stamps);
+      if(as_of>=(pending.get(day)?.as_of??0))pending.set(day,{date:day,rows,as_of,missing:holdings.length-rows.length,live:true});
+    }
   }
-  if(!rows.length)return {...settled,provisional:false,liveMissing:holdings.length};
-  return {...rankPnl([...days,{date:day,rows}],period),provisional:true,liveMissing:holdings.length-rows.length};
+  const estimates=[...pending.values()].sort((a,b)=>a.date.localeCompare(b.date));
+  const latest=estimates.at(-1);
+  return {...rankPnl([...days,...estimates],period),provisional:!!latest,liveMissing:latest?.missing??(eligible(day)?holdings.length:0),
+    estimate:latest??null,estimateDays:estimates.length};
 }
 
 /** NZD account-level change, not a sum of security-level daily P&L. The
@@ -299,9 +317,18 @@ export function positionSessions(p,now=Date.now()/1000){
   const extended=p.quote_phase!=='Regular';
   const session=p.extended_session||p.quote_phase;
   const rawSource=extended?p.extended_source:p.regular_source;
-  const source= p.quote_phase==='Closed'?'Closed':
+  let source= p.quote_phase==='Closed'?'Closed':
     ({Streaming:'Real-time',Delayed:'Delayed','Last trade':'Last trade',Historical:'Last quote',
       'IBKR mark':'IBKR mark','Last mark':'Last mark','RTH close':'Close'}[rawSource]||'No quote');
+  const stamp=Number(p.change_timestamp);
+  if(p.change_timestamp!=null&&Number.isFinite(stamp)){
+    const age=now-stamp;
+    if(age>60||age<0){
+      if(source==='Real-time')source='Last trade';
+      if(source==='IBKR mark')source='Last mark';
+    }
+    if(source==='Delayed'&&(age>21*60||age<0))source='Last trade';
+  }
   return {price:p.regular_price,pct:p.regular_change_percent,extended,
     extendedPrice:p.extended_price,extendedPct:p.extended_change_percent,
     label:({ 'After-hours':'盘后','Pre-market':'盘前',Overnight:'24h',Early:'24h',Closed:p.extended_source==='Last mark'?'闭市估值':'闭市'}[session]||'闭市'),

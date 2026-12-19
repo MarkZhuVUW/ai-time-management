@@ -4,7 +4,7 @@ import threading
 import unittest
 from pathlib import Path
 from unittest.mock import Mock,patch
-from rad.flex_sync import FlexSync,FlexFailure,retrieve,parse_response,NoRedirect,ranking_missing,ranking_window,expected_report_date,recent_retry_delay,nav_gap_window
+from rad.flex_sync import FlexSync,FlexFailure,retrieve,parse_response,NoRedirect,ranking_missing,ranking_repair_missing,ranking_window,expected_report_date,recent_retry_delay,nav_gap_window
 from rad.history_import import PrivateHistory,merge_history,parse_flex
 from rad.risk import Rejected
 from test_sources import XML
@@ -302,5 +302,61 @@ class SyncTests(unittest.TestCase):
             self.assertIsNone(sync.config["ranking_cursor"])
             store.read.return_value={**data,"ranking_days":[{"start":"2025-01-01","date":"2026-01-31","rows":[{"conid":"1","symbol":"TEST","amount":"0"}]}]}
             now[0]+=604801
+            self.assertEqual(ranking_missing(store.read.return_value),[])
+            self.assertEqual(ranking_repair_missing(store.read.return_value),["2026-01-31"])
+            self.assertTrue(sync.run_ranking_once())
+            self.assertEqual(sync.fetch.call_args.kwargs,{"fd":"20260102","td":"20260131"})
+            store.read.return_value["ranking_days"].append({"date":"2026-01-31","rows":[{"conid":"1","symbol":"TEST","amount":"0"}]})
+            now[0]+=61
             self.assertFalse(sync.run_ranking_once())
             self.assertEqual(sync.status("U123")["ranking_status"],"complete")
+
+    def test_latest_priority_and_round_robin_repair(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sync=FlexSync(Path(tmp)/"config",Mock())
+            sync.run_once=Mock(side_effect=[True,False,False,False,False])
+            sync.run_ranking_once=Mock(return_value=True)
+            sync.run_gap_once=Mock(return_value=True)
+            sync.run_inception_once=Mock(return_value=True)
+            sync.run_work_once()
+            sync.run_ranking_once.assert_not_called()
+            for job in (sync.run_ranking_once,sync.run_gap_once,sync.run_inception_once,sync.run_ranking_once):
+                sync.run_work_once()
+                self.assertTrue(job.called)
+            self.assertEqual([sync.run_ranking_once.call_count,sync.run_gap_once.call_count,sync.run_inception_once.call_count],[2,1,1])
+
+    def test_inception_scan_yields_and_honors_rate_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store=Mock()
+            old={"portfolio":[{"date":"2026-01-02"}],"confirmed_through":"2026-01-31","inception":False}
+            store.read.return_value=old
+            now=[1000]
+            sync=FlexSync(Path(tmp)/"config",store,Mock(),lambda:now[0])
+            sync.configure("U123","synthetic123","12")
+            sync.save({**sync.config,"status":"ready"})
+            sync.backfill=Mock()
+            self.assertTrue(sync.run_inception_once())
+            self.assertEqual(sync.backfill.call_args.kwargs,{"max_batches":1})
+            self.assertEqual(sync.config["inception_next_due"],4600)
+            self.assertFalse(sync.run_inception_once())
+            now[0]=4601
+            sync.backfill.side_effect=FlexFailure("flex_1018")
+            self.assertFalse(sync.run_inception_once())
+            self.assertEqual(sync.config["ranking_error"],"flex_1018")
+            self.assertGreaterEqual(sync.config["next_due"],5501)
+            self.assertFalse(sync.run_inception_once())
+
+    def test_failed_repair_yields_until_next_tick(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sync=FlexSync(Path(tmp)/"config",Mock())
+            sync.run_once=Mock(return_value=False)
+            def failed():
+                sync.config={"ranking_next_due":1060}
+                return False
+            sync.run_ranking_once=Mock(side_effect=failed)
+            sync.run_gap_once=Mock(return_value=True)
+            sync.run_inception_once=Mock(return_value=True)
+            sync.run_work_once()
+            sync.run_gap_once.assert_not_called()
+            sync.run_work_once()
+            sync.run_gap_once.assert_called_once()

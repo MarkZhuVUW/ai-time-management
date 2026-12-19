@@ -155,6 +155,8 @@ class App:
         if self.history_store is not None:
             account=self.history_account()
             result=self.history_store.read(account) if account else load(None)
+            if account:
+                result["ranking_estimates"]=self.history_store.live_pnl.pending(account,result.get("ranking_days",[]))
         else:
             result=load(self.history_path)
         if self.benchmark_cache is not None:
@@ -174,8 +176,18 @@ class App:
         else:self.flex_sync.configure(account,body.get("token"),body.get("query"))
         return self.flex_sync.status(account)
 
+    def observe_pnl(self,account,source):
+        if not self.history_store or not account:return
+        try:self.history_store.live_pnl.record(account,source)
+        except (OSError,ValueError,Rejected):
+            event("flex_sync",outcome="live_pnl_cache_write_failed")
+
     def portfolio(self):
         source = self.engine.broker.snapshot()
+        # Resident background reads use the same observer directly. On the
+        # older private runtime, capture here after the identity is verified.
+        if getattr(self.engine.broker,"snapshot_observer",None) is None:
+            self.observe_pnl(self.history_account(),source)
         allowed = {"authenticated", "timestamp", "cash", "holdings", "nav_nzd", "leverage",
                    "source", "quote_status", "quotes_partial", "cash_total_nzd", "nav_timestamp", "estimated_nav_nzd", "market_session", "positions_value_nzd", "live_mark_count", "delayed_mark_count", "last_mark_count", "market_data_down", "quote_timestamp", "mark_timestamp", "pnl_mark_count"}
         return {**{k: v for k, v in source.items() if k in allowed},
@@ -509,9 +521,11 @@ def main():
         account_flex=AccountFlex(private/"flex-accounts",history_store,legacy=private/"flex-sync.json")
         account_flex.start()
         def make_target(bound):
-            return App(SimpleNamespace(broker=bound,lock=threading.RLock()),secrets.token_urlsafe(32),
+            target=App(SimpleNamespace(broker=bound,lock=threading.RLock()),secrets.token_urlsafe(32),
                        config["origin"],gateway_login=bound,history_store=history_store,
                        benchmark_cache=benchmarks,flex_sync=account_flex)
+            bound.snapshot_observer=target.observe_pnl
+            return target
         ports=set();paths=set();prepared=[]
         for slot in slots:
             name,port,path=slot["name"],slot["port"],slot["bridge"]
@@ -541,6 +555,7 @@ def main():
             app.captcha=Turnstile(sitekey,secret,config["origin"])
         app.tenant_pool.start_reaper()
     else: flex_sync.start()
+    app.benchmark_cache.read()  # asynchronous public-data warmup
     start_memory_monitor()
     BoundedHTTPServer(("127.0.0.1", config.get("port", 8787)), handler(app)).serve_forever()
 

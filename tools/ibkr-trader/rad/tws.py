@@ -128,6 +128,36 @@ def quote_session_details(now, last, received, kind, daily, intraday, broker_clo
             out.update(extended_price=candidate,extended_change_percent=pct(candidate,regular),extended_source=source)
     return out
 
+def apply_session_mark(details, price, reference, source, observed, now):
+    """Use a current broker valuation when a session trade isn't real-time.
+
+    A broker mark is not an exchange trade. During closure preserve the
+    final verified after-hours print; a fallback mark is explicitly labelled.
+    """
+    if not details or price is None or observed is None or not source.startswith("IBKR"):
+        return
+    phase=details["quote_phase"]
+    fresh=0<=now-observed<=60 and session_key(observed)==session_key(now)
+    if phase=="Closed":
+        if details.get("extended_price") is not None:return
+        regular=details.get("regular_price")
+        change=str((positive(price)/positive(regular)-1)*100) if regular is not None else None
+        details.update(extended_price=price,extended_change_percent=change,extended_source="Last mark",
+                       extended_session=phase,change_timestamp=observed,change_time_kind="mark")
+        return
+    if not fresh:return
+    field="regular" if phase=="Regular" else "extended"
+    if details.get(field+"_source")=="Streaming":return
+    # Compare observation time rather than the arrival of a delayed tick.
+    stamp=details.get("change_timestamp")
+    if details.get(field+"_source")=="Delayed" and details.get("change_time_kind")=="received" and stamp is not None:
+        stamp-=900
+    if details.get(field+"_price") is not None and stamp is not None and observed<stamp:return
+    change=str((positive(price)/positive(reference)-1)*100) if reference is not None else None
+    details.update({field+"_price":price,field+"_change_percent":change,field+"_source":"IBKR mark",
+                    "change_timestamp":observed,"change_time_kind":"mark"})
+    if field=="extended":details["extended_session"]=phase
+
 def us_stock(contract):
     return getattr(contract,"secType",None)=="STK" and contract.currency=="USD"
 
@@ -371,7 +401,9 @@ class Session:
             # The daily reset can leave Daily P&L unset while the valuation
             # is valid. Never reuse an older field with a newer receipt time.
             row["received"]=self.clock()
-            try:row["amount"]=str(number(dailyPnL))
+            try:
+                row["size"]=number(pos)
+                row["amount"]=str(number(dailyPnL))
             except Rejected:row.pop("amount",None)
             try:row["valuation"]=(number(pos),positive(value),number(unrealizedPnL))
             except Rejected:row.pop("valuation",None)
@@ -895,6 +927,8 @@ class TWSReader:
                 # genuinely live session trade takes priority over the broker
                 # mark; delayed trades cannot override a newer reconciled mark.
                 day_pnl=daily_pnl.get(conid,{})
+                if day_pnl.get("size")!=quantity:
+                    day_pnl={}  # a changed position must not inherit the prior quantity's P&L
                 cost_basis_local=marked_value_local=unrealized=None
                 position_value=None
                 if quantity>0 and is_stock:
@@ -937,6 +971,20 @@ class TWSReader:
                         live_count+=int(live_mark)
                         delayed_count+=int(delayed_mark)
                         last_count+=int(not live_mark and not delayed_mark)
+                phase=session_details.get("quote_phase")
+                field="regular" if phase=="Regular" else "extended"
+                bar_stamp=session_details.get("change_timestamp")
+                if (is_stock and session_details.get(field+"_source")=="Historical" and bar_stamp is not None
+                        and source!="IBKR P&L" and not live_mark):
+                    mark_asof=(trade_time or (received-900 if kind==3 else received)) if source in ("Delayed","Frozen","Last trade") else mark_received
+                    if mark_asof is None or bar_stamp>mark_asof:
+                        if delayed_mark:delayed_count-=1
+                        elif source in ("Frozen","Last trade") and fx is not None:last_count-=1
+                        market_price=session_details[field+"_price"]
+                        local_value=quantity*positive(market_price)
+                        mark_received=bar_stamp
+                        source="Historical"
+                        delayed_mark=False
                 change=None
                 phase=session_details.get("quote_phase")
                 reference=close
@@ -952,24 +1000,9 @@ class TWSReader:
                 if is_stock and market_price is not None and reference is not None:
                     try:change=str((positive(market_price)/positive(reference)-1)*100)
                     except Rejected:pass
-                # Where a session trade is unavailable, expose a clearly
-                # labelled valuation estimate. In a closed market this is a
-                # closed-market mark, not an invented after-hours last trade.
-                if phase and market_price is not None and mark_received is not None and source.startswith("IBKR"):
-                    mark_current=(0<=now-mark_received<=60 and session_key(mark_received)==session_key(now))
-                    if phase=="Regular" and (session_details.get("regular_price") is None or
-                            (session_details.get("regular_source")=="Delayed" and source=="IBKR P&L" and mark_current)) and mark_current:
-                        session_details.update(regular_price=market_price,regular_change_percent=change,regular_source="IBKR mark" if source.startswith("IBKR") else source,
-                            change_timestamp=mark_received,change_time_kind="mark")
-                    elif phase!="Regular" and session_details.get("extended_price") is None and (mark_current or phase=="Closed"):
-                        if phase=="Closed":
-                            regular=session_details.get("regular_price")
-                            ext_change=str((positive(market_price)/positive(regular)-1)*100) if regular is not None else None
-                        else:ext_change=change
-                        # A mark is explicitly separate from a market trade.
-                        session_details.update(extended_price=market_price,extended_change_percent=ext_change,
-                            extended_source="Last mark" if phase=="Closed" else "IBKR mark" if source.startswith("IBKR") else source,
-                            extended_session=phase,change_timestamp=mark_received,change_time_kind="mark")
+                # The selected position mark also drives the displayed session
+                # change when no better entitled real-time trade is available.
+                apply_session_mark(session_details,market_price,reference,source,mark_received,now)
                 if cost_basis_local is not None and fx is not None:
                     unrealized=str((local_value-number(cost_basis_local))*positive(fx))
                 if (source=="IBKR P&L" or live_mark or delayed_mark) and mark_received is not None:

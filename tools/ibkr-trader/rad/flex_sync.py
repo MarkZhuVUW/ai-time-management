@@ -29,7 +29,7 @@ def recent_retry_delay(data,now):
     target=expected_report_date(now)
     latest=data.get("confirmed_through") or ""
     ranking_latest=max((r["date"] for r in data.get("ranking_days",[]) if r.get("rows")),default="")
-    if latest<target or ranking_latest>latest or any(d>=target for d in ranking_missing(data)):
+    if latest<target or ranking_latest>latest or any(d>=target for d in ranking_repair_missing(data)):
         return RECENT_RETRY_INTERVAL
     # A successful afternoon check only confirms yesterday's report. Do not
     # sleep through the next New York statement window. Retain the normal
@@ -98,7 +98,7 @@ def nav_gap_window(data,cursor=None):
             return left,min(right,left+timedelta(days=29))
     return None
 
-def ranking_missing(data):
+def ranking_missing(data,period=None):
     """Only compare verified NAV observation dates with verified MTM intervals."""
     ranges=[]
     ordered=sorted(data.get("ranking_days",[]),key=lambda r:r.get("start",r["date"]))
@@ -106,15 +106,26 @@ def ranking_missing(data):
     for report in ordered:
         if not report.get("rows"):continue
         first=report.get("start",report["date"])
+        if period and not (first.startswith(period) and report["date"].startswith(period)):continue
         if ranges and report["date"]>=ranges[-1][0]:continue
         ranges.append((first,report["date"]))
     points=data.get("portfolio",[])
     expected=points if data.get("inception") else points[1:]
     opened=data.get("account_opened")
-    return [p["date"] for p in expected if (not opened or p["date"]>=opened) and not any(a<=p["date"]<=b for a,b in ranges)]
+    return [p["date"] for p in expected if (not opened or p["date"]>=opened)
+            and (not period or p["date"].startswith(period)) and not any(a<=p["date"]<=b for a,b in ranges)]
+
+def ranking_repair_missing(data):
+    # A month/year view cannot split a broker aggregate crossing its boundary.
+    # Repair those current-period holes even when "all history" is covered.
+    last=data.get("confirmed_through")
+    dates=set(ranking_missing(data))
+    if last:
+        for period in (last[:4],last[:7]):dates.update(ranking_missing(data,period))
+    return sorted(dates)
 
 def ranking_window(data,cursor=None):
-    missing=ranking_missing(data)
+    missing=ranking_repair_missing(data)
     if not missing:return None
     last=date.fromisoformat(data["confirmed_through"])
     cutoff=date(last.year-4,1,1)
@@ -122,7 +133,11 @@ def ranking_window(data,cursor=None):
     candidates=[date.fromisoformat(d) for d in missing if d>=cutoff.isoformat() and (cursor is None or d<=cursor)]
     if not candidates:return None
     end=candidates[-1]
-    return max(cutoff,end-timedelta(days=29)),end
+    start=max(cutoff,end-timedelta(days=29))
+    # Current period repairs must request an interval contained in that period.
+    if end.strftime("%Y-%m")==last.strftime("%Y-%m"):start=max(start,end.replace(day=1))
+    elif end.year==last.year:start=max(start,date(end.year,1,1))
+    return start,end
 
 class FlexSync:
     def __init__(self,path,store,fetch=retrieve,clock=time.time):
@@ -131,6 +146,7 @@ class FlexSync:
         self.lock=threading.RLock()
         self.generation=0
         self.running=False
+        self.repair_cursor=0
         self.config=self.read_config()
         # Re-attempt saved authorizations once after the NAV parser upgrade.
         # Do not ask users to re-enter a valid token or reset repeated failures.
@@ -223,7 +239,7 @@ class FlexSync:
                 if exc.code!="flex_report_too_large" or span==1:raise
                 time.sleep(10)
 
-    def backfill(self,cfg,gen,data):
+    def backfill(self,cfg,gen,data,max_batches=64):
         # Only real broker report points, in overlapping bounded date windows.
         # A successful latest sync remains usable if old history is unavailable.
         if data.get("inception") or not data.get("portfolio"):return
@@ -231,7 +247,7 @@ class FlexSync:
         retention=date(last.year-4,1,1)
         cutoff=max(retention,date.fromisoformat(data["account_opened"])) if data.get("account_opened") else retention
         # Resume from the oldest stored observation, up to the archive boundary.
-        for _ in range(64):
+        for _ in range(max_batches):
             first=date.fromisoformat(data["portfolio"][0]["date"])
             if data.get("inception"):return
             if first<=cutoff:
@@ -329,14 +345,14 @@ class FlexSync:
                     changes["next_due"]=now+(RANKING_BATCH_INTERVAL if data["confirmed_through"]>anchor.isoformat() else RECENT_RETRY_INTERVAL)
                     changes["status"]="configured"
                 # New missing recent dates must not wait behind an old archive cursor.
-                missing=ranking_missing(data)
+                missing=ranking_repair_missing(data)
                 recent=(date.fromisoformat(expected_report_date(now))-timedelta(days=7)).isoformat()
                 if any(d>=recent for d in missing) and cfg.get("ranking_error")!="flex_1018":
                     changes.update(ranking_cursor=None,ranking_next_due=min(cfg.get("ranking_next_due",0),now+RANKING_BATCH_INTERVAL),ranking_status="pending")
                 self.save({**self.config,**changes})
             event("flex_sync",outcome="ready")
             if catching_up and data["confirmed_through"]<target.isoformat():return True
-            try:self.backfill(cfg,gen,data)
+            try:self.backfill(cfg,gen,data,max_batches=1)
             except Exception as exc:
                 code=exc.code if isinstance(exc,FlexFailure) else "report_validation" if isinstance(exc,Rejected) else "network_or_storage"
                 event("flex_sync",outcome="history_partial",code=code)
@@ -403,7 +419,7 @@ class FlexSync:
             cfg=self.config.copy();gen=self.generation
             data=self.store.read(cfg["account"])
             if not data.get("portfolio") or not data.get("confirmed_through"):return False
-            missing=ranking_missing(data)
+            missing=ranking_repair_missing(data)
             window=ranking_window(data,cfg.get("ranking_cursor"))
             if window is None:
                 complete=not missing and data.get("inception") is True
@@ -427,7 +443,7 @@ class FlexSync:
             with self.lock:
                 if gen!=self.generation:return False
                 updated=self.store.write(cfg["account"],xml)
-                self.save({**self.config,"ranking_cursor":(start-timedelta(days=1)).isoformat(),"ranking_missing_dates":len(ranking_missing(updated)),"ranking_next_due":self.clock()+RANKING_BATCH_INTERVAL})
+                self.save({**self.config,"ranking_cursor":(start-timedelta(days=1)).isoformat(),"ranking_missing_dates":len(ranking_repair_missing(updated)),"ranking_next_due":self.clock()+RANKING_BATCH_INTERVAL})
             event("flex_sync",outcome="ranking_backfill_batch",position_count=len(updated.get("ranking_days",[])))
             return True
         except Exception as exc:
@@ -435,16 +451,64 @@ class FlexSync:
             with self.lock:
                 if gen==self.generation:
                     # Keep the same cursor on failure; no lost range.
-                    self.save({**self.config,"ranking_status":"rate_limited" if code=="flex_1018" else "retry_pending","ranking_error":code,"ranking_next_due":self.clock()+(900 if code=="flex_1018" else 3600)})
+                    now=self.clock()
+                    changes={"ranking_status":"rate_limited" if code=="flex_1018" else "retry_pending","ranking_error":code,"ranking_next_due":now+(900 if code=="flex_1018" else 3600)}
+                    if code=="flex_1018":changes["next_due"]=max(self.config["next_due"],now+900)
+                    self.save({**self.config,**changes})
             event("flex_sync",outcome="ranking_backfill_retry",code=code)
             return False
         finally:
             with self.lock:self.running=False
 
+    def run_inception_once(self):
+        with self.lock:
+            if self.running or not self.config or self.config.get("status")!="ready" or self.clock()<self.config.get("inception_next_due",0):return False
+            cfg=self.config.copy();gen=self.generation
+            if cfg.get("ranking_error")=="flex_1018" and self.clock()<cfg.get("ranking_next_due",0):return False
+            data=self.store.read(cfg["account"])
+            if not data.get("portfolio") or not data.get("confirmed_through") or data.get("inception"):return False
+            self.running=True
+            self.save({**cfg,"inception_next_due":self.clock()+RANKING_BATCH_INTERVAL})
+        try:
+            self.backfill(cfg,gen,data,max_batches=1)
+            with self.lock:
+                if gen!=self.generation:return False
+                updated=self.store.read(cfg["account"])
+                progress=bool(updated.get("inception") or (updated.get("portfolio") and updated["portfolio"][0]["date"]<data["portfolio"][0]["date"]))
+                self.save({**self.config,"inception_next_due":self.clock()+(RANKING_BATCH_INTERVAL if progress else RECENT_RETRY_INTERVAL)})
+            return True
+        except Exception as exc:
+            code=exc.code if isinstance(exc,FlexFailure) else "report_validation" if isinstance(exc,Rejected) else "network_or_storage"
+            with self.lock:
+                if gen==self.generation:
+                    now=self.clock();changes={"inception_next_due":now+(900 if code=="flex_1018" else RECENT_RETRY_INTERVAL)}
+                    if code=="flex_1018":
+                        changes.update(next_due=max(self.config["next_due"],now+900),ranking_next_due=max(self.config.get("ranking_next_due",0),now+900),ranking_error=code)
+                    self.save({**self.config,**changes})
+            event("flex_sync",outcome="history_partial",code=code)
+            return False
+        finally:
+            with self.lock:self.running=False
+
+    def run_work_once(self):
+        # Latest reports always win; one bounded repair job per tick prevents
+        # a multi-year opening scan or NAV hole from starving the MTM queue.
+        before=self.config
+        if self.run_once() or self.config is not before:return
+        jobs=(self.run_ranking_once,self.run_gap_once,self.run_inception_once)
+        for offset in range(len(jobs)):
+            index=(self.repair_cursor+offset)%len(jobs)
+            before=self.config
+            # A failed network attempt also persists its retry fence. Yield
+            # rather than issuing another request immediately after that failure.
+            if jobs[index]() or self.config is not before:
+                self.repair_cursor=(index+1)%len(jobs)
+                return
+
     def worker(self,stop,interval=60):
         while not stop.is_set():
             try:
-                if not self.run_once() and not self.run_gap_once():self.run_ranking_once()
+                self.run_work_once()
             except Exception as exc:event("flex_sync",outcome="worker_error",error_type=type(exc).__name__)
             if stop.wait(interval):break
     def start(self,interval=60):

@@ -397,7 +397,7 @@ function renderAccount(data){
     value.title='NZD position valuation · latest available broker mark or trade';
     setText(amount,'Qty '+fmt.format(finite(p.quantity)));
     const percent=netLiqPercent(p,displayedNav);setText(weight,percent===null?'—':fmt.format(percent)+'%');
-    const costReturn=positionCostReturn(p);setText(returnLabel,p.currency+' return');setText(positionReturn,pnlPercent(costReturn));positionReturn.className='position-return '+(costReturn==null?'pnl-neutral':pnlTone(costReturn));positionReturn.title='Unrealized price return vs average cost in '+p.currency+'; excludes FX, dividends and realized P&L';
+    const costReturn=positionCostReturn(p);setText(returnLabel,p.currency+' return');setText(positionReturn,pnlPercent(costReturn));positionReturn.className='position-return '+(costReturn==null?'pnl-neutral':pnlTone(costReturn));positionReturn.title='Unrealized price return vs average cost in '+p.currency+'; excludes FX, dividends and realized P&L · '+(p.return_source||'Source unavailable');
     paintValue(value,value.id,raw,money(raw));
   }
 }
@@ -928,14 +928,21 @@ function renderRanking(){
   const latest=accountValuation({timestamp:Date.now()/1000}).date;
   const key=period==='ALL'?'ALL':period==='YTD'?latest.slice(0,4):latest.slice(0,7);
   const open=period==='OPEN',holdings=account?.holdings||[];
-  const result=open?rankOpenPositions(holdings):rankLatestPnl(history.ranking_days||[],holdings,key);
+  const result=open?rankOpenPositions(holdings):rankLatestPnl(history.ranking_days||[],holdings,key,Date.now()/1000,history.ranking_estimates||[]);
   const expected=(history.inception?history.portfolio:history.portfolio.slice(1)).filter(p=>key==='ALL'||p.date.startsWith(key));
   const missingCount=expected.filter(p=>!result.ranges.some(r=>r.start<=p.date&&p.date<=r.end)).length;
   const has=result.days.length>0;
+  const estimate=result.estimate;
+  const estimateTime=estimate?accountValuation({timestamp:estimate.as_of}):null;
+  const estimateLabel=estimate?(estimate.live?'Today estimated':'Estimated · '+estimate.date)+' · Open positions'+
+    (estimateTime?.time?' · '+estimateTime.time.slice(0,5)+' ET':''):'';
+  const status=history.flex_sync?.ranking_status;
+  const retry=status==='rate_limited'?' · IBKR rate limited':status==='retry_pending'?' · Retry pending':'';
+
   $('ranking-profit').textContent=has?pnlMoney(result.profit):'—';
   $('ranking-loss').textContent=has?pnlMoney(result.loss):'—';
   const coverage=open?(account?(has?'Current holdings · unrealized P&L'+(result.missing?' · '+result.missing+' unavailable':''):'Position P&L unavailable'):'Connect IBKR to load positions'):
-    has?'Through '+result.ranges.at(-1).end+(result.provisional?' · Today estimated (open positions)':result.ranges.at(-1).end<latest?' · Latest confirmed':'')+(result.provisional&&result.liveMissing?' · '+result.liveMissing+' positions unavailable':'')+(missingCount?' · '+missingCount+' report days missing':'')+(key==='ALL'&&!history.inception?' · Inception unverified':''):
+    has?'Through '+result.ranges.at(-1).end+(result.provisional?' · '+estimateLabel:result.ranges.at(-1).end<latest?' · Latest confirmed':'')+(result.provisional&&result.liveMissing?' · '+result.liveMissing+' positions unavailable':'')+(missingCount?' · '+missingCount+' report days missing':'')+retry+(key==='ALL'&&!history.inception?' · Inception unverified':''):
     historyRunning||!lastHistoryRead?'Loading reports…':'No verified P&L for this period';
   if($('ranking-coverage').textContent!==coverage)$('ranking-coverage').textContent=coverage;
   const list=$('ranking-list');

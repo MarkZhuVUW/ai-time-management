@@ -93,3 +93,13 @@ test('RTH and outside-hours changes stay separate and accurately labelled',()=>{
   assert.equal(missing.label,'闭市');assert.equal(missing.extendedPct,undefined);
   assert.equal(positionSessions({market_price:'100',change_percent:null}).price,'100');
 });
+
+test('session source ages without rewriting the original price',()=>{
+ const p={quote_phase:'Regular',regular_source:'Streaming',regular_price:'105',regular_change_percent:5,change_timestamp:Number(today)};
+ assert.equal(positionSessions(p,Number(today)).source,'Real-time');
+ assert.equal(positionSessions(p,Number(today)+61).source,'Last trade');
+ assert.equal(positionSessions({...p,regular_source:'IBKR mark'},Number(today)+61).source,'Last mark');
+ assert.equal(positionSessions({...p,regular_source:'Delayed'},Number(today)+1261).source,'Last trade');
+ assert.equal(positionSessions(p,Number(today)-1).source,'Last trade');
+ assert.equal(positionSessions({...p,regular_source:'Delayed'},Number(today)+900).price,'105');
+});

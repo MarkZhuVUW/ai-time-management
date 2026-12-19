@@ -38,6 +38,7 @@ class BoundBroker:
         self.attempt_uncertain=False
         self.blocked_since=None
         self.identity_at_loss=False
+        self.snapshot_observer=None
         self.lock=threading.RLock()
     @property
     def paper(self):
@@ -209,6 +210,8 @@ class BoundBroker:
                         self.reauth_required=True
                         raise TenantError("reauth_required","IBKR 会话无法恢复，请重新登录") from None
                 raise
+            if self.snapshot_observer is not None:
+                self.snapshot_observer(self.account,data)
             return data
     def history_identity(self):
         with self.lock:
@@ -541,7 +544,9 @@ class ResidentPool(TenantPool):
                         try:lease.target.engine.broker.close();lease.slot.release()
                         except Exception:lease.slot.quarantined=True
                         finally:lease.slot.occupied=False
-                    for key,lease in list(self.leases.items()):
+                    resident=list(self.leases.values())
+                    if self.parked is not None:resident.append(self.parked)
+                    for lease in resident:
                         now=self.clock()
                         if lease.target.engine.broker.account and now-lease.touched>30 and now>=self.background_read_at:
                             self.background_read_at=now+30

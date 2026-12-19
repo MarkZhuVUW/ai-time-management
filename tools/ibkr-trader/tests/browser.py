@@ -224,6 +224,33 @@ def run():
                     expect(page.locator('#ranking-loss')).to_have_text('−307.00')
                 finally:page.unroute("**/api/dashboard",ranking_live)
                 expect(page.locator('#ranking-loss')).to_have_text('−300.00')
+                # After the session ends, the cached observation is still
+                # included automatically; an official interval supersedes it.
+                from datetime import timedelta
+                prior=datetime.now(ZoneInfo("America/New_York"))-timedelta(days=1)
+                prior_day=prior.date().isoformat()
+                settled=[False]
+                def ranking_pending(route):
+                    response=route.fetch()
+                    if not response.ok:return route.fulfill(response=response)
+                    payload=response.json()
+                    rows=[{"conid":"101","symbol":"AAA","amount":"25"}]
+                    payload["ranking_estimates"]=[{"date":prior_day,"as_of":prior.timestamp(),"missing":0,"rows":rows}]
+                    if settled[0]:
+                        payload["ranking_days"].append({"date":prior_day,"rows":[{**rows[0],"amount":"30"}]})
+                    route.fulfill(response=response,json=payload)
+                page.route("**/api/history",ranking_pending)
+                try:
+                    page.locator('#refresh').click()
+                    expect(page.locator('#ranking-profit')).to_have_text('+475.00')
+                    expect(page.locator('#ranking-coverage')).to_contain_text('Estimated · '+prior_day)
+                    settled[0]=True
+                    page.locator('#refresh').click()
+                    expect(page.locator('#ranking-profit')).to_have_text('+480.00')
+                    expect(page.locator('#ranking-coverage')).not_to_contain_text('Estimated · '+prior_day)
+                finally:page.unroute("**/api/history",ranking_pending)
+                page.locator('#refresh').click()
+                expect(page.locator('#ranking-profit')).to_have_text('+450.00')
                 page.locator('[data-ranking-mode="losses"]').click()
                 expect(page.locator('#ranking-list .ranking-symbol')).to_have_text(['CCC','BBB'])
                 page.locator('#ranking-period').select_option('MTD')

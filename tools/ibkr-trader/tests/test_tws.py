@@ -162,6 +162,35 @@ class TWSReadTests(unittest.TestCase):
         self.assertEqual(float(p["change_percent"]),0)
         self.s.client.reqMarketDataType.assert_called_once()
 
+    def test_fresh_pnl_mark_beats_delayed_trade_and_history_in_active_sessions(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        for hour,phase,regular in ((5,"Pre-market","105"),(17,"After-hours","110"),(20,"Early","110"),(22,"Overnight","110")):
+            with self.subTest(phase=phase):
+                reader=self.reader()
+                now=int(datetime(2026,12,10,hour,35,tzinfo=ZoneInfo("America/New_York")).timestamp())
+                self.s.clock=reader.clock=lambda:now
+                self.s.client.reqPnLSingle=Mock()
+                reader.snapshot()
+                q=next(iter(self.s.quotes));req=next(iter(self.s.pnl_requests))
+                self.s.marketDataType(q,3)
+                self.s.tickPrice(q,68,88,None)
+                self.s.tickString(q,88,str(now-900))
+                self.s.history_cache[("100","daily")]={"20261208":"100","20261209":"105","20261210":"110"}
+                self.s.history_cache[("100","intraday")]={str(now-120):"103"}
+                self.s.pnlSingle(req,10,-14,360,0,2160)
+                p=reader.snapshot()["holdings"][0]
+                self.assertEqual(p["quote_phase"],phase)
+                self.assertEqual(p["regular_price"],regular)
+                self.assertEqual((p["extended_price"],p["extended_source"]),("108","IBKR mark"))
+                self.assertAlmostEqual(float(p["extended_change_percent"]),(108/float(regular)-1)*100)
+                self.assertEqual(float(p["market_price"]),108)
+                self.assertEqual(p["change_time_kind"],"mark")
+                self.s.pnlSingle(req,9,-44,360,0,2160)
+                p=reader.snapshot()["holdings"][0]
+                self.assertIsNone(p["daily_pnl_nzd"])
+                self.assertNotEqual(p["return_source"],"IBKR P&L")
+
     def test_daily_pnl_date_excludes_ambiguous_reset_and_stale_callbacks(self):
         from datetime import datetime
         from zoneinfo import ZoneInfo

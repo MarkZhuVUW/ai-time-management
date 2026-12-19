@@ -141,3 +141,11 @@ test('uncovered cash flows cannot be priced and missing tail never erases actual
  assert.equal(path([{value:0}],'benchmark'),'');
  assert.equal(comparison(p,levels.slice(0,1)).length,0);
 });
+
+test('NZD benchmark conversion is reused only for the same immutable series',()=>{
+ const series={currency:'USD',points:[{date:'2026-01-02',value:100}],fx_points:[{date:'2026-01-02',value:2}]};
+ const levels=benchmarkNzd(series);
+ assert.equal(benchmarkNzd(series),levels);
+ assert.equal(levels[0].value,200);
+ assert.equal(benchmarkNzd({...series,fx_points:[{date:'2026-01-02',value:3}]} )[0].value,300);
+});
