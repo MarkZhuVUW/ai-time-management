@@ -796,20 +796,20 @@ function renderChart(keepSelection=false) {
   $('matched-portfolio-return').textContent=signedPercent(comparisonReturn?.portfolio);
   $('matched-portfolio-metric').hidden=indexOnly;
   $('benchmark-summary-period').textContent=comparisonReturn
-    ?`${comparisonReturn.start} — ${comparisonReturn.end} · ${indexOnly?'Index only · no portfolio history':'Matched dates · NZD simple return · Same cash flows'}`
+    ?`${comparisonReturn.start} — ${comparisonReturn.end} · ${indexOnly?'Index only · no portfolio history':'Matched dates · NZD simple return · Same cash flows'}${comparisonReturn.cashShortfall?' · Withdrawal shortfall carried at 0% interest':''}${comparisonReturn.deferredFlows?' · Unpriced flows wait for next observed close':''}`
     :(levels.length?'Insufficient matched data':'NZD benchmark data unavailable');
   $('benchmark-label').textContent=benchmark?'Benchmark · NZD':'Benchmark';
-  const values=plotted.flatMap(p=>[p.value,...(p.benchmark===undefined?[]:[p.benchmark])]),bounds=[Math.min(0,...values),Math.max(0,...values)];
+  const values=plotted.flatMap(p=>[p.value,p.benchmark]).filter(Number.isFinite),bounds=[Math.min(0,...values),Math.max(0,...values)];
   $('portfolio-path').setAttribute('d',indexOnly?'':path(plotted,'value',900,300,bounds));
   $('benchmark-path').setAttribute('d',indexOnly?path(plotted,'value',900,300,bounds):shared.length?path(plotted,'benchmark',900,300,bounds):'');
-  $('chart-empty').hidden=plotted.length>1;$('crosshair').setAttribute('hidden','');
+  $('chart-empty').hidden=plotted.filter(p=>p.value!==undefined||p.benchmark!==undefined).length>1;$('crosshair').setAttribute('hidden','');
   const cursor=selectedDate?plotted.findIndex(p=>p.date===selectedDate):-1;
   if(cursor>=0)showPoint(cursor/Math.max(1,plotted.length-1));
   else $('chart-tooltip').textContent='Touch chart to view returns';
   $('chart-dates').textContent=plotted.length?`${plotted[0].date} — ${plotted.at(-1).date}${benchmark&&!shared.length&&!indexOnly?' · Benchmark unavailable':''}${benchmark?' · '+benchmark.source+' · '+(benchmark.method==='TOTAL_RETURN_NZD'||['dax','nzx50'].includes(benchmark.id)?'Published return index (includes dividends)':'Price index (excludes dividends)')+(benchmark.fx_source?' · FX: '+benchmark.fx_source:''):''}`:'';
   $('chart').setAttribute('tabindex','0');
 }
-function showPoint(fraction){const p=nearest(plotted,fraction);if(!p)return;selectedPoint=plotted.indexOf(p);$('chart-tooltip').textContent=`${p.date} · ${indexOnly?'Benchmark':'Portfolio'} ${fmt.format(p.value)}%${p.benchmark===undefined?'':` · Benchmark ${fmt.format(p.benchmark)}%`}`;const x=20+selectedPoint*860/Math.max(1,plotted.length-1);$('crosshair').setAttribute('x1',x);$('crosshair').setAttribute('x2',x);$('crosshair').removeAttribute('hidden');}
+function showPoint(fraction){const p=nearest(plotted,fraction);if(!p)return;selectedPoint=plotted.indexOf(p);$('chart-tooltip').textContent=`${p.date} · ${indexOnly?'Benchmark':'Portfolio'} ${p.value===undefined?'—':fmt.format(p.value)+'%'}${p.benchmark===undefined?'':` · Benchmark ${fmt.format(p.benchmark)}%`}`;const x=20+selectedPoint*860/Math.max(1,plotted.length-1);$('crosshair').setAttribute('x1',x);$('crosshair').setAttribute('x2',x);$('crosshair').removeAttribute('hidden');}
 $('chart').addEventListener('pointerdown',event=>{$('chart').setPointerCapture(event.pointerId);const r=$('chart').getBoundingClientRect();showPoint(((event.clientX-r.left)/r.width*900-20)/860);});
 $('chart').addEventListener('pointermove',event=>{if(event.pointerType==='mouse'||event.buttons){const r=$('chart').getBoundingClientRect();showPoint(((event.clientX-r.left)/r.width*900-20)/860);}});
 $('chart').addEventListener('keydown',event=>{if(['ArrowLeft','ArrowRight'].includes(event.key)){event.preventDefault();showPoint((selectedPoint+(event.key==='ArrowRight'?1:-1))/Math.max(1,plotted.length-1));}});

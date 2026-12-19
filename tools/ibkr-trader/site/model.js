@@ -105,29 +105,45 @@ function convertBenchmarkNzd(series) {
   });
 }
 
-/** Same simple cash-flow-adjusted return as gain(). Simulate units bought or
- * sold at the observed date's NZD level, using the same net external flows.
- * If an earlier unsupported flow prevents reconciliation, don't invent units. */
+/** Invest available cash, or sell only units actually held. If a withdrawal
+ * exceeds the benchmark wealth, retain the shortfall as a signed, zero-interest
+ * cash adjustment. This is a counterfactual ledger, not borrowing or shorting.
+ * Later deposits first offset this adjustment before buying more units. */
+function settleBenchmarkCash(units,cash,price) {
+  if(cash>=0)return {units:units+cash/price,cash:0};
+  const available=units*price;
+  if(-cash<=available)return {units:Math.max(0,units+cash/price),cash:0};
+  return {units:0,cash:Math.min(0,cash+available)};
+}
+
+/** Same simple cash-flow-adjusted return as gain(). The shadow ledger books
+ * the same external flows and prices them only at observed NZD levels.
+ * Without a usable price, cash waits for the next observation; no invented
+ * price, no permanent invalidation, and no invisible negative index position. */
 export function comparison(portfolio, benchmark, inception=false) {
   const firstIndex=portfolio.findIndex(p=>!p.provisional&&levelAt(benchmark,p.date)!==null);
   if(firstIndex<0)return [];
   const first=portfolio[firstIndex],fullInception=inception&&firstIndex===0;
   const initial=fullInception?finite(first.deposits):finite(first.value);
-  let units=initial/levelAt(benchmark,first.date),valid=units>=0;
+  let units=0,cash=initial,cashShortfall=false,deferredFlows=false;
   const result=[];
   for(let i=firstIndex;i<portfolio.length;i++){
     const p=portfolio[i],price=p.provisional?null:levelAt(benchmark,p.date);
     const flow=i===firstIndex?0:finite(p.deposits)-finite(portfolio[i-1].deposits);
-    if(flow!==0){
-      if(price===null)valid=false;
-      else units+=flow/price;
-    }
-    if(units< -1e-9)valid=false; // hypothetical portfolio cannot fund withdrawal
+    cash+=flow;
+    if(price!==null){
+      ({units,cash}=settleBenchmarkCash(units,cash,price));
+      if(cash< -1e-8)cashShortfall=true;
+    }else if(flow!==0)deferredFlows=true;
     const capital=initial+finite(p.deposits)-finite(first.deposits);
     const percent=i===firstIndex?(fullInception&&initial>0?(finite(first.value)-initial)/initial*100:0):gain([first,p],fullInception).percent;
-    if(percent===null)continue;
-    const matched=valid&&price!==null&&(capital>0||i===firstIndex&&initial===0);
-    result.push({date:p.date,value:percent,...(matched?{benchmark:capital>0?(units*price-capital)/capital*100:0}:{}),...(p.provisional?{provisional:true}:{})});
+    // Preserve an explicit chart gap when the simple-return denominator
+    // is undefined rather than drawing a line through an unfunded period.
+    const matched=percent!==null&&price!==null&&(capital>0||i===firstIndex&&initial===0);
+    result.push({date:p.date,...(percent!==null?{value:percent}:{}),
+      ...(matched?{benchmark:capital>0?(units*price+cash-capital)/capital*100:0,
+        ...(cashShortfall?{cashShortfall:true}:{}),...(deferredFlows?{deferredFlows:true}:{})}:{}),
+      ...(p.provisional?{provisional:true}:{})});
   }
   return result.filter(p=>p.benchmark!==undefined).length>=2?result:[];
 }
@@ -142,7 +158,8 @@ export function benchmarkSummary(curve,indexOnly=false,provisionalDate=null) {
   const matched=indexOnly?curve:curve.filter(p=>p.date!==provisionalDate&&p.benchmark!==undefined);
   if(matched.length<2)return null;
   const first=matched[0],last=matched.at(-1);
-  return {start:first.date,end:last.date,benchmark:indexOnly?last.value:last.benchmark,portfolio:indexOnly?null:last.value};
+  return {start:first.date,end:last.date,benchmark:indexOnly?last.value:last.benchmark,portfolio:indexOnly?null:last.value,
+    ...(last.cashShortfall?{cashShortfall:true}:{}),...(last.deferredFlows?{deferredFlows:true}:{})};
 }
 export function nearest(points, fraction) {
   if (!points.length) return null;

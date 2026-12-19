@@ -34,3 +34,10 @@ CI additionally covers both browser engines, Java gateway bridge, OCI guards, pa
   flows, simple return, and the same NZD valuation dates. Daily ECB reference
   rates are approximations, not executed FX. Do not silently substitute a
   price index for a total-return index; indicate when dividends are excluded.
+
+- Benchmark simulation keeps a non-short index holding and a separate signed
+  cash ledger. A withdrawal exceeding hypothetical assets becomes an explicit
+  zero-interest accounting shortfall, repaid by subsequent deposits. Unpriced
+  flows remain cash until the next verified observation. Undefined returns
+  during nonpositive net capital are gaps, not zeroes. These assumptions are
+  identified on the comparison; they are not actual borrowing or execution.

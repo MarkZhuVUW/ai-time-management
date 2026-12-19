@@ -281,6 +281,37 @@ def run():
                 expect(page.locator('#chart-tooltip')).to_contain_text('2026-03-01')
                 page.locator('[data-range="30"]').click();expect(page.locator('#profit')).to_have_text('NZ$ 500')
                 page.locator('[data-range="ALL"]').click()
+                # Regression: a full withdrawal after an index loss must not
+                # permanently cut off any benchmark, even after years without capital.
+                dates=['2023-01-03','2023-01-04','2023-01-05','2023-01-06','2024-06-03','2025-01-02','2025-01-03']
+                ids=['sp500','nasdaq100','dax','csi300','hsi','nikkei225','kospi','asx200','nzx50']
+                recovery=history_fixture()
+                recovery.update(inception=True,confirmed_through=dates[-1],portfolio=[
+                    dict(date=d,value=str(v),deposits=str(c)) for d,v,c in zip(dates,[0,1000,1000,0,0,2000,2400],[0,1000,1000,0,0,2000,2000])],benchmarks=[
+                    dict(id=key,source='SYNTHETIC TEST ONLY',method='TOTAL_RETURN_NZD',points=[
+                        dict(date=d,value=str(v)) for d,v in zip(dates,[100,100,90,90,300,200,220])]) for key in ids])
+                history.write_text(json.dumps(recovery))
+                page.set_viewport_size({'width':402,'height':874})
+                with page.expect_response(lambda resp:resp.url.endswith('/api/history') and resp.status==200):
+                    page.locator('#refresh').click()
+                expect(page.locator('#profit-return')).to_have_text('+20%')
+                for key in ids:
+                    page.locator('#benchmark').select_option(key)
+                    expect(page.locator('#matched-portfolio-return')).to_have_text('+20%')
+                    expect(page.locator('#benchmark-return')).to_have_text('+4.5%')
+                    expect(page.locator('#benchmark-summary-period')).to_contain_text('2023-01-03 — 2025-01-03')
+                    expect(page.locator('#benchmark-summary-period')).to_contain_text('Withdrawal shortfall')
+                    path=page.locator('#benchmark-path').get_attribute('d')
+                    assert path.count('M')==2 and 'L880.00,' in path,path
+                    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+                page.locator('#chart').scroll_into_view_if_needed();box=page.locator('#chart').bounding_box()
+                page.touchscreen.tap(box['x']+box['width']*.66,box['y']+80)
+                expect(page.locator('#chart-tooltip')).to_have_text('2024-06-03 · Portfolio —')
+                history.write_text(json.dumps(history_fixture()))
+                with page.expect_response(lambda resp:resp.url.endswith('/api/history') and resp.status==200):
+                    page.locator('#refresh').click()
+                expect(page.locator('#profit')).to_have_text('NZ$ 1,000')
+                page.locator('#benchmark').select_option('sp500')
                 expect(page.locator('#order-form')).to_have_count(0)
                 expect(page.locator('#submit-order')).to_have_count(0)
                 expect(page.locator('#holdings')).to_contain_text('TEST')
