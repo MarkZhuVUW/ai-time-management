@@ -160,7 +160,8 @@ jobs:
             python -m pip install --disable-pip-version-check playwright==1.58.0
           fi
       # Update public tax tables for every production artifact without granting the CI bot
-      # write access to master. A failed official refresh preserves the deployed site.
+      # write access to master. If an official source is unavailable, retain the
+      # existing verified snapshot with its original date; never invent a refresh.
       - name: Refresh official tax tables (no repository write)
         if: github.repository_id == '1493607562' && github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
         run: |
@@ -169,7 +170,12 @@ jobs:
             apt-get update -qq
             apt-get install -y python3-lxml poppler-utils
           fi
-          /usr/bin/python3 tools/wealth-calculator/scripts/refresh_tax.py
+          file=tools/wealth-calculator/site/tax-data.mjs
+          cp "$file" "$RUNNER_TEMP/verified-tax-data.mjs"
+          if ! /usr/bin/python3 tools/wealth-calculator/scripts/refresh_tax.py; then
+            cp "$RUNNER_TEMP/verified-tax-data.mjs" "$file"
+            echo "::warning::Official tax source unavailable; using the last verified committed tables and displaying their unchanged verification date."
+          fi
           node --test tools/wealth-calculator/calculator.test.mjs tools/wealth-calculator/sensitivity.unit.test.mjs tools/wealth-calculator/sensitivity.integration.test.mjs
       - name: Restore explicitly published portfolio content from protected configuration
         if: github.repository_id == '1493607562' && github.event_name != 'pull_request' && github.ref == 'refs/heads/master' && vars.PAGES_CONTENT_READY == 'true'
