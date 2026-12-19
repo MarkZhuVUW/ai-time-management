@@ -3,7 +3,7 @@ import gzip
 import tempfile
 import unittest
 from rad.history_import import parse_flex,PrivateHistory
-from rad.benchmark import fetch_index,BenchmarkCache
+from rad.benchmark import fetch_index,fetch_local_index,BenchmarkCache
 from rad.risk import Rejected
 from unittest.mock import patch
 
@@ -80,12 +80,12 @@ class SourceTests(unittest.TestCase):
             if "finance.yahoo.com" in url:raise OSError("primary unavailable")
             self.assertIn("secid=1.000300",url)
             return json.dumps({"data":{"code":"000300","market":1,"klines":["2026-01-01,100,105,106,99,1,1,0","2026-01-02,105,110,112,104,1,1,0"]}})
-        result=fetch_index("csi300",download)
+        result=fetch_local_index("csi300",download)
         self.assertEqual(result["currency"],"CNY")
         self.assertEqual(result["points"][-1]["value"],"110")
         self.assertIn("Eastmoney",result["source"])
         with self.assertRaises(ValueError):
-            fetch_index("csi300",lambda url:json.dumps({"data":{"code":"000001","market":1}}) if "eastmoney" in url else "{}")
+            fetch_local_index("csi300",lambda url:json.dumps({"data":{"code":"000001","market":1}}) if "eastmoney" in url else "{}")
 
     def test_csi300_tencent_exact_index_third_source(self):
         from datetime import date
@@ -97,24 +97,36 @@ class SourceTests(unittest.TestCase):
             symbol,period,start,end,limit,adjust=parse_qs(urlparse(url).query)["param"][0].split(",")
             self.assertEqual((symbol,period,adjust),("sh000300","day",""))
             return json.dumps({"code":0,"data":{"sh000300":{"day":[[start,"100","101","102","99","10"],[end,"101","110","112","100","12"]]}}})
-        result=fetch_index("csi300",fetch)
+        result=fetch_local_index("csi300",fetch)
         self.assertIn("Tencent",result["source"])
         self.assertEqual(result["points"][-1]["value"],"110")
         self.assertGreaterEqual(len(calls),3)
         for bad in ({"code":1},{"code":0,"data":{"sh000001":{"day":[]}}}):
             with self.assertRaises(ValueError):
-                fetch_index("csi300",lambda url:json.dumps(bad))
+                fetch_local_index("csi300",lambda url:json.dumps(bad))
         with self.assertRaises(ValueError):
-            fetch_index("csi300",lambda url:json.dumps({"code":0,"data":{"sh000300":{"day":[["2000-01-01","1","2"]]}}}))
+            fetch_local_index("csi300",lambda url:json.dumps({"code":0,"data":{"sh000300":{"day":[["2000-01-01","1","2"]]}}}))
+
+    def test_dividend_adjusted_nzd_benchmark(self):
+        def fixture(url):
+            fx="NZDUSD" in url
+            return json.dumps({"chart":{"result":[{"meta":{"symbol":"NZDUSD=X" if fx else "SPY","currency":"USD","exchangeTimezoneName":"UTC"},"timestamp":[1767225600,1767312000],"indicators":{"quote":[{"close":[0.5,0.55] if fx else [100,100]}],"adjclose":[{"adjclose":[90,99]}]}}]}})
+        result=fetch_index("sp500",fixture)
+        self.assertEqual(result["method"],"ETF_TOTAL_RETURN_NZD")
+        self.assertEqual(result["currency"],"NZD")
+        self.assertAlmostEqual(float(result["points"][0]["value"]),180)
+        self.assertAlmostEqual(float(result["points"][1]["value"]),180)
+        with self.assertRaises(ValueError):fetch_index("hsi",fixture)
+        with self.assertRaises(KeyError):fetch_index("sp500",lambda url:fixture(url).replace("adjclose","missing"))
 
     def test_benchmarks(self):
-        data=fetch_index("sp500",lambda url:"observation_date,SP500\n2026-01-01,100\n2026-01-02,.\n2026-01-03,110\n")
+        data=fetch_local_index("sp500",lambda url:"observation_date,SP500\n2026-01-01,100\n2026-01-02,.\n2026-01-03,110\n")
         self.assertEqual(data["method"],"INDEX_LEVEL_LOCAL")
         self.assertEqual(len(data["points"]),2)
         fixture={"chart":{"result":[{"meta":{"symbol":"^GDAXI","currency":"EUR","exchangeTimezoneName":"Europe/Berlin"},"timestamp":[1767225600,1767312000],"indicators":{"quote":[{"close":[100,110]}]}}]}}
-        self.assertEqual(fetch_index("dax",lambda url:json.dumps(fixture))["currency"],"EUR")
-        with self.assertRaises(ValueError):fetch_index("dax",lambda url:json.dumps({"chart":{"result":[{**fixture["chart"]["result"][0],"meta":{"symbol":"wrong"}}]}}))
-        with self.assertRaises(ValueError):fetch_index("sp500",lambda url:"observation_date,SP500\n")
+        self.assertEqual(fetch_local_index("dax",lambda url:json.dumps(fixture))["currency"],"EUR")
+        with self.assertRaises(ValueError):fetch_local_index("dax",lambda url:json.dumps({"chart":{"result":[{**fixture["chart"]["result"][0],"meta":{"symbol":"wrong"}}]}}))
+        with self.assertRaises(ValueError):fetch_local_index("sp500",lambda url:"observation_date,SP500\n")
         def fetch(key):
             if key=="sp500":return data
             raise OSError()
@@ -129,8 +141,8 @@ class SourceTests(unittest.TestCase):
 
     def test_benchmark_hourly_refresh_and_no_date_regression(self):
         now=[0]
-        series=fetch_index("sp500",lambda url:"observation_date,SP500\n2026-12-07,100\n2026-12-09,110\n")
-        older=fetch_index("sp500",lambda url:"observation_date,SP500\n2026-12-07,100\n2026-12-08,105\n")
+        series=fetch_local_index("sp500",lambda url:"observation_date,SP500\n2026-12-07,100\n2026-12-09,110\n")
+        older=fetch_local_index("sp500",lambda url:"observation_date,SP500\n2026-12-07,100\n2026-12-08,105\n")
         incoming=[series]
         def fetch(key):
             if key!="sp500":raise OSError()
@@ -149,7 +161,7 @@ class SourceTests(unittest.TestCase):
         incoming[0]=older
         cache.refresh()
         self.assertEqual(cache.read()[0],[series])
-        incoming[0]=fetch_index("sp500",lambda url:"observation_date,SP500\n2026-12-07,100\n2026-12-09,110\n2026-12-10,111\n")
+        incoming[0]=fetch_local_index("sp500",lambda url:"observation_date,SP500\n2026-12-07,100\n2026-12-09,110\n2026-12-10,111\n")
         cache.refresh()
         self.assertEqual(cache.read()[0],[incoming[0]])
 
