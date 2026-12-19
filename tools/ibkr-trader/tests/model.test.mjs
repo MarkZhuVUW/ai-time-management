@@ -72,7 +72,7 @@ test('benchmark summary shares chart dates and excludes unmatched or provisional
  const live=liveHistory(p,'14000','2026-03-02','2026-03-01');
  const summary=benchmarkSummary(comparison(live,b),false,'2026-03-02');
  assert.equal(summary.start,p[0].date);assert.equal(summary.end,p[2].date);
- assert.ok(Math.abs(summary.benchmark-10)<1e-9);assert.equal(summary.portfolio,gain([p[0],p[2]]).percent);
+ assert.ok(Math.abs(summary.benchmark-10)<1e-9);assert.ok(Math.abs(summary.portfolio-gain([p[0],p[2]]).percent)<1e-9);
  const matchedLive=comparison(live,[...b,{date:'2026-03-02',value:130}]);
  assert.equal(benchmarkSummary(matchedLive,false,'2026-03-02').end,p[2].date);
  assert.equal(benchmarkSummary([],false),null);
@@ -97,4 +97,13 @@ test('position return uses open cost and current mark, not day price change or a
  assert.equal(positionCostReturn({cost_basis_local:100,marked_value_local:0}),-100);
  for(const cost of [null,'',0,-1,'bad'])assert.equal(positionCostReturn({cost_basis_local:cost,marked_value_local:125}),null);
  assert.equal(positionCostReturn({cost_basis_local:100,marked_value_local:null}),null);
+});
+
+test('benchmark chains returns across unmatched NAV dates with external flows',()=>{
+ const points=[{date:'2026-01-01',value:100,deposits:100},{date:'2026-01-02',value:110,deposits:100},{date:'2026-01-03',value:231,deposits:200}];
+ const benchmark=[{date:'2026-01-01',value:100},{date:'2026-01-03',value:120}];
+ const result=comparison(points,benchmark);
+ assert.equal(result.length,2);
+ assert.ok(Math.abs(result[1].value-21)<1e-9);
+ assert.ok(Math.abs(result[1].benchmark-20)<1e-9);
 });
