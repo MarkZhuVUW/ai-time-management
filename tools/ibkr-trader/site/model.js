@@ -77,12 +77,23 @@ export function comparison(portfolio, benchmark) {
   if (common.length<2) return [];
   const base = byDate.get(common[0].date);
   if (base<=0) throw new Error('指数基准无效');
-  const curve = portfolioCurve(common);
+  // Chain cash-adjusted subperiod returns using all available NAV observations.
+  // Flows are assumed to occur at the beginning of each observed interval.
+  const returns=new Map([[common[0].date,0]]);
+  const observations=portfolio.filter(p=>p.date>=common[0].date);
+  let factor=1;
+  for(let i=1;i<observations.length;i++){
+    const a=observations[i-1],b=observations[i];
+    const capital=finite(a.value)+finite(b.deposits)-finite(a.deposits);
+    if(capital<=0)break;
+    factor*=finite(b.value)/capital;
+    returns.set(b.date,(factor-1)*100);
+  }
+  const curve=common.filter(p=>returns.has(p.date)).map(p=>({date:p.date,value:returns.get(p.date)}));
   const result=curve.map(p=>({...p,benchmark:(byDate.get(p.date)/base-1)*100}));
   const last=portfolio.at(-1);
   if(last?.provisional&&last.date>common.at(-1).date){
-    const current=gain([...common,last]);
-    if(current?.percent!==null&&current?.percent!==undefined)result.push({date:last.date,value:current.percent,provisional:true});
+    if(returns.has(last.date))result.push({date:last.date,value:returns.get(last.date),provisional:true});
   }
   return result;
 }
