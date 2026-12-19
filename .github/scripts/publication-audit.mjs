@@ -9,6 +9,7 @@ const rules = [
   ["private-key", /-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----/g],
   ["credential", /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[A-Z0-9]{16}|sk-[A-Za-z0-9_-]{30,}|xox[baprs]-[A-Za-z0-9-]{20,})\b/g],
   ["webhook", /https?:\/\/(?:canary\.|ptb\.)?discord(?:app)?\.com\/api\/webhooks\/[^\s"'<>]+/g],
+  ["broker-account-identity", /\b(?:DU|U)[0-9]{6,12}\b/g],
   ["cloud-identity", /\bocid1\.[a-z]+\.[a-z0-9.-]*[a-z0-9]{32,}/g],
   ["captcha-site-identity", /\b0x4AAAA[A-Za-z0-9_-]{12,}/g],
   ["deployment-domain", /https?:\/\/[^\s"'<>]*(?:\d+-\d+-\d+-\d+|trycloudflare\.com)[^\s"'<>]*/g],
@@ -41,8 +42,28 @@ export function inspectDirectory(root) {
   }
   return {files:names.length,findings};
 }
+// Each unique path/blob pair is inspected once. Never check out historical code.
+export function inspectHistory(root) {
+  const git = (...args) => execFileSync("git",args,{cwd:root,encoding:"utf8",maxBuffer:16*1024*1024});
+  const revisions = git("rev-list","--all").trim().split("\n").filter(Boolean);
+  const seen = new Set();
+  const findings = [];
+  for(const revision of revisions) {
+    for(const entry of git("ls-tree","-r","-z","-l",revision).split("\0").filter(Boolean)) {
+      const tab = entry.indexOf("\t");
+      const [mode,type,sha,size] = entry.slice(0,tab).split(/\s+/);
+      const name = entry.slice(tab+1), key = JSON.stringify([sha,name]);
+      if(seen.has(key))continue;
+      seen.add(key);
+      if(type!=="blob" || !["100644","100755"].includes(mode))findings.push({path:name,line:1,category:"non-regular-file"});
+      else if(Number(size)>1024*1024)findings.push({path:name,line:1,category:"oversized-source"});
+      else findings.push(...inspectFile(name,git("cat-file","blob",sha)));
+    }
+  }
+  return {revisions:revisions.length,files:seen.size,findings};
+}
 if(process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
-  const result=inspectDirectory(process.cwd());
+  const result=process.argv.includes("--history")?inspectHistory(process.cwd()):inspectDirectory(process.cwd());
   console.log(JSON.stringify(result,null,2));
   if(result.findings.length)process.exitCode=1;
 }
