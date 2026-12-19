@@ -42,7 +42,7 @@ export const groups = [
       ["rate", "新西兰房贷年利率（全程固定，%）", null, 0, 0.01, 30],
       ["pay", "每期房贷还款（含本息，NZD）", null, 0, 10],
       ["freq", "新西兰房贷还款频率", null, 1, 1, 365],
-      ["housegrowth", "房价年增长率 (%)", null, -30, 0.1, 30],
+      ["housegrowth", "新西兰房价年增长率 (%)", null, -30, 0.1, 30],
       ["rentIn", "自住期间满租周租金（NZD）", null, 0, 10],
       ["holdingCost", "地税、房屋保险和维护合计 / 年（NZD）", null, 0, 100, 3e12],
     ],
@@ -211,6 +211,9 @@ export function displayInputValue(key,value,p,cur) {
 }
 export function parseInputValue(key,text,p,cur) {
   if(text==="")return null;
+  // Signed percentage fields use a text keyboard so mobile users can type a minus.
+  // Reject incomplete/invalid drafts rather than coercing them to zero.
+  if(fields[key]?.[3]<0&&!monetaryInputs[key]&&!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(text))return NaN;
   const value=Number(text);
   if(text===displayInputValue(key,p[key],p,cur))return p[key];
   if(!monetaryInputs[key])return value;

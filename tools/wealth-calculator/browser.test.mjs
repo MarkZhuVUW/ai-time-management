@@ -826,3 +826,52 @@ async function setRealDisplay(page){
   await page.locator("#real").check();
   if(hidden)await selectView(page,"compare");
 }
+
+test("signed NZ house growth can be typed, rejects invalid drafts, and survives reload", {timeout:120000}, async()=>{
+ const server=createServer(async(req,res)=>{
+  try {
+   const url=new URL(req.url,"http://localhost"),path=resolve(root,"."+(url.pathname==="/"?"/index.html":url.pathname));
+   if(!path.startsWith(root+sep)){res.writeHead(403).end();return;}
+   const body=await readFile(path);
+   res.writeHead(200,{"Content-Type":mime[extname(path)]??"application/octet-stream","Cache-Control":"no-store"}).end(body);
+  }catch{res.writeHead(404).end();}
+ });
+ await new Promise(r=>server.listen(0,"127.0.0.1",r));
+ let browser;
+ try {
+  browser=await browserType.launch({headless:true});
+  const context=await browser.newContext({...mobile});
+  await context.addInitScript(()=>{const original=window.fetch;window.fetch=(url,...args)=>String(url).startsWith("https://api.frankfurter.dev/")?Promise.reject(Error("FX offline regression")):original(url,...args);});
+  const page=await context.newPage();
+  await page.goto("http://127.0.0.1:"+server.address().port+"/");await ready(page);
+  await upload(page,{...testParameters,years:2});
+  await page.waitForFunction(k=>JSON.parse(localStorage.getItem(k))?.parameters?.years===2,key);
+  const field=page.locator('[data-key="housegrowth"]');
+  await field.locator("xpath=ancestor::details[1]/summary").click();
+  assert.equal(await field.getAttribute("inputmode"),"text");
+  await field.fill("-");
+  assert.equal(await field.getAttribute("aria-invalid"),"true");
+  assert.equal((await saved(page)).parameters.housegrowth,testParameters.housegrowth);
+  await field.pressSequentially("5.5");
+  assert.equal(await field.inputValue(),"-5.5");
+  assert.equal((await saved(page)).parameters.housegrowth,-5.5);
+  assert.equal(await field.getAttribute("aria-invalid"),null);
+  await field.fill("-31");
+  assert.equal(await field.getAttribute("aria-invalid"),"true");
+  assert.equal((await saved(page)).parameters.housegrowth,-5.5);
+  await field.fill("-5.5");
+  await selectView(page,"annual");
+  await selectDisplayCurrency(page,"NZD");
+  if(await page.locator("#real").isChecked())await page.locator("#real").uncheck();
+  await page.locator("#detailRoute").selectOption("0");
+  const house=page.locator("#details tbody tr").nth(1).locator("td").nth(3);
+  assert.equal(Number((await house.innerText()).replaceAll(",","")),Math.round(testParameters.home*.945/1000)/10);
+  await selectView(page,"compare");
+  await page.reload();await ready(page);
+  assert.equal(await field.inputValue(),"-5.5");
+  assert.equal((await saved(page)).parameters.housegrowth,-5.5);
+ }finally{
+  await browser?.close();
+  await new Promise(r=>server.close(r));
+ }
+});

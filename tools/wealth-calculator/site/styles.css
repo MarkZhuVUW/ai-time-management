@@ -664,7 +664,7 @@ body{line-height:1.55;font-size:15px;-webkit-text-size-adjust:100%}
 .controls{display:grid;grid-template-columns:repeat(3,minmax(106px,1fr));gap:8px 10px;align-items:end;min-width:0;max-width:100%}
 .controls:has(>.toggle){width:100%;grid-template-columns:repeat(2,minmax(0,1fr)) minmax(160px,1.3fr)}
 .control{font-size:.77rem;min-width:0;line-height:1.4;gap:5px}
-.control select,.field>input[type=number],.field>select{appearance:auto;width:100%;max-width:100%;min-width:0;height:46px;min-height:46px;padding:8px 10px;border:1px solid var(--line);border-radius:8px!important;background:var(--surface);color:var(--ink);font-size:16px;font-weight:500;font-variant-numeric:tabular-nums}
+.control select,.field>input[type=number],.field>input[data-signed],.field>select{appearance:auto;width:100%;max-width:100%;min-width:0;height:46px;min-height:46px;padding:8px 10px;border:1px solid var(--line);border-radius:8px!important;background:var(--surface);color:var(--ink);font-size:16px;font-weight:500;font-variant-numeric:tabular-nums}
 .control select,.field>select{padding-right:22px}
 .field>input[type=number]{appearance:textfield;-moz-appearance:textfield}
 .field>input[type=number]::-webkit-inner-spin-button,.field>input[type=number]::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
@@ -751,7 +751,7 @@ body{line-height:1.55;font-size:15px;-webkit-text-size-adjust:100%}
  .section-heading{gap:9px;margin-bottom:11px}
  .parameter-groups .fields,.fi-controls{gap:5px 8px}
  .parameter-groups .field-label,.fi-controls .field-label{font-size:.78rem}
- .control select,.field>input[type=number],.field>select{padding:8px 7px}
+ .control select,.field>input[type=number],.field>input[data-signed],.field>select{padding:8px 7px}
  .field>select,.control select{padding-right:18px}
  .controls .toggle{font-size:.75rem;padding:6px}
  .kpis{gap:7px}

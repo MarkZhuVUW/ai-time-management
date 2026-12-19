@@ -33,6 +33,7 @@ const elements = Object.fromEntries(
 let { parameters, baseline, views, baselineViews } = loadSettings();
 let results = [], calculated=null, lastSimulationKey=null;
 const inputs = new Map();
+const numericInput = input => input.matches('input[type="number"], input[data-signed]');
 
 const options = (choices) =>
   choices
@@ -127,7 +128,7 @@ function recalculate() {
   updateAuSalaryPreview(effective);
   for(const [key,input] of inputs){
     input.closest("label").hidden=readiness.inactive.includes(key);
-    if(input.type==="number"&&parameters[key]==null&&Number.isFinite(effective[key])){
+    if(numericInput(input)&&parameters[key]==null&&Number.isFinite(effective[key])){
       input.placeholder=displayInputValue(key,effective[key],effective,views.baseCurrency);
     }else input.removeAttribute("placeholder");
   }
@@ -198,7 +199,7 @@ function syncInputs() {
       input.add(new Option("原设置 · 每年 " + parameters[key] + " 次", parameters[key]));
     }
     if(monetaryInputs[key])refreshMoneyInput(input,key,parameters,views.baseCurrency);
-    else {input.value=input.type==="number"?displayInputValue(key,parameters[key],parameters,views.baseCurrency):parameters[key]??"";input.removeAttribute("aria-invalid");}
+    else {input.value=numericInput(input)?displayInputValue(key,parameters[key],parameters,views.baseCurrency):parameters[key]??"";input.removeAttribute("aria-invalid");}
   }
 }
 
@@ -271,11 +272,12 @@ function init() {
           ${
             key==="chinaSellYear" ? `<input type="hidden" data-key="${key}" /><output class="contribution-state" id="chinaSaleLabel"></output><input type="range" id="chinaSaleSlider" data-range="${key}" min="0" max="100" step="1" aria-label="中国资产卖出年份"><span class="range-endpoints"><span>不卖</span><span id="chinaSaleMax"></span></span>` : fieldChoices[key]
               ? `<select data-key="${key}"><option value="">请选择</option>${options(fieldChoices[key])}</select>`
+              : min<0 ? `<input type="text" data-signed data-key="${key}" inputmode="text" autocomplete="off" spellcheck="false" />`
               : `<input type="number" data-key="${key}" min="${key==="chinaAsset"?min/10000:min}" max="${key==="chinaAsset"?max/10000:max}" step="any" inputmode="decimal" />`
           }
           ${key!=="chinaSellYear"?'<span class="field-help">':""}
           ${monetaryInputs[key]?'<small class="muted money-input-help" hidden></small>':""}
-          ${key === "auuplift" ? '<output class="salary-preview" id="auSalaryPreview" aria-live="polite"></output><small class="muted">按同币种比较赴澳时税前现金收入（含奖金）的提升比例；赴澳前工资按模型增长，税务计算使用 AUD 原币。</small>' : key === "ksEmployer" ? '<small class="muted" id="nzAutoTaxHelp"></small>' : key === "gift" ? '<small class="muted">默认连续资助20年，人民币金额固定不增长，第21年起为0。</small>' : key === "auEmployer" ? '<small class="muted">默认全部现金工资计入雇主 Super 基数（100%），仍受法定 SG 基数上限约束。</small>' : ""}
+          ${key === "auuplift" ? '<output class="salary-preview" id="auSalaryPreview" aria-live="polite"></output><small class="muted">按同币种比较赴澳时税前现金收入（含奖金）的提升比例；赴澳前工资按模型增长，税务计算使用 AUD 原币。</small>' : key === "housegrowth" ? '<small class="muted">−30% 至 +30%；例如 -2 表示房价每年下降 2%。</small>' : key === "ksEmployer" ? '<small class="muted" id="nzAutoTaxHelp"></small>' : key === "gift" ? '<small class="muted">默认连续资助20年，人民币金额固定不增长，第21年起为0。</small>' : key === "auEmployer" ? '<small class="muted">默认全部现金工资计入雇主 Super 基数（100%），仍受法定 SG 基数上限约束。</small>' : ""}
           ${key!=="chinaSellYear"?"</span>":""}
         </label>`,
         )
@@ -308,7 +310,7 @@ function init() {
     if(input){if(elements.parameters.hidden){location.hash="parameters";showView();}input.closest("details").open=true;input.focus();}
   });
   elements.fields.addEventListener("input", onParameterInput);
-  elements.fields.addEventListener("focusout",e=>{const input=e.target,key=input.dataset.key;if(input.type==="number"&&inputs.has(key)&&input.getAttribute("aria-invalid")!=="true")input.value=displayInputValue(key,parameters[key],parameters,views.baseCurrency);});
+  elements.fields.addEventListener("focusout",e=>{const input=e.target,key=input.dataset.key;if(numericInput(input)&&inputs.has(key)&&input.getAttribute("aria-invalid")!=="true")input.value=displayInputValue(key,parameters[key],parameters,views.baseCurrency);});
   for(const control of ["currency","real","metric"]){
     elements[control].addEventListener("change",()=>{
       const value=control==="real"?elements.real.checked:elements[control].value;

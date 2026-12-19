@@ -58,3 +58,5 @@ Visualization regression: L1 tests signed waterfall running totals, tornado rang
 Joint stress includes stock/house and AU salary/job-gap matrices (C/D relative to A). FI additional work scenarios preserve retirement horizon; each is a full engine rerun. The annual ranking is derived from actual year-end net wealth, ties share rank.
 
 NZ retirement uses only KiwiSaver; AU retirement uses AU Super. Tests reconcile net assets, transfer timing, ignored unknown legacy parameters, and the exact two retirement series/columns in the browser. Existing canonical balances and contribution rates are preserved.
+
+Signed percentage regression: a full-text keyboard permits entering a negative NZ property growth rate on mobile; incomplete/out-of-range drafts retain the last valid value. Model tests cover the supported bounds, backup roundtrip, compounded NZ house values and B/C/D sale proceeds, and independence of AU apartment growth. Browser tests exercise typing a minus sign, visible annual property values, validation, and persistence.

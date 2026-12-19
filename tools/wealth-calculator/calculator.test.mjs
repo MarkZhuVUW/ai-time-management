@@ -1086,3 +1086,26 @@ test("retirement balances and cash flows reconcile using KiwiSaver and AU Super 
  const p={...defaults,years:2,move:3,ks:20000,ausuper:4000,fx:1.12,investmentTax:0};
  for(const r of routeDefs){const {annual,months}=simulate(p,r);for(const row of [...annual,...months]){assert.ok(Math.abs(row.total-(row.stock+row.ks+row.au+row.home+(row.china??0)-row.debt-row.short))<1e-6);assert.ok(Number.isFinite(row.ks)&&Number.isFinite(row.au));}assert.equal(months[3].kiwiToSuper,r.au?months[2].ks:0);}
 });
+
+test("negative NZ property growth survives validation and backup; compounds until each route sells", async()=>{
+ const {parseInputValue}=await import("./site/parameters.mjs");
+ for(const value of [-30,-5.5,-1,0,30]){
+  assert.equal(parseInputValue("housegrowth",String(value),defaults,"NZD"),value);
+  assert.equal(validValue("housegrowth",value),true);
+  const p=calculationReadiness({...defaults,housegrowth:value,years:3,sellNZ:12,sellAU:18,move:18}).parameters;
+  const state={parameters:p,baseline:null,views:viewDefaults,baselineViews:null};
+  assert.equal(calculationReadiness(p).ready,true);
+  assert.equal(importSettings(serializeSettings(state),state).parameters.housegrowth,value);
+  const [a,b,c,d]=routeDefs.map(r=>simulateModel(p,r));
+  const expected=months=>p.home*(1+value/100)**(months/12);
+  for(const row of a.annual)assert.ok(Math.abs(row.home-expected(row.year*12))<1e-6);
+  for(const r of [b,c,d]){
+   assert.ok(Math.abs(r.sale.home-expected(r.sale.month))<1e-6);
+   assert.ok(Math.abs(r.sale.proceeds-(r.sale.home-r.sale.debt-p.saleFixed-r.sale.home*p.salePct/100))<1e-6);
+  }
+  assert.ok(Math.abs(d.annual.at(-1).home-p.aptPrice*p.fx)<1e-6,"AU apartment growth remains independent");
+ }
+ for(const draft of ["-","+","abc","0x10"," "])assert.ok(Number.isNaN(parseInputValue("housegrowth",draft,defaults,"NZD")));
+ for(const invalid of [-30.1,30.1])assert.equal(validValue("housegrowth",invalid),false);
+ assert.equal(parseInputValue("housegrowth","",defaults,"NZD"),null);
+});
