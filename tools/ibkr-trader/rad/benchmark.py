@@ -28,8 +28,8 @@ def download(url):
         if len(body)>2_000_000: raise ValueError("response size")
         return body.decode("utf-8")
 
-def fetch_primary(key, downloader=download):
-    provider,symbol,ccy=SOURCES[key]
+def fetch_primary(key, downloader=download, source_override=None):
+    provider,symbol,ccy=source_override or SOURCES[key]
     rows=[]
     if provider=="fred":
         url="https://fred.stlouisfed.org/graph/fredgraph.csv?"+urlencode({"id":symbol,"cosd":"2021-01-01"})
@@ -99,6 +99,9 @@ def fetch_index(key, downloader=download):
     try:
         return fetch_primary(key,downloader)
     except (OSError,ValueError,KeyError,IndexError,TypeError):
+        if key in ("sp500","nasdaq100","nikkei225"):
+            symbol={"sp500":"^GSPC","nasdaq100":"^NDX","nikkei225":"^N225"}[key]
+            return fetch_primary(key,downloader,("yahoo",symbol,SOURCES[key][2]))
         if key!="csi300":raise
     try:
         return fetch_eastmoney(downloader)
