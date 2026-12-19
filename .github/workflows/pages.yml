@@ -110,6 +110,8 @@ jobs:
   publication_guard:
     needs: plan
     if: github.repository_id == '1493607562' && github.ref == 'refs/heads/master' && needs.plan.outputs.needed == 'true'
+    permissions:
+      contents: read
     uses: ./.github/workflows/privacy-ci.yml
 
   package:
