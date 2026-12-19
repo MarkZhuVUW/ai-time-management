@@ -126,9 +126,10 @@ jobs:
           if-no-files-found: error
   deploy:
     if: >-
-      github.event.repository.private == true && (github.ref == 'refs/heads/master' && (inputs.deploy_existing_host == true || contains(github.event.head_commit.message, '[vpn-host:deploy]')))
+      github.repository_id == '1493607562' && vars.PRODUCTION_MIGRATED == 'true' && (github.ref == 'refs/heads/master' && github.event_name == 'workflow_dispatch' && (inputs.deploy_existing_host == true || contains(github.event.head_commit.message, '[vpn-host:deploy]')))
     name: Deploy and verify existing VPN portal
     needs: [test, inventory]
+    environment: vpn-operator
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     concurrency:
@@ -157,19 +158,13 @@ jobs:
           VPN_OCI_ADMIN_SSH_KEY: ${{ secrets.VPN_OCI_ADMIN_SSH_KEY }}
           VPN_ADMIN_TOKEN: ${{ secrets.VPN_ADMIN_TOKEN }}
           VPN_EXTERNAL_ACCEPTANCE: ${{ (inputs.verify_empty_gateway == true || contains(github.event.head_commit.message, '[vpn-host:external]')) && '1' || '0' }}
-        run: python tools/vpn/deploy/deploy_portal.py
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always()
-        with:
-          name: vpn-external-acceptance-${{ github.sha }}
-          path: tools/vpn/test-results/external-gateway.json
-          retention-days: 7
-          if-no-files-found: warn
+        run: bash .github/scripts/private-run.sh python tools/vpn/deploy/deploy_portal.py
   management:
     if: >-
-      github.event.repository.private == true && (github.ref == 'refs/heads/master' && (inputs.probe_existing_host == true || contains(github.event.head_commit.message, '[vpn-host:probe]')))
+      github.repository_id == '1493607562' && vars.PRODUCTION_MIGRATED == 'true' && (github.ref == 'refs/heads/master' && github.event_name == 'workflow_dispatch' && (inputs.probe_existing_host == true || contains(github.event.head_commit.message, '[vpn-host:probe]')))
     name: Verify private VPN host management
     needs: [test, inventory]
+    environment: vpn-operator
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     concurrency:
@@ -188,12 +183,13 @@ jobs:
           RAD_OCI_CONFIG: ${{ secrets.RAD_OCI_CONFIG }}
           RAD_OCI_API_KEY: ${{ secrets.RAD_OCI_API_KEY }}
           VPN_OCI_ADMIN_SSH_KEY: ${{ secrets.VPN_OCI_ADMIN_SSH_KEY }}
-        run: python tools/vpn/deploy/management.py
+        run: bash .github/scripts/private-run.sh python tools/vpn/deploy/management.py
   inventory:
     if: >-
-      github.event.repository.private == true && (github.ref == 'refs/heads/master' && github.event_name != 'pull_request')
+      github.repository_id == '1493607562' && vars.PRODUCTION_MIGRATED == 'true' && (github.ref == 'refs/heads/master' && github.event_name == 'workflow_dispatch' && github.event_name != 'pull_request')
     name: Verify existing OCI VPN host
     needs: test
+    environment: vpn-operator
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
@@ -209,11 +205,4 @@ jobs:
           RAD_OCI_CONFIG: ${{ secrets.RAD_OCI_CONFIG }}
           RAD_OCI_API_KEY: ${{ secrets.RAD_OCI_API_KEY }}
           VPN_INSPECTION_OUTPUT: ${{ runner.temp }}/vpn-inspection.json
-        run: python tools/vpn/deploy/verify_inventory.py
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always()
-        with:
-          name: vpn-inspection-${{ github.sha }}
-          path: ${{ runner.temp }}/vpn-inspection.json
-          retention-days: 7
-          if-no-files-found: error
+        run: bash .github/scripts/private-run.sh python tools/vpn/deploy/verify_inventory.py

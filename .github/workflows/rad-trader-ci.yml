@@ -140,11 +140,17 @@ jobs:
       - name: Probe public Oracle and IBKR endpoints without credentials
         run: python -m rad.diagnostics --network
 
+  publication_guard:
+    needs: scope
+    if: github.repository_id == '1493607562' && github.ref == 'refs/heads/master' && needs.scope.outputs.release == 'true'
+    uses: ./.github/workflows/privacy-ci.yml
+
   bootstrap_runtime:
     if: >-
-      github.event.repository.private == true && (github.ref == 'refs/heads/master' && github.event_name == 'workflow_dispatch' && inputs.bootstrap_host)
+      github.repository_id == '1493607562' && vars.PRODUCTION_MIGRATED == 'true' && (github.ref == 'refs/heads/master' && github.event_name == 'workflow_dispatch' && inputs.bootstrap_host)
     name: Bootstrap verified private host runtime once
-    needs: verify
+    needs: [verify, publication_guard]
+    environment: rad-operator
     runs-on: ubuntu-latest
     timeout-minutes: 15
     concurrency:
@@ -169,23 +175,26 @@ jobs:
           oauth-client-id: ${{ secrets.RAD_TS_OAUTH_CLIENT_ID }}
           oauth-secret: ${{ secrets.RAD_TS_OAUTH_SECRET }}
           tags: tag:rad-deploy
+          log-mode: quiet
+          use-cache: false
       - name: Install reviewed receiver, service and disconnected runtime through pinned private SSH
         env:
           RELEASE_SHA: ${{ github.sha }}
           RAD_DEPLOY_HOST: ${{ secrets.RAD_DEPLOY_HOST }}
           RAD_DEPLOY_JUMP_HOST: ${{ secrets.RAD_DEPLOY_JUMP_HOST }}
-          RAD_DEPLOY_KNOWN_HOSTS: ${{ secrets.RAD_DEPLOY_KNOWN_HOSTS }}
           RAD_DEPLOY_SSH_KEY: ${{ secrets.RAD_DEPLOY_SSH_KEY }}
+          RAD_DEPLOY_KNOWN_HOSTS: ${{ secrets.RAD_DEPLOY_KNOWN_HOSTS }}
           RAD_OCI_ADMIN_SSH_KEY: ${{ secrets.RAD_OCI_ADMIN_SSH_KEY }}
           RAD_PRIVATE_ORIGIN: ${{ secrets.RAD_PRIVATE_ORIGIN }}
           RAD_TAILNET_USER: ${{ secrets.RAD_TAILNET_USER }}
-        run: python tools/ibkr-trader/deploy/bootstrap_runtime.py "${{ runner.temp }}/rad-release/rad-trader.tar.gz"
+        run: bash .github/scripts/private-run.sh python tools/ibkr-trader/deploy/bootstrap_runtime.py "${{ runner.temp }}/rad-release/rad-trader.tar.gz"
 
   deploy:
     if: >-
-      github.event.repository.private == true && (!cancelled() && needs.scope.outputs.release == 'true' && needs.verify.result == 'success' && (needs.bootstrap_runtime.result == 'success' || needs.bootstrap_runtime.result == 'skipped') && github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'))
+      github.repository_id == '1493607562' && vars.PRODUCTION_MIGRATED == 'true' && (!cancelled() && needs.scope.outputs.release == 'true' && needs.verify.result == 'success' && needs.publication_guard.result == 'success' && (needs.bootstrap_runtime.result == 'success' || needs.bootstrap_runtime.result == 'skipped') && github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'))
     name: Deploy tested release to Oracle
-    needs: [scope, verify, bootstrap_runtime]
+    needs: [scope, verify, bootstrap_runtime, publication_guard]
+    environment: rad-deploy
     runs-on: ubuntu-latest
     timeout-minutes: 10
     concurrency:
@@ -226,13 +235,15 @@ jobs:
           oauth-client-id: ${{ secrets.RAD_TS_OAUTH_CLIENT_ID }}
           oauth-secret: ${{ secrets.RAD_TS_OAUTH_SECRET }}
           tags: tag:rad-deploy
+          log-mode: quiet
+          use-cache: false
       - name: Install, restart, health check and roll back on failure
         env:
           RAD_DEPLOY_HOST: ${{ secrets.RAD_DEPLOY_HOST }}
           RAD_DEPLOY_JUMP_HOST: ${{ secrets.RAD_DEPLOY_JUMP_HOST }}
           RAD_DEPLOY_SSH_KEY: ${{ secrets.RAD_DEPLOY_SSH_KEY }}
           RAD_DEPLOY_KNOWN_HOSTS: ${{ secrets.RAD_DEPLOY_KNOWN_HOSTS }}
-        run: bash tools/ibkr-trader/deploy/ci.sh "${{ runner.temp }}/rad-release/rad-trader.tar.gz"
+        run: bash .github/scripts/private-run.sh bash tools/ibkr-trader/deploy/ci.sh "${{ runner.temp }}/rad-release/rad-trader.tar.gz"
       - name: Record deployed commit
         env:
           RELEASE_SHA: ${{ github.sha }}
@@ -240,9 +251,10 @@ jobs:
 
   activate_broker_only:
     if: >-
-      github.event.repository.private == true && (!cancelled() && needs.deploy.result == 'success' && (needs.scope.outputs.controller == 'true' || (github.event_name == 'workflow_dispatch' && inputs.activate_broker_only)) && github.ref == 'refs/heads/master' && !(github.event_name == 'workflow_dispatch' && (inputs.setup_readonly || inputs.bootstrap_host)))
+      github.repository_id == '1493607562' && vars.PRODUCTION_MIGRATED == 'true' && (!cancelled() && needs.deploy.result == 'success' && (github.event_name == 'workflow_dispatch' && inputs.activate_broker_only) && github.ref == 'refs/heads/master' && !(github.event_name == 'workflow_dispatch' && (inputs.setup_readonly || inputs.bootstrap_host)))
     name: Activate isolated IBKR-only login on existing Oracle host
     needs: [scope, deploy]
+    environment: rad-operator
     runs-on: ubuntu-latest
     timeout-minutes: 15
     concurrency:
@@ -263,22 +275,26 @@ jobs:
           oauth-client-id: ${{ secrets.RAD_TS_OAUTH_CLIENT_ID }}
           oauth-secret: ${{ secrets.RAD_TS_OAUTH_SECRET }}
           tags: tag:rad-deploy
+          log-mode: quiet
+          use-cache: false
       - name: Install dedicated reset controller and verify fresh-login fence
         env:
           RELEASE_SHA: ${{ github.sha }}
           RAD_DEPLOY_HOST: ${{ secrets.RAD_DEPLOY_HOST }}
           RAD_DEPLOY_JUMP_HOST: ${{ secrets.RAD_DEPLOY_JUMP_HOST }}
+          RAD_DEPLOY_SSH_KEY: ${{ secrets.RAD_DEPLOY_SSH_KEY }}
           RAD_DEPLOY_KNOWN_HOSTS: ${{ secrets.RAD_DEPLOY_KNOWN_HOSTS }}
           RAD_OCI_ADMIN_SSH_KEY: ${{ secrets.RAD_OCI_ADMIN_SSH_KEY }}
           RAD_TURNSTILE_SITEKEY: ${{ secrets.RAD_TURNSTILE_SITEKEY }}
           RAD_TURNSTILE_SECRET: ${{ secrets.RAD_TURNSTILE_SECRET }}
-        run: python tools/ibkr-trader/deploy/bootstrap_tenants.py
+        run: bash .github/scripts/private-run.sh python tools/ibkr-trader/deploy/bootstrap_tenants.py
 
   production_browser:
     if: >-
-      github.event.repository.private == true && (!cancelled() && needs.deploy.result == 'success' && (needs.activate_broker_only.result == 'success' || needs.activate_broker_only.result == 'skipped') && github.ref == 'refs/heads/master')
+      github.repository_id == '1493607562' && vars.PRODUCTION_MIGRATED == 'true' && (!cancelled() && needs.deploy.result == 'success' && (needs.activate_broker_only.result == 'success' || needs.activate_broker_only.result == 'skipped') && github.ref == 'refs/heads/master')
     name: Production Playwright read-only acceptance
     needs: [deploy, activate_broker_only]
+    environment: rad-live-check
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -297,14 +313,15 @@ jobs:
           RAD_OCI_PUBLIC_HOST: ${{ secrets.RAD_OCI_PUBLIC_HOST }}
           RAD_VIEW_PASSWORD: ${{ secrets.RAD_VIEW_PASSWORD }}
           RAD_TURNSTILE_SITEKEY: ${{ secrets.RAD_TURNSTILE_SITEKEY }}
-        run: python tools/ibkr-trader/tests/live_overview.py
+        run: bash .github/scripts/private-run.sh python tools/ibkr-trader/tests/live_overview.py
 
 
   setup_readonly:
     if: >-
-      github.event.repository.private == true && (!cancelled() && needs.verify.result == 'success' && needs.deploy.result == 'success' && github.ref == 'refs/heads/master' && github.event_name == 'workflow_dispatch' && inputs.setup_readonly)
+      github.repository_id == '1493607562' && vars.PRODUCTION_MIGRATED == 'true' && (!cancelled() && needs.verify.result == 'success' && needs.deploy.result == 'success' && github.ref == 'refs/heads/master' && github.event_name == 'workflow_dispatch' && inputs.setup_readonly)
     name: Set up authenticated public read-only viewer
     needs: [verify, deploy]
+    environment: rad-operator
     runs-on: ubuntu-latest
     timeout-minutes: 35
     concurrency:
@@ -333,12 +350,15 @@ jobs:
           oauth-client-id: ${{ secrets.RAD_TS_OAUTH_CLIENT_ID }}
           oauth-secret: ${{ secrets.RAD_TS_OAUTH_SECRET }}
           tags: tag:rad-deploy
+          log-mode: quiet
+          use-cache: false
       - name: Install and verify the protected read-only front door
         env:
           RAD_GATEWAY_AGENT_JAR: ${{ runner.temp }}/rad-agent/gateway-agent.jar
           RELEASE_SHA: ${{ github.sha }}
           RAD_DEPLOY_HOST: ${{ secrets.RAD_DEPLOY_HOST }}
           RAD_DEPLOY_JUMP_HOST: ${{ secrets.RAD_DEPLOY_JUMP_HOST }}
+          RAD_DEPLOY_SSH_KEY: ${{ secrets.RAD_DEPLOY_SSH_KEY }}
           RAD_DEPLOY_KNOWN_HOSTS: ${{ secrets.RAD_DEPLOY_KNOWN_HOSTS }}
           RAD_OCI_ADMIN_SSH_KEY: ${{ secrets.RAD_OCI_ADMIN_SSH_KEY }}
           RAD_OCI_PUBLIC_HOST: ${{ secrets.RAD_OCI_PUBLIC_HOST }}
@@ -346,7 +366,7 @@ jobs:
           RAD_OCI_CONFIG: ${{ secrets.RAD_OCI_CONFIG }}
           RAD_OCI_API_KEY: ${{ secrets.RAD_OCI_API_KEY }}
           RAD_VIEW_PASSWORD: ${{ secrets.RAD_VIEW_PASSWORD }}
-        run: python tools/ibkr-trader/deploy/bootstrap_readonly.py
+        run: bash .github/scripts/private-run.sh python tools/ibkr-trader/deploy/bootstrap_readonly.py
       - name: Install official browser for protected live Gateway smoke
         run: |
           python -m pip install 'playwright==1.62.0'
@@ -355,5 +375,5 @@ jobs:
         env:
           RAD_OCI_PUBLIC_HOST: ${{ secrets.RAD_OCI_PUBLIC_HOST }}
           RAD_VIEW_PASSWORD: ${{ secrets.RAD_VIEW_PASSWORD }}
-        run: python tools/ibkr-trader/tests/live_gateway.py
+        run: bash .github/scripts/private-run.sh python tools/ibkr-trader/tests/live_gateway.py
 

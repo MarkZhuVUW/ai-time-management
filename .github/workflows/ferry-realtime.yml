@@ -16,7 +16,8 @@ concurrency:
 jobs:
   deploy:
     if: >-
-      github.event.repository.private == true && (github.ref == 'refs/heads/master')
+      github.repository_id == '1493607562' && vars.PRODUCTION_MIGRATED == 'true' && (github.ref == 'refs/heads/master' && github.event_name == 'workflow_dispatch')
+    environment: ferry-operator
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -61,12 +62,14 @@ jobs:
           oauth-client-id: ${{ secrets.RAD_TS_OAUTH_CLIENT_ID }}
           oauth-secret: ${{ secrets.RAD_TS_OAUTH_SECRET }}
           tags: tag:rad-deploy
+          log-mode: quiet
+          use-cache: false
       - name: Deploy independent Ferry service over pinned private transport
         env:
           AT_API_KEY: ${{ secrets.AT_API_KEY }}
-          RAD_DEPLOY_HOST: ${{ secrets.RAD_DEPLOY_HOST }}
+          RAD_DEPLOY_HOST: ${{ secrets.RAD_DEPLOY_JUMP_HOST || secrets.RAD_DEPLOY_HOST }}
           RAD_DEPLOY_KNOWN_HOSTS: ${{ secrets.RAD_DEPLOY_KNOWN_HOSTS }}
           RAD_OCI_ADMIN_SSH_KEY: ${{ secrets.RAD_OCI_ADMIN_SSH_KEY }}
           RAD_OCI_PUBLIC_HOST: ${{ secrets.RAD_OCI_PUBLIC_HOST }}
           FERRY_STAGE: ${{ runner.temp }}/ferry-site
-        run: python3 tools/ferry-dashboard/deploy/install.py
+        run: bash .github/scripts/private-run.sh python3 tools/ferry-dashboard/deploy/install.py

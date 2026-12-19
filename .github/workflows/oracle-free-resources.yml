@@ -10,9 +10,9 @@ on:
     inputs:
       action:
         type: choice
-        options: [inventory, apply]
+        options: [inventory]
         default: inventory
-        description: Reconcile existing resources or create guarded Always Free resources
+        description: Read-only inventory (provisioning is an owner-operated local task)
 permissions:
   contents: read
 concurrency:
@@ -21,7 +21,8 @@ concurrency:
 jobs:
   shared-free-resources:
     if: >-
-      github.event.repository.private == true && (github.ref == 'refs/heads/master')
+      github.repository_id == '1493607562' && vars.PRODUCTION_MIGRATED == 'true' && (github.ref == 'refs/heads/master' && github.event_name == 'workflow_dispatch')
+    environment: oracle-operator
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -36,19 +37,10 @@ jobs:
         run: python -m unittest discover -s tools/oracle-free-resources/tests -v
       - name: Reconcile approved free resources
         env:
-          GH_TOKEN: ${{ secrets.PAT }}
           RAD_OCI_CONFIG: ${{ secrets.RAD_OCI_CONFIG }}
           RAD_OCI_API_KEY: ${{ secrets.RAD_OCI_API_KEY }}
           OCI_FREE_ATP_ADMIN_PASSWORD: ${{ secrets.OCI_FREE_ATP_ADMIN_PASSWORD }}
           OCI_FREE_ADW_ADMIN_PASSWORD: ${{ secrets.OCI_FREE_ADW_ADMIN_PASSWORD }}
           OCI_FREE_MYSQL_ADMIN_PASSWORD: ${{ secrets.OCI_FREE_MYSQL_ADMIN_PASSWORD }}
-          RESOURCE_ACTION: ${{ inputs.action || 'inventory' }}
-        run: python tools/oracle-free-resources/manage.py "$RESOURCE_ACTION"
-      - name: Preserve redacted resource outcomes
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: oracle-free-resource-status
-          path: oracle-free-status.json
-          if-no-files-found: ignore
-          retention-days: 30
+          RESOURCE_ACTION: inventory
+        run: bash .github/scripts/private-run.sh python tools/oracle-free-resources/manage.py "$RESOURCE_ACTION"

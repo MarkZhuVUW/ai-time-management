@@ -39,42 +39,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  refresh:
-    if: github.event.repository.private == true && github.ref == 'refs/heads/master' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    outputs:
-      revision: ${{ steps.snapshot.outputs.revision }}
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          ref: master
-          sparse-checkout: tools/wealth-calculator
-      - name: Install official table readers
-        run: |
-          if ! /usr/bin/python3 -c 'import lxml' || ! command -v pdftotext >/dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y python3-lxml poppler-utils
-          fi
-      - name: Validate and persist public tax schedules
-        id: snapshot
-        run: |
-          /usr/bin/python3 tools/wealth-calculator/scripts/refresh_tax.py
-          node --test tools/wealth-calculator/calculator.test.mjs tools/wealth-calculator/sensitivity.unit.test.mjs tools/wealth-calculator/sensitivity.integration.test.mjs
-          file=tools/wealth-calculator/site/tax-data.mjs
-          if ! git diff --quiet -- "$file"; then
-            git config user.name 'github-actions[bot]'
-            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-            git add -- "$file"
-            git commit -m 'Refresh verified government tax schedules'
-            git push origin HEAD:master
-          fi
-          echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
   plan:
-    needs: refresh
-    if: ${{ !cancelled() && (needs.refresh.result == 'skipped' || needs.refresh.result == 'success') && (github.ref == 'refs/heads/master' || github.event_name == 'pull_request') }}
+    if: github.ref == 'refs/heads/master' || github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -89,7 +55,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: ${{ needs.refresh.outputs.revision || github.sha }}
+          ref: ${{ github.sha }}
           sparse-checkout: .github
           fetch-depth: 1
       - name: Test release routing
@@ -104,7 +70,7 @@ jobs:
           set -euo pipefail
           echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           selector=.github/scripts/pages_plan.py
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch || "$GITHUB_EVENT_NAME" == schedule ]]; then
             python3 "$selector" --force </dev/null
             exit 0
           fi
@@ -141,10 +107,16 @@ jobs:
             python3 "$selector" --force </dev/null
           fi
 
-  package:
+  publication_guard:
     needs: plan
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.needed == 'true' }}
+    if: github.repository_id == '1493607562' && github.ref == 'refs/heads/master' && needs.plan.outputs.needed == 'true'
+    uses: ./.github/workflows/privacy-ci.yml
+
+  package:
+    needs: [plan, publication_guard]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.needed == 'true' && (needs.publication_guard.result == 'success' || (github.event_name == 'pull_request' && needs.publication_guard.result == 'skipped')) }}
     name: Selected project checks & Pages package
+    environment: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/master' && github.repository_id == '1493607562' && 'github-pages' || 'public-ci' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     # One official image supplies both browsers and their OS dependencies.
@@ -185,6 +157,25 @@ jobs:
           if [[ "$NEED_PORTFOLIO" == true || "$NEED_FERRY" == true || "$GITHUB_EVENT_NAME" != pull_request ]]; then
             python -m pip install --disable-pip-version-check playwright==1.58.0
           fi
+      # Update public tax tables for every production artifact without granting the CI bot
+      # write access to master. A failed official refresh preserves the deployed site.
+      - name: Refresh official tax tables (no repository write)
+        if: github.repository_id == '1493607562' && github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+        run: |
+          set -euo pipefail
+          if ! /usr/bin/python3 -c 'import lxml' || ! command -v pdftotext >/dev/null; then
+            apt-get update -qq
+            apt-get install -y python3-lxml poppler-utils
+          fi
+          /usr/bin/python3 tools/wealth-calculator/scripts/refresh_tax.py
+          node --test tools/wealth-calculator/calculator.test.mjs tools/wealth-calculator/sensitivity.unit.test.mjs tools/wealth-calculator/sensitivity.integration.test.mjs
+      - name: Restore explicitly published portfolio content from protected configuration
+        if: github.repository_id == '1493607562' && github.event_name != 'pull_request' && github.ref == 'refs/heads/master' && vars.PAGES_CONTENT_READY == 'true'
+        env:
+          PORTFOLIO_INDEX: ${{ secrets.PORTFOLIO_INDEX }}
+          PORTFOLIO_RESUME: ${{ secrets.PORTFOLIO_RESUME }}
+          PORTFOLIO_FAVICON: ${{ secrets.PORTFOLIO_FAVICON }}
+        run: python3 tools/portfolio/scripts/restore_published.py
       - name: Stage calculator (required for shared production artifact)
         if: needs.plan.outputs.wealth == 'true' || github.event_name != 'pull_request'
         run: python3 tools/wealth-calculator/scripts/stage.py dist/wealth-calculator
@@ -203,7 +194,7 @@ jobs:
       - name: Stage Ferry Express (required for shared production artifact)
         if: needs.plan.outputs.ferry == 'true' || github.event_name != 'pull_request'
         env:
-          FERRY_REALTIME_URL: ${{ vars.FERRY_REALTIME_URL }}
+          FERRY_REALTIME_URL: ${{ secrets.FERRY_REALTIME_URL || vars.FERRY_REALTIME_URL }}
         run: python3 tools/ferry-dashboard/scripts/stage.py dist/ferry-dashboard
       - name: Wealth L1 — unit and model regressions
         if: needs.plan.outputs.wealth == 'true'
@@ -218,7 +209,7 @@ jobs:
           WEALTH_BROWSER=chromium WEALTH_MOBILE=0 node --test tools/wealth-calculator/browser.test.mjs
           WEALTH_BROWSER=webkit WEALTH_MOBILE=1 node --test tools/wealth-calculator/browser.test.mjs
       - name: Portfolio — static, Chromium and WebKit regression
-        if: needs.plan.outputs.portfolio == 'true'
+        if: needs.plan.outputs.portfolio == 'true' || github.event_name != 'pull_request'
         run: |
           node --check tools/portfolio/site/main.js
           python tools/portfolio/tests/check_static.py
@@ -248,7 +239,7 @@ jobs:
   deploy:
     name: Deploy / ${{ needs.plan.outputs.revision }}
     needs: [plan, package]
-    if: ${{ github.event.repository.private == true && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.needed == 'true' && needs.package.result == 'success' && github.ref == 'refs/heads/master' && github.event_name != 'pull_request' }}
+    if: ${{ github.repository_id == '1493607562' && vars.PAGES_CONTENT_READY == 'true' && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.needed == 'true' && needs.package.result == 'success' && github.ref == 'refs/heads/master' && github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

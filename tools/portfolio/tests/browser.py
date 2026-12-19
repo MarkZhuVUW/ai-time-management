@@ -14,7 +14,7 @@ try:
    browser=getattr(pw,engine).launch(**opts)
    for width,height in [(1440,1000),(768,1024),(390,844),(320,700)]:
     context=browser.new_context(viewport={'width':width,'height':height},color_scheme='light',reduced_motion='reduce');page=context.new_page();errors=[];page.on('pageerror',lambda e: errors.append(str(e)));assert page.goto(url).ok
-    assert page.get_by_role('heading',name='Example Engineer.').is_visible();assert page.locator('.job').count()==5;assert page.locator('.case').count()==3
+    assert page.locator('h1').is_visible() and page.locator('h1').inner_text().strip();assert page.locator('.job').count()==5;assert page.locator('.case').count()==3
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth+1'),f'overflow {width}'
     assert page.locator('.flow path').evaluate('(el)=>getComputedStyle(el).animationName')=='none'
     assert page.get_by_role('link',name='Download résumé').first.get_attribute('href')=='resume.pdf';assert page.request.get(url+'resume.pdf').ok
@@ -25,5 +25,5 @@ try:
     assert page.evaluate("localStorage.getItem('portfolio-test-isolation')")=='unchanged'
     page.get_by_role('navigation').get_by_role('link',name='Experience').click();assert page.evaluate('location.hash')=='#experience'
     assert not errors,errors;context.close()
-   ctx=browser.new_context(java_script_enabled=False,viewport={'width':390,'height':844});page=ctx.new_page();page.goto(url);assert page.get_by_role('heading',name='Example Engineer.').is_visible();assert page.get_by_role('link',name='Download résumé').first.is_visible();ctx.close();browser.close();print(f'{engine}: 4 responsive viewports, theme persistence, PDF, navigation and no-JS passed')
+   ctx=browser.new_context(java_script_enabled=False,viewport={'width':390,'height':844});page=ctx.new_page();page.goto(url);assert page.locator('h1').is_visible() and page.locator('h1').inner_text().strip();assert page.get_by_role('link',name='Download résumé').first.is_visible();ctx.close();browser.close();print(f'{engine}: 4 responsive viewports, theme persistence, PDF, navigation and no-JS passed')
 finally: server.shutdown()

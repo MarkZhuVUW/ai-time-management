@@ -15,7 +15,8 @@ concurrency:
 jobs:
   oracle:
     if: >-
-      github.event.repository.private == true && (github.ref == 'refs/heads/master')
+      github.repository_id == '1493607562' && vars.PRODUCTION_MIGRATED == 'true' && (github.ref == 'refs/heads/master')
+    environment: vpn-operator
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -28,38 +29,13 @@ jobs:
       - run: python -m pip install 'oci==2.193.0'
       - run: python -m unittest discover -s tools/vpn/tests -v
       - run: bash -n tools/vpn/deploy/server.sh
-      - name: Prepare independent VPN infrastructure SSH key
-        if: false
-        env:
-          GH_TOKEN: ${{ secrets.PAT }}
-          VPN_OCI_ADMIN_SSH_KEY: ${{ secrets.VPN_OCI_ADMIN_SSH_KEY }}
-        run: |
-          python3 - <<'PY'
-          import os, subprocess
-          from pathlib import Path
-          os.umask(0o077)
-          path = Path(os.environ["RUNNER_TEMP"]) / "vpn-oci-admin"
-          value = os.environ.get("VPN_OCI_ADMIN_SSH_KEY")
-          if value:
-              path.write_text(value.rstrip() + "\n")
-          else:
-              names = subprocess.check_output(["gh","api","repos/"+os.environ["GITHUB_REPOSITORY"]+"/actions/secrets","--paginate","--jq",".secrets[].name"],text=True).splitlines()
-              if "VPN_OCI_ADMIN_SSH_KEY" in names:
-                  raise SystemExit("Existing key unavailable; refusing rotation")
-              subprocess.run(["ssh-keygen","-q","-t","ed25519","-N","","-C","vpn-infrastructure","-f",str(path)],check=True)
-              subprocess.run(["gh","secret","set","VPN_OCI_ADMIN_SSH_KEY","--repo",os.environ["GITHUB_REPOSITORY"]],input=path.read_bytes(),check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-          pub = path.with_suffix(".pub")
-          pub.write_bytes(subprocess.check_output(["ssh-keygen","-y","-f",str(path)]))
-          with open(os.environ["GITHUB_ENV"],"a") as stream:
-              stream.write("VPN_ADMIN_PUBLIC_KEY_FILE="+str(pub)+"\n")
-          PY
       - name: Signed OCI inventory or isolated VPN provisioning
         env:
           RAD_OCI_CONFIG: ${{ secrets.RAD_OCI_CONFIG }}
           RAD_OCI_API_KEY: ${{ secrets.RAD_OCI_API_KEY }}
           VPN_PEER_PUBLIC_KEY: ${{ secrets.VPN_PEER_PUBLIC_KEY }}
           VPN_ACTION: inventory
-        run: python tools/vpn/deploy/oracle.py "$VPN_ACTION"
+        run: bash .github/scripts/private-run.sh python tools/vpn/deploy/oracle.py "$VPN_ACTION"
       - name: Remove temporary VPN SSH key
         if: always()
         run: rm -f "$RUNNER_TEMP/vpn-oci-admin" "$RUNNER_TEMP/vpn-oci-admin.pub"
