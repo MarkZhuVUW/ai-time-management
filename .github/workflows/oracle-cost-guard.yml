@@ -1,0 +1,59 @@
+name: Oracle cost alerts and free-resource verification
+on:
+  push:
+    branches: [master]
+    paths:
+      - '.github/workflows/oracle-cost-guard.yml'
+      - '.github/scripts/oracle_cost_guard.py'
+      - '.github/scripts/test_oracle_cost_guard.py'
+  workflow_dispatch:
+    inputs:
+      repair_alerts:
+        description: Reconcile the owner's existing native email cost alerts
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: rad-trader-oracle-infrastructure
+  cancel-in-progress: false
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install 'oci==2.193.0'
+      - name: Test cost reporting and idempotent alert reconciliation
+        run: python -m unittest discover -s .github/scripts -p test_oracle_cost_guard.py -v
+  verify:
+    needs: test
+    if: github.repository_id == '1493607562' && github.ref == 'refs/heads/master' && github.event_name == 'workflow_dispatch' && vars.PRODUCTION_MIGRATED == 'true'
+    environment: oracle-operator
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install 'oci==2.193.0'
+      - name: Verify native alerts, recorded costs and effective free-resource quotas
+        env:
+          RAD_OCI_CONFIG: ${{ secrets.RAD_OCI_CONFIG }}
+          RAD_OCI_API_KEY: ${{ secrets.RAD_OCI_API_KEY }}
+          REPAIR_ALERTS: ${{ inputs.repair_alerts }}
+        run: |
+          if [ "$REPAIR_ALERTS" = 'true' ]; then
+            bash .github/scripts/private-run.sh python .github/scripts/oracle_cost_guard.py --repair-alerts
+          else
+            bash .github/scripts/private-run.sh python .github/scripts/oracle_cost_guard.py
+          fi
+
