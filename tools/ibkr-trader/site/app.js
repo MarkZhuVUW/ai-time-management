@@ -796,9 +796,9 @@ function renderChart(keepSelection=false) {
   $('matched-portfolio-return').textContent=signedPercent(comparisonReturn?.portfolio);
   $('matched-portfolio-metric').hidden=indexOnly;
   $('benchmark-summary-period').textContent=comparisonReturn
-    ?`${comparisonReturn.start} — ${comparisonReturn.end} · ${indexOnly?'Index only · no portfolio history':'Common confirmed dates'}`
+    ?`${comparisonReturn.start} — ${comparisonReturn.end} · ${indexOnly?'Index only · no portfolio history':'Common confirmed dates · Portfolio cash-adjusted chained return'}`
     :'No common confirmed dates';
-  $('benchmark-label').textContent=benchmark?(benchmark.method==='INDEX_LEVEL_LOCAL'?'Benchmark · '+benchmark.currency+' Local Index':'Benchmark · NZD Total Return'):'Benchmark';
+  $('benchmark-label').textContent=benchmark?(benchmark.method==='INDEX_LEVEL_LOCAL'?'Benchmark · '+benchmark.currency+' Local Index':'Benchmark · NZD Index Return'):'Benchmark';
   const values=plotted.flatMap(p=>[p.value,...(p.benchmark===undefined?[]:[p.benchmark])]),bounds=[Math.min(0,...values),Math.max(0,...values)];
   $('portfolio-path').setAttribute('d',indexOnly?'':path(plotted,'value',900,300,bounds));
   $('benchmark-path').setAttribute('d',indexOnly?path(plotted,'value',900,300,bounds):shared.length?path(shared.filter(p=>p.benchmark!==undefined),'benchmark',900,300,bounds,plotted.length):'');
