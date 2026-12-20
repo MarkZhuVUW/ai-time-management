@@ -98,6 +98,7 @@
   <p id="ibkr-time" role="timer" aria-live="off"></p>
   <p class="footnote" id="ibkr-tip">如果没有通知，请打开 IBKR Mobile 查看是否有待批准的登录。只批准你刚发起的请求。</p>
 </div>
+<button type="button" class="primary" id="ibkr-switch-account" hidden>断开旧账户并重新登录</button>
 <button type="button" class="secondary" id="ibkr-retry" hidden>没收到验证？重新准备登录</button>
 <details id="gateway-advanced" class="gateway-advanced"><summary>连接诊断（高级）</summary><p class="footnote">官方窗口仅用于检查验证状态。投资数据在看板展示。</p><iframe id="gateway-frame" title="IBKR 官方网关登录窗口" referrerpolicy="no-referrer" allow="fullscreen" hidden></iframe><a id="gateway-login" href="/gateway/vnc.html?autoconnect=1&amp;resize=scale&amp;path=gateway/websockify" target="_blank" rel="noopener noreferrer">独立窗口打开</a></details>
 </section><div class="gateway-dialog-footer"><span class="footnote">只读访问 · 手机二次验证</span><button id="gateway-finish" class="primary">返回看板并检查连接</button></div>

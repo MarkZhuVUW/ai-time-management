@@ -179,6 +179,7 @@ function brokerControls(){
   $('ibkr-reset').hidden=!manual;
   $('ibkr-reset').disabled=!manual;
   $('ibkr-wait').hidden=!approval;
+  $('ibkr-switch-account').hidden=brokerPhase!=='mismatch'||!residentMode;
   $('ibkr-retry').hidden=!stopped&&!(approval&&residentMode&&Date.now()>=brokerRetryAt);
   $('ibkr-retry').textContent=stopped?'重新检查连接':'没收到验证？重新准备登录';
 }
@@ -586,7 +587,8 @@ document.querySelectorAll('[data-gateway-open]').forEach(button=>button.addEvent
 }));
 function rejectMismatchedAccount(){
   nextBrokerGeneration();clearBrokerFields();
-  brokerStep('mismatch','当前账户与原账户不一致。请关闭窗口，断开 IBKR 后再登录。');
+  clearAccount('检测到不同的 IBKR 账户');
+  brokerStep('mismatch','已阻止不同账户的数据混用。断开旧连接后，可重新选择 Paper 或实盘登录。');
 }
 async function checkBrokerSnapshot(generation,session){
   const active=()=>brokerCurrent(generation,session)&&brokerCanPoll();
@@ -788,10 +790,12 @@ $('logout').addEventListener('click',()=>action(async()=>{
   if(result.broker_retained){showOwnerProof(true);notify('网页已锁定；IBKR 后台连接保持运行。');}
   else notify('已安全退出');
 }));
-$('disconnect-ibkr').addEventListener('click',()=>action(async()=>{
+function disconnectBroker(){return action(async()=>{
   if(!confirm('断开 IBKR 将结束券商连接，下次需要重新验证。继续？'))return;
   await api('/api/disconnect',{},120000);clearPrivate();ownerReauth=false;ownerUnlock=false;hideCaptcha();$('password-label').hidden=true;$('password').disabled=true;$('password').required=false;$('entry-button').textContent='登录 IBKR';notify('已断开 IBKR；后台预热登录窗口。');
-}));
+});}
+$('disconnect-ibkr').addEventListener('click',disconnectBroker);
+$('ibkr-switch-account').addEventListener('click',disconnectBroker);
 function performancePoints(){
   const {date,nav}=valuation;
   return {date,all:liveHistory(history.portfolio,nav,date,history.confirmed_through)};

@@ -29,7 +29,7 @@ class OwnBridge:
         self.broker=broker;self.state="login_ready"
     def status(self):return response(self.state)
     def login(self,body):
-        identity,nav={"alice":("U123","1111"),"bob":("U456","2222")}[body["username"]]
+        identity,nav={"alice":("U123","1111"),"bob":("U456","2222"),"paper":("DU789","3333")}[body["username"]]
         self.broker.identity=identity;self.broker.nav=nav;self.broker.offline=False
         self.state="awaiting_confirmation"
         return response(self.state)
@@ -392,13 +392,47 @@ def run_resident():
                     expect(page.locator("#gateway-dialog")).to_be_hidden()
                     assert counts["prepare"]==old_prepare and counts["release"]==old_release
                     assert next(c["value"] for c in context.cookies() if c["name"]=="rad_session")!=old_cookie
-                    session=context.request.get(app.origin+"/api/session").json()
-                    assert context.request.post(app.origin+"/api/disconnect",data={},headers={"Origin":app.origin,"X-CSRF-Token":session["csrf"]}).status==200
+                    # Simulate the real out-of-band broker account change. The
+                    # application must reject it without displaying the new NAV,
+                    # or inheriting the old account's history/session.
+                    runtime[0].identity="DU456";runtime[0].nav="999999"
+                    expect(page.locator("#gateway-open")).to_be_visible(timeout=12000)
+                    expect(page.locator("#nav")).to_have_text("—")
+                    page.locator("#gateway-open").click()
+                    expect(page.locator("#ibkr-step")).to_have_text("账户不一致",timeout=20000)
+                    expect(page.locator("#ibkr-switch-account")).to_be_visible()
+                    expect(page.locator("#nav")).to_have_text("—")
+                    revoked_cookie=next(c["value"] for c in context.cookies() if c["name"]=="rad_session")
+                    # Confirmation is an explicit user decision, not an
+                    # automatic rebinding of the logged-in account.
+                    page.once("dialog",lambda dialog:dialog.dismiss())
+                    page.locator("#ibkr-switch-account").click()
+                    expect(page.locator("#ibkr-switch-account")).to_be_visible()
+                    assert state.exists()
+                    page.once("dialog",lambda dialog:dialog.accept())
+                    with page.expect_response(lambda res:res.url.endswith("/api/disconnect") and res.status==200):
+                        page.locator("#ibkr-switch-account").click()
+                    expect(page.locator("#entry-button")).to_be_visible(timeout=20000)
+                    assert guest.request.get(app.origin+"/api/dashboard",headers={"Cookie":"rad_session="+revoked_cookie}).status==401
                     assert not state.exists()
                     assert context.request.get(app.origin+"/api/dashboard").status==401
                     app.tenant_pool.warm()
                     assert counts["prepare"]==warmed+3
                     assert guest.request.get(app.origin+"/health").json()["gateway_ready"] is True
+                    page.locator("#entry-button").click()
+                    expect(page.locator("#ibkr-connect")).to_be_enabled(timeout=20000)
+                    page.locator(".paper-toggle").click()
+                    page.locator("#ibkr-username").fill("paper")
+                    page.locator("#ibkr-password").fill("synthetic-paper-only")
+                    page.locator("#ibkr-connect").click()
+                    expect(page.locator("#gateway-dialog")).to_be_hidden(timeout=20000)
+                    expect(page.locator("#nav")).to_have_text("3,333.00",timeout=20000)
+                    assert guest.request.get(app.origin+"/api/dashboard",headers={"Cookie":"rad_session="+revoked_cookie}).status==401
+                    active=next(iter(app.tenant_pool.leases.values())).target.engine.broker
+                    assert active.mode=="PAPER" and active.account=="DU789"
+                    session=context.request.get(app.origin+"/api/session").json()
+                    assert context.request.post(app.origin+"/api/disconnect",data={},headers={"Origin":app.origin,"X-CSRF-Token":session["csrf"]}).status==200
+                    assert not state.exists()
                     print(f"{name}: resident startup before login, one-day inactivity, cookie restore after backend restart, guest denial and rewarm PASS")
                 finally:context.close();guest.close();browser.close()
         finally:server.shutdown();server.server_close();thread.join()
