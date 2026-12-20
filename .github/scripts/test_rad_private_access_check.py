@@ -53,11 +53,15 @@ class PrivateAccessTests(unittest.TestCase):
 
     def test_distinguishes_address_scoped_https_listener_from_local_reject(self):
         self.connection.side_effect = [manager(self.ssh), ConnectionRefusedError()]
-        self.address.side_effect = [self.address.return_value, "LISTEN 0 4096 192.0.2.1:443 0.0.0.0:*"]
+        self.address.side_effect = [self.address.return_value, "LISTEN 0 4096 192.0.2.1:443 0.0.0.0:*", ""]
         self.assertEqual(self.ns["verify"]("example.test"), 47)
         self.connection.side_effect = [manager(self.ssh), ConnectionRefusedError()]
-        self.address.side_effect = [self.address.return_value, "LISTEN 0 4096 0.0.0.0:443 0.0.0.0:*"]
-        self.assertEqual(self.ns["verify"]("example.test"), 48)
+        self.address.side_effect = [self.address.return_value, "LISTEN 0 4096 0.0.0.0:443 0.0.0.0:*", ""]
+        self.assertEqual(self.ns["verify"]("example.test"), 56)
+        self.connection.side_effect = [manager(self.ssh), ConnectionRefusedError()]
+        self.address.side_effect = [self.address.return_value, "", ""]
+        with patch.object(self.ns["subprocess"], "run", return_value=types.SimpleNamespace(returncode=3)):
+            self.assertEqual(self.ns["verify"]("example.test"), 55)
 
 
 def manager(value):

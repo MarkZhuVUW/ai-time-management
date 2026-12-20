@@ -41,17 +41,25 @@ def verify(host):
     try:
         connection = socket.create_connection((ADDRESS, 443), timeout=5)
     except ConnectionRefusedError:
-        # Distinguish an address-scoped listener from a fail-closed local reject.
+        # Report only topology categories, never interface addresses or service logs.
+        def bound(family):
+            output = subprocess.check_output(
+                ["/usr/bin/ss", "-Hln", "-t", family, "sport = :443"], timeout=5, text=True)
+            return [line.split()[3].rsplit(":", 1)[0].strip("[]")
+                    for line in output.splitlines() if len(line.split()) >= 5]
         try:
-            listeners = subprocess.check_output(
-                ["/usr/bin/ss", "-Hln", "-t", "sport = :443"], timeout=5, text=True)
-            local = [line.split()[3].rsplit(":", 1)[0].strip("[]")
-                     for line in listeners.splitlines() if len(line.split()) >= 5]
-            if local and not any(value in (ADDRESS, "*", "::", "0.0.0.0") for value in local):
-                return 47
+            ipv4, ipv6 = bound("-4"), bound("-6")
         except (OSError, subprocess.SubprocessError):
-            pass
-        return 48
+            return 48
+        if ipv4 and not any(value in (ADDRESS, "*", "0.0.0.0") for value in ipv4):
+            return 47
+        if ipv4:
+            return 56
+        if ipv6:
+            return 57
+        running = subprocess.run(["systemctl", "is-active", "--quiet", "caddy.service"],
+                                 check=False, capture_output=True, timeout=5).returncode == 0
+        return 58 if running else 55
     except TimeoutError:
         return 49
     except OSError:
@@ -103,7 +111,7 @@ def main():
                    "-o", "ConnectTimeout=15", "ubuntu@" + target, "python3 -"]
         result = subprocess.run(command, input=REMOTE.replace("__HOST__", repr(tls_name)).encode(),
                                 capture_output=True, timeout=50)
-        return result.returncode if result.returncode in (0, 39, *range(42, 55)) else 24
+        return result.returncode if result.returncode in (0, 39, *range(42, 59)) else 24
 
 
 if __name__ == "__main__":
