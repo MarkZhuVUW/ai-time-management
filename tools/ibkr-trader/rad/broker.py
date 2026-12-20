@@ -55,6 +55,7 @@ class Transport:
 
 
 TERMINAL = {"Filled", "Cancelled", "Canceled", "Inactive", "ApiCancelled"}
+STRATEGY_LISTING_EXCHANGES = {"NASDAQ.NMS"}
 
 
 class UnconfiguredBroker:
@@ -62,6 +63,7 @@ class UnconfiguredBroker:
     configured = False
     account = None
     paper = False
+    strategy_execution_enabled = False
     contracts = {}
 
     def unavailable(self, *args, **kwargs):
@@ -72,12 +74,18 @@ class UnconfiguredBroker:
 
 
 class Broker:
-    def __init__(self, request, account, contracts, max_order_nzd="10000", clock=time.time):
+    def __init__(self, request, account, contracts, max_order_nzd="10000", clock=time.time,
+                 strategy_execution_enabled=False):
         if not re.fullmatch(r"(?:DU|U)[0-9]+", account):
             raise Rejected("请在私有配置中指定单一账户")
+        if type(strategy_execution_enabled) is not bool:
+            raise Rejected("策略执行开关无效")
+        if strategy_execution_enabled and not account.startswith("DU"):
+            raise Rejected("策略执行仅允许 Paper Trading 账户")
         self.request, self.account, self.contracts = request, account, contracts
         self.max_order = str(positive(max_order_nzd))
         self.clock = clock
+        self.strategy_execution_enabled = strategy_execution_enabled
 
     @property
     def paper(self):
@@ -206,6 +214,35 @@ class Broker:
             results.append({"conid": conid, **contract})
         return results
 
+    def strategy_contract(self, symbol, currency):
+        if not self.strategy_execution_enabled or not self.paper:
+            raise Rejected("Paper 策略合约核实尚未启用")
+        if not isinstance(currency, str) or not re.fullmatch(r"[A-Z]{3}", currency):
+            raise Rejected("策略币种无效")
+        matches = [item for item in self.search(symbol) if item["currency"] == currency]
+        if len(matches) != 1:
+            raise Rejected("策略证券未能唯一匹配")
+        conid = matches[0]["conid"]
+        rows = self.request("GET", "/iserver/secdef/info?" + urlencode({"conid": conid, "sectype": "STK"}))
+        if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+            raise Rejected("策略证券详情无法唯一核实")
+        row = rows[0]
+        resolved_conid = str(row.get("conid", row.get("con_id", "")))
+        resolved_symbol = row.get("ticker", row.get("symbol"))
+        security_type = row.get("secType", row.get("instrument_type"))
+        listing_exchange = row.get("listingExchange", row.get("listing_exchange"))
+        if (resolved_conid != conid or resolved_symbol != symbol or security_type != "STK"
+                or row.get("currency") != currency or listing_exchange not in STRATEGY_LISTING_EXCHANGES):
+            raise Rejected("目前仅支持已核实的 Nasdaq NMS 普通股")
+        return {
+            "conid": conid,
+            "symbol": symbol,
+            "currency": currency,
+            "exchange": matches[0]["exchange"],
+            "listing_exchange": listing_exchange,
+            "sec_type": "STK",
+        }
+
     def ticket(self, order, ref):
         contract = self.contracts[str(order["conid"])]
         return {"acctId": self.account, "conid": int(order["conid"]), "secType": "STK", "orderType": "LMT",
@@ -226,6 +263,109 @@ class Broker:
 
     def submit(self, order, ref):
         return self.request("POST", f"/iserver/account/{self.account}/orders", {"orders": [self.ticket(order, ref)]})
+
+    def strategy_ticket(self, order):
+        if not self.strategy_execution_enabled or not self.paper:
+            raise Rejected("Paper 策略执行尚未启用")
+        if not isinstance(order, dict) or set(order) != {
+            "order_ref", "conid", "symbol", "currency", "listing_exchange",
+            "side", "order_type", "tif", "quantity"
+        }:
+            raise Rejected("策略订单字段无效")
+        conid = order["conid"]
+        if not isinstance(conid, str) or not re.fullmatch(r"\d{1,15}", conid) or conid not in self.contracts:
+            raise Rejected("策略证券尚未核实")
+        contract = self.contracts[conid]
+        if (contract.get("sec_type") != "STK" or contract.get("symbol") != order["symbol"]
+                or contract.get("currency") != order["currency"]
+                or order["listing_exchange"] not in STRATEGY_LISTING_EXCHANGES):
+            raise Rejected("策略订单合约、代码或币种不匹配")
+        if not isinstance(order["order_ref"], str) or not re.fullmatch(
+            r"rad-strat-[a-f0-9]{40}", order["order_ref"]
+        ):
+            raise Rejected("策略订单幂等编号无效")
+        valid = (
+            (order["side"], order["order_type"], order["tif"]) == ("BUY", "MOC", "DAY")
+            or (order["side"], order["order_type"], order["tif"]) == ("SELL", "MKT", "OPG")
+        )
+        if not valid:
+            raise Rejected("隔夜策略只允许 MOC 入场和 MOO 出场")
+        quantity = positive(order["quantity"])
+        if quantity != quantity.to_integral_value() or quantity > 1_000_000:
+            raise Rejected("策略订单数量无效")
+        return {
+            "acctId": self.account,
+            "conid": int(conid),
+            "secType": "STK",
+            "orderType": order["order_type"],
+            "side": order["side"],
+            "tif": order["tif"],
+            "quantity": int(quantity),
+            "cOID": order["order_ref"],
+            "outsideRTH": False,
+            "listingExchange": order["listing_exchange"],
+        }
+
+    def submit_strategy_order(self, order):
+        ticket = self.strategy_ticket(order)
+        return self.request(
+            "POST", f"/iserver/account/{self.account}/orders", {"orders": [ticket]}
+        )
+
+    def cancel_strategy_order(self, order_id):
+        if (not self.strategy_execution_enabled or not self.paper
+                or not isinstance(order_id, str) or not re.fullmatch(r"\d{1,20}", order_id)):
+            raise Rejected("Paper 策略订单编号无效")
+        return self.request("DELETE", f"/iserver/account/{self.account}/order/{order_id}")
+
+    def strategy_trades(self):
+        if not self.strategy_execution_enabled or not self.paper:
+            raise Rejected("Paper 策略成交读取尚未启用")
+        rows = self.request("GET", "/iserver/account/trades?days=7")
+        if not isinstance(rows, list) or len(rows) > 10_000:
+            raise Rejected("券商成交窗口无效")
+        result = []
+        for row in rows:
+            if not isinstance(row, dict):
+                raise Rejected("券商成交记录无效")
+            account = row.get("account")
+            account_code = row.get("accountCode", account)
+            if account != self.account or account_code != self.account:
+                raise Rejected("券商成交账户不匹配")
+            ref = row.get("order_ref")
+            if not isinstance(ref, str) or not ref.startswith("rad-strat-"):
+                continue
+            conid = str(row.get("conid", ""))
+            contract = self.contracts.get(conid)
+            side = {"B": "BUY", "S": "SELL"}.get(row.get("side"))
+            if (not re.fullmatch(r"rad-strat-[a-f0-9]{40}", ref) or contract is None
+                    or row.get("sec_type") != "STK" or str(row.get("symbol")) != contract.get("symbol")
+                    or side is None):
+                raise Rejected("券商策略成交与已核实合约不匹配")
+            execution_id = row.get("execution_id")
+            if not isinstance(execution_id, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", execution_id):
+                raise Rejected("券商成交编号无效")
+            size = positive(row.get("size"))
+            if size != size.to_integral_value() or size > 1_000_000:
+                raise Rejected("策略成交数量无效")
+            executed_at = number(row.get("trade_time_r")) / 1000
+            if executed_at <= 0 or executed_at > self.clock() + 60:
+                raise Rejected("策略成交时间无效")
+            commission = number(row.get("commission"))
+            if commission < 0:
+                raise Rejected("策略成交费用无效")
+            result.append({
+                "execution_id": execution_id,
+                "order_ref": ref,
+                "conid": conid,
+                "side": side,
+                "quantity": int(size),
+                "price": str(positive(row.get("price"))),
+                "commission": str(commission),
+                "currency": contract["currency"],
+                "executed_at": str(executed_at),
+            })
+        return result
 
     def cancel(self, oid):
         return self.request("DELETE", f"/iserver/account/{self.account}/order/{oid}")

@@ -15,6 +15,7 @@ from rad.journal import Journal
 from rad.risk import Rejected
 from rad.gateway_login import response as gateway_response
 from fakes import FakeBroker, ORDER, CONTRACTS, history_fixture
+from rad.strategy_store import StrategyStore
 
 PASSWORD='test-pass'  # Synthetic and deliberately below the former length gates.
 
@@ -57,8 +58,8 @@ class HTTPTests(unittest.TestCase):
 
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
-        self.b=FakeBroker();self.e=Engine(self.b,Journal(Path(self.tmp.name)/'state'),{'USD':'2'})
-        self.app=App(self.e,PASSWORD,'http://127.0.0.1')
+        self.b=FakeBroker();self.b.account='DU123';self.e=Engine(self.b,Journal(Path(self.tmp.name)/'state'),{'USD':'2'})
+        self.app=App(self.e,PASSWORD,'http://127.0.0.1',strategy_store=StrategyStore(Path(self.tmp.name)/'strategies.sqlite3'))
         self.server=ThreadingHTTPServer(('127.0.0.1',0),handler(self.app))
         self.origin=f'http://127.0.0.1:{self.server.server_port}';self.app.origin=self.origin
         self.thread=threading.Thread(target=self.server.serve_forever,daemon=True);self.thread.start()
@@ -300,7 +301,148 @@ class HTTPTests(unittest.TestCase):
         with patch('rad.server.Transport.__call__',return_value={'ok':True}):
             self.assertEqual(broker.request('GET','/iserver/accounts'),{'ok':True})
 
+    def test_strategy_write_transport_requires_explicit_paper_configuration_and_exact_moc_moo_orders(self):
+        settings={'account':'DU123','contracts':CONTRACTS,'max_order_nzd':'1000',
+                  'broker_url':'https://localhost:5000/v1/api','strategy_execution_enabled':True}
+        with self.assertRaises(Rejected):
+            configured_broker({**settings,'account':'U123'})
+        with self.assertRaises(Rejected):
+            configured_broker({**settings,'broker_kind':'tws'})
+        with self.assertRaises(Rejected):
+            configured_broker({**settings,'account':None})
+        with self.assertRaises(Rejected):
+            configured_broker({**settings,'strategy_execution_enabled':'true'})
+        broker=configured_broker(settings)
+        self.assertTrue(broker.strategy_execution_enabled)
+        order={'order_ref':'rad-strat-'+'a'*40,'conid':'100','symbol':'TEST','currency':'USD',
+               'listing_exchange':'NASDAQ.NMS',
+               'side':'BUY','order_type':'MOC','tif':'DAY','quantity':2}
+        with patch('rad.server.Transport.__call__',return_value=[{'order_id':'123','order_status':'Submitted'}]) as call:
+            broker.submit_strategy_order(order)
+        call.assert_called_once()
+        self.assertEqual(call.call_args.args[1],'/iserver/account/DU123/orders')
+        ticket=call.call_args.args[2]['orders'][0]
+        self.assertEqual((ticket['orderType'],ticket['side'],ticket['tif']),('MOC','BUY','DAY'))
+        with self.assertRaises(Rejected):
+            broker.request('POST','/iserver/account/DU123/orders',{'orders':[{
+                **ticket,'orderType':'LMT','price':100,
+            }]})
+        with patch('rad.server.Transport.__call__',return_value={'msg':'Request was submitted'}) as call:
+            broker.cancel_strategy_order('123')
+        call.assert_called_once()
+        with self.assertRaises(Rejected):
+            broker.request('DELETE','/iserver/account/DU123/order/abc')
+        with self.assertRaises(Rejected):
+            broker.request('POST','/iserver/account/DU123/orders/whatif',{'orders':[ticket]})
 
+    def test_strategy_api_requires_session_csrf_and_scopes_records_to_account(self):
+        self.assertEqual(self.request('/api/strategies')[0],401)
+        self.login()
+        self.assertEqual(self.request('/api/strategies')[0],200)
+        create={'name':'MU Overnight','symbol':'MU'}
+        self.assertEqual(self.request('/api/strategies',create,headers={'X-CSRF-Token':'bad'})[0],403)
+        status,_,item=self.request('/api/strategies',create)
+        self.assertEqual(status,201)
+        self.assertEqual(item['status'],'DISABLED')
+        self.assertEqual(item['trading_mode'],'PAPER')
+        self.assertEqual(self.request('/api/strategies')[2]['count'],1)
+        self.assertTrue(self.request('/api/strategies')[2]['control']['global_halt'])
+        self.assertFalse(self.request('/api/strategies')[2]['execution_enabled'])
+        self.assertEqual(self.request('/api/strategies/'+item['id']+'/lifecycle',{'action':'ENABLE'})[0],409)
+        self.assertEqual(self.request('/api/strategy-control',{'halted':False,'confirmation':'RESUME PAPER STRATEGIES'})[0],409)
+        self.assertEqual(self.request('/api/strategy-control',{'halted':True})[0],200)
+        self.assertEqual(self.request('/api/strategies/'+item['id']+'/capital-events')[2]['events'],
+                         [{'type':'ALLOCATION','amount':'1000'}])
+        performance=self.request('/api/strategies/'+item['id']+'/performance')
+        self.assertEqual(performance[0],200)
+        self.assertEqual(performance[2]['current']['equity'],'1000')
+        self.assertEqual(len(performance[2]['history']),1)
+        export=self.request('/api/strategies/'+item['id']+'/export.csv')
+        self.assertEqual(export[0],200)
+        self.assertIn(b'record_type,date,action',export[2])
+        self.assertEqual(self.request('/api/strategies/'+item['id']+'/capital-events',
+                                      {'type':'ALLOCATION','amount':'250'})[0],201)
+        self.assertEqual(len(self.request('/api/strategies/'+item['id']+'/capital-events')[2]['events']),2)
+        self.assertEqual(self.request('/api/strategies')[2]['strategies'][0]['net_allocated_capital'],'1250')
+        self.assertEqual(self.request('/api/strategies/'+item['id'],{'name':'Edited','symbol':'NVDA'})[2]['name'],'Edited')
+        changed_capital=self.request('/api/strategies/'+item['id'],{'name':'Edited','symbol':'NVDA','allocated_capital':'1500'})
+        self.assertEqual(changed_capital[0],409)
+        self.b.account='DU999'
+        self.assertEqual(self.request('/api/strategies/'+item['id'])[0],404)
+        self.b.account='DU123'
+        self.assertEqual(self.request('/api/strategies/'+item['id']+'/archive',{})[2]['status'],'ARCHIVED')
+        self.assertEqual(self.request('/api/strategies')[2]['count'],0)
+
+
+    def test_strategy_routes_validation_history_and_runner_branches(self):
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+        self.login()
+        status,_,item=self.request('/api/strategies',{'name':'Route fixture','symbol':'TEST'})
+        self.assertEqual(status,201)
+        sid=item['id']
+        self.assertEqual(self.request('/api/strategy-control')[2]['control']['global_halt'],True)
+        self.assertEqual(self.request(f'/api/strategies/{sid}/orders')[2]['history'],[])
+        self.assertEqual(self.request(f'/api/strategies/{sid}/fills')[2]['history'],[])
+        self.assertEqual(self.request(f'/api/strategies/{sid}/audit')[2]['history'],[])
+        self.assertEqual(self.request(f'/api/strategies/{sid}/lifecycle')[2]['history'],[])
+        self.assertEqual(self.request('/api/strategies/missing/fills')[0],409)
+        self.assertEqual(self.request('/api/strategies/missing')[0],404)
+        for path,body in (
+            ('/api/strategy-control',{'halted':'yes'}),
+            ('/api/strategy-control',{'halted':True,'extra':1}),
+            (f'/api/strategies/{sid}/capital-events',{'type':'ALLOCATION'}),
+            (f'/api/strategies/{sid}/capital-events',{'type':'ALLOCATION','amount':'1','extra':1}),
+            (f'/api/strategies/{sid}/archive',{'unexpected':True}),
+            (f'/api/strategies/{sid}/lifecycle',{'action':1}),
+            (f'/api/strategies/{sid}/lifecycle',{'action':'PAUSE','extra':1}),
+            (f'/api/strategies/{sid}/lifecycle',{'action':'PAUSE'}),
+            ('/api/strategies',{'name':'Live','symbol':'TEST','trading_mode':'LIVE'}),
+            ('/api/strategies',{'name':'Armed','symbol':'TEST','enabled':True}),
+        ):
+            with self.subTest(path=path,body=body):
+                self.assertIn(self.request(path,body)[0],(400,409))
+        # Non-Paper scope and unconfigured store fail closed.
+        self.b.account='U123'
+        self.assertEqual(self.request('/api/strategies')[0],409)
+        self.b.account='DU123';self.b.paper=False
+        self.assertEqual(self.request('/api/strategies')[0],409)
+        del self.b.paper
+        store=self.app.strategy_store;self.app.strategy_store=None
+        self.assertEqual(self.request('/api/strategies')[0],409)
+        self.app.strategy_store=store
+        # Position performance needs a runner-backed verified mark.
+        store.set_global_halt('DU123',False,'RESUME PAPER STRATEGIES')
+        store.transition_strategy('DU123',sid,'ENABLE')
+        order=store.begin_order('DU123',sid,'2026-03-02','ENTRY','100','NASDAQ.NMS',2)['order']
+        store.record_fill('DU123',order['order_ref'],'exec-1','100','BUY',2,'10','1','USD','1000')
+        self.assertEqual(self.request(f'/api/strategies/{sid}/performance')[0],409)
+        @contextmanager
+        def serialized():
+            yield
+        calls=[]
+        self.app.strategy_runner=SimpleNamespace(
+            serialized=serialized,
+            set_global_halt=lambda halted,confirmation=None:(calls.append(('halt',halted)) or {'global_halt':halted}),
+            transition_strategy=lambda strategy_id,action:(calls.append(('transition',action)) or {'id':strategy_id,'status':'PAUSED'}),
+        )
+        self.b.strategy_contract=lambda symbol,currency:{'conid':'100','symbol':symbol,'currency':currency,'listing_exchange':'NASDAQ.NMS'}
+        performance=self.request(f'/api/strategies/{sid}/performance')
+        self.assertEqual(performance[0],200)
+        self.assertTrue(performance[2]['verified_mark'])
+        self.assertEqual(performance[2]['current']['equity'],'1177')
+        self.b.strategy_contract=lambda symbol,currency:{'conid':'200','symbol':symbol,'currency':currency,'listing_exchange':'NASDAQ.NMS'}
+        self.assertEqual(self.request(f'/api/strategies/{sid}/performance')[0],409)
+        export=self.request(f'/api/strategies/{sid}/export.csv')
+        self.assertEqual(export[0],200)
+        self.assertIn(b'ORDER,2026-03-02,ENTRY,TEST',export[2])
+        self.assertIn(b'FILL,',export[2])
+        self.assertEqual(len(self.request(f'/api/strategies/{sid}/orders')[2]['history']),1)
+        self.assertEqual(len(self.request(f'/api/strategies/{sid}/fills')[2]['history']),1)
+        self.assertEqual(self.request('/api/strategy-control',{'halted':True})[2]['control']['global_halt'],True)
+        self.assertEqual(self.request(f'/api/strategies/{sid}/lifecycle',{'action':'PAUSE'})[2]['status'],'PAUSED')
+        self.assertEqual(calls,[('halt',True),('transition','PAUSE')])
+        self.app.strategy_runner=None
 
     def test_resident_lock_http_proof_and_disconnect(self):
         from rad.tenant import ResidentPool,Slot

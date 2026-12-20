@@ -1,0 +1,182 @@
+# Trading Strategies — Roadmap and Progress
+
+Last reviewed: 2026-12-21
+
+## Status
+
+**Implemented, acceptance pending.** The separate Trading Strategies feature
+now includes authenticated configuration, Paper-only order scheduling,
+reconciliation, lifecycle controls, emergency stops, fills, valuation
+snapshots, history, charts, and CSV export. Execution is disabled unless a
+private runtime explicitly enables it; new strategies and the global stop
+default to disabled/stopped. No broker account was connected and no orders
+were sent during development. Live Trading is not implemented or authorized.
+The existing portfolio remains read-only and its behavior must remain
+unchanged.
+
+The existing portfolio and account API retain their read-only behavior:
+[current Rad Trader roadmap](ROADMAP.md) and [project instructions](AGENTS.md).
+
+## Progress
+
+| Work item | Status | Notes |
+| --- | --- | --- |
+| Capture requested scope and acceptance areas | Done | Based on the supplied Trading Strategies requirements |
+| Confirm existing architecture and read-only boundary | Done | Existing project roadmap and instructions prohibit broker writes |
+| Resolve product-scope conflict | Done | Owner authorized a separate feature; existing portfolio stays read-only |
+| Deterministic config and capital calculations | Done | Pure functions and focused regression tests added |
+| Persist strategies, enforce concurrent limit, and add APIs | Done | Private SQLite store, account-scoped CRUD, lifecycle, audit, order/fill/position ledgers, and snapshots |
+| Paper order integration and market scheduler | Implemented | Opt-in Paper Web API runner, MOC/MOO constraints, idempotent intents, reconciliation, and fail-closed calendar windows |
+| Strategy management UI | Done | Responsive configuration, lifecycle and emergency-stop controls, history, valuation chart, and CSV export |
+| Acceptance and integration | Pending | Local Python/JS/deploy/infra/network/Java/publication suites pass (see section 5); GitHub CI browser engines and broker-owner Paper acceptance remain |
+
+Progress is recorded only when work is implemented and verified. Synthetic
+tests do not prove an owner-configured IBKR Paper account will accept orders.
+Do not enable broker writes, deploy this feature, or claim production
+acceptance until the pending checks are complete.
+
+## Roadmap
+
+### 0. Scope and safety decision — Done
+
+- [x] Decide that Trading Strategies is a separately authorized product
+  capability while the existing portfolio remains read-only.
+- [x] Implement the broker account, strategy ownership, and authorization
+  boundary without weakening existing authentication or read-only routes.
+- [x] Confirm Paper Trading is the only initial execution mode; keep Live
+  Trading disabled unless separately approved.
+- [x] Implement emergency-stop behavior and an audit trail.
+
+**Exit gate:** reviewed server-side authorization design before adding order
+submission, trading permissions, or a scheduler.
+
+### 1. Deterministic strategy domain — Done
+
+- [x] Add validated strategy configuration and enforce the 10-saved-strategy
+  limit in domain logic.
+- [x] Implement capital-event summation, equity, net P&L, and simple
+  net-capital return calculations.
+- [x] Complete fee-aware realized P&L and mark-based unrealized P&L.
+- [x] Enforce paired transfers that preserve combined net allocated capital.
+- [x] Implement net-capital return calculations and mode/currency-isolated
+  weighted aggregation.
+- [x] Add focused tests for transfer boundaries and currency isolation.
+- [x] Add focused tests for fees, fills, realized P&L, and snapshot consistency.
+
+**Progress note:** fill-level commissions are included in strategy cash,
+average cost, realized P&L, and fees. Fresh verified bid marks support
+unrealized value snapshots; unavailable marks remain unavailable rather than
+being replaced with estimates.
+
+### 2. Persistence, API, and lifecycle — Done
+
+- [x] Add private SQLite strategy/config storage, capital ledger initialization,
+  archival, owner scoping, and database permission checks.
+- [x] Enforce the strategy limit transactionally under
+  concurrent create requests.
+- [x] Wire the store through authenticated, CSRF-protected strategy API routes.
+- [x] Add lifecycle transitions, a global stop, and durable order/fill/position
+  ledgers without changing existing portfolio calculations or API contracts.
+- [x] Add component tests for concurrency, ownership, persistence, and
+  account isolation.
+
+**Exit gate:** existing read-only behavior and historical portfolio results
+remain unchanged; negative authorization tests pass.
+
+### 3. Paper execution and market scheduling — Implemented; integration pending
+
+- [x] Verify the IBKR Web API MOC and MOO/OPG payload formats.
+- [x] Verify Nasdaq NMS listing eligibility and MOC/MOO order-shape constraints.
+- [x] Implement a Paper-only adapter, idempotent order intents, reconciliation,
+  partial-fill handling, and cash-bounded position sizing.
+- [x] Use the published exchange calendar and `America/New_York`; fail closed
+  for holidays, early-close MOC entries, DST changes, and missed windows.
+- [x] Never sell holdings outside the strategy-specific position ledger; halt
+  automation when broker and ledger state disagree.
+
+**Exit gate:** deterministic fake-broker tests pass. A live Paper integration
+check still requires the account owner, verified market-data permissions, and
+explicit review. Unknown orders are never blindly retried.
+
+IBKR's Web API documentation specifies MOC with `orderType: "MOC"` and
+`tif: "DAY"`; MOO uses `orderType: "MKT"` and `tif: "OPG"`:
+[MOC](https://www.interactivebrokers.com/docs/web-api/order-types/market-on-close.md),
+[MOO](https://www.interactivebrokers.com/docs/web-api/order-types/market-on-open.md).
+Only verified Nasdaq NMS common stocks are eligible. The scheduler uses a
+15:30–15:40 ET MOC submission window and a 09:00–09:10 ET MOO window, leaving
+buffer before exchange cutoffs. MOC entries are skipped on early-close days
+because a separate early-close submission cutoff is not verified. The published
+[NYSE holiday calendar](https://www.nyse.com/trade/hours-calendars) currently
+covers 2026–2028; the scheduler refuses new entries that cannot be exited
+within that verified horizon. Extend and test the calendar before it expires.
+Sizing uses settled cash, the strategy's ledger cash, the configured order cap,
+and a 5% gap reserve; the reserve cannot eliminate market-order slippage risk.
+
+### 4. Strategy UI and management — Done
+
+- [x] Add a separate responsive Trading Strategies tab and strategy cards.
+- [x] Add strategy configuration create/edit, capital-event recording, and
+  archive controls.
+- [x] Add configuration, lifecycle controls, order/fill/audit history, and
+  individual/global emergency stops with confirmations.
+- [x] Show strategy cash, realized P&L, fees, capital return, and separate
+  combined totals; do not merge virtual strategy balances into account data.
+- [x] Cover loading, empty, error, disconnected, and stale-data states.
+  A status line reports loading, last-updated, stale-after-failed-refresh
+  (prior rows retained), error with retry, and offline state; Add is
+  disabled while loading, offline, or after a failed load, and the safety
+  banner reports "status unavailable" until the first successful load.
+  Browser regression assertions were added to `tests/browser.py`; the same
+  states were verified locally against the real UI code with a synthetic
+  DOM harness because this VM cannot run Playwright browsers. Real
+  Chromium/WebKit execution remains part of pending GitHub CI.
+
+**Exit gate:** accessible desktop/mobile browser tests exercise actual user
+controls and reject unauthorized actions.
+
+### 5. History, recovery, and acceptance — Pending final CI and Paper review
+
+- [x] Persist capital events without fabricating missing history or
+  backtesting.
+- [x] Persist daily equity/P&L snapshots from strategy ledger data and fresh
+  broker marks; repeated same-day snapshots update rather than duplicate.
+- [x] Add individual equity history charts, activity/order history, and CSV
+  export. Combined performance is unavailable if any position lacks a mark.
+- [x] Reconcile open order intents and recent fills before resuming after restart.
+- [x] Run required local test suites and review existing portfolio
+  calculations and security boundaries for regressions. On 2026-12-21,
+  after merging current master into the feature branch locally: Python
+  265 tests pass with 92% total branch coverage (CI gates 90% total and
+  95% for risk/engine/journal; the feature branch alone was at 87% until
+  strategy-runner/store/server tests were added), JS 49 tests pass with
+  coverage gates, deploy tests 79 pass, infra/network guard tests pass,
+  the Java gateway bridge builds and passes its synthetic test, and the
+  publication audit plus gitleaks report no findings. The added runner
+  tests found and fixed a reconciliation crash: terminal orders were
+  aged by a `created_at` field the store never returned, which would
+  have halted automation after the first filled or cancelled order.
+  Portfolio calculations and read-only API contracts are unchanged in
+  the feature diff; strategy routes remain authenticated, CSRF- and
+  Origin-protected, account-scoped, Paper-only, and default-off.
+- [ ] Run GitHub CI, including the Chromium/WebKit browser suites that
+  could not run in the local VM, before any merge to master.
+
+**Exit gate:** all required checks pass. No production deployment or Live
+Trading enablement is implied by roadmap completion; both require separate
+authorization and acceptance.
+
+## Out of scope
+
+- Backtesting or fabricated historical trades.
+- AI stock selection, price prediction, or strategy optimization.
+- Short selling, options, or high-frequency trading.
+- Additional paid infrastructure or public broker/VNC ports.
+- Refactoring existing portfolio calculations or changing their behavior.
+
+## Progress-recording policy
+
+Keep this file limited to public scope, milestone status, and verified
+repository work. Do not commit credentials, account identifiers, broker
+reports, cookies, live balances, or private operational records. The project
+`PROGRESS.md` is intentionally ignored by Git and must not be used as a
+substitute for this public roadmap.
