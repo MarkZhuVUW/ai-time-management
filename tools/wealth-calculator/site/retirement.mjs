@@ -27,15 +27,17 @@ function draw(){
  const firstMonth=result.months[0];
  const monthly=(v,m)=>fmt.format(scale(v,m.year));
  if(firstMonth){
-  const message=`辞职首月：卖出股票 ${monthly(firstMonth.withdrawal,firstMonth)} ${cur}；模型估算股票投资税 ${monthly(firstMonth.ibkrTax,firstMonth)} ${cur}。`;
+  const message=`辞职首月：卖出股票 ${monthly(firstMonth.withdrawal,firstMonth)} ${cur}；股息 ${monthly(firstMonth.dividendCash,firstMonth)}，Super 养老金 ${monthly(firstMonth.superPension,firstMonth)}，股票投资税 ${monthly(firstMonth.ibkrTax,firstMonth)} ${cur}。`;
   $("fiPeriod").textContent+=" "+message;
  }
  $("fiStatus").textContent=short===null?"模拟期内未出现退休资金缺口（并非保证财务自由）。":`首次资金缺口：辞职后第 ${Math.floor(short/12)+1} 年、第 ${short%12+1} 个月；期末累计缺口 ${value(last.short,n)} 万 ${cur}。`;
  const months=result.months;
  const monthLabels=months.map((_,i)=>"第"+(i+1)+"月");
  const selectedMonth=Math.max(0,Math.min(months.length-1,(selected-result.workYears)*12-1));
- const withdrawalChart=analyticPlot("退休后每月股票提款与股票税",cur+"/月"+(real?" · 今天购买力":""),[
+ const withdrawalChart=analyticPlot("退休每月收入、售股与股票税",cur+"/月"+(real?" · 今天购买力":""),[
   {name:"实际卖出",color:"#0f766e",values:months.map(m=>scale(m.withdrawal,m.year))},
+  {name:"IBKR 股息",color:"#3e8de5",values:months.map(m=>scale(m.dividendCash,m.year))},
+  {name:"Super 养老金",color:"#d4a04b",values:months.map(m=>scale(m.superPension,m.year))},
   {name:"股票投资税",color:"#be185d",values:months.map(m=>scale(m.ibkrTax,m.year))},
  ],monthLabels,selectedMonth);
  const labels=result.annual.map(r=>r.year),cursor=Math.max(0,Math.min(n,selected-result.workYears)),unit="万 "+cur+(real?" · 今天购买力":""),line=(name,color,fn)=>({name,color,values:labels.map((y)=>fn(y))}),annualValue=(key,y)=>y?result.months.slice((y-1)*12,y*12).reduce((s,m)=>s+scale(m[key]??0,m.year,10000),0):0;

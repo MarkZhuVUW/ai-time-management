@@ -2,7 +2,7 @@
 const VERSION = "__RELEASE__";
 const FILES = __FILES__;
 const PACKED = "__BUNDLE_GZIP__";
-async function unpack(){const alphabet=Array.from({length:94},(_,i)=>i+33).filter(i=>![34,92,96].includes(i)).map(i=>String.fromCharCode(i)).join("");let v=-1,b=0,n=0;const out=[];for(const c of PACKED){const d=alphabet.indexOf(c);if(v<0){v=d;continue;}v+=d*91;b|=v<<n;n+=(v&8191)>88?13:14;while(n>7){out.push(b&255);b>>>=8;n-=8;}v=-1;}if(v>=0)out.push((b|v<<n)&255);return new Response(new Response(Uint8Array.from(out)).body.pipeThrough(new DecompressionStream("gzip"))).json();}
+async function unpack(){const alphabet=Array.from({length:94},(_,i)=>i+33).filter(i=>![34,92,96].includes(i)).map(i=>String.fromCharCode(i)).join("");let v=-1,b=0,n=0;const out=[];for(const c of PACKED){const d=alphabet.indexOf(c);if(v<0){v=d;continue;}v+=d*91;b|=v<<n;n+=(v&8191)>88?13:14;while(n>7){out.push(b&255);b>>>=8;n-=8;}v=-1;}if(v>=0)out.push((b|v<<n)&255);const parts=(await new Response(new Response(Uint8Array.from(out)).body.pipeThrough(new DecompressionStream("gzip"))).text()).split("\0");if(parts.length%3)throw Error("Invalid asset bundle");const bundle=Object.create(null);for(let i=0;i<parts.length;i+=3)bundle[parts[i]]={type:parts[i+1],body:parts[i+2]};return bundle;}
 const PREFIX = "wealth-offline:" + self.registration.scope + ":";
 const CACHE = PREFIX + VERSION;
 const urlFor = path => new URL(path, self.registration.scope).href;

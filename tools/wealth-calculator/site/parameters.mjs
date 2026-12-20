@@ -1,4 +1,4 @@
-import { sp500HistoricalReturn, defaultAuCitizenshipMonths } from "./model.mjs";
+import { sp500HistoricalReturn, defaultAuCitizenshipMonths, defaultCurrentAge } from "./model.mjs";
 
 // 字段格式：[参数键、显示名称、示例值、最小值、输入步长、最大值（可选）]。
 export const groups = [
@@ -12,6 +12,7 @@ export const groups = [
       ["ausuper", "澳洲 Super 当前余额（AUD）", null, 0, 1000],
       ["home", "奥克兰房产市值（NZD）", null, 0, 10000],
       ["loan", "剩余房贷本金（NZD）", null, 0, 1000],
+      ["currentAge", "起始年底年龄（Super 领取条件）", null, 18, 1, 120],
       ["years", "模拟年限（年）", 30, 1, 1, 100],
       ["start", "起始年份（年底）", new Date().getFullYear(), 2000, 1, 2100],
     ],
@@ -63,7 +64,7 @@ export const groups = [
   ],
   [
     "投资与收益",
-    `IBKR 与 KiwiSaver／澳洲 Super 的收益率可分别调整，留空时 IBKR 采用历史参考，退休金跟随 IBKR。参考标普500历史复合年化 ${sp500HistoricalReturn.toFixed(1)}%（1928年初至2025年底，共98年；NYU Stern 数据：100美元增至1,157,599.0美元，含股息再投资，税前、美元名义收益，不代表未来保证收益）。长期通胀固定2%。澳洲路径定投买入并持有，不自动换仓或卖股补工作期缺口。购房资金先从新西兰卖房回款留出，不够则不买。财务自由路径从辞职当月按月卖出股票，补足开支及适用税款，不动用 Super 本金。默认在抵澳后第 48 个月结束澳洲临时居民待遇（最早申请公民的规划情景，不是自动入籍）；请按预计实际失去资格的月份调整；新西兰 FIF 规则不变。`,
+    `IBKR 与 KiwiSaver／澳洲 Super 的收益率可分别调整，留空时 IBKR 采用历史参考，退休金跟随 IBKR。参考标普500历史复合年化 ${sp500HistoricalReturn.toFixed(1)}%（1928年初至2025年底，共98年；NYU Stern 数据：100美元增至1,157,599.0美元，含股息再投资，税前、美元名义收益，不代表未来保证收益）。长期通胀固定2%。澳洲路径定投买入并持有，不自动换仓或卖股补工作期缺口。购房资金先从新西兰卖房回款留出，不够则不买。财务自由先用股息及可领取的 Super，缺口才卖股；总回报已含股息。Super 在60岁退休或65岁后首次转入退休收入账户（默认起始年龄30，可改），免税转入上限以2026年 A$210万按 CPI 估算，超额留积累账户按15%计股息税。模拟法定最低养老金按月领取；其他税独立估算。默认在抵澳后第 48 个月结束澳洲临时居民待遇（最早申请公民的规划情景，不是自动入籍）；请按预计实际失去资格的月份调整；新西兰 FIF 规则不变。`,
     [
       ["return", "IBKR 税前年化总回报（含股息，%）", null, -95, 0.01, 100],
       ["dividendYield", "投资组合税前股息率 (%)", null, 0, 0.1, 30],
@@ -79,7 +80,7 @@ export const groups = [
   ],
   [
     "可选 · 单独调整情景",
-    "卖房时间默认跟随赴澳月，退休金收益跟随 IBKR。清空单项即可恢复跟随。雇主 Super 供款按现行法定 SG 比例12%计算，不可手动修改；仍受法定 SG 基数上限约束。自动供款：雇主供款后优先使用当年 CC，再按最早到期顺序使用过去5年未用 CC（上一财年末澳洲 Super 低于 A$50万才可用；无澳洲 Super 初始余额假设历史未用）。自动保留财年应税工资至少 A$45,000，避免低税档无效供款，并保留生活现金；税后可投资现金优先进入 Super，按上一财年末余额与 bring-forward 周期自动限额（2026–27：普通 A$130,000；余额低于 A$184万可用 A$39万/3年，A$184万至197万以下可用 A$26万/2年，A$197万至210万以下 A$13万/年，A$210万起为0）。首次 KiwiSaver 转入占额度。预支周期内不能重复取得年度额度；到期重新判断。剩余现金留 IBKR，不主动卖出已有持仓或将卖房本金强制转入。未模拟年龄限制或未公布的未来税表调整。初始澳洲 Super 非零时保守假定无已知历史额度。",
+    "卖房时间默认跟随赴澳月，退休金收益跟随 IBKR。清空单项即可恢复跟随。雇主 Super 供款按现行法定 SG 比例12%计算，不可手动修改；仍受法定 SG 基数上限约束。自动供款：雇主供款后优先使用当年 CC，再按最早到期顺序使用过去5年未用 CC（上一财年末澳洲 Super 低于 A$50万才可用；无澳洲 Super 初始余额假设历史未用）。自动保留财年应税工资至少 A$45,000，避免低税档无效供款，并保留生活现金；税后可投资现金优先进入 Super，按上一财年末余额与 bring-forward 周期自动限额（2026–27：普通 A$130,000；余额低于 A$184万可用 A$39万/3年，A$184万至197万以下可用 A$26万/2年，A$197万至210万以下 A$13万/年，A$210万起为0）。首次 KiwiSaver 转入占额度。预支周期内不能重复取得年度额度；到期重新判断。剩余现金留 IBKR，不主动卖出已有持仓或将卖房本金强制转入。未模拟供款年龄限制或未公布税表。初始澳洲 Super 非零时保守假定无已知历史额度。",
     [
       ["sellNZ", "B 路线卖房时间（从现在起月数）", null, 0, 1, 1200],
       ["sellAU", "C、D 卖奥克兰房时间（从现在起月数）", null, 0, 1, 1200],
@@ -100,7 +101,7 @@ export const retirementFields = [
 ];
 
 const integerFields = new Set([
-  "years",
+  "years", "currentAge",
   "chinaSellYear",
   "auCitizenshipMonths",
   "start",
@@ -149,7 +150,7 @@ export function calculationReadiness(parameters,{retirement=false}={}){
  const fallback={
    cash:0,ks:0,ausuper:0,bonus:0,other:0,gift:0,rentIn:0,relocate:0,salePct:0,
    chinaAsset:0,chinaSellYear:0,nzBonusBasis:100,return:sp500HistoricalReturn,
-   auCitizenshipMonths:defaultAuCitizenshipMonths,
+   auCitizenshipMonths:defaultAuCitizenshipMonths,currentAge:defaultCurrentAge,
    pensionReturn:parameters.return??sp500HistoricalReturn,sellNZ:parameters.move,sellAU:parameters.move,
  };
  for(const [key,value] of Object.entries(fallback))effective[key]??=value;

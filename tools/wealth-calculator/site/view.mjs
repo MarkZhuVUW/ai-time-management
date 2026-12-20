@@ -156,13 +156,17 @@ function plotTarget(node){
   chartData.set(root,data);
   return data;
 }
+let visiblePlot=null;
 function selectPlotPoint(data,i){
   const {svg,tip,axis,unit,start,end,points}=data;
   if(!points.length)return;
+  if(visiblePlot&&visiblePlot.root!==data.root)clearPlot(visiblePlot);
+  visiblePlot=data;
   i=Math.min(points.length-1,Math.max(0,i));
   if(!tip.hidden&&Number(svg.getAttribute("aria-valuenow"))===i)return;
   const [at,label,entries]=points[i];
   const marker=svg.querySelector(".plot-scrub-marker");
+  tip.dataset.side=axis==="x"&&at>svg.viewBox.baseVal.width/2?"left":"right";
   marker.setAttribute("d",axis==="x"?`M ${at} ${start} V ${end}`:axis==="y"?`M ${start} ${at} H ${end}`:"");
   marker.setAttribute("visibility",axis==="ring"?"hidden":"visible");
   svg.setAttribute("aria-valuenow",String(i));
@@ -179,6 +183,7 @@ function selectPlotPoint(data,i){
 }
 const fmtPlotValue=(value,unit)=>typeof value==="number"?`${format(value,1)}${unit?" "+unit:""}`:String(value);
 function clearPlot(data){
+  if(visiblePlot?.root===data.root)visiblePlot=null;
   data.tip.hidden=true;
   data.svg.querySelector(".plot-scrub-marker").setAttribute("visibility","hidden");
 }
@@ -198,8 +203,15 @@ function scrubPointer(event){
   selectPlotPoint(data,pointFor(data,x,y));
 }
 const activePointers=new Map();
+function dismissOutside(event){
+  if(visiblePlot&&!visiblePlot.root.contains(event.target))clearPlot(visiblePlot);
+}
 if(typeof document!=="undefined"){
-  document.addEventListener("pointerdown",scrubPointer);
+  document.addEventListener("pointerdown",event=>{
+    dismissOutside(event);
+    scrubPointer(event);
+  },true);
+  document.addEventListener("click",dismissOutside,true);
   document.addEventListener("pointermove",scrubPointer);
   document.addEventListener("pointerup",event=>activePointers.delete(event.pointerId));
   document.addEventListener("pointercancel",event=>{
@@ -364,7 +376,7 @@ function cashAnalytics(target,results,year,parameters,views){
  const annual=key=>results.map(r=>series(r.id,r.color,labels.map(y=>flow(r,key,y))));
  const balance=all("debt",10000),interest=all("cumInterest",10000),dca=annual("dca"),cum=all("cumDca",10000),route=results[0];
  const principal=["principal","interest"].map((key,i)=>series(i?"利息":"本金",palette[i],labels.map(y=>flow(route,key,y)*12/10000)));
- const sources=[["税后到手","net"],["父母资助","gift"],["收到租金","rent"],["房贷还款","mortgage",-1],["住房及生活费","life",-1],["其他住房与一次性费用","special",-1]].map(([name,key,sign=1],i)=>series(name,palette[i],results.map(r=>sign*(flow(r,key,year)+(key==="life"?flow(r,"propertyCost",year)+flow(r,"ownRent",year):key==="special"?flow(r,"purchaseEquity",year):0)))));
+ const sources=[["税后到手","net"],["父母资助","gift"],["收到租金","rent"],["房贷还款","mortgage",-1],["住房及生活费","life",-1],["其他住房与一次性费用","special",-1],["股票股息","dividendCash"],["Super 养老金派发","superPension"]].map(([name,key,sign=1],i)=>series(name,[...palette,"#0b7285","#b05b25"][i],results.map(r=>sign*(flow(r,key,year)+(key==="life"?flow(r,"propertyCost",year)+flow(r,"ownRent",year):key==="special"?flow(r,"purchaseEquity",year):0)))));
  updateContent(target, analyticPlot("月均股票净投入",unit+"/月",dca,labels,year)+analyticPlot("月均现金来源与支出",unit+"/月（不含资产出售回款）",sources,results.map(r=>r.id),0,"stack")+analyticPlot("剩余房贷", "万 "+unit,balance,labels,year)+analyticPlot("A · 每年偿还本金与利息","万 "+unit,principal,labels,year,"stack")+analyticPlot("累计房贷利息","万 "+unit,interest,labels,year)+analyticPlot("累计股票净投入","万 "+unit,cum,labels,year)+analyticPlot("A · 累计还本与付息","万 "+unit,[series("本金",palette[0],all("cumPrincipal",10000)[0].values),series("利息",palette[1],interest[0].values)],labels,year)+analyticPlot("期末未融资缺口","万 "+unit,all("short",10000),labels,year));
  target.querySelectorAll(".analytic-card")[1].querySelector(".analytics-legend").remove();
  target.querySelectorAll(".analytic-card")[1].insertAdjacentHTML("beforeend",'<div class="analytics-legend">'+sources.map(s=>'<span><i style="background:'+s.color+'"></i>'+s.name+'</span>').join("")+'</div>');
@@ -382,6 +394,8 @@ const cashItems = [
   ["税后到手（扣本人退休金）", "net"],
   ["父母资助", "gift"],
   ["自住期间收到的租金", "rent"],
+  ["股票股息（用于退休开支）", "dividendCash"],
+  ["Super 养老金派发", "superPension"],
   ["房贷总还款", "mortgage", -1],
   ["其中：利息", "interest", -1],
   ["持房成本", "propertyCost", -1],
@@ -420,7 +434,7 @@ export function renderCash(elements, results, year, years, parameters, {currency
       label,
       ...monthly.map((rows) => {
         const value = format(
-          (sign * rows.reduce((total, row,i) => total + discount(row[key],year-1+(i+1)/12), 0)) / 12 || 0,
+          (sign * rows.reduce((total, row,i) => total + discount(row[key]??0,year-1+(i+1)/12), 0)) / 12 || 0,
         );
         return key === "dca" ? { value } : value;
       }),
@@ -455,7 +469,7 @@ export function renderCash(elements, results, year, years, parameters, {currency
 export function monthlyCsv(results, parameters, currency="NZD") {
   const keys = [
     "year",
-    "retired", "withdrawal",
+    "retired", "withdrawal", "dividendCash", "superPension",
     "gross",
     "net",
     "gift",
@@ -478,7 +492,7 @@ export function monthlyCsv(results, parameters, currency="NZD") {
     "superIn",
     "stock",
     "ks",
-    "au",
+    "au", "auPension", "auAccumulation",
     "home",
     "debt",
     "short",

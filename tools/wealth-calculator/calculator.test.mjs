@@ -647,7 +647,7 @@ test("E follows the selected base route before retirement; A-D ignore E settings
  }
 });
 test("E retirement draws only liquid assets; reports unfunded spending without unlocking super",()=>{
- const p={...defaults,start:2026,years:2,fiYear:2027,fiRoute:0,fiLife:1000,stock:10000,cash:0,ks:100000,ausuper:0,home:0,loan:0,base:0,bonus:0,other:0,gift:0,rates:0,insurance:0,repair:0,rentIn:0,return:0,pensionReturn:0,investmentTax:0};
+ const p={...defaults,start:2026,years:2,fiYear:2027,fiRoute:0,fiLife:1000,stock:10000,cash:0,ks:100000,ausuper:0,home:0,loan:0,base:0,bonus:0,other:0,gift:0,rates:0,insurance:0,repair:0,rentIn:0,return:0,pensionReturn:0,dividendYield:0,investmentTax:0};
  const e=simulateModel(p,{id:"E",name:"retirement",color:"#be185d"});
  assert.equal(e.months[0].withdrawal,1000);
  assert.equal(e.months[9].stock,0);
@@ -1173,4 +1173,41 @@ test("temporary residency uses 48 months as default and rebases on the configure
  assert.equal(r.months[56].auTaxable,0);
  assert.equal(r.months[57].auTaxable,1);
  assert.equal(r.months[57].auTaxBasisReset,r.months[56].stock);
+});
+
+test("retirement consumes dividend cash before selling shares; no double counted return",async()=>{
+ const {simulateRetirement}=await import("./site/model.mjs");
+ const p={...defaults,fiRoute:2,fiWorkYears:0,fiYears:1,currentAge:40,move:0,sellAU:0,home:0,loan:0,saleFixed:0,stock:1000000,cash:0,ks:0,ausuper:0,gift:0,auRent:0,fiLife:1200,return:6,dividendYield:4,fx:1,rmbfx:4,auCitizenshipMonths:0,investmentTax:1};
+ const first=simulateRetirement(p).months[0];
+ assert.equal(first.withdrawal,0);
+ assert.ok(Math.abs(first.dividendCash-1000000*.04/12)<1e-8);
+ assert.ok(first.ibkrTax>0);
+ const after=1000000*(1.06**(1/12))-first.life-first.ibkrTax;
+ assert.ok(Math.abs(first.stock-after)<1e-6);
+ const need=simulateRetirement({...p,fiLife:5000}).months[0];
+ assert.ok(need.withdrawal>0);
+ assert.ok(Math.abs(need.withdrawal+need.dividendCash-need.life-need.ibkrTax)<1e-7);
+ const zeroReturn=simulateRetirement({...p,return:0,investmentTax:0}).months[0];
+ assert.ok(Math.abs(zeroReturn.stock-998800)<1e-7);
+});
+
+test("Super pension starts at 60 if retired and at 65 even if still working; excess remains taxable",async()=>{
+ const {simulateRetirement}=await import("./site/model.mjs");
+ const {pensionDrawRate,pensionTransferCap}=await import("./site/investment.mjs");
+ const p={...defaults,years:2,fiRoute:2,fiWorkYears:0,fiYears:2,currentAge:59,move:0,sellAU:0,home:0,loan:0,saleFixed:0,stock:0,cash:0,ks:0,ausuper:1000000,gift:0,base:0,bonus:0,auRent:0,fiLife:1000,return:0,pensionReturn:4,dividendYield:4,fx:1,auCitizenshipMonths:0,investmentTax:1};
+ const r=simulateRetirement(p);
+ assert.ok(r.months.slice(0,12).every(m=>m.auPension===0&&m.superPension===0&&m.superTax>0));
+ assert.ok(r.months[12].auPension>0&&r.months[12].superPension>0);
+ assert.equal(r.months[12].superTax,0);
+ assert.equal(r.months[12].withdrawal,0);
+ const above=simulateRetirement({...p,currentAge:65,ausuper:3000000}).months[0];
+ assert.ok(Math.abs(above.superTax-450)<1e-7);
+ assert.ok(Math.abs(above.superPension-8750)<1e-7);
+ assert.ok(Math.abs(above.au-above.auPension-above.auAccumulation)<1e-7);
+ assert.equal(pensionTransferCap(0,1),2100000);
+ assert.ok(pensionTransferCap(20,1)>2100000);
+ assert.deepEqual([60,65,75,80,85,90,95].map(pensionDrawRate),[.04,.05,.06,.07,.09,.11,.14]);
+ const working=simulateModel({...p,years:2,currentAge:64},routeDefs[2]);
+ assert.ok(working.months.slice(0,12).every(m=>m.superPension===0));
+ assert.ok(working.months[12].superPension>0);
 });

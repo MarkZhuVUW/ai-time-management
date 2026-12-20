@@ -855,7 +855,8 @@ body{line-height:1.55;font-size:15px;-webkit-text-size-adjust:100%}
 .plot-scrub svg{touch-action:pan-y pinch-zoom;cursor:crosshair}
 .plot-scrub[data-axis="y"] svg,.plot-scrub[data-axis="ring"] svg{touch-action:pinch-zoom}
 .plot-scrub-marker{stroke:var(--accent);stroke-dasharray:3 3;stroke-width:1.5;vector-effect:non-scaling-stroke;fill:none;pointer-events:none}
-.plot-scrub-tip{position:absolute;z-index:2;inset-block-start:4px;inset-inline-end:4px;max-width:calc(100% - 8px);padding:6px 9px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--ink);font-size:max(.75rem,12px);line-height:1.35;font-variant-numeric:tabular-nums;box-shadow:0 2px 8px #0002;pointer-events:none;overflow-wrap:anywhere}
+.plot-scrub-tip{position:absolute;z-index:2;inset-block-start:5px;inset-inline-end:7px;max-width:66%;color:var(--ink);font-size:.78rem;line-height:1.35;font-variant-numeric:tabular-nums;text-shadow:1px 0 var(--surface),-1px 0 var(--surface),0 1px var(--surface),0 -1px var(--surface);pointer-events:none;overflow-wrap:anywhere}
+.plot-scrub-tip[data-side="left"]{inset-inline-start:7px;inset-inline-end:auto}
 .plot-scrub-tip[hidden]{display:none}
 .allocation>.plot-scrub{width:42%;flex-shrink:0}
 .allocation>.plot-scrub svg{width:100%}

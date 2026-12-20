@@ -37,7 +37,11 @@ shutil.copyfile(target / 'index.html', target / 'overview.html')
 files = [f'assets/{version}/{name}' for name in PAGES + ASSETS]
 types = {'.html': 'text/html; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8'}
 # Put the two pages last so their shared updater remains in the gzip window.
-bundle = {name: {'body': (target / name).read_text(), 'type': types[Path(name).suffix]} for name in reversed(files)}
+packing_order = ['theme.js','index.html','retirement.html','fx.mjs','parameters.mjs','app.mjs',
+                 'sensitivity.mjs','retirement.mjs','view.mjs','investment.mjs','model.mjs',
+                 'tax.mjs','tax-data.mjs','styles.css']
+bundle = {name: {'body': (target / name).read_text(), 'type': types[Path(name).suffix]}
+          for name in sorted(files, key=lambda path: packing_order.index(Path(path).name))}
 alphabet = ''.join(chr(i) for i in range(33, 127) if i not in (34, 92, 96))
 def encode91(data):
     b = n = 0
@@ -57,7 +61,11 @@ def encode91(data):
         if n > 7 or b > 90:
             out.append(alphabet[b // 91])
     return ''.join(out)
-payload = json.dumps(bundle, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+# Exact lossless NUL-delimited records avoid JSON escaping in large JS/HTML bodies.
+parts = [part for name, asset in bundle.items() for part in (name, asset['type'], asset['body'])]
+if any(chr(0) in part for part in parts):
+    raise SystemExit('Unexpected NUL in a text asset')
+payload = chr(0).join(parts).encode('utf-8')
 # Strip standalone comments and indentation from the worker template only.
 # Never rewrite the bundled release assets.
 template = '\n'.join(line.strip() for line in (SITE / 'sw.js').read_text().splitlines()

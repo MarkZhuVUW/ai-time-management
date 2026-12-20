@@ -2,6 +2,7 @@
 import {automaticParameters} from "./site/parameters.mjs";
 import {sp500HistoricalReturn} from "./site/model.mjs";
 export const testParameters=Object.freeze({
+  currentAge:null,
   chinaAsset:null,
   chinaSellYear:null,
   auCitizenshipMonths:null,
