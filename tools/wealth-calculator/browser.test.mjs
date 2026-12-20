@@ -604,12 +604,21 @@ test("staged UI: refresh, cross-tab state, full JSON export/import, personal def
   assert.equal(points.length,24);
   assert.ok(ledger[0].superTax>0&&ledger[12].superTax>0&&ledger[12].superTax<ledger[0].superTax);
   assert.equal(ledger[0].superPension,0);assert.ok(ledger[12].superPension>0);
+  const fiscalGroups=new Map();
   for(const [i,m] of ledger.entries()){
     const entries=Object.fromEntries(points[i][2]);
-    assert.ok(Math.abs(entries["Super 投资税"]-scale(m.superTax,m.year))<1e-7);
+    const fy=Math.floor((Math.round(m.year*12)+5)/12),g=fiscalGroups.get(fy)??{actual:0,display:0,extras:[]};
+    g.actual+=scale(m.superTax+m.div296,m.year);
+    g.display+=entries["Super 投资税"];
+    g.extras.push(entries["Super 投资税"]-scale(m.superTax,m.year));
+    fiscalGroups.set(fy,g);
     assert.ok(Math.abs(entries["IBKR 投资税"]-scale(m.ibkrTax,m.year))<1e-7);
   }
-  assert.ok(ledger.some(m=>m.div296>0),"fixture must exercise a separate annual Division 296 charge");
+  assert.ok(ledger.some(m=>m.div296>0),"fixture must exercise an annual Division 296 charge");
+  for(const g of fiscalGroups.values()){
+    assert.ok(Math.abs(g.actual-g.display)<1e-7);
+    assert.ok(Math.max(...g.extras)-Math.min(...g.extras)<1e-7);
+  }
   await graph.press("Home");assert.match(await graph.getAttribute("aria-valuetext"),/Super 投资税/);
   const compare=copyFi.getByRole("slider",{name:"财务自由四条路线长期净资产"});
   assert.equal(await compare.locator("polyline").count(),4);

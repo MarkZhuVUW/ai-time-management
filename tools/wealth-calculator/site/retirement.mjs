@@ -1,7 +1,7 @@
 import {connectFx} from "./fx.mjs";
 import {routeDefs,simulateRetirement} from "./model.mjs";
 import {loadSettings,storeSettings,retirementFields,fieldChoices,validValue,normalizeViews,storageKey,calculationReadiness,monetaryInputs,refreshMoneyInput,parseInputValue,recordMoneyEdit,displayInputValue} from "./parameters.mjs";
-import {renderChart,moneyScale,analyticPlot,bindYearSlider,setYearSlider,updateContent} from "./view.mjs";
+import {renderChart,moneyScale,analyticPlot,retirementSuperTaxSeries,bindYearSlider,setYearSlider,updateContent} from "./view.mjs";
 const $=id=>document.getElementById(id);
 let state=loadSettings(),result=null,routeResults=[];
 const fmt=new Intl.NumberFormat("zh-CN",{maximumFractionDigits:1,minimumFractionDigits:1});
@@ -30,7 +30,7 @@ function draw(){
  const firstMonth=result.months[0];
  const monthly=(v,m)=>fmt.format(scale(v,m.year));
  if(firstMonth){
-  const message=`辞职首月：卖出股票 ${monthly(firstMonth.withdrawal,firstMonth)} ${cur}；股息 ${monthly(firstMonth.dividendCash,firstMonth)}，Super 养老金 ${monthly(firstMonth.superPension,firstMonth)}，IBKR 投资税 ${monthly(firstMonth.ibkrTax,firstMonth)}，Super 投资税 ${monthly(firstMonth.superTax,firstMonth)} ${cur}。`;
+  const message=`辞职首月：卖出股票 ${monthly(firstMonth.withdrawal,firstMonth)} ${cur}；股息 ${monthly(firstMonth.dividendCash,firstMonth)}，Super 养老金 ${monthly(firstMonth.superPension,firstMonth)}，IBKR 投资税 ${monthly(firstMonth.ibkrTax,firstMonth)}，Super 实际投资税 ${monthly(firstMonth.superTax+firstMonth.div296,firstMonth)} ${cur}。`;
   $("fiPeriod").textContent+=" "+message;
  }
  $("fiStatus").textContent=short===null?"模拟期内未出现退休资金缺口（并非保证财务自由）。":`首次资金缺口：辞职后第 ${Math.floor(short/12)+1} 年、第 ${short%12+1} 个月；期末累计缺口 ${value(last.short,n)} 万 ${cur}。`;
@@ -42,8 +42,8 @@ function draw(){
   {name:"IBKR 股息",color:"#3e8de5",values:months.map(m=>scale(m.dividendCash,m.year))},
   {name:"Super 养老金",color:"#d4a04b",values:months.map(m=>scale(m.superPension,m.year))},
   {name:"IBKR 投资税",color:"#be185d",values:months.map(m=>scale(m.ibkrTax,m.year))},
-  {name:"Super 投资税",color:"#a78bfa",values:months.map(m=>scale(m.superTax,m.year))},
- ],monthLabels,selectedMonth).replace("</article>",'<p class="muted">Super 投资税为积累账户每月股息及已实现利得税；退休收入账户免税。年度 Division 296 附加税仍计入累计投资税，不混入此线。</p></article>');
+  {name:"Super 投资税",color:"#a78bfa",values:retirementSuperTaxSeries(months,scale)},
+ ],monthLabels,selectedMonth).replace("</article>",'<p class="muted">Super 投资税合计股息税、CGT 和 Division 296；退休收入账户收益免税。年度附加税按财年均摊展示，模型仍在实际扣税月份扣除。</p></article>');
  const labels=result.annual.map(r=>r.year),cursor=Math.max(0,Math.min(n,selected-result.workYears)),unit="万 "+cur+(real?" · 今天购买力":""),line=(name,color,fn)=>({name,color,values:labels.map((y)=>fn(y))});
  updateContent($("fiVisuals"),withdrawalChart+analyticPlot("退休资金缺口与可动用资产",unit,[line("可动用资产","#0f766e",y=>scale(result.annual[y].liquid,result.workYears+y,10000)),line("未融资缺口","#d97587",y=>scale(result.annual[y].short,result.workYears+y,10000))],labels,cursor));
  renderChart($("fiChart"),[{id:"净资产",color:"#2563eb",annual:result.annual},{id:"可动用资产",color:"#0f766e",annual:result.annual.map(r=>({...r,total:r.liquid}))}],{...p,years:n},chartOptions);
