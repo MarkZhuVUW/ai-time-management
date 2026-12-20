@@ -22,7 +22,7 @@ async function dismissBoot(page){
  if(await panel.isVisible())await panel.locator(".pip-skip").click();
 }
 const ready=async page=>{await page.locator("#startup").waitFor({state:"hidden"});await dismissBoot(page);};
-const selectView=async(page,view)=>{if(view==="cash"){assert.equal(await page.locator('nav a[href$="#cash"]').count(),0);await page.evaluate(()=>{location.hash="cash";});}else await page.locator(`nav [data-view="${view}"]`).click();const panel=view==="compare"?"#parameters":"#"+view;await page.locator(panel).waitFor({state:"visible"});if(view!=="cash")assert.equal(await page.locator(`nav [data-view="${view}"]`).getAttribute("aria-current"),"page");for(const other of ["compare","cash","annual","sensitivity"].filter(v=>v!==view))assert.equal(await page.locator(other==="compare"?"#parameters":"#"+other).isVisible(),false);};
+const selectView=async(page,view)=>{if(["cash","sensitivity"].includes(view)){assert.equal(await page.locator(`nav a[href$="#${view}"]`).count(),0);await page.evaluate(v=>{location.hash=v;},view);}else await page.locator(`nav [data-view="${view}"]`).click();const panel=view==="compare"?"#parameters":"#"+view;await page.locator(panel).waitFor({state:"visible"});if(!["cash","sensitivity"].includes(view))assert.equal(await page.locator(`nav [data-view="${view}"]`).getAttribute("aria-current"),"page");for(const other of ["compare","cash","annual","sensitivity"].filter(v=>v!==view))assert.equal(await page.locator(other==="compare"?"#parameters":"#"+other).isVisible(),false);};
 async function slideTo(slider, year) {
  const current=Number(await slider.inputValue());
  const key=year>current?"ArrowRight":"ArrowLeft";
@@ -57,7 +57,7 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
   const base="http://127.0.0.1:"+server.address().port+"/";
   await page.goto(base);await ready(page);
    assert.equal(await page.locator("nav [data-view]").first().getAttribute("data-view"),"annual");
-   assert.equal(await page.locator('nav a[href$="#cash"]').count(),0);
+   assert.equal(await page.locator('nav a[href$="#cash"],nav a[href$="#sensitivity"]').count(),0);
    assert.equal(await page.locator("#annual").isVisible(),true);
    assert.equal(await page.locator("#parameters").isVisible(),false);
    assert.match(await page.locator("#cashflow").innerText(),/填写/);
@@ -184,7 +184,7 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
   await basis.fill("50");await bonus.fill("");assert.equal(await basis.isVisible(),false);
   await bonus.fill("300");assert.equal(await basis.inputValue(),"50");
   await page.locator('nav a[href="./retirement.html"]').click();
-  assert.equal(await page.locator('nav a[href$="#cash"]').count(),0);
+  assert.equal(await page.locator('nav a[href$="#cash"],nav a[href$="#sensitivity"]').count(),0);
   await page.locator("#fiCards article").first().waitFor();
   assert.equal(await page.locator('[data-key="fiLife"]').inputValue(),"");
   await page.locator('nav a[href="./index.html"]').click();await ready(page);
