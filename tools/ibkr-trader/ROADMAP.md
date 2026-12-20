@@ -9,6 +9,27 @@ Paper account (unticked = live), existing functionality shows the logged-in
 account with full Paper parity, and strategy execution for both modes is
 default-off behind separate private-config opt-ins plus the global halt.
 
+## Paper login recovery checkpoint · 2026-12-21
+
+- Read-only SDK diagnostics showed repeated handshake failure before account
+  identity was available and the native form returned to login-ready. This
+  does not establish why the broker refused the login.
+- Login agent now explicitly verifies the native Paper-mode selector before
+  entering credentials, including ordinary mode buttons; unproven mode
+  fails closed. Inline rejection and a returned native login screen are
+  surfaced without automatic credential replay. Explicit action errors
+  also remain visible across successful dashboard polls.
+- Release `aa42bf5` passed the full hosted validation and private Oracle
+  deployment in [50671148798](https://github.com/MarkZhuVUW/ai-time-management/actions/runs/50671148798):
+  337 Python tests (91% branch-inclusive coverage), 81 JS checks, 97
+  deployment checks, Java bridge, Chromium/WebKit, infrastructure, network
+  and publication checks. The explicitly authorized Gateway-agent-only
+  refresh/restart and subsequent HTTPS-only production Playwright acceptance
+  both passed. Public ingress and execution configuration were not changed.
+- Real owner Paper authentication and data acceptance are still pending.
+  Automated verification uses synthetic fixtures or restricted read-only
+  production paths, not a real brokerage login or securities order.
+
 ## Current handover · 2026-12-21
 
 - Reproduced the pass-2 browser failure before login. Rendering the empty
