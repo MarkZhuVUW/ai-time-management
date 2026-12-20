@@ -14,11 +14,6 @@ on:
       - '!tools/ferry-dashboard/README.md'
       - '!tools/ferry-dashboard/deploy/README.md'
   workflow_dispatch:
-    inputs:
-      frontend_only:
-        description: Update only the existing Ferry frontend, without restarting services
-        type: boolean
-        default: true
 permissions:
   contents: read
 concurrency:
@@ -27,6 +22,8 @@ concurrency:
 jobs:
   check:
     name: Ferry CI
+    outputs:
+      publish: ${{ steps.release.outputs.publish }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     container:
@@ -36,6 +33,12 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Select frontend publication
+        id: release
+        env:
+          BASE: ${{ github.event.before }}
+        run: bash tools/ferry-dashboard/scripts/select_release.sh
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
@@ -55,7 +58,7 @@ jobs:
   deploy:
     needs: check
     if: >-
-      github.repository_id == '1493607562' && vars.PRODUCTION_MIGRATED == 'true' && (github.ref == 'refs/heads/master' && github.event_name == 'workflow_dispatch')
+      github.repository_id == '1493607562' && vars.PRODUCTION_MIGRATED == 'true' && github.ref == 'refs/heads/master' && needs.check.outputs.publish == 'true'
     environment: ferry-operator
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -66,38 +69,8 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
-      - name: Verify real AT API subscription and response shape
-        if: inputs.frontend_only == false
-        env:
-          AT_API_KEY: ${{ secrets.AT_API_KEY }}
-        run: |
-          python3 - <<'PY'
-          import json,os,time,urllib.request,urllib.error
-          key=os.environ.get("AT_API_KEY","")
-          if not key:raise SystemExit("AT_API_KEY missing")
-          for path in ("tripupdates","servicealerts"):
-              request=urllib.request.Request("https://api.at.govt.nz/realtime/legacy/"+path,headers={"Ocp-Apim-Subscription-Key":key,"Accept":"application/json"})
-              try:
-                  with urllib.request.urlopen(request,timeout=20) as r:
-                      raw=r.read(20_000_001)
-                  if len(raw)>20_000_000:raise ValueError("oversize")
-                  feed=json.loads(raw)
-                  if isinstance(feed,dict) and isinstance(feed.get('response'),dict):feed=feed['response']
-                  if not isinstance(feed,dict) or not isinstance(feed.get('entity'),list) or not isinstance(feed.get('header'),dict):raise ValueError('shape')
-                  age=time.time()-float(feed['header']['timestamp'])
-                  if not -30<=age<=300:raise ValueError('timestamp freshness')
-              except urllib.error.HTTPError as e:raise SystemExit(path+" HTTP "+str(e.code)) from None
-              except (ValueError,KeyError,TypeError) as e:raise SystemExit(path+' invalid shape, timestamp or size ('+type(e).__name__+')') from None
-              except Exception as e:raise SystemExit(path+' request failed ('+type(e).__name__+')') from None
-              print(path+" verified: "+str(len(feed["entity"]))+" entities")
-          PY
-      - name: Stage isolated Ferry site
-        env:
-          FERRY_FRONTEND_ONLY: ${{ inputs.frontend_only }}
-        run: |
-          args=()
-          if [[ "$FERRY_FRONTEND_ONLY" == true ]]; then args+=(--frontend-only); fi
-          python3 tools/ferry-dashboard/scripts/stage.py "${{ runner.temp }}/ferry-site" "${args[@]}"
+      - name: Stage only Ferry frontend files
+        run: python3 tools/ferry-dashboard/scripts/stage.py "${{ runner.temp }}/ferry-site" --frontend-only
       - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
         with:
           oauth-client-id: ${{ secrets.RAD_TS_OAUTH_CLIENT_ID }}
@@ -107,8 +80,7 @@ jobs:
           use-cache: false
       - name: Publish Ferry over pinned private transport
         env:
-          FERRY_FRONTEND_ONLY: ${{ inputs.frontend_only }}
-          AT_API_KEY: ${{ inputs.frontend_only == false && secrets.AT_API_KEY || '' }}
+          FERRY_FRONTEND_ONLY: 'true'
           RAD_DEPLOY_HOST: ${{ secrets.RAD_DEPLOY_JUMP_HOST || secrets.RAD_DEPLOY_HOST }}
           RAD_DEPLOY_KNOWN_HOSTS: ${{ secrets.RAD_DEPLOY_KNOWN_HOSTS }}
           RAD_OCI_ADMIN_SSH_KEY: ${{ secrets.RAD_OCI_ADMIN_SSH_KEY }}
