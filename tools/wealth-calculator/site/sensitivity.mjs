@@ -1,5 +1,5 @@
 import {routeDefs,simulate} from "./model.mjs";
-import {updateContent,moneyScale,analyticPlot} from "./view.mjs";
+import {updateContent,moneyScale,analyticPlot,scrubPlot} from "./view.mjs";
 export const factors=[
  ["return","股票收益率",2,-95,100,"%"],
  ["housegrowth","新西兰房价增长",1,-30,30,"%"],
@@ -37,7 +37,15 @@ export function sensitivityAt(analysis,year){
  return {...analysis,sweeps:analysis.sweeps.map(s=>({...s,rows:s.rows.map(r=>({value:r.value,totals:r.totals.map(t=>t[year]),winner:leaders(r.totals.map(t=>t[year]))}))})),matrix:analysis.matrix.map(row=>row.map(cell=>cell[year])),auMatrix:analysis.auMatrix.map(row=>row.map(cell=>cell.map(v=>v[year])))};
 }
 export function impactRanges(data,reference=1){return data.sweeps.map(s=>{const base=s.rows.find(r=>r.value===s.base),diff=r=>r.totals[reference]-r.totals[0],baseline=diff(base),delta=s.rows.map(r=>diff(r)-baseline);return {label:s.label,low:Math.min(...delta),high:Math.max(...delta)};}).sort((a,b)=>(b.high-b.low)-(a.high-a.low));}
-function tornado(data,scale,unit,reference){const ranges=impactRanges(data,reference),extent=Math.max(1,...ranges.flatMap(r=>[Math.abs(scale(r.low)),Math.abs(scale(r.high))])),x=v=>270+145*scale(v)/extent;return '<article class="analytic-card"><h3>龙卷风图 · '+routeDefs[reference].id+'−A 差额变化</h3><small>'+unit+' · 相对于基准的变动，范围为所有离散测试点</small><svg role="img" aria-label="龙卷风图 '+routeDefs[reference].id+'−A" viewBox="0 0 480 180" font-size="11" fill="var(--muted)"><path d="M270 0 V175" stroke="var(--line)"/>'+ranges.map((r,i)=>'<text x="4" y="'+(i*34+21)+'">'+r.label+'</text><rect x="'+x(r.low)+'" y="'+(i*34+5)+'" width="'+(270-x(r.low))+'" height="20" fill="#d97587"><title>'+scale(r.low).toFixed(1)+'</title></rect><rect x="270" y="'+(i*34+5)+'" width="'+(x(r.high)-270)+'" height="20" fill="#19a889"><title>'+scale(r.high).toFixed(1)+'</title></rect><text x="475" y="'+(i*34+21)+'" text-anchor="end">'+(scale(r.high-r.low)).toFixed(1)+'</text>').join("")+'</svg><small>右侧数值：完整波动区间宽度</small></article>';}
+function tornado(data,scale,unit,reference){
+ const ranges=impactRanges(data,reference),extent=Math.max(1,...ranges.flatMap(r=>[Math.abs(scale(r.low)),Math.abs(scale(r.high))]));
+ const x=v=>270+145*scale(v)/extent,name="龙卷风图 · "+routeDefs[reference].id+"−A";
+ const svg='<svg viewBox="0 0 480 180" font-size="11" fill="var(--muted)"><path d="M270 0 V175" stroke="var(--line)"/>'+ranges.map((r,i)=>'<text x="4" y="'+(i*34+21)+'">'+r.label+'</text><rect x="'+x(r.low)+'" y="'+(i*34+5)+'" width="'+(270-x(r.low))+'" height="20" fill="#d97587"><title>'+scale(r.low).toFixed(1)+'</title></rect><rect x="270" y="'+(i*34+5)+'" width="'+(x(r.high)-270)+'" height="20" fill="#19a889"><title>'+scale(r.high).toFixed(1)+'</title></rect><text x="475" y="'+(i*34+21)+'" text-anchor="end">'+(scale(r.high-r.low)).toFixed(1)+'</text>').join("")+'</svg>';
+ const points=ranges.map((r,i)=>[i*34+15,r.label,[["下限",scale(r.low)],["上限",scale(r.high)],["区间宽度",scale(r.high-r.low)]]]);
+ return '<article class="analytic-card"><h3>'+name+' 差额变化</h3><small>'+unit+' · 相对于基准的变动，范围为所有离散测试点</small>'
+  +scrubPlot(name,unit,svg,points,{axis:"y",start:0,end:480})+'<small>右侧数值：完整波动区间宽度</small></article>';
+}
+
 export function drawSensitivity(target,analysis,p,views,year){
  const expanded=[...(target.querySelectorAll?.(".sensitivity-factor")??[])].map(detail=>detail.open);
  const data=sensitivityAt(analysis,year),scale=moneyScale(p,views.currency,views.real),fmt=new Intl.NumberFormat("zh-CN",{maximumFractionDigits:1});

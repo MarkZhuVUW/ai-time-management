@@ -847,4 +847,15 @@ body{line-height:1.55;font-size:15px;-webkit-text-size-adjust:100%}
 
 .sparkline{display:block;width:100%;max-width:140px;height:28px;margin:4px 0}.winner-strip{display:flex;gap:4px;margin:-8px 0 8px;font-size:.75rem}.winner-strip span{flex:1;min-width:0;border-bottom:3px solid;text-align:center;padding:4px}.winner-strip b{display:block}.stress-charts .analytic-card{overflow:hidden}
 
-.tax-analysis,.tax-table{min-width:0;max-width:100%}.tax-table{overflow-x:auto}.tax-charts .analytic-card:first-child{grid-column:1/-1}.tax-charts .analytic-card:first-child svg{max-height:360px}
+.tax-analysis{min-width:0;max-width:100%}.tax-charts .analytic-card:first-child{grid-column:1/-1}.tax-charts .analytic-card:first-child svg{max-height:360px}
+
+/* Keep the chart layout stable while the thumb moves between data points. */
+.plot-scrub{position:relative;min-width:0}
+.chart .plot-scrub{height:100%}
+.plot-scrub svg{touch-action:pan-y pinch-zoom;cursor:crosshair}
+.plot-scrub[data-axis="y"] svg,.plot-scrub[data-axis="ring"] svg{touch-action:pinch-zoom}
+.plot-scrub-marker{stroke:var(--accent);stroke-dasharray:3 3;stroke-width:1.5;vector-effect:non-scaling-stroke;fill:none;pointer-events:none}
+.plot-scrub-tip{position:absolute;z-index:2;inset-block-start:4px;inset-inline-end:4px;max-width:calc(100% - 8px);padding:6px 9px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--ink);font-size:max(.75rem,12px);line-height:1.35;font-variant-numeric:tabular-nums;box-shadow:0 2px 8px #0002;pointer-events:none;overflow-wrap:anywhere}
+.plot-scrub-tip[hidden]{display:none}
+.allocation>.plot-scrub{width:42%;flex-shrink:0}
+.allocation>.plot-scrub svg{width:100%}

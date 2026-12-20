@@ -63,7 +63,7 @@ export const groups = [
   ],
   [
     "投资与收益",
-    `IBKR 与 KiwiSaver／澳洲 Super 的收益率可分别调整，留空时 IBKR 采用历史参考，退休金跟随 IBKR。参考标普500历史复合年化 ${sp500HistoricalReturn.toFixed(1)}%（1928年初至2025年底，共98年；NYU Stern 数据：100美元增至1,157,599.0美元，含股息再投资，税前、美元名义收益，不代表未来保证收益）。长期通胀固定2%。澳洲 IBKR 与澳洲 Super 均按平均持有8年滚动换仓（每月1/96），卖出后再投资；新西兰 FIF 口径不变，按当地规则计投资税。购房或现金不足时必要提款仍可能产生 CGT。`,
+    `IBKR 与 KiwiSaver／澳洲 Super 的收益率可分别调整，留空时 IBKR 采用历史参考，退休金跟随 IBKR。参考标普500历史复合年化 ${sp500HistoricalReturn.toFixed(1)}%（1928年初至2025年底，共98年；NYU Stern 数据：100美元增至1,157,599.0美元，含股息再投资，税前、美元名义收益，不代表未来保证收益）。长期通胀固定2%。澳洲路径定投买入并持有，不自动换仓或卖股补工作期缺口。购房资金先从新西兰卖房回款留出，不够则不买。财务自由路径从辞职当月按月卖出股票，补足开支及适用税款，不动用 Super 本金。默认在抵澳后第 48 个月结束澳洲临时居民待遇（最早申请公民的规划情景，不是自动入籍）；请按预计实际失去资格的月份调整；新西兰 FIF 规则不变。`,
     [
       ["return", "IBKR 税前年化总回报（含股息，%）", null, -95, 0.01, 100],
       ["dividendYield", "投资组合税前股息率 (%)", null, 0, 0.1, 30],
@@ -84,6 +84,7 @@ export const groups = [
       ["sellNZ", "B 路线卖房时间（从现在起月数）", null, 0, 1, 1200],
       ["sellAU", "C、D 卖奥克兰房时间（从现在起月数）", null, 0, 1, 1200],
       ["salePct", "额外出售成本 (% 房价)", null, 0, 0.1, 100],
+      ["auCitizenshipMonths", "预计结束澳洲临时居民待遇（抵澳后月数）", null, 0, 1, 1200],
       ["pensionReturn", "KiwiSaver / 澳洲 Super 税前年化总回报（含股息，%）", null, -95, 0.01, 100],
       ["nzBonusBasis", "奖金计入供款比例 (%)", null, 0, 1, 100],
     ],
@@ -122,7 +123,6 @@ const rateFields=[
 export const automaticParameters=Object.freeze({
  aptPrice:390000,aptWait:0,aptDeposit:100,aptRate:0,aptFreq:12,aptPay:0,
  aptFees:2500,aptDutyOverride:-1,aptOC:2000,aptHolding:3000,aptGrowth:0,
- auCitizenshipMonths:defaultAuCitizenshipMonths,
  investmentTax:1,officialTax:1,hospitalCover:0,
  auEmployer:12,auLowTax:15,auMedicare:2,auMLS:0,auContribTax:15,auCap:32500,
  auDivThreshold:250000,auDivRate:15,auTaxIndex:0,
@@ -149,6 +149,7 @@ export function calculationReadiness(parameters,{retirement=false}={}){
  const fallback={
    cash:0,ks:0,ausuper:0,bonus:0,other:0,gift:0,rentIn:0,relocate:0,salePct:0,
    chinaAsset:0,chinaSellYear:0,nzBonusBasis:100,return:sp500HistoricalReturn,
+   auCitizenshipMonths:defaultAuCitizenshipMonths,
    pensionReturn:parameters.return??sp500HistoricalReturn,sellNZ:parameters.move,sellAU:parameters.move,
  };
  for(const [key,value] of Object.entries(fallback))effective[key]??=value;

@@ -42,7 +42,7 @@ test("old mortgage, price, disabled taxes and citizenship overrides migrate in c
 
 test("fixed apartment estimates stay in AUD when FX or the input home currency changes",async()=>{
  const {applyFxQuote,anchorParameters}=await import("./site/parameters.mjs");
- const original=mergeParameters({...defaults,aptPrice:999999},blankDefaults);
+ const original=mergeParameters({...defaults,aptPrice:999999,home:1400000},blankDefaults);
  const quote={fx:1.25,rmbfx:4,usdfx:.5,date:"2026-12-01",fetchedAt:1};
  for(const base of ["NZD","AUD","RMB","USD"]){
   const next=applyFxQuote(anchorParameters(original,base),base,quote);
@@ -53,9 +53,9 @@ test("fixed apartment estimates stay in AUD when FX or the input home currency c
  }
 });
 
-test("D always buys outright once both move and sale complete, with automatic duty and holding costs",()=>{
+test("D buys outright with sufficient earmarked sale proceeds and never liquidates equities",()=>{
  for(const [move,sellAU] of [[0,0],[4,9],[9,4]]){
-  const p=calculationReadiness({...defaults,years:2,move,sellAU,stock:1000000,aptDeposit:10,aptWait:80}).parameters;
+  const p=calculationReadiness({...defaults,years:2,move,sellAU,stock:1000000,home:1400000,aptDeposit:10,aptWait:80}).parameters;
   const d=simulateModel(p,routeDefs[3]),buy=d.months[Math.max(move,sellAU)];
   assert.equal(d.purchase.month,Math.max(move,sellAU));
   assert.equal(d.purchase.loan,0);assert.equal(buy.purchaseEquity,390000*p.fx);
@@ -64,18 +64,19 @@ test("D always buys outright once both move and sale complete, with automatic du
    if(month<d.purchase.month)continue;
    assert.equal(row.debt,0);assert.equal(row.mortgage,0);assert.equal(row.interest,0);assert.equal(row.ownRent,0);
    assert.ok(Math.abs(row.propertyCost-5000*p.fx*(1+growth.holding/100)**Math.floor(month/12)/12)<1e-7);
-   assert.ok(Math.abs(row.total-(row.stock+row.ks+row.au+row.home+row.china-row.short))<1e-6);
+   assert.ok(Math.abs(row.total-(row.stock+row.housingCash+row.ks+row.au+row.home+row.china-row.short))<1e-6);
   }
  }
  const poor=calculationReadiness({...defaults,years:1,stock:0,cash:0,home:0,loan:0,move:0,sellAU:0,base:0,bonus:0}).parameters;
  const unfunded=simulateModel(poor,routeDefs[3]);
- assert.equal(unfunded.purchase.loan,0);assert.ok(unfunded.months[0].short>390000*poor.fx);
+ assert.equal(unfunded.purchase,null);assert.ok(unfunded.purchaseFundingGap>390000*poor.fx);
+ assert.equal(unfunded.months[0].withdrawal,0);assert.equal(unfunded.months[0].purchaseEquity,0);
  const delayed=simulateModel({...poor,move:12},routeDefs[3]);assert.equal(delayed.purchase,null);
 });
 
 test("automatic tax cannot be disabled by saved manual settings and follows published fiscal changes",()=>{
  const p=calculationReadiness({...defaults,move:0,sellAU:0,years:8,stock:1000000,ausuper:0,
-  investmentTax:0,officialTax:0,auMedicare:0,auContribTax:0,auTaxIndex:25,auCitizenshipMonths:0}).parameters;
+  investmentTax:0,officialTax:0,auMedicare:0,auContribTax:0,auTaxIndex:25,auCitizenshipMonths:null}).parameters;
  const before=taxPolicy({...p,start:2025},5),after=taxPolicy({...p,start:2025},6);
  assert.equal(before.auOrdinaryIncome(45000),4288);assert.equal(after.auOrdinaryIncome(45000),4020);
  assert.equal(after.contribRate,15);assert.equal(after.cap,32500);
@@ -125,8 +126,8 @@ test("cashflows reconcile to assets and liabilities every month on every route",
     for (const [i,row] of result.months.entries()) {
       balance += row.surplus - row.purchaseEquity;
       if (result.sale?.month === i) balance += result.sale.proceeds;
-      assert.ok(Math.abs(balance - (row.stock-row.short)) < 0.001);
-      assert.ok(Math.abs(row.total-(row.stock+row.ks+row.au+row.home-row.debt-row.short)) < 0.001);
+      assert.ok(Math.abs(balance - (row.stock+row.housingCash-row.short)) < 0.001);
+      assert.ok(Math.abs(row.total-(row.stock+row.housingCash+row.ks+row.au+row.home-row.debt-row.short)) < 0.001);
     }
   }
 });
@@ -144,7 +145,8 @@ test("D sells the NZ home, rents until settlement and buys a Melbourne apartment
   const p = { ...defaults, years: 2, sellAU: 2, move: 4, aptWait: 2, aptPrice: 200000,
     aptDeposit: 50, aptRate: 0, aptFreq: 12, aptPay: 100000 / 12, aptFees: 1000, aptDutyOverride: 2000, fx: 1.2 };
   const d = simulate(p, routeDefs[3]), c = simulate(p, routeDefs[2]);
-  assert.deepEqual(d.months.slice(0, 6), c.months.slice(0, 6));
+  assert.deepEqual(d.months.slice(0,2), c.months.slice(0,2));
+  for(let i=2;i<6;i++){assert.equal(d.months[i].housingCash,123600);assert.equal(d.months[i].withdrawal,0);assert.equal(d.months[i].ownRent,c.months[i].ownRent);}
   const buy = d.months[6];
   assert.equal(d.sale.month, 2);
   assert.equal(d.purchase.month, 6);
@@ -167,11 +169,12 @@ test("D sells the NZ home, rents until settlement and buys a Melbourne apartment
   assert.equal(movedFirst.months[7].purchaseEquity, 240000);
 });
 
-test("a cash purchase exchanges cash for equity at settlement; an unfunded amount stays visible", () => {
+test("insufficient earmarked proceeds defer the purchase without selling shares or inventing debt", () => {
   const p = { ...defaults, move: 0, sellAU: 0, aptWait: 0, aptFees: 0,
     aptDutyOverride: 0, aptOC: 0, aptHolding: 0, auRent: 0, investmentTax:0, return: 0, aptPrice: 1000000 };
   const d = simulate(p, routeDefs[3]).months[0], c = simulate(p, routeDefs[2]).months[0];
-  assert.ok(d.short > 0);
+  assert.ok(d.purchaseFundingGap > 0);
+  assert.equal(d.purchaseEquity,0);assert.equal(d.withdrawal,0);assert.equal(d.home,0);
   assert.ok(Math.abs(d.total - c.total) < 0.000001);
 });
 
@@ -436,12 +439,8 @@ test("parent gifts have fixed annual amount for exactly 20 years; legacy duratio
 
 test("Super realization and short holding assumptions no longer require user inputs",async()=>{
  const {longTermInvestmentAssumptions}=await import("./site/model.mjs");
- assert.equal(longTermInvestmentAssumptions.holdingYears,8);
- for(const turnover of [longTermInvestmentAssumptions.superRealization,longTermInvestmentAssumptions.ibkrRealization]){
-  assert.ok(Math.abs(1-(1-turnover/100)**(1/12)-1/96)<1e-12);
-  assert.ok(turnover<100*(1-(47/48)**12));
- }
- assert.equal(longTermInvestmentAssumptions.superRealization,longTermInvestmentAssumptions.ibkrRealization);
+ assert.equal(longTermInvestmentAssumptions.ibkrRealization,0);
+ assert.equal(longTermInvestmentAssumptions.superRealization,0);
  assert.equal(longTermInvestmentAssumptions.shortGainShare,0);
  assert.equal(Object.hasOwn(defaults,"superTurnover"),false);
  assert.equal(Object.hasOwn(defaults,"auShortGain"),false);
@@ -452,7 +451,7 @@ test("Super realization and short holding assumptions no longer require user inp
  assert.ok(result.months.every(x=>Number.isFinite(x.total)));
 });
 
-test("KiwiSaver uses one shared bonus basis, and AU Super rotation taxes realized gains",()=>{
+test("KiwiSaver uses one shared bonus basis, and buy-and-hold Super still pays dividend tax",()=>{
  const p={...defaults,base:100000,bonus:10000,ksEmp:4,ksEmployer:10,nzBonusBasis:100,years:1};
  const a=simulate(p,routeDefs[0]).months[0];
  assert.ok(Math.abs(a.employee*12-4400)<1e-8);
@@ -465,16 +464,16 @@ test("KiwiSaver uses one shared bonus basis, and AU Super rotation taxes realize
  assert.equal(Object.hasOwn(defaults,"bonusEmployer"),false);
  assert.equal(Object.hasOwn(defaults,"bonusEmployee"),false);
  const hold={...defaults,years:5,move:0,sellAU:0,ausuper:100000,dividendYield:0,investmentTax:1};
- assert.ok(simulate(hold,routeDefs[2]).months.some(r=>r.superTax>0));
+ assert.ok(simulate(hold,routeDefs[2]).months.every(r=>r.superTax===0));
  assert.ok(simulate({...hold,dividendYield:1.5},routeDefs[2]).months.some(r=>r.superTax>0));
 });
 
-test("Australian IBKR fixed eight-year rotation ignores legacy turnover; NZ FIF remains payable",()=>{
+test("Australian IBKR buy-and-hold ignores legacy turnover; NZ FIF remains payable",()=>{
  const p={...defaults,years:3,move:0,sellAU:0,stock:500000,dividendYield:0,investmentTax:1};
  const a=simulate(p,routeDefs[2]);
  assert.deepEqual(a,simulate({...p,turnover:100},routeDefs[2]));
  assert.equal(Object.hasOwn(defaults,"turnover"),false);
- assert.ok(a.months.some(x=>x.ibkrTax>0));
+ assert.ok(a.months.every(x=>x.ibkrTax===0&&x.withdrawal===0));
  assert.ok(simulate(p,routeDefs[0]).months.some(x=>x.ibkrTax>0));
 });
 test("A/B bridge exactly reconciles differences and audit scenarios",async()=>{
@@ -556,7 +555,7 @@ test("randomized accounting invariants across all routes and durations",()=>{
   const p={...defaults,years:5+Math.floor(rand()*30),base:80000+rand()*180000,stock:rand()*600000,loan:rand()*800000,home:500000+rand()*900000,rate:rand()*9,pay:500+rand()*3000,return:-10+rand()*25,rentIn:rand()*900,nzRent:rand()*900,move:Math.floor(rand()*36),sellNZ:Math.floor(rand()*36),sellAU:Math.floor(rand()*36),aptDeposit:20+rand()*80,auSacrifice:rand()*40000,auNcc:rand()*150000};
   for(const def of routeDefs){const result=simulate(p,def);for(const row of result.months){
     assert.ok(Number.isFinite(row.total));assert.ok(row.stock>=0&&row.debt>=0&&row.short>=0);
-    assert.ok(Math.abs(row.total-(row.stock+row.ks+row.au+row.home-row.debt-row.short))<1e-5);
+    assert.ok(Math.abs(row.total-(row.stock+row.housingCash+row.ks+row.au+row.home-row.debt-row.short))<1e-5);
     assert.ok(Math.abs(row.mortgage-row.interest-row.principal)<1e-5);
     assert.ok(row.ncc>=0&&row.nccRemaining>=-1e-7);
   }}
@@ -917,7 +916,7 @@ test("FX quotes, old caches and backups use two-decimal reference rates for actu
  const migrated=mergeParameters(legacy,blankDefaults);
  assert.deepEqual([migrated.fx,migrated.rmbfx,migrated.usdfx],[1.22,4.16,.62]);
  assert.ok(Math.abs(migrated.stock-initial.fxAnchor.values.stock*1.22)<1e-7);
- const ready=calculationReadiness({...defaults,...raw,move:0,sellAU:0,years:1});
+ const ready=calculationReadiness({...defaults,...raw,home:1400000,move:0,sellAU:0,years:1});
  assert.equal(ready.ready,true);
  const d=simulateModel(ready.parameters,routeDefs[3]);
  assert.equal(d.purchase.price,475800);
@@ -1089,7 +1088,7 @@ test("optional retirement spending follows residence after resignation, includin
 
 test("retirement balances and cash flows reconcile using KiwiSaver and AU Super only",()=>{
  const p={...defaults,years:2,move:3,ks:20000,ausuper:4000,fx:1.12,investmentTax:0};
- for(const r of routeDefs){const {annual,months}=simulate(p,r);for(const row of [...annual,...months]){assert.ok(Math.abs(row.total-(row.stock+row.ks+row.au+row.home+(row.china??0)-row.debt-row.short))<1e-6);assert.ok(Number.isFinite(row.ks)&&Number.isFinite(row.au));}assert.equal(months[3].kiwiToSuper,r.au?months[2].ks:0);}
+ for(const r of routeDefs){const {annual,months}=simulate(p,r);for(const row of [...annual,...months]){assert.ok(Math.abs(row.total-(row.stock+row.housingCash+row.ks+row.au+row.home+(row.china??0)-row.debt-row.short))<1e-6);assert.ok(Number.isFinite(row.ks)&&Number.isFinite(row.au));}assert.equal(months[3].kiwiToSuper,r.au?months[2].ks:0);}
 });
 
 test("negative NZ property growth survives validation and backup; compounds until each route sells", async()=>{
@@ -1097,7 +1096,7 @@ test("negative NZ property growth survives validation and backup; compounds unti
  for(const value of [-30,-5.5,-1,0,30]){
   assert.equal(parseInputValue("housegrowth",String(value),defaults,"NZD"),value);
   assert.equal(validValue("housegrowth",value),true);
-  const p=calculationReadiness({...defaults,housegrowth:value,years:3,sellNZ:12,sellAU:18,move:18}).parameters;
+  const p=calculationReadiness({...defaults,home:1800000,housegrowth:value,years:3,sellNZ:12,sellAU:18,move:18}).parameters;
   const state={parameters:p,baseline:null,views:viewDefaults,baselineViews:null};
   assert.equal(calculationReadiness(p).ready,true);
   assert.equal(importSettings(serializeSettings(state),state).parameters.housegrowth,value);
@@ -1126,4 +1125,52 @@ test("tax comparison reconciles monthly investment taxes and respects year and c
   assert.ok(taxComparisonData(routes,p,{...opts,snapshotYear:0})[i].totals.every(v=>v===0));
   assert.ok(Math.abs(taxComparisonData(routes,p,{...opts,currency:"AUD"})[i].investment[2]*p.fx-data[i].investment[2])<1e-8);
  }
+});
+
+test("AU routes do not sell to fund costs before resignation, even with a taxable gain",()=>{
+ const p={...defaults,home:900000,loan:0,move:0,sellAU:0,years:2,
+   stock:500000,return:10,dividendYield:0,base:0,bonus:0,auLife:15000,auCitizenshipMonths:0,investmentTax:1};
+ for(const route of routeDefs.slice(2)){
+  const r=simulateModel(p,route);
+  assert.ok(r.months.every(row=>row.withdrawal===0&&row.ibkrTax===0&&row.dca===0));
+  assert.ok(r.months[0].short>0);
+  assert.ok(r.months.at(-1).stock>r.months[0].stock);
+ }
+});
+
+test("ten-year work plan starts monthly retirement sales for RMB 20,000 plus actual tax and housing",async()=>{
+ const {simulateRetirement,annualInflation}=await import("./site/model.mjs");
+ const {parseInputValue}=await import("./site/parameters.mjs");
+ const input={...defaults,fiRoute:2,fiWorkYears:10,fiYears:10,home:0,loan:0,saleFixed:0,
+  stock:1200000,move:0,sellAU:0,return:9,base:100000,bonus:0,auSacrifice:0,auNcc:0,
+  dividendYield:0,investmentTax:1,auCitizenshipMonths:48,fx:1,rmbfx:4};
+ const fiLife=parseInputValue("fiLife","20000",input,"RMB");
+ assert.equal(fiLife*input.rmbfx,20000);
+ const r=simulateRetirement({...input,fiLife});
+ assert.equal(r.retirementMonth,120);
+ assert.equal(r.months.length,120);
+ assert.equal(r.annual[0].year,0);
+ assert.equal(r.annual[0].withdrawal,0);
+ assert.ok(r.months.every(m=>m.retired===1&&m.net===0&&m.withdrawal>0));
+ assert.ok(Math.abs(r.months[0].life*4-20000*(1+annualInflation/100)**10)<1e-7);
+ for(const m of r.months){
+   assert.ok(m.ibkrTax>0);
+   assert.ok(Math.abs(m.withdrawal-(m.life+m.ownRent+m.ibkrTax))<1e-6);
+   assert.equal(m.short,0);
+ }
+ const noTax=simulateRetirement({...input,fiLife,investmentTax:0});
+ assert.equal(noTax.months[0].ibkrTax,0);
+ assert.ok(Math.abs(r.months[0].withdrawal-noTax.months[0].withdrawal-r.months[0].ibkrTax)<1e-6);
+});
+
+test("temporary residency uses 48 months as default and rebases on the configured actual end",()=>{
+ const raw={...defaults,auCitizenshipMonths:null,move:2,years:7};
+ const ready=calculationReadiness(raw);
+ assert.equal(ready.parameters.auCitizenshipMonths,48);
+ const p=calculationReadiness({...raw,auCitizenshipMonths:55}).parameters;
+ const r=simulateModel(p,routeDefs[2]);
+ assert.equal(r.citizenshipMonth,57);
+ assert.equal(r.months[56].auTaxable,0);
+ assert.equal(r.months[57].auTaxable,1);
+ assert.equal(r.months[57].auTaxBasisReset,r.months[56].stock);
 });

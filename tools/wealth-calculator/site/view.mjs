@@ -122,6 +122,106 @@ function displayScale(parameters, { metric, currency, real, yearOffset=0 }) {
   return (value, year)=>scale(value,year+yearOffset,metric==="avgDca"?1:10000);
 }
 
+const attribute = value => String(value).replace(/[&<>"']/g, ch => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[ch]);
+const yearLabel = value => typeof value === "number" ? `第 ${value} 年` : value;
+const plotEntries = sets => sets.map(s=>[s.name,s.values]);
+const seriesPoints = (labels, sets, x) =>
+  labels.map((label,i)=>[x(i),yearLabel(label),sets.map(([name,values])=>[name,values[i]??0])]);
+
+// One pointer/keyboard behavior for timelines, categorical charts and allocation rings.
+export function scrubPlot(name,unit,svg,points,{axis="x",start=0,end=0,initial=0}={}){
+  const i=Math.max(0,Math.min(points.length-1,initial));
+  const label=points[i]?.[1]??"";
+  const settings=attribute(JSON.stringify({points,axis,start,end,unit}));
+  return `<div class="plot-scrub" data-axis="${axis}" data-scrub="${settings}">${svg.replace("<svg",`<svg role="slider" tabindex="0" aria-label="${attribute(name)}" aria-valuemin="0" aria-valuemax="${Math.max(0,points.length-1)}" aria-valuenow="${i}" aria-valuetext="${attribute(label)}"`).replace("</svg>",'<path class="plot-scrub-marker" visibility="hidden"/></svg>')}<div class="plot-scrub-tip" hidden></div></div>`;
+}
+
+const pointFor = (data,x,y) => {
+  const values=data.points;
+  if(data.axis==="ring"){
+    const turn=(Math.atan2(y-80,x-80)/(2*Math.PI)+1.25)%1;
+    const index=values.findIndex((point,i)=>turn>=point[0]&&turn<(values[i+1]?.[0]??1));
+    return index<0?0:index;
+  }
+  const at=data.axis==="y"?y:x;
+  return values.reduce((best,p,i)=>Math.abs(p[0]-at)<Math.abs(values[best][0]-at)?i:best,0);
+};
+const chartData = new WeakMap();
+function plotTarget(node){
+  const root=node?.closest?.("[data-scrub]");
+  if(!root)return null;
+  const raw=root.dataset.scrub, prior=chartData.get(root);
+  if(prior?.raw===raw)return prior;
+  const data={...JSON.parse(raw),raw,root,svg:root.querySelector("svg"),tip:root.querySelector(".plot-scrub-tip")};
+  chartData.set(root,data);
+  return data;
+}
+function selectPlotPoint(data,i){
+  const {svg,tip,axis,unit,start,end,points}=data;
+  if(!points.length)return;
+  i=Math.min(points.length-1,Math.max(0,i));
+  if(!tip.hidden&&Number(svg.getAttribute("aria-valuenow"))===i)return;
+  const [at,label,entries]=points[i];
+  const marker=svg.querySelector(".plot-scrub-marker");
+  marker.setAttribute("d",axis==="x"?`M ${at} ${start} V ${end}`:axis==="y"?`M ${start} ${at} H ${end}`:"");
+  marker.setAttribute("visibility",axis==="ring"?"hidden":"visible");
+  svg.setAttribute("aria-valuenow",String(i));
+  const heading=svg.ownerDocument.createElement("strong");
+  heading.textContent=label;
+  const rows=entries.map(([series,value])=>{
+    const text=fmtPlotValue(value,unit),row=svg.ownerDocument.createElement("div");
+    row.textContent=series?`${series}：${text}`:text;
+    return row;
+  });
+  tip.replaceChildren(heading,...rows);
+  svg.setAttribute("aria-valuetext",[label,...rows.map(row=>row.textContent)].join("，"));
+  tip.hidden=false;
+}
+const fmtPlotValue=(value,unit)=>typeof value==="number"?`${format(value,1)}${unit?" "+unit:""}`:String(value);
+function clearPlot(data){
+  data.tip.hidden=true;
+  data.svg.querySelector(".plot-scrub-marker").setAttribute("visibility","hidden");
+}
+function scrubPointer(event){
+  const data=plotTarget(event.target);
+  if(!data||event.type==="pointermove"&&event.pointerType!=="mouse"&&activePointers.get(event.pointerId)!==data.root)return;
+  const matrix=data.svg.getScreenCTM();
+  if(!matrix)return;
+  const point=data.svg.createSVGPoint();
+  point.x=event.clientX;point.y=event.clientY;
+  const {x,y}=point.matrixTransform(matrix.inverse());
+  if(event.type==="pointerdown"){
+    activePointers.set(event.pointerId,data.root);
+    // Preserve native vertical scrolling over timeline charts.
+    if(event.isTrusted)data.svg.setPointerCapture?.(event.pointerId);
+  }
+  selectPlotPoint(data,pointFor(data,x,y));
+}
+const activePointers=new Map();
+if(typeof document!=="undefined"){
+  document.addEventListener("pointerdown",scrubPointer);
+  document.addEventListener("pointermove",scrubPointer);
+  document.addEventListener("pointerup",event=>activePointers.delete(event.pointerId));
+  document.addEventListener("pointercancel",event=>{
+    const data=plotTarget(event.target);
+    if(data)clearPlot(data);
+    activePointers.delete(event.pointerId);
+  });
+  document.addEventListener("pointerout",event=>{
+    const data=plotTarget(event.target);
+    if(data&&event.pointerType==="mouse"&&!data.root.contains(event.relatedTarget))clearPlot(data);
+  });
+  document.addEventListener("keydown",event=>{
+    const data=plotTarget(event.target);
+    if(!data)return;
+    const current=Number(data.svg.getAttribute("aria-valuenow"));
+    const next={Home:0,End:data.points.length-1,ArrowLeft:current-1,ArrowRight:current+1,ArrowDown:current-1,ArrowUp:current+1}[event.key];
+    if(next===undefined&&event.key!=="Escape")return;
+    event.preventDefault();
+    if(next===undefined)clearPlot(data);else selectPlotPoint(data,next);
+  });
+}
+
 export function renderChart(target, results, parameters, options) {
   const { metric, snapshotYear } = options;
   const markerYear = snapshotYear ?? 0;
@@ -181,10 +281,15 @@ export function renderChart(target, results, parameters, options) {
       <circle cx="${x(markerYear)}" cy="${y(series[markerYear])}" r="4"
       fill="${color}" stroke="var(--surface)" stroke-width="1.5" visibility="${markerVisibility}"/>`;
   });
-  updateContent(target, `<svg viewBox="0 0 ${width} ${height}" aria-hidden="true" fill="var(--muted)" font-size="11">
+  const svg=`<svg viewBox="0 0 ${width} ${height}" fill="var(--muted)" font-size="11">
     ${grid.join("")}${labels.join("")}
     <path d="M ${x(markerYear)} ${top} V ${bottom}" stroke="#849bb3" stroke-dasharray="4 4" visibility="${markerVisibility}"/>
-    ${lines.join("")}</svg>`);
+    ${lines.join("")}</svg>`;
+  const names=target.id==="fiChart"?["净资产","可动用金融资产"]:[];
+  const entries=results.map((route,i)=>[route.id??names[i]??"",values[i]]);
+  const pointLabels=results[0].annual.map(row=>row.year);
+  const unit=(metric==="avgDca"?"":"万 ")+options.currency;
+  updateContent(target,scrubPlot(target.getAttribute("aria-label")??"净资产走势",unit,svg,seriesPoints(pointLabels,entries,x),{start:top,end:bottom,initial:markerYear}));
 }
 
 export function renderOverview(elements, results, parameters, options) {
@@ -203,8 +308,8 @@ export function renderOverview(elements, results, parameters, options) {
       const row = route.annual[year];
       return `<article class="kpi" style="--route:${route.color}">
       <h3><span class="route-code">${route.id}</span>${route.name}</h3>
-      <strong>${display(row.total)}</strong>${sparkline(route.annual.slice(0,year+1).map(a=>netAssetScale(a.total,a.year)),route.color)}
-      <dl><div><dt>股票</dt><dd>${display(row.stock)}</dd></div>
+      <strong>${display(row.total)}</strong>${sparkline(route.annual.slice(0,year+1).map(a=>netAssetScale(a.total,a.year)),route.color,"万 "+currency,route.id)}
+      <dl><div><dt>股票</dt><dd>${display(row.stock)}</dd></div>${row.housingCash>0?`<div><dt>购房预留现金</dt><dd>${display(row.housingCash)}</dd></div>`:""}
       <div><dt>退休金</dt><dd>${display(sumSuper(row))}</dd></div><div><dt>当地房产净值</dt><dd>${display(row.home-row.debt)}</dd></div><div><dt>中国资产余值</dt><dd data-china-value>${display(row.china??0)}</dd></div>${row.short>0?`<div><dt>资金缺口</dt><dd>${display(row.short)}</dd></div>`:""}<div><dt>相对 A 差额</dt><dd>${display(row.total-results[0].annual[year].total)}</dd></div></dl>
     </article>`;
     })
@@ -213,7 +318,11 @@ export function renderOverview(elements, results, parameters, options) {
 }
 
 
-export function sparkline(values,color){const min=Math.min(...values),span=Math.max(1,Math.max(...values)-min);return '<svg class="sparkline" role="img" aria-label="截至所选年份净资产走势" viewBox="0 0 120 28"><polyline fill="none" stroke="'+color+'" stroke-width="1.6" points="'+values.map((v,i)=>(2+116*i/Math.max(1,values.length-1))+","+(26-24*(v-min)/span)).join(" ")+'"/></svg>';}
+export function sparkline(values,color,unit="",name=""){
+  const min=Math.min(...values),span=Math.max(1,Math.max(...values)-min),x=i=>2+116*i/Math.max(1,values.length-1);
+  const svg=`<svg class="sparkline" viewBox="0 0 120 28"><polyline fill="none" stroke="${color}" stroke-width="1.6" points="${values.map((v,i)=>x(i)+","+(26-24*(v-min)/span)).join(" ")}"/></svg>`;
+  return scrubPlot(name+" 净资产走势",unit,svg,seriesPoints(values.map((_,i)=>i),[["净资产",values]],x),{start:2,end:26,initial:values.length-1});
+}
 const palette=["#3e8de5","#19a889","#d4a04b","#a78bfa","#d97587","#7899ad"];
 const axisNumber=new Intl.NumberFormat("zh-CN",{notation:"compact",maximumFractionDigits:1});
 const legend=(series,i)=>'<div class="analytics-legend">'+series.map(s=>'<span><i style="background:'+s.color+'"></i>'+s.name+' <b>'+format(s.values[i]??0,1)+'</b></span>').join("")+'</div>';
@@ -232,12 +341,21 @@ export function analyticPlot(name,unit,sets,labels,selected,kind="line",position
  const cursor='<line x1="'+x(selected)+'" x2="'+x(selected)+'" y1="'+t+'" y2="'+b+'" stroke="var(--muted)" stroke-dasharray="3 4"/>';
  const areas=()=>{let lower=labels.map(()=>0);return sets.map(s=>{const upper=lower.map((v,i)=>v+Math.max(0,s.values[i])),points=upper.map((v,i)=>x(i)+","+y(v)).concat(lower.map((v,i)=>x(i)+","+y(v)).reverse());lower=upper;return '<polygon points="'+points.join(" ")+'" fill="'+s.color+'" fill-opacity=".8"><title>'+s.name+'</title></polygon>';}).join("");};
  const marks=kind==="area"?areas():kind==="line"?sets.map(s=>'<polyline fill="none" stroke="'+s.color+'" stroke-width="2.4" stroke-linejoin="round" points="'+s.values.map((v,i)=>x(i)+','+y(v)).join(" ")+'"/><circle cx="'+x(selected)+'" cy="'+y(s.values[selected])+'" r="4" fill="'+s.color+'"><title>'+s.name+' '+format(s.values[selected],1)+'</title></circle>').join(""):labels.map((label,i)=>{let pos=0,neg=0;return sets.map(s=>{const v=s.values[i],start=v>=0?pos:neg;if(v>=0)pos+=v;else neg+=v;return '<rect x="'+(x(i)-Math.min(16,step*.35))+'" y="'+Math.min(y(start),y(start+v))+'" width="'+Math.min(32,step*.7)+'" height="'+Math.abs(y(start+v)-y(start))+'" rx="1" fill="'+s.color+'"><title>'+label+' '+s.name+' '+format(v,1)+'</title></rect>';}).join("");}).join("");
- return frame(name,unit,'<svg role="img" aria-label="'+name+'" viewBox="0 0 '+w+' '+h+'" fill="var(--muted)" font-size="'+(compact?14:11)+'">'+grid+ticks+cursor+marks+'</svg>'+legend(sets,selected));
+ const svg='<svg viewBox="0 0 '+w+' '+h+'" fill="var(--muted)" font-size="'+(compact?14:11)+'">'+grid+ticks+cursor+marks+'</svg>';
+ return frame(name,unit,scrubPlot(name,unit,svg,seriesPoints(labels,plotEntries(sets),x),{start:t,end:b,initial:selected})+legend(sets,selected));
 }
 function allocation(sets,i,unit,net,debt,short){
  const vals=sets.map(s=>Math.max(0,s.values[i])),total=vals.reduce((a,b)=>a+b,0);
  let offset=0;const rings=vals.map((v,j)=>{const arc=total?v/total*377:0,markup=arc?'<circle cx="80" cy="80" r="60" fill="none" stroke="'+sets[j].color+'" stroke-width="21" stroke-dasharray="'+arc+' '+(377-arc)+'" stroke-dashoffset="'+(-offset)+'" transform="rotate(-90 80 80)"/>':"";offset+=arc;return markup;}).join("");
- return frame("所选年份资产配置",unit,'<div class="allocation"><svg role="img" aria-label="正资产配置比例" viewBox="0 0 160 160"><circle cx="80" cy="80" r="60" fill="none" stroke="var(--line)" stroke-width="21"/>'+rings+'<text x="80" y="76" text-anchor="middle" fill="var(--muted)" font-size="11">正资产合计</text><text x="80" y="94" text-anchor="middle" fill="var(--ink)" font-size="15" font-weight="700">'+format(total,1)+'</text></svg><div class="analytics-legend">'+sets.map((s,j)=>'<span><i style="background:'+s.color+'"></i>'+s.name+' <b>'+format(vals[j],1)+' · '+format(total?vals[j]/total*100:0,1)+'%</b></span>').join("")+'</div></div><div class="analytics-legend"><span>房贷 <b>'+format(debt,1)+'</b></span><span>未融资缺口 <b>'+format(short,1)+'</b></span><span>净资产 <b>'+format(net,1)+'</b></span></div>');
+ const svg='<svg viewBox="0 0 160 160"><circle cx="80" cy="80" r="60" fill="none" stroke="var(--line)" stroke-width="21"/>'+rings+'<text x="80" y="76" text-anchor="middle" fill="var(--muted)" font-size="11">正资产合计</text><text x="80" y="94" text-anchor="middle" fill="var(--ink)" font-size="15" font-weight="700">'+format(total,1)+'</text></svg>';
+ const points=[];let turn=0;
+ vals.forEach((value,j)=>{
+  const share=total?value/total:0;
+  if(share>0)points.push([turn,sets[j].name,[["金额",value],["占比",format(share*100,1)+"%"]]]);
+  turn+=share;
+ });
+ if(!points.length)points.push([0,"无正资产",[["金额",0]]]);
+ return frame("所选年份资产配置",unit,'<div class="allocation">'+scrubPlot("正资产配置比例",unit,svg,points,{axis:"ring"})+'<div class="analytics-legend">'+sets.map((s,j)=>'<span><i style="background:'+s.color+'"></i>'+s.name+' <b>'+format(vals[j],1)+' · '+format(total?vals[j]/total*100:0,1)+'%</b></span>').join("")+'</div></div><div class="analytics-legend"><span>房贷 <b>'+format(debt,1)+'</b></span><span>未融资缺口 <b>'+format(short,1)+'</b></span><span>净资产 <b>'+format(net,1)+'</b></span></div>');
 }
 function cashAnalytics(target,results,year,parameters,views){
  if(!target)return;const scale=moneyScale(parameters,views.currency,views.real),basis=views.real?" · 今天购买力":"",unit=views.currency+basis,labels=Array.from({length:parameters.years+1},(_,i)=>i);
@@ -254,7 +372,7 @@ function cashAnalytics(target,results,year,parameters,views){
 export function renderAssetAnalytics(target,route,parameters,views){
  if(!target)return;const scale=moneyScale(parameters,views.currency,views.real),unit="万 "+views.currency+(views.real?" · 今天购买力":""),labels=route.annual.map(a=>a.year),i=views.snapshotYear??parameters.years,row=route.annual[i];
  const make=(name,key,color)=>series(name,color,route.annual.map(a=>scale(a[key]??0,a.year,10000)));
- const assets=[["IBKR / 股票","stock",0],["KiwiSaver","ks",1],["AU Super","au",3],["当地房产","home",4],["中国资产","china",5]].map(([name,key,j])=>make(name,key,palette[j]));
+ const assets=[["IBKR / 股票","stock",0],["KiwiSaver","ks",1],["AU Super","au",3],["当地房产","home",4],["中国资产","china",5],["购房预留现金","housingCash",6]].filter(([,key])=>key!=="housingCash"||route.annual.some(a=>a.housingCash>0)).map(([name,key,j])=>make(name,key,palette[j]??"#0b7285"));
  const value=key=>scale(row[key]??0,i,10000);
  updateContent(target, allocation(assets,i,unit,value("total"),value("debt"),value("short"))+analyticPlot("年度正资产构成",unit,assets,labels,i,"area")+analyticPlot("净资产与可动用金融资产",unit,[make("净资产","total",palette[0]),make("可动用金融资产","liquid",palette[1])],labels,i)+analyticPlot("房产、房贷及资金缺口",unit,[make("当地房产","home",palette[4]),make("房贷","debt",palette[2]),make("资金缺口","short",palette[5])],labels,i)+analyticPlot("退休金账户余额",unit,assets.slice(1,3),labels,i)+analyticPlot("累计投资税及税后 Super 供款",unit,[make("投资税","cumInvestmentTax",palette[4]),make("税后供款","cumNcc",palette[1])],labels,i)+analyticPlot("负债及未融资缺口",unit,[make("房贷","debt",palette[2]),make("缺口","short",palette[4])],labels,i,"stack"));
 }
@@ -379,7 +497,12 @@ export function monthlyCsv(results, parameters, currency="NZD") {
 }
 
 export function waterfallSteps(pairs){let running=0;const rows=pairs.map(([name,value])=>{const start=running;running+=value;return {name,value,start,end:running};});return [...rows,{name:"B−A 合计",value:running,start:0,end:running}];}
-export function waterfall(pairs,unit){const rows=waterfallSteps(pairs),max=Math.max(1,...rows.flatMap(r=>[Math.abs(r.start),Math.abs(r.end)])),x=v=>260+150*v/max;return frame("A/B 净资产差额瀑布图",unit,'<svg role="img" aria-label="A/B 差额归因瀑布图" viewBox="0 0 480 '+(rows.length*31+12)+'" fill="var(--muted)" font-size="11"><path d="M260 0 V'+rows.length*31+'" stroke="var(--line)"/>'+rows.map((r,i)=>'<text x="4" y="'+(i*31+19)+'">'+r.name+'</text><rect x="'+Math.min(x(r.start),x(r.end))+'" y="'+(i*31+5)+'" width="'+Math.abs(x(r.end)-x(r.start))+'" height="17" fill="'+(i===rows.length-1?'#3e8de5':r.value<0?'#d97587':'#19a889')+'"><title>'+format(r.value,1)+'</title></rect><text x="476" y="'+(i*31+19)+'" text-anchor="end">'+format(r.value,1)+'</text>').join("")+'</svg>');}
+export function waterfall(pairs,unit){
+  const rows=waterfallSteps(pairs),max=Math.max(1,...rows.flatMap(r=>[Math.abs(r.start),Math.abs(r.end)])),x=v=>260+150*v/max;
+  const svg='<svg viewBox="0 0 480 '+(rows.length*31+12)+'" fill="var(--muted)" font-size="11"><path d="M260 0 V'+rows.length*31+'" stroke="var(--line)"/>'+rows.map((r,i)=>'<text x="4" y="'+(i*31+19)+'">'+r.name+'</text><rect x="'+Math.min(x(r.start),x(r.end))+'" y="'+(i*31+5)+'" width="'+Math.abs(x(r.end)-x(r.start))+'" height="17" fill="'+(i===rows.length-1?'#3e8de5':r.value<0?'#d97587':'#19a889')+'"><title>'+format(r.value,1)+'</title></rect><text x="476" y="'+(i*31+19)+'" text-anchor="end">'+format(r.value,1)+'</text>').join("")+'</svg>';
+  return frame("A/B 净资产差额瀑布图",unit,scrubPlot("A/B 差额归因瀑布图",unit,svg,
+    rows.map((r,i)=>[i*31+13.5,r.name,[["差额",r.value],["累积",r.end]]]),{axis:"y",start:0,end:480}));
+}
 
 export function retirementVariants(p,baseline,run){return [baseline,...[1,3,5].filter(extra=>baseline.workYears+extra<=100).map(extra=>run({...p,fiWorkYears:baseline.workYears+extra}))];}
 
@@ -406,11 +529,7 @@ function taxComparisonMarkup(results,parameters,options){
  const breakdown=analyticPlot("各路径累计税费",unit,sets,data.map(r=>r.id),0,"stack",null,true)
   .replace(/<div class="analytics-legend">[\s\S]*?<\/div>/,'<div class="analytics-legend">'+sets.map(s=>'<span><i style="background:'+s.color+'"></i>'+s.name+'</span>').join("")+'</div>');
  const trend=analyticPlot("累计投资税走势",unit,lines,labels.map(year=>year+"年"),year,"line",null,true);
- const rows=[...taxCategories.map(([name],i)=>[name,...data.map(r=>format(r.totals[i],1))]),
-  ["合计",...data.map(r=>format(r.totals.reduce((a,b)=>a+b,0),1))]];
  return '<section class="tax-analysis" aria-label="税务负担对比"><h3>税费对比 · 第 '+year+' 年</h3>'
   +'<p class="muted">按实际模拟扣税月份累计；股票投资税包含 FIF 或 CGT 与股息税。不含未单列的 ESCT、印花税及未实现利得潜在税款。</p>'
-  +'<div class="analytics-grid tax-charts">'+trend+breakdown+'</div>'
-  +'<div class="table-scroll tax-table" tabindex="0" role="region" aria-label="各路径累计税费明细">'
-  +table(["累计税费 · "+unit,...data.map(r=>r.id)],rows)+'</div></section>';
+  +'<div class="analytics-grid tax-charts">'+trend+breakdown+'</div></section>';
 }

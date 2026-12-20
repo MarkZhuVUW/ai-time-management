@@ -157,6 +157,13 @@ jobs:
           if [[ "$NEED_PORTFOLIO" == true ]]; then
             python -m pip install --disable-pip-version-check playwright==1.58.0
           fi
+      - name: Install the pinned wealth offline packer
+        if: needs.plan.outputs.wealth == 'true'
+        run: |
+          set -euo pipefail
+          python3 -m pip install --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes \
+            --target "$RUNNER_TEMP/wealth-packer" -r tools/wealth-calculator/scripts/build-linux.lock
+          echo "PYTHONPATH=$RUNNER_TEMP/wealth-packer${PYTHONPATH:+:$PYTHONPATH}" >> "$GITHUB_ENV"
       # Update public tax tables only when Wealth is selected without granting the CI bot
       # write access to master. If an official source is unavailable, retain the
       # existing verified snapshot with its original date; never invent a refresh.

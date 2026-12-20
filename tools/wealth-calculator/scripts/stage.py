@@ -57,12 +57,25 @@ def encode91(data):
         if n > 7 or b > 90:
             out.append(alphabet[b // 91])
     return ''.join(out)
-packed = encode91(gzip.compress(json.dumps(bundle, ensure_ascii=False, separators=(',', ':')).encode('utf-8'), mtime=0))
+payload = json.dumps(bundle, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
 # Strip standalone comments and indentation from the worker template only.
 # Never rewrite the bundled release assets.
 template = '\n'.join(line.strip() for line in (SITE / 'sw.js').read_text().splitlines()
                      if line.strip() and not line.lstrip().startswith(('//', '/* Generated')))
-worker = template.replace('__RELEASE__', version).replace('__FILES__', json.dumps(files)).replace('__BUNDLE_GZIP__', packed)
+def render_worker(compressed):
+    return (template.replace('__RELEASE__', version)
+            .replace('__FILES__', json.dumps(files))
+            .replace('__BUNDLE_GZIP__', encode91(compressed)))
+
+worker = render_worker(gzip.compress(payload, mtime=0))
+if len(worker.encode()) >= 90000:
+    try:
+        from zopfli.gzip import compress
+    except ImportError:
+        raise SystemExit('Install the build-only dependency: python3 -m pip install zopfli==0.4.3') from None
+    worker = render_worker(compress(payload))
+if len(worker.encode()) >= 90000:
+    raise SystemExit('Compressed offline worker exceeds its 90,000-byte limit')
 print(f'Offline worker: {len(worker.encode())} bytes; raw bundle: {sum(len(v["body"].encode()) for v in bundle.values())} bytes')
 (target / 'sw.js').write_text(worker)
 (target / f'sw-{version}.js').write_text(worker)

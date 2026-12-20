@@ -1,7 +1,7 @@
 // Deterministic, pooled-cost-basis planning approximation, not a tax-lot return.
 // Dividend yield is included in the total return. Turnover is the share of embedded gains
 // realized per year, not an extra return; unrealized gains are not taxed until disposal.
-// Australia uses a monthly 1/96 rotation (eight-year mean holding), not individual tax lots.
+// The Australian buy-and-hold scenario sets scheduled turnover to zero.
 // Pre-reform gain is retained separately. CPI indexation is an approximation for eligible holdings.
 export function investmentStep({balance,basis,oldGain,rate,dividend,turnover,inflation,reform,previousReform}) {
   if(balance<=0) return {balance:0,basis:0,oldGain:0,dividends:0,realized:0,realizedOld:0};

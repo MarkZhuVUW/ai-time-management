@@ -31,16 +31,17 @@ Prefer many inexpensive focused assertions; only cross-component risks need inte
 | Feature | L1 | L2 | L3 |
 |---|---|---|---|
 | A/B/C/D projections, housing, tax, pension | formulas and invariants | monthly ledger/annual balance, A/B bridge | change inputs and route comparison |
-| Tax comparison | monthly tax aggregation and zero-year boundary | all routes reconcile investment tax | always-visible tax charts and scroll-contained table on mobile |
+| Tax comparison | monthly tax aggregation and zero-year boundary | all routes reconcile investment tax | always-visible charts, no cumulative tax table, and touch scrubbing |
 | Global FX, real display, native currency | conversions/rounding | engine-to-view and CSV | switch currencies, cross-page sync, reload |
 | Cash flow/mortgage & annual charts | existing finance calculations | cash-flow tables and annual chart data | real tab clicks, route/currency/year changes, invalid inputs, no annual detail table |
 | Sensitivity | bounded levels, immutable patches, ties, cache, matrix orientation | real-engine baseline and stressed matrix, converted display | navigate dedicated tab, inspect, change currency/year, refresh/history/offline, saved-input integrity |
-| FI | retirement rules | cash shortfall, pension lock | change FI controls and share display settings |
+| FI | retirement rules | cash shortfall, pension lock, monthly taxable withdrawals | change FI controls and share display settings |
 | Storage/import/export | validation and migrations | roundtrip contracts | invalid import, backup restore, personal defaults |
 | Offline/release | routing and manifest logic | cache install/activate/failure, byte budget and privacy | physical origin shutdown, history, reopen, update |
 
 ## Commands (from repo root)
 ```sh
+python3 -m pip install zopfli==0.4.3  # build-only; use a virtualenv
 python3 tools/wealth-calculator/scripts/stage.py dist/wealth-calculator
 node --test tools/wealth-calculator/calculator.test.mjs tools/wealth-calculator/sensitivity.unit.test.mjs
 node --test tools/wealth-calculator/sensitivity.integration.test.mjs tools/wealth-calculator/offline.test.mjs
@@ -61,3 +62,5 @@ Joint stress includes stock/house and AU salary/job-gap matrices (C/D relative t
 NZ retirement uses only KiwiSaver; AU retirement uses AU Super. Tests reconcile net assets, transfer timing, ignored unknown legacy parameters, and the exact two retirement series/columns in the browser. Existing canonical balances and contribution rates are preserved.
 
 Signed percentage regression: a full-text keyboard permits entering a negative NZ property growth rate on mobile; incomplete/out-of-range drafts retain the last valid value. Model tests cover the supported bounds, backup roundtrip, compounded NZ house values and B/C/D sale proceeds, and independence of AU apartment growth. Browser tests exercise typing a minus sign, visible annual property values, validation, and persistence.
+
+AU buy-and-hold regression: neither the working nor standard AU paths liquidate the portfolio for unfunded cash flow. An apartment is funded only from its earmarked NZ home sale cash; an unfunded purchase is not modeled as completed. Financial independence uses continuous basis through the first of 120 retirement months, covers net spending and taxes, and never sells inaccessible Super principal. A separate fixture verifies the editable 48-month temporary resident assumption and rebase month.

@@ -1,15 +1,10 @@
 import { stampDuty, taxPolicy, prescribedRate, nzInvestmentAssessment } from "./tax.mjs";
 import { investmentStep, division296 } from "./investment.mjs";
 
-// Australia: average 96-month holding, pooled staggered realization, not a statutory rate.
-// NZ acquisition-cost rotation remains unchanged. Scheduled sales assume long-term holdings.
-const auHoldingYears=8;
-const auAnnualRealization=100*(1-(1-1/(auHoldingYears*12))**12);
-export const longTermInvestmentAssumptions=Object.freeze({holdingYears:auHoldingYears,superRealization:auAnnualRealization,ibkrRealization:auAnnualRealization,shortGainShare:0});
+// Buy and hold: no scheduled sales in Australian IBKR or Super.
+export const longTermInvestmentAssumptions=Object.freeze({superRealization:0,ibkrRealization:0,shortGainShare:0});
 
-// 4 years residence eligibility + 12 months planning allowance for grant/ceremony.
-// This is an editable scenario, not a guarantee of processing time.
-// Earliest-eligibility planning proxy; actual citizenship follows approval and pledge.
+// Four years from the modeled move is a scenario assumption, not a residency determination.
 export const defaultAuCitizenshipMonths = 48;
 export const routeDefs = [
   { id: "A", name: "奥克兰持房自住", sale: null, au: false, color: "#2563eb" },
@@ -208,7 +203,7 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
   const pensionRate = p.pensionReturn ?? sp500HistoricalReturn;
   const pensionMonthlyFactor = (1+pensionRate/100)**(1/12);
   const buyMonth = Math.max(p.move, p.sellAU) + p.aptWait;
-  let purchase = null;
+  let purchase = null, housingCash = 0, purchaseFundingGap = 0;
   let cumulativeNetTaxSaved = 0, cumInvestmentTax = 0, cumNcc = 0;
   let nccYear = null, nzYear = null, nzOpening = 0;
   const nccTracker=createNccTracker({bringForward:p.auNcc===undefined});
@@ -249,7 +244,7 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
     china, chinaProceeds:0, chinaSold:0, chinaTransfer:0,
     auTaxable:0, auTaxBasisReset:0,
     total: stock + ks + au + home + china - debt,
-    liquid:stock-short, cumInvestmentTax:0, cumNcc:0,
+    liquid:stock-short, housingCash:0, purchaseFundingGap:0, cumInvestmentTax:0, cumNcc:0,
     cumInterest: 0,
     cumPrincipal: 0,
     cumDca: 0,
@@ -271,27 +266,41 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
     // Reset before this month’s sales, additions and returns; exempt gains/losses never carry over.
     if ((abroad && !lastAbroad) || (auTaxable&&!lastAuTaxable)) { stockBasis = stock; stockDeferred = 0; stockOldGain = 0; stockTaxYear=null; }
     lastAbroad = abroad; lastAuTaxable=auTaxable;
-    let special = 0, disposal = 0, newStock = 0;
+    let special = 0, newStock = 0, housingFeesFunded = 0, settlementShortfall = 0;
+    const price = r.buyApartment ? p.aptPrice * p.fx : 0;
+    const equity = r.buyApartment ? price * p.aptDeposit / 100 : 0;
+    const duty = r.buyApartment ? (p.aptDutyOverride < 0 ? stampDuty(p.aptPrice) : p.aptDutyOverride) * p.fx : 0;
+    const fees = r.buyApartment ? duty + p.aptFees * p.fx : 0;
     if (saleNow) {
       const proceeds = home - debt - p.saleFixed - (home * p.salePct) / 100;
       sale = { month: m, proceeds, home, debt };
-      stock += proceeds;
-      newStock += Math.max(0,proceeds);
+      // Only cash received on sale can be earmarked for the AU apartment. Never liquidate shares for it.
+      housingCash = r.buyApartment ? Math.min(Math.max(0,proceeds),equity+fees) : 0;
+      if(r.au && proceeds<0) {settlementShortfall=-proceeds;special+=settlementShortfall;}
+      else { stock += proceeds-housingCash; newStock += Math.max(0,proceeds-housingCash); }
       home = 0;
       debt = 0;
       held = false;
     }
     let purchaseEquity = 0;
     if (r.buyApartment && m === buyMonth) {
-      const price = p.aptPrice * p.fx;
-      purchaseEquity = price * p.aptDeposit / 100;
-      const duty = (p.aptDutyOverride < 0 ? stampDuty(p.aptPrice) : p.aptDutyOverride) * p.fx;
-      special += duty + p.aptFees * p.fx;
-      disposal += Math.min(Math.max(0, stock), purchaseEquity);
-      stock -= purchaseEquity;
-      home = price;
-      debt = price - purchaseEquity;
-      purchase = { month: m, price, duty, loan: debt, cleared: debt ? null : m / 12 };
+      const due=equity+fees;
+      purchaseFundingGap=Math.max(0,due-housingCash);
+      if(purchaseFundingGap<1e-7){
+        purchaseFundingGap=0;
+        purchaseEquity=equity;
+        special+=fees;
+        housingFeesFunded=fees;
+        housingCash=Math.max(0,housingCash-due);
+        home=price;
+        debt=price-equity;
+        purchase={month:m,price,duty,loan:debt,cleared:null};
+      } else {
+        // The purchase is not made; return unused cash to the DCA portfolio.
+        stock+=housingCash;
+        newStock+=housingCash;
+        housingCash=0;
+      }
     }
     let kiwiToSuper = 0;
     if (abroad && !moveDone) {
@@ -346,7 +355,11 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
         }
       }
     }
-    if (stock < 0) {
+    if(r.au){
+      // Only fresh cash may settle previous unpaid costs, never existing shares.
+      const cover=Math.min(short,newStock);
+      short-=cover;stock-=cover;newStock-=cover;
+    } else if (stock < 0) {
       short += -stock;
       stock = 0;
     } else if (short > 0) {
@@ -366,7 +379,7 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
           employer: 0,
         }
       : abroad
-        ? auPay(p, m, policy, auFiscal,stopWork,Math.max(0,propertyCost+ownRent+life+mortgage+special+short-gift-rent)/p.fx)
+        ? auPay(p, m, policy, auFiscal,stopWork,Math.max(0,propertyCost+ownRent+life+mortgage+special-housingFeesFunded+short-gift-rent)/p.fx)
         : nzPay(p, y, policy);
     // Scenario assumption: no taxable rental income. Rental receipts enter cash flow net of vacancy.
     let dca =
@@ -378,16 +391,17 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
       life -
       mortgage -
       extra -
-      special;
+      special + housingFeesFunded;
     // New money is principal, never capital gain. Withdrawals realize a proportional share of embedded gains.
     stockBasis += newStock;
     if(!abroad) nzPeakCost=Math.max(nzPeakCost,stockBasis);
-    const preWithdrawalValue = Math.max(0, stock + disposal + Math.max(0,-(saleNow?sale.proceeds:0)));
-    const saleFraction = preWithdrawalValue > 0 ? Math.min(1, (disposal+Math.max(0,-(saleNow?sale.proceeds:0))) / preWithdrawalValue) : 0;
-    let forcedGain = (preWithdrawalValue - stockBasis + stockOldGain) * saleFraction;
-    let forcedOld = stockOldGain * saleFraction;
-    stockBasis *= 1-saleFraction; stockOldGain *= 1-saleFraction;
-    const stockReturn = investmentStep({balance:stock,basis:stockBasis,oldGain:stockOldGain,rate:stockRate,dividend:p.dividendYield,turnover:abroad?longTermInvestmentAssumptions.ibkrRealization:0,inflation:annualInflation, reform:abroad && policy.auFiscalYear>=2027, previousReform:stockTaxYear>=2027});
+    // The NZ-only paths retain their existing treatment of a negative property settlement.
+    const settlementSale=!r.au&&saleNow?Math.max(0,-sale.proceeds):0;
+    const preWithdrawalValue=Math.max(0,stock+settlementSale);
+    const saleFraction=preWithdrawalValue>0?Math.min(1,settlementSale/preWithdrawalValue):0;
+    stockBasis*=1-saleFraction;
+    stockOldGain*=1-saleFraction;
+    const stockReturn = investmentStep({balance:stock,basis:stockBasis,oldGain:stockOldGain,rate:stockRate,dividend:p.dividendYield,turnover:0,inflation:annualInflation, reform:abroad && policy.auFiscalYear>=2027, previousReform:stockTaxYear>=2027});
     stockTaxYear = abroad ? policy.auFiscalYear : null;
     const stockGrowth=stockReturn.balance-stock;
     if(!abroad){nzReturns+=stockGrowth;nzDividends+=stockReturn.dividends;nzMonths++;nzWages+=pay.gross/12;} // Rental receipts excluded from taxable income by scenario assumption.
@@ -408,9 +422,9 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
         const wage=(pay.taxable??pay.gross)/p.fx, surcharge=(pay.surchargeIncome??pay.gross)/p.fx;
         const dividend=stockReturn.dividends/p.fx*12;
         const calc=tax=>{
-          const fraction=stock>0?Math.min(1,Math.max(0,tax-dca)/stock):0;
-          const realized=stockReturn.realized+forcedGain+(stock-stockBasis+stockOldGain)*fraction;
-          const old=stockReturn.realizedOld+forcedOld+stockOldGain*fraction;
+          const fraction=retired&&stock>0?Math.min(1,Math.max(0,tax-dca)/stock):0;
+          const realized=(stock-stockBasis+stockOldGain)*fraction;
+          const old=stockOldGain*fraction;
           const gain=Math.max(0,stockDeferred+realized),older=Math.min(gain,Math.max(0,old));
           const indexed=policy.auFiscalYear>=2027?Math.max(0,gain-older):0;
           const assessable=policy.auFiscalYear>=2027?older*0.5+indexed:gain*0.5;
@@ -443,28 +457,35 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
     nccTracker.add(ncc/p.fx); cumNcc += ncc;
     dca -= ncc;
     const beforeFlow = stock;
-    const withdrawal=Math.min(beforeFlow,Math.max(0,-dca));
+    const cashNeed = Math.max(0,-dca);
+    const withdrawal = !r.au||retired ? Math.min(Math.max(0,beforeFlow),cashNeed) : 0;
     if(withdrawal>0&&beforeFlow>0){
       const fraction=withdrawal/beforeFlow;
       stockBasis*=1-fraction;stockOldGain*=1-fraction;
     }
-    stock += dca;
-    if(dca>0) stockBasis += Math.max(0,dca-short);
-    if(stock<=0) {stockBasis=0;stockOldGain=0;}
-    if(!abroad) {
+    if(r.au){
+      // No portfolio sale before retirement, and no unmodeled sale to repay past deficits.
+      if(cashNeed>0){
+        stock-=withdrawal;
+        short+=cashNeed-withdrawal;
+      } else {
+        const arrearsCovered=Math.min(short,dca);
+        short-=arrearsCovered;
+        stock+=dca-arrearsCovered;
+        stockBasis+=dca-arrearsCovered;
+      }
+    } else {
+      stock+=dca;
+      if(dca>0)stockBasis+=Math.max(0,dca-short);
+      if(stock<0){short-=stock;stock=0;}
+      else if(short>0){const used=Math.min(stock,short);short-=used;stock-=used;}
+    }
+    if(stock<=0){stockBasis=0;stockOldGain=0;}
+    if(!abroad){
       const rotation=1/48;
-      // Reinvestment of proceeds changes acquisition cost, but does not create new portfolio value.
+      // The pre-move NZ FIF cost-basis approximation remains unchanged.
       stockBasis=stockBasis*(1-rotation)+stock*rotation;
       nzPeakCost=Math.max(nzPeakCost,stockBasis);
-    }
-    // Negative net cash is not invested. Any shortfall remains visible.
-    if (stock < 0) {
-      short += -stock;
-      stock = 0;
-    } else if (short > 0) {
-      const used = Math.min(stock, short);
-      short -= used;
-      stock -= used;
     }
     if(retired&&short>1e-7&&firstRetirementShortfall===null)firstRetirementShortfall=m;
     const nzPir=abroad?28:prescribedRate(nzHistory);
@@ -502,7 +523,8 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
       auTaxable:auTaxable?1:0, auTaxBasisReset,
       cumulativeNetTaxSaved, kiwiToSuper, kiwiOverflow,
       nzPir, nzMethod:abroad?"—":nzMethod, ibkrTax, nzPensionTax, superTax, div296, ncc, nccRemaining:nccTracker.remaining(), nccBringForwardUntil:nccTracker.activeUntil??0, nccFiscalUsed:nccTracker.used, cumInvestmentTax, cumNcc,
-      liquid:stock-short,
+      liquid:stock+housingCash-short,
+      housingCash, purchaseFundingGap,
       year: (m + 1) / 12,
       stock,
       ks,
@@ -510,12 +532,12 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
       home,
       debt,
       short,
-      total: stock + ks + au + home + china - debt - short,
+      total: stock + housingCash + ks + au + home + china - debt - short,
       retired:retired?1:0,
       withdrawal,
       dca: invested,
       stockGrowth,
-      surplus: dca,
+      surplus: dca-housingFeesFunded+settlementShortfall,
       mortgage,
       interest,
       principal,
@@ -559,7 +581,7 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
         annualSuperIn: months.slice(-12).reduce((a, x) => a + x.superIn, 0),
       });
   }
-  return { ...r, annual, months, cleared, sale, purchase, chinaSale, citizenshipMonth:r.au&&Number.isFinite(citizenshipMonth)?citizenshipMonth:null, retirementMonth:Number.isFinite(stopWork)?stopWork:null, firstRetirementShortfall };
+  return { ...r, annual, months, cleared, sale, purchase, purchaseFundingGap, chinaSale, citizenshipMonth:r.au&&Number.isFinite(citizenshipMonth)?citizenshipMonth:null, retirementMonth:Number.isFinite(stopWork)?stopWork:null, firstRetirementShortfall };
 }
 
 /** Static input ceilings reference route C's first working year; monthly simulation
