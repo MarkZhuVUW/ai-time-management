@@ -1,0 +1,42 @@
+name: RadTrader private access check (read-only)
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  test:
+    if: github.repository_id == '1493607562' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s .github/scripts -p 'test_rad_private_access_check.py'
+  check:
+    needs: test
+    environment: rad-operator
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    concurrency:
+      group: rad-trader-oracle-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
+        with:
+          oauth-client-id: ${{ secrets.RAD_TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.RAD_TS_OAUTH_SECRET }}
+          tags: tag:rad-deploy
+          log-mode: quiet
+          use-cache: false
+      - name: Check connector, private SSH, certificate and guest access
+        env:
+          RAD_DEPLOY_HOST: ${{ secrets.RAD_DEPLOY_HOST }}
+          RAD_DEPLOY_JUMP_HOST: ${{ secrets.RAD_DEPLOY_JUMP_HOST }}
+          RAD_DEPLOY_SSH_KEY: ${{ secrets.RAD_DEPLOY_SSH_KEY }}
+          RAD_DEPLOY_KNOWN_HOSTS: ${{ secrets.RAD_DEPLOY_KNOWN_HOSTS }}
+          RAD_OCI_ADMIN_SSH_KEY: ${{ secrets.RAD_OCI_ADMIN_SSH_KEY }}
+          RAD_OCI_PUBLIC_HOST: ${{ secrets.RAD_OCI_PUBLIC_HOST }}
+        run: bash .github/scripts/private-run.sh python3 .github/scripts/rad_private_access_check.py

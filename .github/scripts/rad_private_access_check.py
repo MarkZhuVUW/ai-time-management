@@ -1,0 +1,87 @@
+"""Read-only checks over the existing pinned operator SSH transport."""
+import ipaddress
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools/ibkr-trader/deploy"))
+from ssh_transport import private_target, proxy_options
+
+REMOTE = r'''
+import http.client, json, socket, ssl, subprocess
+from urllib.request import build_opener, ProxyHandler
+
+ADDRESS = "10.250.251.1"
+
+def verify(host):
+    try:
+        local = build_opener(ProxyHandler({}))
+        with local.open("http://127.0.0.1:49312/ready", timeout=5) as response:
+            if response.status != 200:
+                return 39
+    except Exception:
+        return 39
+    try:
+        addresses = json.loads(subprocess.check_output(
+            ["/usr/sbin/ip", "-j", "-4", "address", "show", "dev", "lo"], timeout=5))
+        if not any(info.get("local") == ADDRESS and info.get("prefixlen") == 32
+                   for interface in addresses for info in interface.get("addr_info", [])):
+            return 42
+    except Exception:
+        return 42
+    try:
+        with socket.create_connection((ADDRESS, 22), timeout=5) as connection:
+            if not connection.recv(64).startswith(b"SSH-"):
+                return 43
+    except Exception:
+        return 43
+    try:
+        with socket.create_connection((ADDRESS, 443), timeout=5) as connection:
+            with ssl.create_default_context().wrap_socket(connection, server_hostname=host) as tls:
+                tls.sendall(("GET /api/dashboard HTTP/1.1\r\nHost: " + host +
+                             "\r\nConnection: close\r\n\r\n").encode("ascii"))
+                response = http.client.HTTPResponse(tls)
+                response.begin()
+                if response.status not in (401, 403):
+                    return 46
+    except ssl.SSLCertVerificationError:
+        return 45
+    except (OSError, http.client.HTTPException):
+        return 44
+    return 0
+
+if __name__ == "__main__":
+    raise SystemExit(verify(__HOST__))
+'''
+
+
+def main():
+    target, jump = private_target(os.environ["RAD_DEPLOY_HOST"], os.environ.get("RAD_DEPLOY_JUMP_HOST"))
+    public = ipaddress.IPv4Address(os.environ["RAD_OCI_PUBLIC_HOST"])
+    if not public.is_global:
+        raise ValueError("Unexpected existing public host")
+    tls_name = "rad-trader." + str(public).replace(".", "-") + ".sslip.io"
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        key, known = root / "operator", root / "known_hosts"
+        key.touch(mode=0o600)
+        key.write_text(os.environ["RAD_OCI_ADMIN_SSH_KEY"].rstrip() + "\n")
+        known.touch(mode=0o600)
+        known.write_text(os.environ["RAD_DEPLOY_KNOWN_HOSTS"])
+        options = proxy_options(root, target, jump, key, known, os.environ.get("RAD_DEPLOY_SSH_KEY"))
+        command = ["ssh", *options, "-i", str(key), "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
+                   "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=" + str(known),
+                   "-o", "ConnectTimeout=15", "ubuntu@" + target, "python3 -"]
+        result = subprocess.run(command, input=REMOTE.replace("__HOST__", repr(tls_name)).encode(),
+                                capture_output=True, timeout=50)
+        return result.returncode if result.returncode in (0, 39, 42, 43, 44, 45, 46) else 24
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except Exception:
+        raise SystemExit(20) from None
