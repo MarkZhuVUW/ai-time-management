@@ -90,21 +90,36 @@ class RFB:
 def norm(text):return re.sub(r"[^a-z0-9]","",text.lower())
 def words(desktop,psm="11"):
     data=desktop.screenshot()
-    raw=subprocess.run(["tesseract","stdin","stdout","--psm",psm,"tsv"],input=data,
-                       stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,check=True,timeout=15).stdout
-    lines={}
-    for row in csv.DictReader(io.StringIO(raw.decode(errors="replace")),delimiter="\t"):
-        try:
-            if int(row["level"])!=5 or float(row["conf"])<40 or not row["text"].strip():continue
-            x,y,w,h=(int(row[k]) for k in ("left","top","width","height"))
-            key=tuple(row[k] for k in ("block_num","par_num","line_num"))
-            lines.setdefault(key,[]).append((row["text"],x,y,w,h))
-        except (ValueError,KeyError):continue
-    values=list(lines.values())
-    if not values and psm=="11":
-        sample=desktop.frame[::128]
-        print("PAPER_GUI_FRAME="+json.dumps({"intensity_min":min(sample),"intensity_max":max(sample),"geometry":[desktop.width,desktop.height]}),flush=True)
-        return words(desktop,"6")
+    # OCR tiny Swing fonts at 2x without saving a private screenshot.
+    rgb=data.split(b"\n",3)[3]
+    width,height=desktop.width,desktop.height
+    scaled=bytearray()
+    for y in range(height):
+        row=rgb[y*width*3:(y+1)*width*3]
+        double=bytearray(width*6)
+        for channel in range(3):
+            double[channel::6]=row[channel::3]
+            double[channel+3::6]=row[channel::3]
+        scaled.extend(double);scaled.extend(double)
+    image=("P6\n%d %d\n255\n"%(width*2,height*2)).encode()+scaled
+    def ocr(mode):
+        raw=subprocess.run(["tesseract","stdin","stdout","--psm",mode,"tsv"],input=image,
+                          stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,check=True,timeout=20).stdout
+        lines={}
+        for row in csv.DictReader(io.StringIO(raw.decode(errors="replace")),delimiter="\t"):
+            try:
+                if int(row["level"])!=5 or float(row["conf"])<35 or not row["text"].strip():continue
+                x,y,w,h=(max(1,int(row[k])//2) for k in ("left","top","width","height"))
+                key=tuple(row[k] for k in ("block_num","par_num","line_num"))
+                lines.setdefault(key,[]).append((row["text"],x,y,w,h))
+            except (ValueError,KeyError):continue
+        return list(lines.values())
+    values=ocr(psm)
+    if sum(map(len,values))<5:
+        second=ocr("6")
+        if sum(map(len,second))>sum(map(len,values)):values=second
+    sample=desktop.frame[::128]
+    print("PAPER_GUI_FRAME="+json.dumps({"intensity_min":min(sample),"intensity_max":max(sample),"word_count":sum(map(len,values)),"geometry":[width,height]}),flush=True)
     return values
 def matches(lines,phrase,area=None):
     nn=norm(phrase);found=[]
@@ -157,11 +172,11 @@ def change_read_only(desktop,guard):
             menu=unique(recent,"Configure",lambda x,y:y<180)
             if menu is None:raise UIError("configure_menu_missing")
             # If the menu is already expanded do not accidentally close it.
-            menu_area=lambda x,y:menu[0]-110<=x<=menu[0]+350 and menu[1]<y<=menu[1]+220
+            menu_area=lambda x,y:menu[0]-150<=x<=menu[0]+400 and menu[1]<y<=menu[1]+250
             settings=unique(recent,"Settings",menu_area)
             if settings is None:
                 desktop.click(*menu)
-                ls,settings=wait_screen(desktop,lambda lines:unique(lines,"Settings",menu_area),"configure_settings")
+                ls,settings=wait_screen(desktop,lambda lines:unique(lines,"Settings",menu_area) or unique(lines,"Settings"),"configure_settings")
             desktop.click(*settings)
             ls,api=wait_screen(desktop,api_tree,"api_tree")
         below=lambda x,y: abs(x-api[0])<100 and api[1]<y<=api[1]+110

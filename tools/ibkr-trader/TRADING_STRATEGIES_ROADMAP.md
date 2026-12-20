@@ -347,3 +347,8 @@ CAP regression exercises each independent cash, allocation and FX-converted
 order cap at its exact cost and one-cent breach, in both synthetic modes.
 Cross-currency pending reserves require a positive verified exchange rate
 and an independent verified estimate; invalid data blocks submission.
+
+The authenticated resident owner state must be persisted before an HTTP
+success acknowledges broker verification or the first dashboard. A
+barrier-based HTTP regression proves the response waits for persistence;
+the existing mobile restart test retains its immediate durability check.

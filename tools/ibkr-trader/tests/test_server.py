@@ -657,7 +657,25 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(self.request('/api/gateway-login/ready')[2]['code'],'broker_login_required')
         target.engine.broker.login({})
         broker.authenticate.return_value='U123'
-        self.assertEqual(self.request('/api/gateway-login/ready')[2],{'identity_verified':True})
+        entered=threading.Event();release=threading.Event();done=threading.Event();results=[]
+        persist=pool.persist
+        def delayed(key,lease):
+            if lease.target.engine.broker.account and not pool.state.exists():
+                entered.set()
+                if not release.wait(5):raise RuntimeError("test persistence barrier timeout")
+            return persist(key,lease)
+        def read():
+            try:results.append(self.request('/api/gateway-login/ready'))
+            finally:done.set()
+        with patch.object(pool,'persist',side_effect=delayed):
+            threading.Thread(target=read,daemon=True).start()
+            try:
+                self.assertTrue(entered.wait(5))
+                self.assertFalse(done.wait(.15), "HTTP login ACK must wait for durable resident state")
+            finally:release.set()
+            self.assertTrue(done.wait(5))
+        self.assertEqual(results[0][2],{'identity_verified':True})
+        self.assertTrue(pool.state.exists())
         broker.snapshot.assert_not_called()
         self.assertEqual(self.request('/api/gateway-login/ready',headers={'Cookie':''})[0],401)
 

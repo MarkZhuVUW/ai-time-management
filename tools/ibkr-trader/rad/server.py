@@ -475,6 +475,10 @@ def handler(app):
                         if not isinstance(app.tenant_pool,ResidentPool) or not app.owner_key or lease is None:
                             return self.output(405,{"error":"仅限常驻账户验证"})
                         data=lease.target.engine.broker.verify_login()
+                        # A verified login must be durable before a successful
+                        # response can acknowledge it to the phone. Persisting
+                        # only on context exit races a service restart.
+                        app.tenant_pool.persist(app.tenant_pool.key(self.token()),lease)
                         return self.output(200,data,cookie=self.trusted_device_cookie(lease))
                     if self.path == "/api/gateway-login/status":
                         return self.output(200, target.gateway_login.status() if target.gateway_login else login_response("unavailable"))
@@ -488,6 +492,8 @@ def handler(app):
                         return self.output(200, {"events":list(lease.logs) if lease is not None else recent()})
                     if self.path == "/api/dashboard":
                         data=target.portfolio()
+                        if isinstance(app.tenant_pool,ResidentPool) and lease is not None:
+                            app.tenant_pool.persist(app.tenant_pool.key(self.token()),lease)
                         return self.output(200,data,cookie=self.trusted_device_cookie(lease))
                     if self.path == "/api/diagnostics":
                         with target.engine.lock:
