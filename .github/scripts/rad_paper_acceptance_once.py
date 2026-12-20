@@ -174,6 +174,22 @@ def change_read_only(desktop,guard):
         recent=words(desktop)
     diagnostic(recent,"initial")
     save_encrypted_screen(desktop,"initial")
+    # The actual native warning dialog blocks the menu. Only click its
+    # Configure API Settings button when both the visible warning and
+    # button match the observed UI, never by unverified coordinate.
+    import hashlib
+    if (desktop.width,desktop.height)==(1280,800):
+        rgb=desktop.screenshot().split(b"\n",3)[3]
+        def region_hash(x1,y1,x2,y2):
+            return hashlib.sha256(b"".join(rgb[(y*1280+x1)*3:(y*1280+x2)*3] for y in range(y1,y2))).hexdigest()
+        if region_hash(535,477,670,497)=="6a7aad9501251146a86b296278bd69fcc25e1f815842c42d6d2c28f0d7c61cc0" and region_hash(380,343,900,390)=="53837084a033643e3b4b2418c96e2a6e12acd34d459d2f94b3aa289b73bf8f5e":
+            if not guard():raise UIError("paper_identity_guard_failed")
+            desktop.click(603,488)
+            time.sleep(1.5)
+            recent=words(desktop)
+            diagnostic(recent,"native_warning_configure")
+            # Inspect the actual checkbox state before applying a change.
+            raise UIError("inspect_native_api_settings")
     readonly=unique(recent,"Read-Only API")
     if readonly is None:
         def api_tree(lines):
