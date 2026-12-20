@@ -403,13 +403,23 @@ class StrategyRunner:
             pending_qty = number(local["quantity"]) - number(local["filled_quantity"])
             if pending_qty <= 0:
                 continue
-            estimate = number(local["estimated_price"]) if local.get("estimated_price") else ask
+            if local.get("estimated_price") is not None:
+                estimate = number(local["estimated_price"])
+            elif local["currency"] == currency and local["conid"] == contract["conid"]:
+                estimate = ask
+            else:
+                raise Rejected("待处理订单价格无法核实，策略订单已阻止")
+            if estimate <= 0:
+                raise Rejected("待处理订单价格无法核实，策略订单已阻止")
             if local["currency"] != currency:
                 other = snapshot.get("cash", {}).get(local["currency"])
                 if not isinstance(other, dict) or other.get("fx_nzd") is None:
                     raise Rejected("待处理订单币种汇率无法核实，策略订单已阻止")
+                other_fx = number(other["fx_nzd"])
+                if other_fx <= 0:
+                    raise Rejected("待处理订单币种汇率无法核实，策略订单已阻止")
                 reserved += (pending_qty * estimate * number("1.05")
-                             + self._commission_reserve(pending_qty)) * number(other["fx_nzd"]) / fx
+                             + self._commission_reserve(pending_qty)) * other_fx / fx
             else:
                 reserved += pending_qty * estimate * number("1.05") + self._commission_reserve(pending_qty)
         own = quantity * ask * number("1.05") + self._commission_reserve(quantity)

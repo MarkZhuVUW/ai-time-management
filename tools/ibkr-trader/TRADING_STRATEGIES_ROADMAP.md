@@ -342,3 +342,8 @@ error 321 and omit the completion callbacks. Treat the explicit
 read-only rejection as a permission error, not a disconnected session or
 an empty order list; no strategy is resumed until a complete fresh
 reconciliation succeeds. Paper and Live permissions remain independent.
+
+CAP regression exercises each independent cash, allocation and FX-converted
+order cap at its exact cost and one-cent breach, in both synthetic modes.
+Cross-currency pending reserves require a positive verified exchange rate
+and an independent verified estimate; invalid data blocks submission.

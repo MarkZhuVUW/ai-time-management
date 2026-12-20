@@ -123,6 +123,56 @@ class LeverageGuardTests(unittest.TestCase):
                 self.assertEqual(broker.submitted, [])
                 self.assert_terminated(scope, broker)
 
+    def test_each_independent_cap_allows_exact_cost_and_rejects_one_cent_over(self):
+        # Single share at ask 10 costs 11.51 including gap and commission
+        # reserve. Each cap is the only binding one in its own scenario.
+        for paper in (True, False):
+            for limit in ("settled", "balance", "allocation", "nzd_order_cap"):
+                for exact in (True, False):
+                    with self.subTest(paper=paper, limit=limit, exact=exact):
+                        self.setUp()
+                        boundary = "11.51" if exact else "11.50"
+                        scope, mode, strategy, other, broker, runner = self.make(
+                            paper=paper, allocated=boundary if limit=="allocation" else "1000")
+                        if limit in ("settled", "balance"):
+                            broker.cash["USD"][limit] = boundary
+                        elif limit == "nzd_order_cap":
+                            broker.cash["USD"]["fx_nzd"] = "2"
+                            broker.max_order_nzd = "23.02" if exact else "23.00"
+                        contract = broker.strategy_contract("TEST", "USD")
+                        if exact:
+                            runner._submit(strategy, datetime(2026, 3, 2).date(), "ENTRY", contract, 1)
+                            self.assertEqual(len(broker.submitted), 1)
+                            self.assertFalse(self.store.control_state(scope)["global_halt"])
+                        else:
+                            with self.assertRaises(Rejected):
+                                runner._submit(strategy, datetime(2026, 3, 2).date(), "ENTRY", contract, 1)
+                            self.assertEqual(broker.submitted, [])
+                            self.assert_terminated(scope, broker)
+
+    def test_cross_currency_reservation_uses_positive_verified_fx_and_price(self):
+        for fx, estimate in (("3", "10"), ("-3", "10"), ("0", "10"), ("3", None)):
+            with self.subTest(fx=fx, estimate=estimate):
+                self.setUp()
+                scope, mode, strategy, other, broker, runner = self.make()
+                third = self.store.create(scope, {"name": "Other currency", "symbol": "OTHER",
+                                                  "currency": "EUR", "allocated_capital": "1000"}, mode=mode)
+                self.store.transition_strategy(scope, third["id"], "ENABLE")
+                broker.cash["USD"]["fx_nzd"] = "2"
+                broker.cash["EUR"] = {"settled": "1000", "balance": "1000", "fx_nzd": fx}
+                self.store.begin_order(scope, third["id"], "2026-03-02", "ENTRY",
+                                       "200", "NASDAQ.NMS", 60, mode=mode, estimated_price=estimate)
+                contract = broker.strategy_contract("TEST", "USD")
+                # Valid FX converts the pending EUR reserve to >947 USD;
+                # five additional shares then exceed the real cash limit.
+                # Invalid FX or a missing independent price cannot reserve
+                # negative or fabricated cash to get around the cap.
+                with self.assertRaises(Rejected):
+                    runner._submit(strategy, datetime(2026, 3, 2).date(), "ENTRY", contract, 5)
+                self.assertEqual(broker.submitted, [])
+                if fx == "3" and estimate:
+                    self.assert_terminated(scope, broker)
+
     def test_margin_buying_power_never_used(self):
         scope, mode, strategy, other, broker, runner = self.make()
         contract = broker.strategy_contract("TEST", "USD")
