@@ -1,7 +1,7 @@
 import {localParts,addDate,byDay,routes} from './model.mjs';
 import {tripStatus,liveUpcoming,alertsFor,displayTime,fresh} from './realtime.mjs';
 import {endpoint} from './realtime-config.mjs';
-import {holiday,holidayCoverage,monthCells,shiftMonth} from './holidays.mjs';
+import {holiday,holidayCoverage,monthCells,shiftMonth,emptyFerrySchedule} from './holidays.mjs';
 let rt=null,rtAlerts=null,rtBusy=false,rtMessage=endpoint?'Checking live status…':'Live API not configured';
 const $=id=>document.getElementById(id);
 let data=null,direction='city',selectedDate=localParts().date,refreshState='Checking AT…',inflight=null;
@@ -50,7 +50,17 @@ function render(){
  const full=byDay(data,selectedDate,direction);const status=data&&full.official?'AT GTFS schedule · '+(data.transportSource==='AT mirror'?'mirror downloaded ':data.directFetchedAt?'downloaded ':'snapshot ')+new Date(data.directFetchedAt||data.generated).toLocaleString('en-NZ',{timeZone:'Pacific/Auckland',dateStyle:'short',timeStyle:'short'}):'PDF fallback · regular pattern only, not date-verified';
  $('dataStatus').textContent=status+' · '+refreshState+' · '+(!navigator.onLine?'Live status unavailable offline':fresh(rt,now)?'Live trip feed available; unreported trips unknown':rt?'Live feed stale · status unknown':rtMessage);
  $('alerts').replaceChildren(...alertsFor(data,rtAlerts,now).map(a=>{const x=el('div','notice servicealert');x.append(el('strong','',a.title),el('p','',a.description));return x}));
- $('table').replaceChildren();for(const route of Object.keys(routes)){const entries=full.rows.filter(r=>r.route===route);$('table').append(el('div','routehead',routes[route]+' · '+entries.length+' sailings'));if(entries.length){for(const r of entries)$('table').append(trip({...r,official:full.official}))}else $('table').append(el('div','empty','No scheduled departures in available data.'))}
+ const table=$('table');table.replaceChildren();
+ for(const route of Object.keys(routes)){
+  const entries=full.rows.filter(r=>r.route===route);
+  if(entries.length){
+   table.append(el('div','routehead',routes[route]+' · '+entries.length+' sailings'));
+   for(const r of entries)table.append(trip({...r,official:full.official}));
+  }else{
+   const empty=emptyFerrySchedule(route,selectedDate,full.official);
+   table.append(el('div','routehead',routes[route]+(empty.showCount?' · 0 sailings':'')),el('div','empty',empty.message));
+  }
+ }
 }
 $('city').onclick=()=>choose('city');$('home').onclick=()=>choose('home');
 async function snapshot(){

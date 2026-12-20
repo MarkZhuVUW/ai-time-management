@@ -14,3 +14,20 @@ export function monthCells(month){
  });
 }
 export function shiftMonth(month,delta){const d=new Date(month+'-01T12:00:00Z');d.setUTCMonth(d.getUTCMonth()+delta);return d.toISOString().slice(0,7)}
+
+// Auckland Transport's published 2026–27 holiday service announcement.
+// Use explicit dates, never infer next year's closures from a holiday name.
+// https://at.govt.nz/bus-train-ferry/service-announcements/holiday-timetables-2026
+export function atHolidayClosure(route,date){
+ if(date==='2026-12-25'&&(route==='WSTH'||route==='HOBS'))return 'Christmas Day';
+ if(route==='WSTH'&&((date>='2026-12-26'&&date<='2026-12-28')||
+                     (date>='2027-01-01'&&date<='2027-01-10')))return 'holiday timetable';
+ return null;
+}
+
+export function emptyFerrySchedule(route,date,official){
+ const closure=atHolidayClosure(route,date);
+ if(closure)return {showCount:true,message:'No service · '+closure+' (confirmed by AT).'};
+ if(official)return {showCount:true,message:'No departures listed in the AT timetable for this date and direction.'};
+ return {showCount:false,message:'AT timetable not verified for this date. Check the official timetable.'};
+}
