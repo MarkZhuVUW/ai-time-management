@@ -235,8 +235,7 @@ export function renderOverview(elements, results, parameters, options) {
         }),
       ];
     }),
-  ));
-  elements.comparison.insertAdjacentHTML("beforeend", taxComparisonMarkup(results,parameters,options));
+  )+taxComparisonMarkup(results,parameters,options));
   renderChart(elements.chart, results, parameters, options);
 }
 

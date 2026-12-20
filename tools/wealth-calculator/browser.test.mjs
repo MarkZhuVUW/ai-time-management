@@ -56,8 +56,7 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
   const page=await context.newPage(),errors=[];page.on("pageerror",e=>errors.push(e.message));
   const base="http://127.0.0.1:"+server.address().port+"/";
   await page.goto(base);await ready(page);
-   await page.locator('[aria-label="税务负担对比"]').waitFor({state:"visible"});
-   assert.equal(await page.locator('svg[aria-label="累计投资税走势"]').count(),1);
+   assert.equal(await page.locator('[aria-label="税务负担对比"]').count(),0);
    assert.equal(await page.locator("nav [data-view]").first().getAttribute("data-view"),"annual");
    assert.deepEqual(await page.locator("nav.page-tabs a").allTextContents(),["年度资产构成","财务自由","参数修改"]);
    assert.equal(await page.locator('nav a[href$="#cash"],nav a[href$="#sensitivity"]').count(),0);
@@ -69,6 +68,18 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
   // Old records missing whole blocks must not strand the result tables in draft state.
   for(const k of ["aptOC","aptHolding","auContribTax","hospitalCover","auCap"])delete legacy[k];
   await upload(page,legacy);await page.locator("#cashflow table").waitFor({state:"attached"});
+  await selectView(page,"annual");
+  await page.locator("#crossRouteAnalysis > summary").click();
+  await page.getByText("查看每 5 年的数据",{exact:true}).click();
+  const taxChart=page.locator('[aria-label="税务负担对比"]');
+  await taxChart.waitFor({state:"visible"});
+  const taxTrend=taxChart.locator('svg[aria-label="累计投资税走势"]');
+  await taxTrend.waitFor({state:"visible"});
+  assert.equal(await taxTrend.locator("polyline").count(),4);
+  const checkTaxCharts=await rememberChartNodes(page,'[aria-label="税务负担对比"]');
+  await page.getByText("查看每 5 年的数据",{exact:true}).click();
+  await page.locator("#crossRouteAnalysis > summary").click();
+  await selectView(page,"compare");
   for(const key of Object.keys(automaticParameters))assert.equal(await page.locator(`[data-key="${key}"]`).count(),0,key);
   for(const name of ["apartmentNote","automaticTaxNote"])await page.locator("#"+name+" summary").click();
   assert.match(await page.locator("#apartmentNote").innerText(),/390,000/);
@@ -112,6 +123,7 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
   assert.notEqual(await page.locator("#summaryChart circle").first().getAttribute("cx"),initialMarker);
   await page.mouse.up();
   await assertComparisonCharts();
+  await checkTaxCharts();
   await waitSaved(page,"snapshotYear",3);
   await selectView(page,"annual");
   assert.equal(await yearSlider.inputValue(),"3");
@@ -370,7 +382,7 @@ test("staged UI: refresh, cross-tab state, full JSON export/import, personal def
      });
      assert.deepEqual(layout,{sameClass:true,sameDisplay:true,samePadding:true,singleRow:true});
    }
-  await selectView(page,"annual");await page.locator("#crossRouteAnalysis > summary").click();await page.locator("#metric").selectOption("china");await page.locator("#comparison").locator("..").locator("summary").click();assert.equal(await page.locator("#comparison svg").isVisible(),true);
+  await selectView(page,"annual");await page.locator("#crossRouteAnalysis > summary").click();await page.locator("#metric").selectOption("china");await page.locator("#comparison").locator("..").locator("summary").click();assert.equal(await page.locator("#comparison").getByRole("img",{name:"年度净资产排名（1 为第一，并列同名次）",exact:true}).isVisible(),true);
   assert.match(await page.locator("#chartUnit").innerText(),/万 USD/);
   assert.deepEqual(await page.locator("#comparison tbody tr").first().locator("td").allTextContents(),Array(4).fill(chinaFormat.format(321.25*testParameters.usdfx)));
   await selectView(page,"compare");const slider=page.locator("#chinaSaleSlider");
