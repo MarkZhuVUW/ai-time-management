@@ -445,6 +445,11 @@ def run():
                 page.once('dialog',lambda dialog:dialog.accept('RESUME LIVE STRATEGIES'))
                 page.get_by_role('button',name='Clear Global Stop').click()
                 expect(page.locator('#notice')).to_contain_text('Global stop remains active')
+                # A successful background poll must not erase a rejected action.
+                with page.expect_response(lambda response:'/api/dashboard' in response.url and response.ok) as polled:
+                    pass
+                polled.value.finished()
+                expect(page.locator('#notice')).to_contain_text('Global stop remains active')
                 assert actions==[]
                 page.unroute('**/api/strategy-control',simulated_control)
                 page.unroute('**/api/strategies/mock/performance',simulated_mark)

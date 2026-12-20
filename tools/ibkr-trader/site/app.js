@@ -242,10 +242,15 @@ function clearBrokerLogin(){
   beginBrokerCheck();
 }
 function node(tag,text,className=''){const e=document.createElement(tag);e.textContent=text;if(className)e.className=className;return e;}
+let actionNotice=null;
 function notify(message){
+  actionNotice=null;
   const open=document.querySelector('dialog[open]');
   if(open&&message){let status=open.querySelector('[data-dialog-status]');if(!status){status=node('p','','footnote');status.dataset.dialogStatus='';status.setAttribute('role','alert');open.append(status);}status.textContent=message;}
   const el=$('notice');if(el.textContent===message&&el.hidden===!message)return;el.textContent=message;el.hidden=!message;if(message)reveal(el);}
+// Dashboard polls must not erase the outcome of an explicit user action.
+function notifyActionError(error){notify(error.message);actionNotice=error.message;}
+function clearActionNotice(){if(actionNotice!==null)notify('');}
 function gatewayButtons(connected,checking=false){
   if(!brokerOnly)return;
   document.querySelectorAll('[data-gateway-open]').forEach(button=>button.hidden=connected||checking||!csrf||button.id!=='gateway-open');
@@ -495,7 +500,7 @@ async function refresh(withHistory=true){
           // Reload at a safe read-only boundary, never replay a login or a write.
           pageLeaving=true;cancelReads();location.reload();return;
         }
-        resetRecovery();renderAccount(data);notify('');
+        resetRecovery();renderAccount(data);if(actionNotice===null)notify('');
       }
     }catch(error){if(current())dashboardUnavailable(error);}
     if(!current()||recoveryStopped)return;
@@ -515,8 +520,8 @@ async function refresh(withHistory=true){
   }
 }
 async function action(fn){
-  if(busy)return;busy=true;
-  try{await fn();}catch(error){notify(error.message);}finally{busy=false;}
+  if(busy)return;busy=true;clearActionNotice();
+  try{await fn();}catch(error){notifyActionError(error);}finally{busy=false;}
 }
 $('login-form').addEventListener('submit',event=>{event.preventDefault();action(async()=>{
   if(!entryReady||entrySubmitting||(captchaSitekey&&(ownerUnlock||ownerReauth)&&!captchaToken))return;
@@ -970,7 +975,8 @@ async function downloadStrategyCSV(item){
 }
 // A slow report download or refresh must never swallow a stop request.
 async function stopAction(fn){
-  try{await fn();}catch(error){notify(error.message);}
+  clearActionNotice();
+  try{await fn();}catch(error){notifyActionError(error);}
 }
 function strategyLifecycle(item,actionName){
   const labels={ENABLE:'Enable',PAUSE:'Pause',RESUME:'Resume',HALT:'Stop',DISABLE:'Disable'};
