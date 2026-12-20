@@ -791,7 +791,7 @@ function performancePoints(){
   return {date,all:liveHistory(history.portfolio,nav,date,history.confirmed_through)};
 }
 function renderChart(keepSelection=false) {
-  const selectedDate=keepSelection?(selectedChartDate||(!$('crosshair').hasAttribute('hidden')?plotted[selectedPoint]?.date:null)):null;
+  (window.__chartDiag=window.__chartDiag||[]).push(['render',keepSelection,selectedChartDate,plotted.map(x=>x.date)]);const selectedDate=keepSelection?(selectedChartDate||(!$('crosshair').hasAttribute('hidden')?plotted[selectedPoint]?.date:null)):null;
   renderDailyPnl();renderCalendar();
   if(!document.querySelector('[data-view="ranking"]').hidden)renderRanking();
   const selector=$('benchmark');
@@ -861,7 +861,7 @@ function renderChart(keepSelection=false) {
   $('chart-dates').textContent=plotted.length?`${plotted[0].date} — ${plotted.at(-1).date}${benchmark&&!shared.length&&!indexOnly?' · Benchmark unavailable':shared.at(-1)?.provisional?' · Portfolio estimate (cash flows pending)':''}${benchmark?' · '+benchmark.source+' · '+(benchmark.method==='TOTAL_RETURN_NZD'||['dax','nzx50'].includes(benchmark.id)?'Published return index (includes dividends)':'Price index (excludes dividends)')+(benchmark.fx_source?' · FX: '+benchmark.fx_source:''):''}`:'';
   $('chart').setAttribute('tabindex','0');
 }
-function showPoint(fraction){const p=nearest(plotted,fraction);if(!p)return;selectedPoint=plotted.indexOf(p);selectedChartDate=p.date;$('chart-tooltip').textContent=`${p.date} · ${indexOnly?'Benchmark':'Portfolio'} ${p.value===undefined?'—':fmt.format(p.value)+'%'}${p.benchmark===undefined?'':` · Benchmark ${fmt.format(p.benchmark)}%`}`;const x=20+selectedPoint*860/Math.max(1,plotted.length-1);$('crosshair').setAttribute('x1',x);$('crosshair').setAttribute('x2',x);$('crosshair').removeAttribute('hidden');}
+function showPoint(fraction){const p=nearest(plotted,fraction);(window.__chartDiag=window.__chartDiag||[]).push(['show',fraction,plotted.map(x=>x.date),p?.date]);if(!p)return;selectedPoint=plotted.indexOf(p);selectedChartDate=p.date;$('chart-tooltip').textContent=`${p.date} · ${indexOnly?'Benchmark':'Portfolio'} ${p.value===undefined?'—':fmt.format(p.value)+'%'}${p.benchmark===undefined?'':` · Benchmark ${fmt.format(p.benchmark)}%`}`;const x=20+selectedPoint*860/Math.max(1,plotted.length-1);$('crosshair').setAttribute('x1',x);$('crosshair').setAttribute('x2',x);$('crosshair').removeAttribute('hidden');}
 $('chart').addEventListener('pointerdown',event=>{keyboardChartNav=false;$('chart').setPointerCapture(event.pointerId);const r=$('chart').getBoundingClientRect();showPoint(((event.clientX-r.left)/r.width*900-20)/860);});
 let lastPointer=null,keyboardChartNav=false;
 $('chart').addEventListener('pointermove',event=>{const moved=!lastPointer||Math.abs(lastPointer[0]-event.clientX)>10||Math.abs(lastPointer[1]-event.clientY)>10;if(moved)keyboardChartNav=false;if(!keyboardChartNav)lastPointer=[event.clientX,event.clientY];if(!keyboardChartNav&&(event.pointerType==='mouse'||event.buttons)){const r=$('chart').getBoundingClientRect();showPoint(((event.clientX-r.left)/r.width*900-20)/860);}});
