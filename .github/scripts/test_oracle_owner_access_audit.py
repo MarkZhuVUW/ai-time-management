@@ -56,3 +56,19 @@ class OwnerAuditTests(unittest.TestCase):
                     fake+"permitrootlogin prohibit-password",fake+"permitrootlogin no"]):
                 self.assertEqual(self.ns["audit"](params),102)
                 self.assertEqual(self.ns["audit"](params),0)
+
+    def test_matched_jump_policy_denies_shell_and_limits_forwarding(self):
+        guarded=self.ns["jump_guarded"]
+        opts=self.ns["jump_settings"](self.expected)
+        self.assertEqual(opts["permitopen"],"10.0.0.2:22")
+        self.assertEqual(opts["maxsessions"],"0")
+        self.assertEqual(opts["allowtcpforwarding"],"local")
+        self.assertEqual(opts["allowstreamlocalforwarding"],"no")
+        state=lambda rows: "".join(f"{k} {v}\n" for k,v in rows.items())
+        widened={**opts,"allowtcpforwarding":"yes"}
+        with patch.object(self.ns["subprocess"],"check_output",side_effect=[state(opts),state(widened)]):
+            self.assertTrue(guarded(self.expected))
+            self.assertFalse(guarded(self.expected))
+        p=self.ns["permitted"]
+        self.assertTrue(p("rad-jump","machine","",self.expected,jump_guarded=True))
+        self.assertFalse(p("rad-jump","other","",self.expected,jump_guarded=True))

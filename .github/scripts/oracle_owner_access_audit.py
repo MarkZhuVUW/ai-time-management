@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools/ibkr-trader/
 from ssh_transport import private_target, proxy_options
 
 REMOTE = r'''
-import base64, grp, hashlib, json, pathlib, pwd, shlex, subprocess
+import base64, grp, hashlib, ipaddress, json, os, pathlib, pwd, shlex, subprocess
 
 def keys(text):
     for line in text.splitlines():
@@ -28,19 +28,77 @@ def keys(text):
         else:
             raise ValueError("Unrecognized authorized key")
 
-def permitted(role,digest,opts,expected,shell=""):
+def permitted(role,digest,opts,expected,shell="",jump_guarded=False):
     if role=="ubuntu":
         return digest==expected["operator"]
     if role not in ("rad-deploy","rad-jump") or digest!=expected["ci"]:
         return False
     flags=set(opts.split(","))
     if role=="rad-jump":
+        if jump_guarded:
+            return True  # sshd enforces forward-only and denies sessions, regardless of key options.
         opens={flag for flag in flags if flag.startswith("permitopen=")}
         no_shell=(shell.endswith(("/nologin","/false")) or
                   bool(flags&{"command=/bin/false","command=/usr/sbin/nologin"}))
         return "restrict" in flags and no_shell and opens=={"permitopen="+expected["arm"]+":22"}
     return "restrict" in flags and "command=sudo -n /usr/local/sbin/rad-trader-deploy" in flags and (
         "port-forwarding" not in flags and not any(flag.startswith("permitopen=") for flag in flags))
+
+GUARD="oracle-rad-jump-rollback"
+CONFIG=pathlib.Path("/etc/ssh/sshd_config.d/00-rad-jump-forward-only.conf")
+JUMP_MATCH=["-C","user=rad-jump,host=localhost,addr=127.0.0.1"]
+SSH="/usr/sbin/sshd"
+
+def jump_settings(expected):
+    dest=str(ipaddress.IPv4Address(expected["arm"]))+":22"
+    return {"maxsessions":"0","allowtcpforwarding":"local","permitopen":dest,
+            "permitlisten":"none","allowstreamlocalforwarding":"no",
+            "allowagentforwarding":"no","x11forwarding":"no","permittty":"no"}
+
+def parse_ssh(text):
+    return dict(line.split(maxsplit=1) for line in text.splitlines() if " " in line)
+
+def jump_guarded(expected):
+    observed=parse_ssh(subprocess.check_output([SSH,"-T",*JUMP_MATCH],timeout=8,text=True))
+    return all(observed.get(k)==v for k,v in jump_settings(expected).items())
+
+def harden_jump(expected):
+    if expected["phase"]=="commit":
+        if not jump_guarded(expected):
+            return 85
+        subprocess.run(["systemctl","is-active","--quiet",GUARD+".timer"],check=True)
+        subprocess.run(["systemctl","stop",GUARD+".timer"],check=True)
+        return 0
+    # Refuse to modify an unknown identity or add privileges to an existing account.
+    account=pwd.getpwnam("rad-jump")
+    groupnames={grp.getgrgid(g).gr_name for g in os.getgrouplist(account.pw_name,account.pw_gid)}
+    if groupnames & {"sudo","adm","docker","lxd","disk"}:
+        return 85
+    folder=pathlib.Path(account.pw_dir)/".ssh"
+    standard=folder/"authorized_keys"
+    alt=folder/"authorized_keys2"
+    if folder.resolve()!=folder or standard.is_symlink() or alt.exists() or alt.is_symlink():
+        return 85
+    digests=[digest for digest,_ in keys(standard.read_text())]
+    if digests!=[expected["ci"]]:
+        return 85
+    content="Match User rad-jump\n"+"".join(f"    {k} {v}\n" for k,v in jump_settings(expected).items())+"Match all\n"
+    if CONFIG.is_symlink() or CONFIG.exists():
+        return 0 if not CONFIG.is_symlink() and CONFIG.read_text()==content and jump_guarded(expected) else 85
+    rollback=["/bin/sh","-c",'rm -f -- "$1"; /usr/sbin/sshd -t && systemctl reload ssh.service',"rollback",str(CONFIG)]
+    subprocess.run(["systemd-run","--quiet","--unit="+GUARD,"--on-active=3min",*rollback],check=True)
+    try:
+        with CONFIG.open("x") as out:
+            out.write(content)
+        subprocess.run([SSH,"-t"],check=True)
+        if not jump_guarded(expected):
+            raise ValueError("Expected SSH Match settings are not effective")
+        subprocess.run(["systemctl","reload","ssh.service"],check=True)
+    except Exception:
+        subprocess.run(rollback,check=True)
+        subprocess.run(["systemctl","stop",GUARD+".timer"],check=True)
+        raise
+    return 110
 
 def audit(expected):
     results=subprocess.check_output(["/usr/sbin/sshd","-T"],timeout=8,text=True)
@@ -65,7 +123,8 @@ def audit(expected):
             if not target.is_file():
                 continue
             for digest,opts in keys(target.read_text()):
-                if permitted(account.pw_name,digest,opts,expected,account.pw_shell):
+                if permitted(account.pw_name,digest,opts,expected,account.pw_shell,
+                             account.pw_name=="rad-jump" and jump_guarded(expected)):
                     seen_operator |= account.pw_name=="ubuntu"
                 else:
                     issues.add({"ubuntu":101,"root":102,"rad-deploy":103,
@@ -85,7 +144,8 @@ def audit(expected):
 
 if __name__=="__main__":
     try:
-        raise SystemExit(audit(json.loads(__DATA__)))
+        expected=json.loads(__DATA__)
+        raise SystemExit(harden_jump(expected) if "phase" in expected else audit(expected))
     except Exception:
         raise SystemExit(85) from None
 '''
@@ -111,10 +171,32 @@ def main():
         probe=REMOTE.replace("__DATA__",repr(json.dumps(data)))
         base=["-i",str(key),"-o","BatchMode=yes","-o","IdentitiesOnly=yes",
               "-o","StrictHostKeyChecking=yes","-o","UserKnownHostsFile="+str(known),"-o","ConnectTimeout=12"]
+        def peer(host, options, payload):
+            return subprocess.run(["ssh",*options,*base,"ubuntu@"+host,"sudo -n python3 -"],
+                                  input=payload.encode(),capture_output=True,timeout=40).returncode
+
+        if os.environ.get("HARDEN_RAD_JUMP")=="true":
+            # Verify the normal private route before editing anything.
+            if peer(arm,opts,"raise SystemExit(0)"):
+                return 86
+            phase=lambda name: REMOTE.replace("__DATA__",repr(json.dumps({**data,"phase":name})))
+            staged=peer(edge,[],phase("start"))
+            if staged not in (0,110):
+                return 87
+            # A fresh SSH connection proves the CI key can still reach its exact destination.
+            # If this fails, the edge restores its original key entry automatically.
+            if peer(arm,opts,"raise SystemExit(0)"):
+                return 88
+            jump=subprocess.run(["ssh","-F",str(root/"ssh-config"),"rad-ci-ingress","true"],
+                                capture_output=True,timeout=20)
+            if jump.returncode==0:
+                return 88
+            if staged==110 and peer(edge,[],phase("commit")):
+                return 89
+
         result=0
         for index,(host,options) in enumerate(((edge,[]),(arm,opts))):
-            status=subprocess.run(["ssh",*options,*base,"ubuntu@"+host,"sudo -n python3 -"],
-                                  input=probe.encode(),capture_output=True,timeout=40).returncode
+            status=peer(host,options,probe)
             if status and not result:
                 result=(status if status in (*range(81,86),*range(101,108)) else 85)+index*10
         return result

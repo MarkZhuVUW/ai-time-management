@@ -1,9 +1,13 @@
-name: Oracle owner access audit (read-only)
+name: Oracle owner access audit
 on:
   workflow_dispatch:
     inputs:
       host_only:
         description: Repeat only the read-only SSH audit
+        type: boolean
+        default: false
+      harden_rad_jump:
+        description: Restrict the verified CI jump key; rollback if private access fails
         type: boolean
         default: false
 permissions:
@@ -39,6 +43,7 @@ jobs:
           use-cache: false
       - name: Audit which SSH keys and admin groups are admitted
         env:
+          HARDEN_RAD_JUMP: ${{ inputs.harden_rad_jump }}
           RAD_DEPLOY_HOST: ${{ secrets.RAD_DEPLOY_HOST }}
           RAD_DEPLOY_JUMP_HOST: ${{ secrets.RAD_DEPLOY_JUMP_HOST }}
           RAD_DEPLOY_SSH_KEY: ${{ secrets.RAD_DEPLOY_SSH_KEY }}
