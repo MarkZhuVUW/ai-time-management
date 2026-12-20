@@ -70,6 +70,7 @@ function nzPay(p, y, policy) {
   return {
     gross,
     net: gross - t - acc - k + p.other * f,
+    other: p.other * f,
     ks: k + ek * (1 - esct),
     au: 0,
     tax: t + acc,
@@ -630,6 +631,7 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
       gift,
       gross: pay.gross / 12,
       net: pay.net / 12,
+      otherIncome: (pay.other ?? 0) / 12,
       tax: pay.tax / 12,
       sacrifice: (pay.sacrifice ?? 0) / 12,
       fundTax: (pay.fundTax ?? 0) / 12,

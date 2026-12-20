@@ -67,11 +67,11 @@ function position(data,at){
  tip.style.left=Math.max(left+padding,Math.min(right-width-padding,x))+"px";
  tip.style.top=Math.max(top+padding,Math.min(bottom-height-padding,y))+"px";
 }
-function select(data,i){
+function select(data,i,keyboard=false){
  const {svg,tip,axis,unit,start,end,points,colors,line}=data;
  if(!points.length)return;
  if(visible&&visible.root!==data.root)clear();
- visible=data;data.root.dataset.inspecting="";i=Math.max(0,Math.min(points.length-1,i));
+ visible=data;data.keyboard=keyboard;data.root.dataset.inspecting="";i=Math.max(0,Math.min(points.length-1,i));
  const [at,label,entries]=points[i];
  const marker=svg.querySelector(".plot-scrub-marker"),dots=svg.querySelector(".plot-scrub-dots");
  marker.setAttribute("d",axis==="x"?`M ${at} ${start} V ${end}`:axis==="y"?`M ${start} ${at} H ${end}`:"");
@@ -123,16 +123,25 @@ if(typeof document!=="undefined"){
  document.addEventListener("pointermove",onPointer);
  document.addEventListener("pointerup",event=>pointers.delete(event.pointerId));
  document.addEventListener("pointercancel",event=>{clear(target(event.target)??undefined);pointers.delete(event.pointerId);});
- document.addEventListener("pointerout",event=>{const data=target(event.target);if(data&&event.pointerType==="mouse"&&!data.root.contains(event.relatedTarget))clear(data);});
- document.addEventListener("focusout",event=>{const data=target(event.target);if(data)delete data.svg.dataset.pointerFocus;});
+ document.addEventListener("pointerout",event=>{const data=target(event.target);if(data&&!data.keyboard&&event.pointerType==="mouse"&&!data.root.contains(event.relatedTarget))clear(data);});
+ document.addEventListener("focusout",event=>{const data=target(event.target);if(data){delete data.svg.dataset.pointerFocus;if(visible?.root===data.root&&visible.keyboard)clear(data);}});
  document.addEventListener("keydown",event=>{
   const data=target(event.target);if(!data)return;
   delete data.svg.dataset.pointerFocus;
   const current=Number(data.svg.getAttribute("aria-valuenow")),next={Home:0,End:data.points.length-1,ArrowLeft:current-1,ArrowRight:current+1,ArrowDown:current-1,ArrowUp:current+1}[event.key];
   if(next===undefined&&event.key!=="Escape")return;
-  event.preventDefault();if(next===undefined)clear(data);else select(data,next);
+  event.preventDefault();if(next===undefined)clear(data);else select(data,next,true);
  });
- // Scrolling or resizing invalidates viewport-anchored tips.
- window.addEventListener("scroll",()=>clear(),{passive:true,capture:true});
- window.addEventListener("resize",()=>clear(),{passive:true});
+ // Pointer inspection is transient. Keyboard focus can itself cause an
+ // asynchronous browser scroll, so keep that readout anchored until blur,
+ // Escape, or the focused chart actually leaves the viewport.
+ function viewportChanged(){
+  if(!visible)return;
+  const {svg,points,keyboard}=visible,r=svg.getBoundingClientRect(),v=window.visualViewport;
+  const left=v?.offsetLeft??0,top=v?.offsetTop??0,right=left+(v?.width??innerWidth),bottom=top+(v?.height??innerHeight);
+  if(!keyboard||document.activeElement!==svg||!svg.isConnected||r.bottom<=top||r.top>=bottom||r.right<=left||r.left>=right){clear();return;}
+  position(visible,points[Number(svg.getAttribute("aria-valuenow"))][0]);
+ }
+ window.addEventListener("scroll",viewportChanged,{passive:true,capture:true});
+ window.addEventListener("resize",viewportChanged,{passive:true});
 }

@@ -235,6 +235,7 @@ test("cash flow chart reconciles each signed year to the household ledger across
      close(employer,total(m=>m.employer),label+" employer");
      close(rent,total(m=>m.rent),label+" actual rental income");
      close(other,total(m=>m.net-m.gross+m.tax+m.employee+m.gift+m.dividendCash+m.kiwiPension+m.superPension),label+" other income");
+     if(rows.every(m=>m.otherIncome===0&&m.gift===0&&m.dividendCash===0&&m.kiwiPension===0&&m.superPension===0))assert.equal(other,0,label+" no phantom negative-zero income after AU migration");
      close(tax+kiwi+superIn,-total(m=>m.tax+m.ibkrTax+m.employee+m.employer+m.ncc),label+" contributions and tax counted once");
      close(kiwi+superIn,-total(m=>m.superIn),label+" actual fresh retirement-account deposits");
      close(mortgage,-total(m=>m.mortgage+m.extra),label+" mortgage exactly once");

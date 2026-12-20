@@ -253,10 +253,22 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
   await firstCash.press("End");assert.match(await firstCash.getAttribute("aria-valuetext"),/^D.*税费/);
   const tip=firstCash.locator("..").locator(".plot-scrub-tip");assert.equal(await tip.isVisible(),true);
   assert.equal(await tip.locator(".plot-tip-row").count(),12);
+  // A browser may dispatch the focus-induced scroll after the End key.
+  // Reproduce the event explicitly while preserving actual keyboard focus.
+  await firstCash.evaluate(svg=>{
+    const r=svg.getBoundingClientRect();
+    window.scrollBy(0,r.bottom>30?8:-8);
+    window.dispatchEvent(new Event("scroll"));
+    svg.dispatchEvent(new PointerEvent("pointerout",{bubbles:true,pointerType:"mouse",relatedTarget:document.body}));
+  });
+  assert.equal(await tip.isVisible(),true);
+  assert.match(await firstCash.getAttribute("aria-valuetext"),/^D.*税费/);
   assert.equal(await tip.evaluate(el=>{const r=el.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth+1&&r.top>=0&&r.bottom<=innerHeight+1;}),true);
   assert.equal(await page.locator("#cashVisuals").evaluate(el=>document.documentElement.scrollWidth<=innerWidth+1&&[...el.querySelectorAll("svg")].every(svg=>svg.getBoundingClientRect().right<=el.getBoundingClientRect().right+1)),true);
   if(process.env.WEALTH_AUDIT_SCREENSHOTS)await page.screenshot({path:process.env.WEALTH_AUDIT_SCREENSHOTS+"/cash-chart-touch.png"});
-  await firstCash.press("Escape");
+  await firstCash.press("Escape");assert.equal(await tip.isVisible(),false);
+  await firstCash.press("End");assert.equal(await tip.isVisible(),true);
+  await cashSlider.focus();assert.equal(await tip.isVisible(),false);
 
   await cashSlider.press("Home");
   assert.match(await page.locator("#cashVisuals").innerText(),/第 0 年/);assert.ok((await cashPoints(page)).every(p=>p[2].every(([,v])=>v===0)));
