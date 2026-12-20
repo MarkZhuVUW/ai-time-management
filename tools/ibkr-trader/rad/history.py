@@ -10,9 +10,42 @@ BENCHMARKS = {"sp500": "美国 · S&P 500", "nasdaq100": "美国 · Nasdaq 100",
               "kospi": "韩国 · KOSPI", "asx200": "澳洲 · ASX 200", "nzx50": "新西兰 · NZX 50"}
 
 
+TRADE_FIELDS = ("id", "date", "datetime", "symbol", "conid", "asset_category", "currency",
+                "side", "quantity", "price", "proceeds", "commission", "realized_pnl",
+                "open_close", "exchange", "order_id")
+
+def _trades(rows):
+    result, seen = [], set()
+    for row in rows or []:
+        if not isinstance(row, dict) or set(row) != set(TRADE_FIELDS):
+            raise Rejected("成交记录字段无效")
+        ident, day, symbol = row["id"], row["date"], row["symbol"]
+        if (not isinstance(ident, str) or not 0 < len(ident) <= 128 or ident in seen
+                or date.fromisoformat(day).isoformat() != day
+                or not isinstance(symbol, str) or not 0 < len(symbol) <= 80
+                or row["side"] not in ("BUY", "SELL")
+                or not isinstance(row["currency"], str) or not re.fullmatch(r"[A-Z]{3}", row["currency"])):
+            raise Rejected("成交记录无效")
+        seen.add(ident)
+        clean = dict(row)
+        for key in ("quantity", "price", "proceeds", "commission", "realized_pnl"):
+            clean[key] = str(number(row[key])) if row[key] is not None else None
+        result.append(clean)
+    return sorted(result, key=lambda r: (r["datetime"] or r["date"], r["id"]))
+
+def _trade_windows(rows):
+    result = []
+    for row in rows or []:
+        first, last = row
+        if date.fromisoformat(first).isoformat() != first or date.fromisoformat(last).isoformat() != last or first > last:
+            raise Rejected("成交记录覆盖范围无效")
+        result.append([first, last])
+    return sorted(result)
+
 def load(path):
     if not path:
-        return {"portfolio": [], "benchmarks": [], "source": "尚未接入历史数据"}
+        return {"portfolio": [], "benchmarks": [], "trades": [], "trades_windows": [],
+                "source": "尚未接入历史数据"}
     data = json.loads(Path(path).read_text())
     if data.get("currency") != "NZD" or not data.get("source") or data.get("method") != "CASH_ADJUSTED_GAIN":
         raise Rejected("历史数据来源或口径无效")
@@ -52,4 +85,5 @@ def load(path):
             if rows:ranking.append({"date":d,**({"start":start} if start!=d else {}),"rows":rows});seen_days.add((start,d))
         except (Rejected,KeyError,ValueError,TypeError):
             continue
-    return {"source": data["source"], "ranking_days":sorted(ranking,key=lambda x:x["date"]), "portfolio": points(data["portfolio"], True), "benchmarks": benchmarks, "inception":data.get("inception") is True,"confirmed_through":data.get("confirmed_through"),"account_opened":data.get("account_opened")}
+    return {"source": data["source"], "ranking_days":sorted(ranking,key=lambda x:x["date"]), "portfolio": points(data["portfolio"], True), "benchmarks": benchmarks, "inception":data.get("inception") is True,"confirmed_through":data.get("confirmed_through"),"account_opened":data.get("account_opened"),
+            "trades": _trades(data.get("trades")), "trades_windows": _trade_windows(data.get("trades_windows"))}

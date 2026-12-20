@@ -238,6 +238,35 @@ function clearBrokerLogin(){
   beginBrokerCheck();
 }
 function node(tag,text,className=''){const e=document.createElement(tag);e.textContent=text;if(className)e.className=className;return e;}
+let tradesSignature='';
+function renderTrades(){
+  const trades=history.trades||[],windows=history.trades_windows||[],sync=history.flex_sync||{};
+  const signature=[history.mode,trades.length,trades.at(-1)?.id,JSON.stringify(windows),sync.trades_status,sync.status].join('|');
+  if(signature===tradesSignature)return;tradesSignature=signature;
+  const mode=history.mode==='PAPER'?'Paper Trading':history.mode==='LIVE'?'Live':'';
+  $('trade-count').textContent=String(trades.length);$('trade-count').hidden=!trades.length;
+  $('trade-coverage').textContent=(mode?mode+' · ':'')+(windows.length?'Coverage '+windows.map(w=>w[0]+' → '+w[1]).join(', '):'Entire historical executions');
+  const labels={complete:'全部历史成交已回填完成',backfilling:'正在回填全部历史成交…',pending:'等待回填全部历史成交',section_missing:'Flex Query 缺少 Trades section，请在该账户的 Activity Flex Query 中加入 Trades（Execution 明细）后重新同步',retry_pending:'成交回填等待重试',rate_limited:'IBKR 限流，成交回填稍后继续'};
+  $('trades-status').textContent=sync.status==='not_configured'?'尚未配置该账户的 Flex 同步；实盘与 Paper 各自需要自己的 Token 与 Query ID。':(labels[sync.trades_status]||'');
+  $('trades-export').hidden=!trades.length;
+  const box=$('trades');
+  if(!trades.length){box.replaceChildren(node('p',sync.status==='not_configured'?'配置 Flex 同步后，这里显示该账户的全部历史成交':'暂无已核实成交记录','empty'));return;}
+  const table=node('table','','trades-table'),head=node('tr');
+  for(const label of ['Date','Symbol','Side','Qty','Price','Commission','Realized P&L'])head.append(node('th',label));
+  table.append(head);
+  for(const trade of [...trades].reverse().slice(0,500)){
+    const row=node('tr');
+    for(const value of [trade.date,trade.symbol,trade.side,trade.quantity,trade.price+' '+trade.currency,trade.commission??'—',trade.realized_pnl??'—'])row.append(node('td',String(value)));
+    table.append(row);
+  }
+  box.replaceChildren(table);
+  if(trades.length>500)box.append(node('p','Showing latest 500 of '+trades.length+' trades; export CSV for the entire history.','footnote'));
+}
+$('trades-export').addEventListener('click',()=>{
+  const fields=['date','datetime','symbol','conid','asset_category','currency','side','quantity','price','proceeds','commission','realized_pnl','open_close','exchange','order_id','id'];
+  const csv=[fields.join(','),...(history.trades||[]).map(t=>fields.map(f=>'"'+String(t[f]??'').replaceAll('"','""')+'"').join(','))].join('\n');
+  const link=document.createElement('a');link.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));link.download='rad-trader-trades-'+(history.mode||'account').toLowerCase()+'.csv';link.click();URL.revokeObjectURL(link.href);
+});
 function notify(message){const el=$('notice');if(el.textContent===message&&el.hidden===!message)return;el.textContent=message;el.hidden=!message;if(message)reveal(el);}
 function gatewayButtons(connected,checking=false){
   if(!brokerOnly)return;
@@ -256,7 +285,7 @@ function clearAccount(message='账户未连接',checking=false){
 function clearPrivate(){
   selectPage('overview');$('pnl-detail').hidden=true;document.querySelector('[data-page="calendar"]').hidden=true;document.querySelector('[data-page="ranking"]').hidden=true;rankingMode=preferences.rankingMode||'gains';$('ranking-period').value=preferences.rankingPeriod||'ALL';calendarDate=preferences.calendarDate||'';calendarSelected=preferences.calendarSelected||'';
   document.querySelector('[data-page="strategies"]').hidden=true;strategyEpoch++;strategyRequest=false;strategyReloadPending=false;strategyRows=[];strategyControl={global_halt:true};strategyExecutionEnabled=false;strategyMode=null;strategyLoading=false;strategyLoaded=false;strategyLoadError='';strategyUpdatedAt=null;strategyOffline=false;renderStrategies();
-  resetRecovery();csrf='';clearTimeout(poll);cancelReads();manualHistoryPending=false;clearAccount();lastHistoryRead=0;history={portfolio:[],benchmarks:[]};renderChart();renderRanking();
+  resetRecovery();csrf='';clearTimeout(poll);cancelReads();manualHistoryPending=false;clearAccount();lastHistoryRead=0;history={portfolio:[],benchmarks:[],trades:[],trades_windows:[]};tradesSignature='';renderChart();renderRanking();renderTrades();
   $('flex-token').value='';$('flex-query').value='';$('flex-status').textContent='';$('history-source').textContent='';$('diagnostics-output').textContent='尚未检查';
   $('workspace').hidden=true;$('login-card').hidden=false;
   $('gateway-open').hidden=true;
@@ -793,6 +822,10 @@ function renderChart(keepSelection=false) {
   $('flex-form').querySelector('button[type=submit]').textContent=saved?'立即同步 / 更新授权':'启用自动同步';
   const failures={flex_1012:'Token 已过期',flex_1015:'Token 或 Query ID 无效',report_validation:'IBKR 报表缺少所需数据或校验失败',network_or_storage:'连接或存储错误'};
   $('flex-status').textContent=(labels[sync.status]||'')+(saved?' · 设置已保存':'')+(sync.last_success?' · 最近成功 '+new Date(sync.last_success*1000).toLocaleString('en-NZ'):'')+(sync.error_code?' · '+(failures[sync.error_code]||'IBKR 返回错误')+' ('+sync.error_code+')':'');
+  $('flex-guide').textContent=history.mode==='PAPER'?
+    'Paper 账户需要自己的 Flex Token 与 Query ID：在 Paper Client Portal 的 Performance & Reports → Flex Queries 创建 Activity Flex Query（包含 Trades 的 Execution 明细及其余历史 section），再生成 Token 填在这里。实盘的 Token 不能用于 Paper。历史每日自动更新并回填全部成交。':
+    '设置只需填写一次。Activity Flex Query 需包含 Trades 的 Execution 明细，才能回填全部历史成交。历史每日自动更新，失败时可立即重试；关闭同步会删除授权。';
+  renderTrades();
   const {all}=performancePoints(),points=range(all,currentRange),inception=currentRange==='ALL'&&history.inception===true,profit=gain(points,inception);
   const provisional=points.at(-1)?.provisional===true;
   const statementOnly=Boolean(history.portfolio.length&&!provisional);

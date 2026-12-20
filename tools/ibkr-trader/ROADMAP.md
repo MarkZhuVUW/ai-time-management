@@ -4,8 +4,10 @@ Updated 2026-12-21. The owner has authorized a separate Trading Strategies
 feature, superseding the earlier no-trading scope for this new capability.
 Preserve the existing portfolio as read-only: do not change its account
 calculations, authentication, or broker-read behavior. The strategy feature
-starts in Paper Trading only. Live Trading remains disabled pending a separate
-explicit review.
+integrates with the existing IBKR login: a Paper Trading toggle selects the
+Paper account (unticked = live), existing functionality shows the logged-in
+account with full Paper parity, and strategy execution for both modes is
+default-off behind separate private-config opt-ins plus the global halt.
 
 ## Product
 
@@ -28,18 +30,22 @@ explicit review.
 2. **Persistence, API, and lifecycle — Implemented.** Private SQLite storage,
    account scope, authenticated/CSRF-protected CRUD, order/fill/position
    ledgers, lifecycle transitions, emergency stops, and audit history.
-3. **Paper order execution — Implemented; integration pending.** An explicit
-   private opt-in enables the Paper Web API scheduler, restricted MOC/MOO
-   orders, fill reconciliation, and a fail-closed `America/New_York` calendar.
+3. **Paper/Live order execution — Implemented; integration pending.** Explicit
+   per-mode private opt-ins enable the scheduler (Gateway TWS path for both
+   modes, Paper Web API retained), restricted MOC/MOO orders, fill
+   reconciliation, and a fail-closed `America/New_York` calendar.
 4. **UI and charts — Implemented.** Strategy controls, capital/order/fill
    history, on-demand equity snapshots and chart, and CSV export are available.
-5. **Acceptance — Pending.** Local Python (265 tests, 92% coverage), JS,
-   deploy, infra/network, Java bridge, and publication-audit suites pass
-   after merging current master into the feature branch; strategy UI
-   loading/empty/error/disconnected/stale states are implemented and
-   covered by browser regression assertions plus a synthetic DOM check.
-   GitHub CI (including Chromium/WebKit browser suites) and
-   owner-verified Paper-account acceptance remain.
+5. **Paper parity and entire trade history — Implemented.** Existing
+   functionality follows the logged-in account; live/Paper history and Flex
+   configurations are isolated; the full Flex Trades record is parsed,
+   backfilled to account opening, displayed and exportable for both modes.
+   Paper needs its own Flex token/query with the Trades section.
+6. **Acceptance — Pending.** GitHub CI verify (including Chromium/WebKit
+   browser suites) and Oracle deploy succeeded for the strategy and
+   Paper-toggle releases with execution default-off. Owner-verified
+   Paper/Live acceptance, the one-time bridge-jar refresh dispatch, and
+   Paper Flex configuration remain.
 
 Detailed progress and acceptance gates are in
 [TRADING_STRATEGIES_ROADMAP.md](TRADING_STRATEGIES_ROADMAP.md). No actual

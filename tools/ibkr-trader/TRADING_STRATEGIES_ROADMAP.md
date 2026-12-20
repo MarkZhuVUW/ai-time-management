@@ -43,7 +43,8 @@ The existing portfolio and account API retain their read-only behavior:
 | Persist strategies, enforce concurrent limit, and add APIs | Done | Private SQLite store, account-scoped CRUD, lifecycle, audit, order/fill/position ledgers, and snapshots |
 | Paper/Live order integration and market scheduler | Implemented | Opt-in per-mode runner (Gateway TWS path for both modes, Paper Web API retained), MOC/MOO constraints, idempotent intents, reconciliation, and fail-closed calendar windows |
 | Strategy management UI | Done | Responsive configuration, lifecycle and emergency-stop controls, history, valuation chart, and CSV export |
-| Acceptance and integration | Pending | Local Python/JS/deploy/infra/network/Java/publication suites pass (see section 5); GitHub CI browser engines and broker-owner Paper acceptance remain |
+| Paper parity for existing functionality | Implemented | Dashboard, history, calendar/ranking, benchmarks, diagnostics and entire trade history follow the logged-in account; live/paper isolated (section 6) |
+| Acceptance and integration | Pending | GitHub CI verify (incl. Chromium/WebKit) and Oracle deploy succeeded for the strategy and Paper-toggle releases; broker-owner Paper/Live acceptance, bridge-jar refresh and Paper Flex configuration remain |
 
 Progress is recorded only when work is implemented and verified. Synthetic
 tests do not prove an owner-configured IBKR Paper account will accept orders.
@@ -176,12 +177,46 @@ controls and reject unauthorized actions.
   Portfolio calculations and read-only API contracts are unchanged in
   the feature diff; strategy routes remain authenticated, CSRF- and
   Origin-protected, account-scoped, Paper-only, and default-off.
-- [ ] Run GitHub CI, including the Chromium/WebKit browser suites that
-  could not run in the local VM, before any merge to master.
+- [x] Run GitHub CI, including the Chromium/WebKit browser suites that
+  could not run in the local VM. Verify, publication guard,
+  connection-diagnostics and Oracle deploy succeeded for both the initial
+  strategy release and the Paper-toggle/live-paper release; execution
+  shipped default-off both times.
+- [ ] Owner acceptance: refresh the native login bridge jar once via the
+  setup_readonly workflow dispatch (Paper login needs it; live unaffected),
+  log in with the Paper toggle, and verify Paper/Live execution with the
+  real accounts after the private opt-ins. Production read-only acceptance
+  probe migration is separate private-route work, not part of this feature.
 
 **Exit gate:** all required checks pass. Deployment ships execution
 default-off; opening Paper or Live execution remains the owner's separate
 private-config and UI action.
+
+### 6. Paper parity and entire trade history — Implemented; owner Flex setup pending
+
+- [x] Audit every existing feature under Paper login (dashboard/portfolio,
+  positions/P&L, performance history, P&L calendar/ranking, benchmarks,
+  diagnostics, events, strategy, session lifecycle): account identity,
+  history storage, Flex configuration and live-P&L observations are
+  account-bound and accept DU accounts; live and Paper data never mix.
+  Paper base currency mirrors the live account per IBKR.
+- [x] Parse, merge, dedupe and display the entire historical trade record
+  from the Activity Flex Trades section (Execution level), with a resumable
+  backfill scan to account opening (or the Flex retention boundary),
+  coverage windows, a Trade History view and CSV export — identical
+  capability for live and Paper.
+- [x] Per-account Flex configurations in every runtime (legacy single
+  config migrates once); mode-aware Flex guidance in the UI. A Flex query
+  missing the Trades section is surfaced as `section_missing` instead of
+  silently showing an empty history.
+- [ ] Owner configuration: Paper needs its own Flex token/query created in
+  the Paper Client Portal (the live token cannot read the Paper account),
+  with the Trades section included; then verify the Paper trade-history
+  backfill reaches `complete` on the real account.
+
+**Exit gate:** Paper-login acceptance on the real account shows dashboard,
+history, calendar/ranking and the entire Paper trade record; live behavior
+unchanged in regression tests.
 
 ## Out of scope
 

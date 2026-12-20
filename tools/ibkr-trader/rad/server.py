@@ -29,7 +29,6 @@ from .gateway_login import GatewayLogin, response as login_response
 from .eventlog import event, recent, request_context, start_memory_monitor
 from .history_import import PrivateHistory
 from .benchmark import BenchmarkCache,fetch_fx_rates
-from .flex_sync import FlexSync
 from .tenant import TenantPool, ResidentPool, ResetClient, provision_slot
 from .captcha import Turnstile, ORIGIN as CAPTCHA_ORIGIN
 from .strategy_store import StrategyStore
@@ -288,6 +287,9 @@ class App:
         result["sync_enabled"]=self.flex_sync is not None and self.history_account() is not None
         if self.flex_sync is not None:
             result["flex_sync"]=self.flex_sync.status(self.history_account())
+        account=self.history_account()
+        result["mode"]=("PAPER" if account.startswith("DU") else "LIVE") if account else None
+        result["paper"]=bool(account and account.startswith("DU"))
         return result
 
     def configure_flex(self,body):
@@ -830,7 +832,12 @@ def main():
         if callable(_enabled) and _enabled(_mode) is True and config.get("tenant_slots") is None:
             strategy_runner=StrategyRunner(strategy_store,broker,broker.account,mode=_mode)
     history_store=PrivateHistory(private/"history")
-    flex_sync=FlexSync(private/"flex-sync.json",history_store)
+    # Per-account Flex configurations in every runtime: live and paper each
+    # keep their own token/query and history scope, never overwriting or
+    # mixing each other. Legacy single-account config migrates once.
+    from .tenant_flex import AccountFlex
+    flex_sync=AccountFlex(private/"flex-accounts",history_store,legacy=private/"flex-sync.json")
+    flex_sync.start()
     app = App(reader, os.environ["RAD_PASSWORD"], config["origin"], config.get("history_file"), config.get("tailnet_user"), GatewayLogin(),
               history_store=history_store, benchmark_cache=BenchmarkCache(fx_fetch=fetch_fx_rates),flex_sync=flex_sync,
               strategy_store=strategy_store,strategy_runner=strategy_runner)
@@ -841,9 +848,7 @@ def main():
         if not isinstance(slots,list) or not slots:raise Rejected("独立 Gateway 尚未配置")
         reset=ResetClient()
         benchmarks=app.benchmark_cache
-        from .tenant_flex import AccountFlex
-        account_flex=AccountFlex(private/"flex-accounts",history_store,legacy=private/"flex-sync.json")
-        account_flex.start()
+        account_flex=flex_sync
         def make_target(bound):
             target=App(SimpleNamespace(broker=bound,lock=threading.RLock()),secrets.token_urlsafe(32),
                        config["origin"],gateway_login=bound,history_store=history_store,
@@ -887,7 +892,6 @@ def main():
             if not app.owner_key:raise Rejected("Turnstile requires owner authentication")
             app.captcha=Turnstile(sitekey,secret,config["origin"])
         app.tenant_pool.start_reaper()
-    else: flex_sync.start()
     app.benchmark_cache.read()  # asynchronous public-data warmup
     start_memory_monitor()
     if strategy_runner is not None:
