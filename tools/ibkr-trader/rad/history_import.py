@@ -76,6 +76,30 @@ def parse_ranking(st,account,first,last):
         event("flex_sync",outcome="ranking_invalid")
         return []
 
+BRIDGE_FIELDS={"mtm":"mtm","dividends":"dividends","withholding_tax":"withholdingTax",
+    "dividend_accruals":"changeInDividendAccruals","interest":"interest",
+    "interest_accruals":"changeInInterestAccruals","commissions":"commissions",
+    "fees":"otherFees","advisor_fees":"advisorFees","fx_translation":"fxTranslation",
+    "net_fx_trading":"netFxTrading","other":"other"}
+
+def parse_pnl_bridge(ch,first,last):
+    """ChangeInNAV component bridge for Calendar vs Ranking reconciliation.
+
+    Calendar P&L is NAV change minus deposits (all-in). Ranking is the sum
+    of per-security stock MTM only. The bridge components (dividends,
+    interest, commissions/fees, FX translation, other) plus MTM not in the
+    ranking (missing report days, non-stock, intraday timing) explain the
+    difference exactly. Absent fields stay absent, never invented zero:
+    without an mtm field the bridge is unavailable and the UI must label
+    the difference unattributed instead of silently mismatching."""
+    if ch.get("mtm") is None:
+        return []
+    components={}
+    for key,attr in BRIDGE_FIELDS.items():
+        if ch.get(attr) is not None:
+            components[key]=str(number(ch.get(attr)))
+    return [{"date":last,**({"start":first} if first!=last else {}),"components":components}]
+
 def parse_trades(st,account,first,last):
     """Execution-level trade records from the Trades section.
 
@@ -210,7 +234,7 @@ def parse_statement(st,account):
         points.append({"date":d,"value":str(nav_rows[d]),"deposits":str(deposits)})
     inception=bool(opened and (first<=opened or (prior and prior[0]<=opened)) and opening==0)
     trades,trades_available=parse_trades(st,account,first,last)
-    return {"currency":"NZD","method":"CASH_ADJUSTED_GAIN","source":"IBKR Activity Flex XML · "+first+" 至 "+last,
+    return {"currency":"NZD","pnl_bridge":parse_pnl_bridge(ch,first,last),"method":"CASH_ADJUSTED_GAIN","source":"IBKR Activity Flex XML · "+first+" 至 "+last,
             "inception":inception,"account_opened":opened,"confirmed_through":last,"portfolio":points,"benchmarks":[],
             "ranking_days":parse_ranking(st,account,first,last),
             "trades":trades,"trades_windows":[[first,last]] if trades_available else []}
@@ -234,13 +258,15 @@ def merge_history(old, new):
         a={d:{**r,"deposits":str(number(r["deposits"])-offset)} for d,r in a.items()}
     ranking={(p.get("start",p["date"]),p["date"]):p for p in old.get("ranking_days",[])}
     ranking.update({(p.get("start",p["date"]),p["date"]):p for p in new.get("ranking_days",[])})
+    bridge={(p.get("start",p["date"]),p["date"]):p for p in old.get("pnl_bridge",[])}
+    bridge.update({(p.get("start",p["date"]),p["date"]):p for p in new.get("pnl_bridge",[])})
     trades={t["id"]:t for t in old.get("trades",[])}
     for trade in new.get("trades",[]):
         previous=trades.get(trade["id"])
         if previous is not None and previous!=trade:raise Rejected("成交记录编号冲突，请核对报表")
         trades[trade["id"]]=trade
     windows=coalesce_windows([list(w) for w in old.get("trades_windows",[])]+[list(w) for w in new.get("trades_windows",[])])
-    return {**new,"ranking_days":[ranking[d] for d in sorted(ranking)],"account_opened":opened,"inception":bool(old.get("inception") or new.get("inception")),
+    return {**new,"ranking_days":[ranking[d] for d in sorted(ranking)],"pnl_bridge":[bridge[d] for d in sorted(bridge)],"account_opened":opened,"inception":bool(old.get("inception") or new.get("inception")),
             "trades":sorted(trades.values(),key=lambda r:(r["datetime"] or r["date"],r["id"])),"trades_windows":windows,
             "confirmed_through":max(old.get("confirmed_through") or max(a),new["confirmed_through"]),
             "source":"IBKR Activity Flex · 已核对合并历史","portfolio":[a[d] for d in sorted(a)]}

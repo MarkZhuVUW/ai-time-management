@@ -18,7 +18,7 @@
     <div class="pnl-switch pnl-display" aria-label="Display metric"><button data-calendar-metric="both" aria-pressed="true">Both</button><button data-calendar-metric="amount" aria-pressed="false">Amount</button><button data-calendar-metric="return" aria-pressed="false">Return %</button></div>
     <div id="pnl-weekdays" class="pnl-weekdays" aria-hidden="true"><span>Sun</span><span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span></div>
     <div id="pnl-grid" class="pnl-grid"></div><div class="calendar-legend" aria-label="Calendar legend"><span class="pnl-positive">+ Gain</span><span class="pnl-negative">− Loss</span><span class="pnl-neutral">— No data</span></div>
-    <p id="pnl-coverage" class="footnote" aria-live="polite"></p>
+    <p id="pnl-coverage" class="footnote" aria-live="polite"></p><div id="calendar-reconciliation" class="footnote" aria-live="polite"></div>
     <div id="pnl-detail" class="pnl-detail" hidden></div>
   </article>
   <p class="footnote">Source: confirmed IBKR Activity Flex statements, NZD. P&amp;L = ending NAV − starting NAV − net external cash flow. Return = P&amp;L / (starting NAV + net cash flow); simple cash-adjusted return, not IBKR TWR or MWR. * indicates a multi-day statement interval. Blank dates have no verified observation; not zero. Intervals crossing a period boundary without an opening close are excluded from that period; yearly totals may include intervals excluded from individual months. † indicates a provisional intraday estimate from the same NAV snapshot as Portfolio; cash flows are pending confirmation. The estimate is replaced, not added twice, when the official statement arrives.</p>
@@ -28,10 +28,10 @@
     <div class="pnl-heading"><label for="ranking-period">Period</label><select id="ranking-period" aria-label="Ranking period"><option value="ALL" selected>All history</option><option value="OPEN">Current Holdings</option><option value="YTD">YTD</option><option value="MTD">MTD</option></select></div>
     <div class="pnl-totals"><div><span>Total Profit · NZD</span><strong id="ranking-profit" class="pnl-positive">—</strong></div><div><span>Total Loss · NZD</span><strong id="ranking-loss" class="pnl-negative">—</strong></div></div>
     <div class="pnl-switch pnl-display"><button data-ranking-mode="gains" aria-pressed="true">Top Gainers</button><button data-ranking-mode="losses" aria-pressed="false">Top Losers</button></div>
-    <p id="ranking-coverage" class="footnote" role="status"></p>
+    <p id="ranking-coverage" class="footnote" role="status"></p><div id="pnl-reconciliation" class="footnote" role="status"></div>
     <div id="ranking-list"></div>
   </article>
-  <p class="footnote">Historical security P&amp;L uses IBKR statements. Today is provisional and includes open positions only, until the statement arrives.</p>
+  <p class="footnote">Ranking is per-security stock MTM only; Calendar P&amp;L is all-in NAV change minus deposits (includes dividends, interest, fees and FX). The reconciliation above bridges the two exactly. Historical security P&amp;L uses IBKR statements. Today is provisional and includes open positions only, until the statement arrives.</p>
   <details class="card"><summary>Missing ranking data?</summary><p class="footnote">In IBKR Client Portal, edit the existing Activity Flex Query and include Mark-to-Market Performance Summary in Base with Account ID, Asset Class, Symbol, Conid, Report Date (if available) and Total. Use detailed rows, not totals only. Save the query and retry synchronization from Portfolio. Prior dates without this section are not automatically assumed to have zero P&amp;L.</p></details>
 </section>
 <section data-view="strategies" hidden aria-label="Trading Strategies">

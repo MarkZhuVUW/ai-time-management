@@ -1,4 +1,4 @@
-import {releaseChange,accountValuation,positionSessions,benchmarkNames,finite,range,gain,portfolioCurve,comparison,benchmarkNzd,indexCurve,benchmarkSummary,liveHistory,nearest,path,sortPositions,netLiqPercent,accountDailyPnl,positionCostReturn,calendarPeriods,calendarTotal,calendarMonth,calendarSelection,rankLatestPnl,rankOpenPositions} from './model.js';
+import {releaseChange,accountValuation,positionSessions,benchmarkNames,finite,range,gain,portfolioCurve,comparison,benchmarkNzd,indexCurve,benchmarkSummary,liveHistory,nearest,path,sortPositions,netLiqPercent,accountDailyPnl,positionCostReturn,calendarPeriods,calendarTotal,calendarMonth,calendarSelection,rankLatestPnl,rankOpenPositions,reconcilePnl} from './model.js';
 const $=id=>document.getElementById(id);
 // Persist only explicitly chosen UI preferences, never credentials, account data,
 // broker identity, session tokens, or automatically inferred account history.
@@ -791,7 +791,7 @@ function performancePoints(){
   return {date,all:liveHistory(history.portfolio,nav,date,history.confirmed_through)};
 }
 function renderChart(keepSelection=false) {
-  (window.__chartDiag=window.__chartDiag||[]).push(['render',keepSelection,selectedChartDate,plotted.map(x=>x.date)]);const selectedDate=keepSelection?(selectedChartDate||(!$('crosshair').hasAttribute('hidden')?plotted[selectedPoint]?.date:null)):null;
+  const selectedDate=keepSelection?(selectedChartDate||(!$('crosshair').hasAttribute('hidden')?plotted[selectedPoint]?.date:null)):null;
   renderDailyPnl();renderCalendar();
   if(!document.querySelector('[data-view="ranking"]').hidden)renderRanking();
   const selector=$('benchmark');
@@ -861,11 +861,11 @@ function renderChart(keepSelection=false) {
   $('chart-dates').textContent=plotted.length?`${plotted[0].date} — ${plotted.at(-1).date}${benchmark&&!shared.length&&!indexOnly?' · Benchmark unavailable':shared.at(-1)?.provisional?' · Portfolio estimate (cash flows pending)':''}${benchmark?' · '+benchmark.source+' · '+(benchmark.method==='TOTAL_RETURN_NZD'||['dax','nzx50'].includes(benchmark.id)?'Published return index (includes dividends)':'Price index (excludes dividends)')+(benchmark.fx_source?' · FX: '+benchmark.fx_source:''):''}`:'';
   $('chart').setAttribute('tabindex','0');
 }
-function showPoint(fraction){const p=nearest(plotted,fraction);(window.__chartDiag=window.__chartDiag||[]).push(['show',fraction,plotted.map(x=>x.date),p?.date]);if(!p)return;selectedPoint=plotted.indexOf(p);selectedChartDate=p.date;$('chart-tooltip').textContent=`${p.date} · ${indexOnly?'Benchmark':'Portfolio'} ${p.value===undefined?'—':fmt.format(p.value)+'%'}${p.benchmark===undefined?'':` · Benchmark ${fmt.format(p.benchmark)}%`}`;const x=20+selectedPoint*860/Math.max(1,plotted.length-1);$('crosshair').setAttribute('x1',x);$('crosshair').setAttribute('x2',x);$('crosshair').removeAttribute('hidden');}
+function showPoint(fraction){const p=nearest(plotted,fraction);if(!p)return;selectedPoint=plotted.indexOf(p);selectedChartDate=p.date;$('chart-tooltip').textContent=`${p.date} · ${indexOnly?'Benchmark':'Portfolio'} ${p.value===undefined?'—':fmt.format(p.value)+'%'}${p.benchmark===undefined?'':` · Benchmark ${fmt.format(p.benchmark)}%`}`;const x=20+selectedPoint*860/Math.max(1,plotted.length-1);$('crosshair').setAttribute('x1',x);$('crosshair').setAttribute('x2',x);$('crosshair').removeAttribute('hidden');}
 $('chart').addEventListener('pointerdown',event=>{keyboardChartNav=false;$('chart').setPointerCapture(event.pointerId);const r=$('chart').getBoundingClientRect();showPoint(((event.clientX-r.left)/r.width*900-20)/860);});
 let lastPointer=null,keyboardChartNav=false;
-$('chart').addEventListener('pointermove',event=>{const moved=!lastPointer||Math.abs(lastPointer[0]-event.clientX)>10||Math.abs(lastPointer[1]-event.clientY)>10;if(moved)keyboardChartNav=false;if(!keyboardChartNav)lastPointer=[event.clientX,event.clientY];if(!keyboardChartNav&&(event.pointerType==='mouse'||event.buttons)){const r=$('chart').getBoundingClientRect();showPoint(((event.clientX-r.left)/r.width*900-20)/860);}});
-$('chart').addEventListener('keydown',event=>{if(['ArrowLeft','ArrowRight'].includes(event.key)){event.preventDefault();keyboardChartNav=true;const current=plotted.findIndex(p=>p.date===selectedChartDate);const base=current>=0?current:selectedPoint;showPoint((base+(event.key==='ArrowRight'?1:-1))/Math.max(1,plotted.length-1));}});
+$('chart').addEventListener('pointermove',event=>{if(keyboardChartNav){if(!lastPointer){lastPointer=[event.clientX,event.clientY];return;}if(Math.abs(lastPointer[0]-event.clientX)<=10&&Math.abs(lastPointer[1]-event.clientY)<=10)return;keyboardChartNav=false;}lastPointer=[event.clientX,event.clientY];if(event.pointerType==='mouse'||event.buttons){const r=$('chart').getBoundingClientRect();showPoint(((event.clientX-r.left)/r.width*900-20)/860);}});
+$('chart').addEventListener('keydown',event=>{if(['ArrowLeft','ArrowRight'].includes(event.key)){event.preventDefault();keyboardChartNav=true;lastPointer=null;const current=plotted.findIndex(p=>p.date===selectedChartDate);const base=current>=0?current:selectedPoint;showPoint((base+(event.key==='ArrowRight'?1:-1))/Math.max(1,plotted.length-1));}});
 $('benchmark').addEventListener('change',()=>{remember('benchmark',$('benchmark').value);renderChart();reveal($('chart'));});
 document.querySelectorAll('[data-range]').forEach(button=>button.addEventListener('click',()=>{currentRange=button.dataset.range;remember('range',currentRange);document.querySelectorAll('[data-range]').forEach(b=>b.classList.toggle('selected',b===button));renderChart();reveal($('chart'));}));
 
@@ -1222,6 +1222,17 @@ function calendarDetail(label,data){
     const row=node('div','','pnl-detail-row');row.append(node('span',name,'muted'),node('strong',val,tone));el.append(row);
   }
 }
+function reconciliationText(key){
+  const periods=calendarPeriods(performancePoints().all,true);
+  const total=key==='ALL'?calendarTotal(periods):calendarSelection(periods,key).total;
+  if(!total)return '';
+  const ranking=rankLatestPnl(history.ranking_days||[],account?.holdings||[],key,Date.now()/1000,history.ranking_estimates||[]);
+  if(!ranking.days.length)return 'Calendar P&L NZ$ '+pnlMoney(total.amount)+' · Ranking unavailable for this period (missing report data, not zero).';
+  const rec=reconcilePnl(total.amount,ranking.profit+ranking.loss,history.pnl_bridge||[],key);
+  const parts=['Calendar NZ$ '+pnlMoney(rec.calendar),'Ranking net NZ$ '+pnlMoney(rec.ranking)];
+  for(const row of rec.rows)parts.push((row.label||'Unattributed (bridge data missing; add Change in NAV fields to Flex query)')+' NZ$ '+pnlMoney(row.amount));
+  return 'Reconciliation · '+parts.join(' · ')+(rec.available?'':' · Bridge unavailable until Flex sync captures Change in NAV components');
+}
 function renderCalendar(){
   if(!calendarDate)calendarDate=calendarDefault();
   const [year,month]=calendarDate.split('-').map(Number),annual=calendarView==='year',prefix=annual?String(year):calendarDate;
@@ -1262,6 +1273,7 @@ function renderCalendar(){
   const confirmedCount=selected.filter(p=>!p.provisional).length;
   const coverage=total?'Confirmed through '+(history.confirmed_through||points.at(-1)?.date||total.end)+' · '+confirmedCount+' statement intervals'+(intervalCount?' · '+intervalCount+' multi-day intervals*':'')+' · Coverage '+total.start+' → '+total.end+(total.provisional?' · † Intraday estimate (cash flows pending)':''):'No confirmed statement P&L for this period.';
   $('pnl-coverage').textContent=coverage+(selection.excluded?' · Partial coverage: '+selection.excluded+' cross-period interval(s) excluded; exact period P&L unavailable.':'')+(points.length&&!history.inception?' · Available history only; inception incomplete.':'');
+  $('calendar-reconciliation').textContent=reconciliationText(prefix);
   calendarDetail(pickedLabel,picked);
   if(periodChanged)reveal(grid);
   if(picked&&periodChanged)reveal($('pnl-detail'));
@@ -1304,6 +1316,7 @@ function renderRanking(){
     has?'Through '+result.ranges.at(-1).end+(result.provisional?' · '+estimateLabel:result.ranges.at(-1).end<latest?' · Latest confirmed':'')+(result.provisional&&result.liveMissing?' · '+result.liveMissing+' positions unavailable':'')+(missingCount?' · '+missingCount+' report days missing':'')+retry+(key==='ALL'&&!history.inception?' · Inception unverified':''):
     historyRunning||!lastHistoryRead?'Loading reports…':'No verified P&L for this period';
   if($('ranking-coverage').textContent!==coverage)$('ranking-coverage').textContent=coverage;
+  $('pnl-reconciliation').textContent=open?'':reconciliationText(key);
   const list=$('ranking-list');
   for(const b of document.querySelectorAll('[data-ranking-mode]'))b.setAttribute('aria-pressed',String(b.dataset.rankingMode===rankingMode));
   const rows=result[rankingMode];

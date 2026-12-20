@@ -246,6 +246,15 @@ class Session:
         self.heartbeat_timeout = 3
         self.disconnect_reported = False
         self.subscribed_account = None
+        # Positions completeness: a full account download is staged and
+        # swapped in atomically on accountDownloadEnd, and re-downloaded
+        # periodically. A partial initial download (or a subscription that
+        # silently stops delivering some positions) must never leave
+        # positions permanently missing, and a failed refresh must never
+        # replace a complete snapshot with a partial one.
+        self.staging_positions = None
+        self.positions_downloaded_at = None
+        self.positions_refresh_attempt_at = None
         self.summary_requested = False
         self.last_account_update = None
         self.nav_time = None
@@ -350,7 +359,8 @@ class Session:
     def updatePortfolio(self, contract, quantity, price, value, cost, unrealized, realized, account):
         if account == self.selected:
             with self.mutex:
-                self.positions[str(contract.conId)] = {"contract": contract, "quantity": str(quantity),
+                target = self.staging_positions if self.staging_positions is not None else self.positions
+                target[str(contract.conId)] = {"contract": contract, "quantity": str(quantity),
                     "price": str(price), "value": str(value), "cost": str(cost), "unrealized": str(unrealized), "received": self.clock()}
                 self.last_account_update = self.clock()
 
@@ -358,6 +368,11 @@ class Session:
         if account == self.selected:
             with self.mutex:
                 self.last_account_update = self.clock()
+                if self.staging_positions is not None:
+                    # Only a completed download replaces the live snapshot.
+                    self.positions = self.staging_positions
+                    self.staging_positions = None
+                self.positions_downloaded_at = self.clock()
                 self.account_end.set()
                 event('account_download_end',cash_count=sum(k[0] in ('CashBalance','TotalCashBalance','$LEDGER-CashBalance','$LEDGER-TotalCashBalance') and k[1]!='BASE' for k in self.values),position_count=len(self.positions))
 
@@ -643,6 +658,45 @@ class Session:
                 raise failure("broker_upstream_unavailable","IBKR 服务器连接已断开连接，Gateway 正在自动恢复")
             raise failure(code,"IBKR " + stage + "未完成或连接失效")
 
+    def refresh_positions(self, account):
+        """Re-download the full portfolio into staging; swap on completion.
+
+        reqAccountUpdates is a change subscription: if the initial download
+        was partial, or the subscription silently stops delivering some
+        positions, missing positions would never reappear. When the
+        broker's GrossPositionValue disagrees with the sum of known
+        position values, a full re-download self-heals that. On any
+        failure the previous complete snapshot is retained and the
+        subscription is restored. Returns True if a download completed.
+        """
+        with self.mutex:
+            previous_count = len(self.positions)
+            self.staging_positions = {}
+            self.account_end.clear()
+        try:
+            event('positions_refresh',stage='start',position_count=previous_count)
+            self.client.reqAccountUpdates(False, account)
+            self.client.reqAccountUpdates(True, account)
+            self.wait(self.account_end, "账户及持仓下载")
+            if self.dead or self.upstream_down:
+                raise failure("broker_upstream_unavailable", "IBKR 服务器连接已断开连接，Gateway 正在自动恢复")
+            with self.mutex:
+                refreshed = self.staging_positions is None
+            event('positions_refresh',stage='complete' if refreshed else 'incomplete',
+                  position_count=len(self.positions))
+            return refreshed
+        except Exception:
+            with self.mutex:
+                # Never let a partial refresh replace a complete snapshot.
+                self.staging_positions = None
+                self.positions_downloaded_at = self.clock()
+            event('positions_refresh',stage='failed_retained',position_count=len(self.positions))
+            try:
+                self.client.reqAccountUpdates(True, account)
+            except Exception:
+                pass
+            return False
+
     def fetch(self, account):
         # reqAccountUpdates and reqAccountSummary are subscriptions, not
         # request/response polling. Keep the completed initial download alive.
@@ -658,6 +712,8 @@ class Session:
             self.selected = account
             with self.mutex:
                 self.summary, self.values, self.positions = {}, {}, {}
+                self.staging_positions = {}
+                self.positions_downloaded_at = None
                 self.after_hours_trades.clear()
                 self.last_account_update = None
                 self.nav_time = None
@@ -690,6 +746,8 @@ class Session:
             except Exception:
                 # A late callback must never satisfy the next request. Discard
                 # this client, its subscriptions and partial state on failure.
+                with self.mutex:
+                    self.staging_positions = None
                 self.connectionClosed()
                 self.client.disconnect()
                 raise
@@ -978,6 +1036,32 @@ class TWSReader:
         with self.lock:
             self.ready()
             summary, values, positions, nav_time, account_time = self.session.fetch(self.account)
+            # Positions completeness guard: if the broker's gross position
+            # value disagrees with the sum of known position values, some
+            # positions are missing from the subscription. Re-download the
+            # full portfolio once (throttled) instead of silently showing
+            # a partial list.
+            gross = account_metric(summary, values, "GrossPositionValue", ("NZD",))
+            if gross is not None and gross != 0:
+                broker_sum, complete = number(0), True
+                for row in positions.values():
+                    if number(row["quantity"]) == 0:
+                        continue
+                    ccy = row["contract"].currency
+                    fx = "1" if ccy == "NZD" else values.get(("ExchangeRate", ccy)) or values.get(("$LEDGER-ExchangeRate", ccy))
+                    if fx is None:
+                        complete = False
+                        break
+                    broker_sum += abs(number(row["value"])) * positive(fx)
+                last_attempt = self.session.positions_refresh_attempt_at
+                # Only a shortfall means missing positions; a surplus is a
+                # fresher mark than the gross aggregate, not incompleteness.
+                if complete and gross - broker_sum > max(number(2), abs(gross) * number("0.02")) \
+                        and (last_attempt is None or self.clock() - last_attempt > 60):
+                    self.session.positions_refresh_attempt_at = self.clock()
+                    event("positions_incomplete", position_count=len(positions))
+                    if self.session.refresh_positions(self.account):
+                        summary, values, positions, nav_time, account_time = self.session.fetch(self.account)
             navs = [(ccy, value) for (tag, ccy), value in summary.items() if tag == "NetLiquidation"]
             if len(navs) != 1 or navs[0][0] != "NZD":
                 event("nav_missing",summary_count=len(navs),code="nav_currency_or_missing")

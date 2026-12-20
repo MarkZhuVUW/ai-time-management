@@ -224,6 +224,24 @@ private-config and UI action.
 - [x] Tab styling is uniform: one highlighted active tab, all inactive
   tabs (including both P&L tabs) share one background in every state;
   sticky touch hover and P&L coloring cannot leak into tab backgrounds.
+- [x] Positions completeness guard (owner bug report 2026-12-21, several
+  positions disappeared): if the broker GrossPositionValue exceeds the
+  sum of known position values by more than 2%, the full portfolio is
+  re-downloaded into staging and swapped in atomically only on
+  `accountDownloadEnd`; a failed/partial refresh retains the previous
+  complete snapshot. Regression tests cover partial initial download,
+  failed refresh, completed refresh with closed positions, duplicate
+  callbacks, reconnect, and the snapshot-level guard.
+- [x] P&L Calendar vs Ranking reconciliation (owner bug 2026-12-21):
+  Calendar is all-in NAV change minus deposits (includes dividends,
+  interest, commissions/fees and FX translation); Ranking is per-security
+  stock MTM only, with missing report days. ChangeInNAV bridge components
+  are now captured per statement interval and both pages show an exact
+  bridge (ranking net + MTM not in ranking + dividends/tax/interest/
+  commissions/fees/FX/other + residual = calendar). FX differences are
+  labelled, not "fixed"; missing bridge data labels the difference
+  unattributed instead of silently mismatching. Applies to Paper and
+  Live identically.
 - [ ] Owner configuration: Paper needs its own Flex token/query created in
   the Paper Client Portal (the live token cannot read the Paper account),
   with the Trades section included; then verify the Paper trade-history

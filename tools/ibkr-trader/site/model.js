@@ -353,3 +353,30 @@ export function releaseChange(loaded,incoming) {
   if(typeof incoming!=='string'||!(/^[a-f0-9]{40}$/).test(incoming))return {loaded,changed:false};
   return {loaded:loaded||incoming,changed:Boolean(loaded&&loaded!==incoming)};
 }
+
+/** Reconcile Calendar P&L (NAV change minus deposits, all-in) with
+ * Ranking net (per-security stock MTM only). The bridge must sum exactly:
+ * ranking + MTM not in ranking (missing report days, non-stock, intraday
+ * timing) + dividends/tax/interest/commissions/fees/FX/other from
+ * ChangeInNAV + residual = calendar. Without bridge data the whole
+ * difference is labelled unattributed, never silently mismatched. */
+export function reconcilePnl(calendarAmount,rankingNet,bridgeDays,period='ALL'){
+  const round=v=>Math.round(v*100)/100;
+  const eligible=(bridgeDays||[]).filter(d=>d.components&&'mtm' in d.components&&(period==='ALL'||(d.date.startsWith(period)&&(d.start||d.date).startsWith(period))));
+  eligible.sort((a,b)=>b.date.localeCompare(a.date)||(a.start||a.date).localeCompare(b.start||b.date));
+  const ranges=[],totals={};
+  for(const day of eligible){
+    const start=day.start||day.date;
+    if(ranges.length&&day.date>=ranges.at(-1).start)continue;
+    ranges.push({start,end:day.date});
+    for(const [k,v] of Object.entries(day.components))totals[k]=(totals[k]||0)+finite(v);
+  }
+  const calendar=round(calendarAmount),ranking=round(rankingNet);
+  if(!ranges.length)return {calendar,ranking,available:false,rows:[{key:'unattributed',amount:round(calendar-ranking)}],ranges:[]};
+  const labels={dividends:'Dividends',withholding_tax:'Withholding tax',dividend_accruals:'Dividend accruals',interest:'Interest',interest_accruals:'Interest accruals',commissions:'Commissions',fees:'Fees',advisor_fees:'Advisor fees',fx_translation:'FX translation',net_fx_trading:'FX trading',other:'Other'};
+  const rows=[{key:'mtm_not_in_ranking',label:'MTM not in ranking (missing days / non-stock / intraday)',amount:round((totals.mtm||0)-ranking)}];
+  for(const [k,label] of Object.entries(labels))if(totals[k])rows.push({key:k,label,amount:round(totals[k])});
+  const explained=round(ranking+rows.reduce((a,r)=>a+r.amount,0));
+  rows.push({key:'residual',label:'Residual (coverage/timing)',amount:round(calendar-explained)});
+  return {calendar,ranking,available:true,rows:rows.filter(r=>r.amount!==0),ranges:ranges.reverse()};
+}

@@ -5,6 +5,7 @@ from datetime import date
 from pathlib import Path
 from .risk import Rejected, number, positive
 
+BRIDGE_KEYS={"mtm","dividends","withholding_tax","dividend_accruals","interest","interest_accruals","commissions","fees","advisor_fees","fx_translation","net_fx_trading","other"}
 BENCHMARKS = {"sp500": "美国 · S&P 500", "nasdaq100": "美国 · Nasdaq 100", "dax": "德国 · DAX",
               "csi300": "中国 · 沪深 300", "hsi": "香港 · 恒生", "nikkei225": "日本 · Nikkei 225",
               "kospi": "韩国 · KOSPI", "asx200": "澳洲 · ASX 200", "nzx50": "新西兰 · NZX 50"}
@@ -44,7 +45,7 @@ def _trade_windows(rows):
 
 def load(path):
     if not path:
-        return {"portfolio": [], "benchmarks": [], "trades": [], "trades_windows": [],
+        return {"portfolio": [], "benchmarks": [], "trades": [], "trades_windows": [], "pnl_bridge": [], "ranking_days": [],
                 "source": "尚未接入历史数据"}
     data = json.loads(Path(path).read_text())
     if data.get("currency") != "NZD" or not data.get("source") or data.get("method") != "CASH_ADJUSTED_GAIN":
@@ -85,5 +86,15 @@ def load(path):
             if rows:ranking.append({"date":d,**({"start":start} if start!=d else {}),"rows":rows});seen_days.add((start,d))
         except (Rejected,KeyError,ValueError,TypeError):
             continue
-    return {"source": data["source"], "ranking_days":sorted(ranking,key=lambda x:x["date"]), "portfolio": points(data["portfolio"], True), "benchmarks": benchmarks, "inception":data.get("inception") is True,"confirmed_through":data.get("confirmed_through"),"account_opened":data.get("account_opened"),
+    bridge=[];seen_bridge=set()
+    for entry in data.get("pnl_bridge",[]):
+        try:
+            d=entry["date"];start=entry.get("start",d)
+            if date.fromisoformat(d).isoformat()!=d or date.fromisoformat(start).isoformat()!=start or start>d or (start,d) in seen_bridge:raise Rejected("bridge date")
+            components={k:str(number(v)) for k,v in entry["components"].items() if k in BRIDGE_KEYS}
+            if "mtm" not in components:raise Rejected("bridge mtm")
+            bridge.append({"date":d,**({"start":start} if start!=d else {}),"components":components});seen_bridge.add((start,d))
+        except (Rejected,KeyError,ValueError,TypeError,AttributeError):
+            continue
+    return {"source": data["source"], "ranking_days":sorted(ranking,key=lambda x:x["date"]),"pnl_bridge":sorted(bridge,key=lambda x:x["date"]), "portfolio": points(data["portfolio"], True), "benchmarks": benchmarks, "inception":data.get("inception") is True,"confirmed_through":data.get("confirmed_through"),"account_opened":data.get("account_opened"),
             "trades": _trades(data.get("trades")), "trades_windows": _trade_windows(data.get("trades_windows"))}
