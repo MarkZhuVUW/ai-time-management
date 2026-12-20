@@ -140,7 +140,7 @@ def unique(lines,phrase,area=None):
 SCREEN_CERT = "-----BEGIN CERTIFICATE-----\nMIIEKzCCApOgAwIBAgIUVKlwCzNldOvaOyJBSSnb7AKFo44wDQYJKoZIhvcNAQEL\nBQAwJTEjMCEGA1UEAwwaUGFwZXIgb25lLXRpbWUgZGlhZ25vc3RpY3MwHhcNMjYx\nMjIwMjIwNzI2WhcNMjYxMjIxMjIwNzI2WjAlMSMwIQYDVQQDDBpQYXBlciBvbmUt\ndGltZSBkaWFnbm9zdGljczCCAaIwDQYJKoZIhvcNAQEBBQADggGPADCCAYoCggGB\nAKp5MpkNCvr9Vz51S94H88jPGMOx+y0Wo1o7pK5/hyDKl47rCIifKr/EdUIAhgql\ngd30CzrlPDUNo2IdyTB+ew693r7xpOeJz3QxI0nQT1Gnp8+Tadb7rpPjAkXA0h6l\naLkEUXLJQ1zywLdAunLQ1ZGlCZD2pb10ZaMW3k33CuQX9VyoFED9uC3xjHkHXuh4\nMzhSYd5s0gGMOuiOoEDoNzQ82XUJlGYixgQIbSL/69a/evmSyB19Xfn++P5W4uSo\n2Vaqmbb/qT0ZoFmzR5/5IeuvgE0m6puFh33QT311QGATfKQxnMOPOWtvYhP+Kzs5\napS08dXwWvNuz6nV2vP4cTrbUi3i/u6SksQDAva+nTyLz+YLXGj4IU8e3+A0HC/T\nTewGpJV7cfyqO08LX5oG+qYYnl2Ah6piGotNxag2kjUF+JKq3uAKYhAm8IHULWWV\nhWcJbKH48qO2rbGlBidoVATY3zY2eHcdbJk5P+WpCWQ7LZ9M42Zs/9IedC2+zuNg\nLwIDAQABo1MwUTAdBgNVHQ4EFgQU14ERrrhi7bB8njTiks580AVJh6UwHwYDVR0j\nBBgwFoAU14ERrrhi7bB8njTiks580AVJh6UwDwYDVR0TAQH/BAUwAwEB/zANBgkq\nhkiG9w0BAQsFAAOCAYEACWBaybHZD3rBqXvJUXfP2vdGViKe6v0UKYEAaQPZ79Xt\nMBkVf/hUqGOMmKna+MHsPPwE9aYSPm6Nu033X/P02RgxKGyw0hKlcNQFNq0YOKyl\nmA43/hE5sRBKDlhy5Jdi5neLvnBuBCC9SSdahyq+3eY/c1tWHQ3zq5JrxTJOuKkR\n9rPXt4Dk4lZXYCNVmy+rkdt5G7VzpZkoyb6XIrsh4p+Ya3rUPhUxRapixnZrr4zf\nx9hs0JMzYjiTeiAoEvyeggTk8pSlE9eWhdAV/zKQaUl0B21veIsn/itI0B6L3AYT\njl1JgPC8pWJ8uVXqV4ssWL4MhCodcZm1PoEQXKPTQ8lfYsFo5Tw6zksm+b0qarjX\nuwNiSffxGBkYIMPW1fwZT7CscSZGd+m4Lon3OgOSgaGkBTolZyAjvyIvvklV0nod\nu63ZO9vMaOyWhi54nNbIG+VhSInqwKLMshtiMR8+ESvtNDGYwS3flvqg1zhxeIrD\n7+654zNlqPMropm0aFvj\n-----END CERTIFICATE-----\n"
 def save_encrypted_screen(desktop,label):
     import gzip
-    if label not in {"initial","failure"}:raise ValueError()
+    if label not in {"initial","failure","after_checkbox","after_apply","after_ok"}:raise ValueError()
     directory=Path(os.environ["RUNNER_TEMP"])/"rad-paper-private-screen"
     directory.mkdir(mode=0o700,exist_ok=True)
     with tempfile.TemporaryDirectory() as folder:
@@ -211,14 +211,27 @@ def change_read_only(desktop,guard):
     capture()
     # Require the checked focus region to change and the exact setting
     # label and dialog's OK button to remain visible before committing.
+    save_encrypted_screen(desktop,"after_checkbox")
     if hash_region(477,177,587,196) in checked_states:raise UIError("checkbox_unchanged")
     label=norm(ocr_region(495,177,587,196))
     button=norm(ocr_region(530,660,595,688))
     print("PAPER_API_SETTING_CHECK="+json.dumps({"read_only_label":label=="readonlyapi","ok_button":button=="ok"}),flush=True)
     if label!="readonlyapi" or button!="ok":raise UIError("inspect_checkbox_after_click")
     if hash_region(380,343,900,390)==warning:raise UIError("new_warning_blocks_commit")
+    # Apply explicitly and observe the settings page before closing it.
+    apply=norm(ocr_region(605,660,670,688))
+    if apply!="apply":raise UIError("apply_button_not_verified")
+    desktop.click(639,673)
+    desktop.move(10,desktop.height-10)
+    time.sleep(.7)
+    save_encrypted_screen(desktop,"after_apply")
+    capture()
+    if hash_region(380,343,900,390)==warning:raise UIError("warning_after_apply")
+    if hash_region(477,177,587,196) in checked_states:raise UIError("apply_restored_readonly")
+    if norm(ocr_region(530,660,595,688))!="ok":raise UIError("inspect_apply_dialog")
     desktop.click(565,673)
     time.sleep(1.5)
+    save_encrypted_screen(desktop,"after_ok")
     return True
 def validate(result):
     bools={"paper_only_guard","paper_identity","isolated_ledger","isolated_http_login","real_paper_dashboard","real_paper_strategy_list","real_order_window","real_execution_window","real_contract_lookup","real_paper_reconcile_clear","real_paper_enable","real_paper_disable","real_paper_stop","live_listener_absent","no_broker_writes","read_only_rejection","real_cap_under_limit","real_cap_over_limit_rejected","real_cap_checked","real_cap_halt_verified"}
