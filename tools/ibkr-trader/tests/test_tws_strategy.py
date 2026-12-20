@@ -187,6 +187,33 @@ class TwsStrategyPathTests(unittest.TestCase):
         self.assertEqual(snapshot["cash"]["USD"]["settled"], "5000")
         self.assertEqual(snapshot["max_order_nzd"], "10000")
 
+    def test_read_only_order_window_rejection_is_not_a_disconnect_or_empty_result(self):
+        reader, session, client = make_reader(paper_execution_enabled=True)
+        # A real Gateway 321 read-only denial does not emit normal end markers.
+        with patch.object(client, "reqAllOpenOrders", side_effect=lambda:session.error(
+            -1, 0, 321, "The API interface is currently in Read-Only mode.")), \
+             patch.object(client, "reqCompletedOrders"):
+            with self.assertRaises(Rejected) as caught:
+                reader.orders()
+        self.assertEqual(caught.exception.code, "gateway_api_read_only")
+        self.assertTrue(session.connected())
+        self.assertFalse(session.order_window_pending)
+        self.assertIsNone(reader._orders_cache[1])
+        # The first half can be available while the second is blocked. Do
+        # not represent a partially returned order window as complete.
+        with patch.object(client, "reqCompletedOrders", side_effect=lambda _:session.error(
+            -1, 0, 321, "The API interface is currently in Read-Only mode.")):
+            with self.assertRaises(Rejected) as caught:
+                reader.orders()
+        self.assertEqual(caught.exception.code, "gateway_api_read_only")
+        self.assertIsNone(reader._orders_cache[1])
+        self.assertFalse(session.order_window_pending)
+        # After native Paper permission is corrected, a fresh completed read
+        # works without a reconnect or a request to clear the global halt.
+        result = reader.orders()
+        self.assertEqual({row["id"] for row in result}, {"501", "502"})
+        self.assertFalse(session.order_window_pending)
+
     def test_order_shape_and_contract_negatives(self):
         reader, _, client = make_reader("DU123", paper_execution_enabled=True)
         client.primary = "NYSE"

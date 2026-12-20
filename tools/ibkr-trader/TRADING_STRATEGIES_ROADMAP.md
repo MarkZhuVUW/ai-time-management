@@ -336,3 +336,9 @@ refresh authoritative control and account state afterward. Retain all
 broker-side reconciliation and execution permissions. Browser regression
 covers wrong-mode confirmation, a delayed rejected request and a
 simulated successful reconciliation. No live order is used for these tests.
+
+Gateway's read-only API mode can reject order-window requests with IBKR
+error 321 and omit the completion callbacks. Treat the explicit
+read-only rejection as a permission error, not a disconnected session or
+an empty order list; no strategy is resumed until a complete fresh
+reconciliation succeeds. Paper and Live permissions remain independent.

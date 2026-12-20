@@ -274,6 +274,8 @@ class Session:
         self.order_state = {}
         self.open_orders_end = threading.Event()
         self.completed_orders_end = threading.Event()
+        self.order_window_pending = False
+        self.order_window_error = None
         self.contract_requests = {}
         self.execution_requests = {}
         self.commissions = {}
@@ -315,6 +317,14 @@ class Session:
             # Local heartbeat can succeed even after upstream connection fails.
             self.connectionClosed()
         with self.mutex:
+            # In Read-Only mode Gateway can reject the order-window read
+            # with 321 and omit the end markers. This is a permission error,
+            # not a lost broker session; wake the waiter without publishing
+            # partial/cached orders as a complete reconciliation.
+            if code == 321 and re.search(r"read[\s-]*only", str(text), re.I) and self.order_window_pending:
+                self.order_window_error = "gateway_api_read_only"
+                self.open_orders_end.set()
+                self.completed_orders_end.set()
             if code == 2103:
                 self.market_data_down=True
                 for quote in self.quotes.values():
@@ -1448,12 +1458,25 @@ class TWSReader:
                 return copy.deepcopy(cached)
             self.ready()
             session = self.session
-            session.open_orders_end.clear()
-            session.completed_orders_end.clear()
-            session.client.reqAllOpenOrders()
-            session.client.reqCompletedOrders(False)
-            self._wait_event(session.open_orders_end)
-            self._wait_event(session.completed_orders_end)
+            with session.mutex:
+                session.open_orders_end.clear()
+                session.completed_orders_end.clear()
+                session.order_window_error = None
+                session.order_window_pending = True
+            try:
+                def check_permission():
+                    with session.mutex:
+                        if session.order_window_error == "gateway_api_read_only":
+                            raise failure("gateway_api_read_only", "IB Gateway API 为只读模式，无法核对订单；全局停止保持启用")
+                session.client.reqAllOpenOrders()
+                self._wait_event(session.open_orders_end)
+                check_permission()
+                session.client.reqCompletedOrders(False)
+                self._wait_event(session.completed_orders_end)
+                check_permission()
+            finally:
+                with session.mutex:
+                    session.order_window_pending = False
             output = []
             with session.mutex:
                 rows = [dict(row) for row in session.order_state.values()]
