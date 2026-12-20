@@ -260,13 +260,14 @@ export function sparkline(values,color,unit="",name=""){
   const svg=`<svg class="sparkline" viewBox="0 0 120 28"><polyline${dashAttribute(name)} fill="none" stroke="${color}" stroke-width="1.6" points="${values.map((v,i)=>x(i)+","+(26-24*(v-min)/span)).join(" ")}"/></svg>`;
   return scrubPlot(name+" 净资产走势",unit,svg,seriesPoints(values.map((_,i)=>i),[["净资产",values]],x),{start:2,end:26,initial:values.length-1,colors:[color],line:true});
 }
-// Flow direction is semantic; asset and route identity is kept separate.
+// Cash uses distinguish spending from retained investment. Asset and route identities stay separate.
 export const chartColors={
  income:"#218358",expense:"#c34a52",neutral:"#66788d",
  net:"#2563eb",liquid:"#0f766e",
  assets:{stock:"#3e8de5",ks:"#148f78",au:"#946fe0",home:"#b37e29",china:"#688895",housingCash:"#0d7589"},
  cashIn:["#218358","#527f37","#008575","#61934a","#397d68",null,null,null,null,null,"#42794e","#66788d"],
- cashOut:[null,null,null,null,"#c34a52","#b14a4f","#d36b51","#d16678","#a95a3e","#b44b75","#db4b37","#9b5a69"],
+ // Mortgage combines principal and interest; neutral rather than pretending it is all expense.
+ cashOut:[null,null,null,null,"#c34a52","#786b58","#d36b51","#d16678","#148f78","#6b913f","#37834b","#66788d"],
  tax:["#c34a52","#b14a4f","#d36b51","#d16678","#a95a3e","#b44b75","#db4b37"],
 };
 // Route colors are already defined once in model.mjs. Line patterns supplement

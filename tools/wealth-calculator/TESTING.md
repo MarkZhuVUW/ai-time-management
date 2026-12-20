@@ -56,7 +56,7 @@ Tax refresh (scheduled/manual; validate official snapshot before persisting) →
 
 The former overview page is retired; its old URL is a compatibility alias for asset comparison, including offline navigation. No navigation tab links to it.
 
-Semantic chart palette: green inflows/red outflows, neutral unfunded gap, consistent asset and route identities; use labelled signed values, segment boundaries and distinct route line patterns independent of hue. L2 validates both themes against 3:1 graphical contrast; L3 checks actual ring/line fills and matching tooltip swatches.
+Semantic chart palette: green inflows and invested funds (IBKR, KiwiSaver, Super), red pure costs and taxes, neutral combined mortgage and financing gaps, consistent asset and route identities; use labelled signed values, segment boundaries and distinct route line patterns independent of hue. L2 validates both themes against 3:1 graphical contrast; L3 checks actual ring/line fills and matching tooltip swatches.
 
 Visualization regression: L1 tests signed waterfall running totals, tornado ranges including non-monotonic points and zero/single-point chart domains. L2 renders real-engine stress charts at year zero, checks all series and finite geometry. L3 checks stress lines, winner strips, tornado and waterfall, route sparklines, additional cash/asset charts and FI visuals; currency/year changes and offline history retain inputs. No new chart dependencies.
 

@@ -284,7 +284,8 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
     return values.every(([name,value],i)=>{
       const color=data.colors[i],rgb=color.match(/\w{2}/g).map(v=>parseInt(v,16));
       sample.style.background=color;
-      const direction=name.includes("非收入")?true:value>0?rgb[1]>rgb[0]&&rgb[1]>rgb[2]:value<0?rgb[0]>rgb[1]&&rgb[0]>rgb[2]:true;
+      const neutral=/未融资缺口|回补缺口|房贷还款/.test(name),invest=/IBKR 定投|KiwiSaver|AU Super/.test(name);
+      const direction=neutral?true:value>0||invest?rgb[1]>rgb[0]&&rgb[1]>rgb[2]:value<0?rgb[0]>rgb[1]&&rgb[0]>rgb[2]:true;
       return direction&&plot.querySelectorAll(".plot-tip-row i")[i].style.backgroundColor===sample.style.backgroundColor;
     });
   }),true);
