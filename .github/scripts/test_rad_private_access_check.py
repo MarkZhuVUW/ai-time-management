@@ -64,6 +64,17 @@ class PrivateAccessTests(unittest.TestCase):
             self.assertEqual(self.ns["verify"]("example.test"), 55)
 
 
+    def test_ferry_uses_existing_tls_name_and_requires_its_own_page(self):
+        self.connection.side_effect = [self.connection_context]
+        self.response.return_value.status = 200
+        self.response.return_value.read.return_value = b"<title>Ferry Express</title>"
+        self.assertEqual(self.ns["verify_ferry"]("ferry.example.test"), 0)
+        self.assertEqual(self.tls.return_value.wrap_socket.call_args.kwargs["server_hostname"], "ferry.example.test")
+        self.connection.side_effect = [self.connection_context]
+        self.response.return_value.read.return_value = b"<title>Other app</title>"
+        self.assertEqual(self.ns["verify_ferry"]("ferry.example.test"), 59)
+
+
 def manager(value):
     from contextlib import nullcontext
     return nullcontext(value)

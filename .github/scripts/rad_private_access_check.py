@@ -87,8 +87,22 @@ def verify(host):
                 return 54
     return 0
 
+def verify_ferry(host):
+    try:
+        with socket.create_connection((ADDRESS, 443), timeout=5) as raw:
+            with ssl.create_default_context().wrap_socket(raw, server_hostname=host) as conn:
+                conn.sendall(("GET / HTTP/1.1\r\nHost: " + host +
+                              "\r\nConnection: close\r\n\r\n").encode("ascii"))
+                response = http.client.HTTPResponse(conn)
+                response.begin()
+                return 0 if response.status == 200 and b"Ferry Express" in response.read(65536) else 59
+    except (OSError, http.client.HTTPException):
+        return 59
+
+
 if __name__ == "__main__":
-    raise SystemExit(verify(__HOST__))
+    raise SystemExit(verify(__HOST__) or verify_ferry(__FERRY__))
+
 '''
 
 
@@ -97,7 +111,8 @@ def main():
     public = ipaddress.IPv4Address(os.environ["RAD_OCI_PUBLIC_HOST"])
     if not public.is_global:
         raise ValueError("Unexpected existing public host")
-    tls_name = "rad-trader." + str(public).replace(".", "-") + ".sslip.io"
+    suffix = str(public).replace(".", "-") + ".sslip.io"
+    script = REMOTE.replace("__HOST__", repr("rad-trader." + suffix)).replace("__FERRY__", repr("ferry-" + suffix))
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
         key, known = root / "operator", root / "known_hosts"
@@ -109,9 +124,9 @@ def main():
         command = ["ssh", *options, "-i", str(key), "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
                    "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=" + str(known),
                    "-o", "ConnectTimeout=15", "ubuntu@" + target, "python3 -"]
-        result = subprocess.run(command, input=REMOTE.replace("__HOST__", repr(tls_name)).encode(),
+        result = subprocess.run(command, input=script.encode(),
                                 capture_output=True, timeout=50)
-        return result.returncode if result.returncode in (0, 39, *range(42, 59)) else 24
+        return result.returncode if result.returncode in (0, 39, *range(42, 60)) else 24
 
 
 if __name__ == "__main__":
