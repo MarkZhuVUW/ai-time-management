@@ -200,13 +200,13 @@ jobs:
         run: node --test tools/wealth-calculator/calculator.test.mjs tools/wealth-calculator/sensitivity.unit.test.mjs
       - name: Wealth L2 — engine integration and offline release contract
         if: needs.plan.outputs.wealth == 'true'
-        run: node --test tools/wealth-calculator/financial.integration.test.mjs tools/wealth-calculator/decision.test.mjs tools/wealth-calculator/sensitivity.integration.test.mjs tools/wealth-calculator/offline.test.mjs
+        run: node --test tools/wealth-calculator/financial.integration.test.mjs tools/wealth-calculator/decision.test.mjs tools/wealth-calculator/p2.integration.test.mjs tools/wealth-calculator/sensitivity.integration.test.mjs tools/wealth-calculator/offline.test.mjs
       - name: Wealth L3 — Chromium and mobile WebKit user journeys
         if: needs.plan.outputs.wealth == 'true'
         run: |
           set -euo pipefail
-          WEALTH_BROWSER=chromium WEALTH_MOBILE=0 node --test --test-concurrency=1 tools/wealth-calculator/browser.test.mjs tools/wealth-calculator/financial.browser.test.mjs
-          WEALTH_BROWSER=webkit WEALTH_MOBILE=1 node --test --test-concurrency=1 tools/wealth-calculator/browser.test.mjs tools/wealth-calculator/financial.browser.test.mjs
+          WEALTH_BROWSER=chromium WEALTH_MOBILE=0 node --test --test-concurrency=1 tools/wealth-calculator/browser.test.mjs tools/wealth-calculator/financial.browser.test.mjs tools/wealth-calculator/p2.browser.test.mjs
+          WEALTH_BROWSER=webkit WEALTH_MOBILE=1 node --test --test-concurrency=1 tools/wealth-calculator/browser.test.mjs tools/wealth-calculator/financial.browser.test.mjs tools/wealth-calculator/p2.browser.test.mjs
       - name: Portfolio — static, Chromium and WebKit regression
         if: needs.plan.outputs.portfolio == 'true'
         run: |

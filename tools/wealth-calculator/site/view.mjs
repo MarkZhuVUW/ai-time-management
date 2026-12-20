@@ -308,8 +308,9 @@ export function renderChart(target, results, parameters, options) {
    const add=(route,label,month)=>{
     if(month==null||!Number.isFinite(month))return;
     const year=month/12-offset;if(year<0||year>parameters.years)return;
-    const at=Math.round(year),name=route.id+" "+label+"（起点后 "+Math.round(month*10)/10+" 个月）";
-    const found=events.get(at)??[];if(!found.includes(name))found.push(name);events.set(at,found);
+    const at=Math.round(year),name=label+"（起点后 "+Math.round(month*10)/10+" 个月）";
+    const found=events.get(at)??new Map(),ids=found.get(name)??[];
+    if(!ids.includes(route.id))ids.push(route.id);found.set(name,ids);events.set(at,found);
    };
    for(const route of results){
     if(route.sale?.home>0)add(route,"卖房",route.sale.month);add(route,"赴澳",route.moveMonth);
@@ -320,7 +321,8 @@ export function renderChart(target, results, parameters, options) {
     if(route.annual.some(row=>row.au>(row.auLockedNZ??0)))add(route,"AU退休金达到领取条件",Math.max(0,Math.min((65-age)*12,route.retirementMonth==null?Infinity:Math.max(route.retirementMonth,(60-age)*12))));
    }
   }
-  const markers=[...events].map(([year,names])=>`<path data-event-marker d="M ${x(year)} ${top} v 7" stroke="var(--muted)" stroke-width="2"><title>${attribute(names.join("、"))}</title></path>`).join("");
+  const eventText=at=>[...events.get(at)].map(([name,ids])=>ids.join("/")+" "+name).join("、");
+  const markers=[...events].map(([year])=>`<path data-event-marker d="M ${x(year)} ${top} v 7" stroke="var(--muted)" stroke-width="2"><title>${attribute(eventText(year))}</title></path>`).join("");
   const svg=`<svg viewBox="0 0 ${width} ${height}" fill="var(--muted)" font-size="11">
     ${grid.join("")}${labels.join("")}${markers}
     <path d="M ${x(markerYear)} ${top} V ${bottom}" stroke="#849bb3" stroke-dasharray="4 4" visibility="${markerVisibility}"/>
@@ -329,7 +331,7 @@ export function renderChart(target, results, parameters, options) {
   const entries=results.map((route,i)=>[route.id??names[i]??"",values[i]]);
   const pointLabels=results[0].annual.map(row=>row.year);
   const unit=(metric==="avgDca"?"":"万 ")+options.currency;
-  updateContent(target,scrubPlot(target.getAttribute("aria-label")??"净资产走势",unit,svg,seriesPoints(pointLabels,entries,x).map((point,i)=>events.has(i)?[point[0],point[1]+" · "+events.get(i).join("、"),point[2]]:point),{start:top,end:bottom,initial:markerYear}));
+  updateContent(target,scrubPlot(target.getAttribute("aria-label")??"净资产走势",unit,svg,seriesPoints(pointLabels,entries,x).map((point,i)=>events.has(i)?[point[0],point[1]+" · "+eventText(i),point[2]]:point),{start:top,end:bottom,initial:markerYear}));
 }
 
 export function renderOverview(elements, results, parameters, options) {
@@ -376,8 +378,14 @@ export function analyticPlot(name,unit,sets,labels,selected,kind="line",position
  const continuous=kind==="line"||kind==="area",step=(w-l-r)/Math.max(1,n-(continuous?1:0)),x=i=>positions&&positions.at(-1)>positions[0]?l+(w-l-r)*(positions[i]-positions[0])/(positions.at(-1)-positions[0]):l+step*(i+(continuous?0:.5));
  const grid=Array.from({length:5},(_,i)=>{const v=min+(max-min)*i/4;return '<line x1="'+l+'" x2="'+(w-r)+'" y1="'+y(v)+'" y2="'+y(v)+'" stroke="var(--line)"/><text x="'+(l-5)+'" y="'+(y(v)+4)+'" text-anchor="end">'+axisNumber.format(v)+'</text>';}).join("");
  const stride=compact?[1,2,5,10,20,25,50].find(step=>step>=(n-1)/5):Math.ceil(n/6);
- const remaining=i=>compact?n-1-i>=.6*stride:n-i>stride/2;
- const ticks=labels.map((v,i)=>i===0||i===n-1||(i%stride===0&&remaining(i))?'<text x="'+x(i)+'" y="207" text-anchor="'+(i===n-1?'end':'middle')+'">'+v+'</text>':"").join("");
+ // Reserve the actual estimated label widths, including the end-aligned last label.
+ const font=compact?14:11,width=v=>[...String(v)].reduce((a,c)=>a+font*(c.charCodeAt(0)>255?1:.65),0);
+ const endLeft=x(n-1)-width(labels.at(-1));let lastRight=x(0)+width(labels[0])/2;
+ const show=i=>{if(i===0||i===n-1)return true;if(i%stride!==0)return false;
+  const half=width(labels[i])/2,centre=x(i);
+  if(centre-half<lastRight+4||centre+half>endLeft-4)return false;
+  lastRight=centre+half;return true;};
+ const ticks=labels.map((v,i)=>show(i)?'<text x="'+x(i)+'" y="207" text-anchor="'+(i===n-1?'end':'middle')+'">'+v+'</text>':"").join("");
  const cursor='<line x1="'+x(selected)+'" x2="'+x(selected)+'" y1="'+t+'" y2="'+b+'" stroke="var(--muted)" stroke-dasharray="3 4"/>';
  const areas=()=>{let lower=labels.map(()=>0);return sets.map(s=>{const upper=lower.map((v,i)=>v+Math.max(0,s.values[i])),points=upper.map((v,i)=>x(i)+","+y(v)).concat(lower.map((v,i)=>x(i)+","+y(v)).reverse());lower=upper;return '<polygon points="'+points.join(" ")+'" fill="'+s.color+'" fill-opacity=".8"><title>'+s.name+'</title></polygon>';}).join("");};
  const marks=kind==="area"?areas():kind==="line"?sets.map(s=>'<polyline fill="none" stroke="'+s.color+'" stroke-width="2.4" stroke-linejoin="round" points="'+s.values.map((v,i)=>x(i)+','+y(v)).join(" ")+'"/><circle cx="'+x(selected)+'" cy="'+y(s.values[selected])+'" r="4" fill="'+s.color+'"><title>'+s.name+' '+format(s.values[selected],1)+'</title></circle>').join(""):labels.map((label,i)=>{let pos=0,neg=0;return sets.map(s=>{const v=s.values[i],start=v>=0?pos:neg;if(v>=0)pos+=v;else neg+=v;return '<rect x="'+(x(i)-Math.min(16,step*.35))+'" y="'+Math.min(y(start),y(start+v))+'" width="'+Math.min(32,step*.7)+'" height="'+Math.abs(y(start+v)-y(start))+'" rx="1" fill="'+s.color+'"><title>'+label+' '+s.name+' '+format(v,1)+'</title></rect>';}).join("");}).join("");
@@ -582,13 +590,14 @@ function taxComparisonMarkup(results,parameters,options){
      const total=row.cumGrossReturn??0;gross+=scale(total-prior,row.year,10000);prior=total;
    }
    const tax=data[i].investment[year];
-   return [route.id,format(gross,1),format(tax,1),gross>0?format(100*tax/gross,1)+"%":"—"];
+   const money=new Intl.NumberFormat("zh-CN",{maximumFractionDigits:3,minimumFractionDigits:1});
+   return [route.id,money.format(gross),money.format(tax),gross>0?format(100*tax/gross,1)+"%":"—"];
  });
- const taxRatio=table(["路线","税前投资收益（万 "+options.currency+"）","累计投资税（万 "+options.currency+"）","税 / 收益"],ratios);
+ const taxRatio=table(["路线","税前收益","投资税","税 / 收益"],ratios);
  const breakdown=analyticPlot("各路径累计税费",unit,sets,data.map(r=>r.id),0,"stack",null,true)
   .replace(/<div class="analytics-legend">[\s\S]*?<\/div>/,'<div class="analytics-legend">'+sets.map(s=>'<span><i style="background:'+s.color+'"></i>'+s.name+'</span>').join("")+'</div>');
  const trend=analyticPlot("累计投资税走势",unit,lines,labels.map(year=>year+"年"),year,"line",null,true);
  return '<section class="tax-analysis" aria-label="税务负担对比"><h3>税费对比 · 第 '+year+' 年</h3>'
   +'<p class="muted">按实际模拟扣税月份累计；股票投资税包含 FIF 或 CGT 与股息税。不含未单列的 ESCT、印花税及未实现利得潜在税款。</p>'
-  +'<div class="analytics-grid tax-charts">'+trend+breakdown+'</div><details class="data-disclosure"><summary>累计投资税占税前投资收益</summary><div class="table-scroll">'+taxRatio+'</div><p class="muted">股票及退休账户税前投资收益，不含房产升值、工资、本金及供款税；收益非正时比例不显示。</p></details></section>';
+  +'<div class="analytics-grid tax-charts">'+trend+breakdown+'</div><details class="data-disclosure"><summary>累计投资税占税前投资收益</summary><p class="muted">金额：'+unit+'</p><div class="table-scroll tax-ratio-table">'+taxRatio+'</div><p class="muted">股票及退休账户税前投资收益，不含房产升值、工资、本金及供款税；收益非正时比例不显示。</p></details></section>';
 }

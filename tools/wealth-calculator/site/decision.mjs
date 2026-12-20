@@ -9,7 +9,7 @@ const pause=()=>new Promise(r=>setTimeout(r,0));
 // Sample the full range, then refine every detected sign change independently.
 // A coarse grid may miss a tangential or multiple crossing inside one interval.
 export async function crossings(points,compare,{signal,yieldControl=pause}={}){
- const evaluate=async x=>{signal?.throwIfAborted();const value=compare(x);await yieldControl();return {x,value,sign:sign(value)};};
+ const evaluate=async x=>{signal?.throwIfAborted();const value=compare(x);if(!Number.isFinite(value))throw new RangeError("nonfinite parity result");await yieldControl();return {x,value,sign:sign(value)};};
  const samples=[];for(const x of points)samples.push(await evaluate(x));
  const roots=[];
  for(let i=0;i<samples.length;i++){
@@ -31,7 +31,7 @@ export async function decisionReport(p,{signal,yieldControl=pause,run=simulateRe
  const rows=base.map((r,i)=>{
   const months=r.months.slice(0,retirement*12),at=r.annual[0],gap=Math.max(at.short??0,0,...months.map(x=>x.short));
   const first=(at.short??0)>.005?0:months.findIndex(x=>x.short>.005),peakIndex=months.findIndex(x=>x.short===gap);
-  return {id:routeDefs[i].id,liquid:at.liquid,gap,first,gapYear:peakIndex<0?work:work+(peakIndex+1)/12,net:end(r),purchaseGap:r.purchaseFundingGap};
+  return {id:routeDefs[i].id,liquid:at.liquid,gap,first,initialGap:(at.short??0)>.005,gapYear:peakIndex<0?work:work+(peakIndex+1)/12,net:end(r),purchaseGap:r.purchaseFundingGap};
  });
  const sold=base[1].sale,gross=sold?.home,share=1-(p.salePct??0)/100;
  const gap=(q,a,b)=>end(project(q,a))-end(project(q,b));
@@ -54,12 +54,12 @@ const fmt=new Intl.NumberFormat("zh-CN",{maximumFractionDigits:1});
 const table=(headers,rows)=>'<div class="table-scroll"><table><thead><tr>'+headers.map(x=>'<th scope="col">'+x+'</th>').join("")+'</tr></thead><tbody>'+rows.map(([label,...cells])=>'<tr><th scope="row">'+label+'</th>'+cells.map(v=>'<td>'+v+'</td>').join("")+'</tr>').join("")+'</tbody></table></div>';
 export function decisionMarkup(report,p,views){
  const scale=moneyScale(p,views.currency,views.real),unit="万 "+views.currency,amount=(v,y)=>fmt.format(scale(v,y,10000));
- const rows=report.rows.map(r=>[r.id+(r.purchaseGap>0?"*":""),amount(r.liquid,report.work),r.first<0?"未出现":"第"+(Math.floor(r.first/12)+1)+"年"+(r.first%12+1)+"月",amount(r.gap,r.gapYear),amount(r.net,report.horizon)]);
+ const rows=report.rows.map(r=>[r.id+(r.purchaseGap>0?"*":""),amount(r.liquid,report.work),r.initialGap?"辞职时已存在":r.first<0?"未出现":"第"+(Math.floor(r.first/12)+1)+"年"+(r.first%12+1)+"月",amount(r.gap,r.gapYear),amount(r.net,report.horizon)]);
  const thresholds=report.thresholds.map(t=>{
   const value=x=>t.kind==="price"?amount(x,(p.sellNZ??0)/12)+" "+unit:fmt.format(x)+"%";
   return [t.label,t.unavailable?"未在期内卖房":t.ties?"采样值均打平":t.roots.length?t.roots.map(value).join(" / "):"未找到交点",t.bounds.length?t.bounds.map(value).join("–"):"—"];
  });
- return '<p class="muted">沿用当前统一辞职年份和退休预算，不自动寻找辞职时间。首次及峰值缺口仅检查所设退休 '+report.retirement+' 年；第50年净资产从今天起算（超出退休期限则沿用预算延伸）。净资产含房产及锁定退休金，按模型已计税费，不预扣一次性变现税。'+(views.real?"缺口峰值按发生时点折算。":"")+'</p>'+'<p class="muted">金额：'+unit+'；* 表示购房资金不足，仍租住。</p>'+table(["路线","辞职可动用","首次缺口","峰值缺口","第50年净资产"],rows)+table(["条件（其他不变）","第50年打平阈值","搜索范围"],thresholds)+'<p class="muted">成交价仅改变卖房回款，不改变 A 持房估值。对有限采样范围内的符号变化逐一求根，未找到不代表区间外或采样间不存在交点。</p>';
+ return '<p class="muted">沿用当前统一辞职年份和退休预算，不自动寻找辞职时间。首次及峰值缺口仅检查所设退休 '+report.retirement+' 年；第50年净资产从今天起算（超出退休期限则沿用预算延伸）。净资产含房产及锁定退休金，按模型已计税费，不预扣一次性变现税。'+(views.real?"缺口峰值按发生时点折算。":"")+'</p>'+'<p class="muted">金额：'+unit+'；* 表示购房资金不足，仍租住。</p>'+table(["路线","辞职可动用","首次缺口","峰值缺口","第50年净资产"],rows)+table(["条件（其他不变）","第50年打平阈值","搜索范围"],thresholds)+'<p class="muted">成交价仅改变卖房回款，不改变 A 持房估值。对有限采样范围内的符号变化估算交叉点；税费等跳变时只表示领先切换，不保证恰好相等。未找到不代表区间外或采样间不存在交点。</p>';
 }
 export function mountDecision(target){
  target.innerHTML='<details><summary><strong>路线决策与盈亏平衡点</strong></summary><button type="button" disabled>计算当前计划</button><p role="status" class="muted"></p><div data-decision-results></div></details>';

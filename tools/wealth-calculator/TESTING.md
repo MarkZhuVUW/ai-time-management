@@ -22,8 +22,8 @@
 | Level | Scope | Files | CI |
 |---|---|---|---|
 | L1 unit/model | Pure formulas, bounds, defaults, tax brackets, currency, contributions, sensitivity levels/patches/ties/cache | calculator.test.mjs (legacy mixed model suite), sensitivity.unit.test.mjs | First |
-| L2 integration/contracts | Actual engine across routes, model/view agreement, stress baseline equivalence, FX/real display, immutable release integrity and size, service worker lifecycle | financial.integration.test.mjs, decision.test.mjs, sensitivity.integration.test.mjs, offline.test.mjs; existing model integration cases in calculator.test.mjs retained | Second |
-| L3 end-to-end | Real controls and visible results, mobile layout, settings persistence, navigation, offline server shutdown, release upgrade | browser.test.mjs, financial.browser.test.mjs | Last: desktop Chromium + mobile WebKit |
+| L2 integration/contracts | Actual engine across routes, model/view agreement, stress baseline equivalence, FX/real display, immutable release integrity and size, service worker lifecycle | financial.integration.test.mjs, decision.test.mjs, p2.integration.test.mjs, sensitivity.integration.test.mjs, offline.test.mjs; existing model integration cases in calculator.test.mjs retained | Second |
+| L3 end-to-end | Real controls and visible results, mobile layout, settings persistence, navigation, offline server shutdown, release upgrade | browser.test.mjs, financial.browser.test.mjs, p2.browser.test.mjs | Last: desktop Chromium + mobile WebKit |
 
 Prefer many inexpensive focused assertions; only cross-component risks need integration tests; exercise a small number of complete real user journeys in browser tests. Do not relocate existing tests merely to change counts, remove assertions or relax release limits. Use synthetic fixtures only. New features must include positive, edge and regression cases at the lowest appropriate layer.
 
@@ -45,9 +45,9 @@ npm install --prefix tools/wealth-calculator --no-save --no-package-lock playwri
 python3 -m pip install zopfli==0.4.3  # build-only; use a virtualenv
 python3 tools/wealth-calculator/scripts/stage.py dist/wealth-calculator
 node --test tools/wealth-calculator/calculator.test.mjs tools/wealth-calculator/sensitivity.unit.test.mjs
-node --test tools/wealth-calculator/financial.integration.test.mjs tools/wealth-calculator/decision.test.mjs tools/wealth-calculator/sensitivity.integration.test.mjs tools/wealth-calculator/offline.test.mjs
-WEALTH_BROWSER=chromium WEALTH_MOBILE=0 node --test --test-concurrency=1 tools/wealth-calculator/browser.test.mjs tools/wealth-calculator/financial.browser.test.mjs
-WEALTH_BROWSER=webkit WEALTH_MOBILE=1 node --test --test-concurrency=1 tools/wealth-calculator/browser.test.mjs tools/wealth-calculator/financial.browser.test.mjs
+node --test tools/wealth-calculator/financial.integration.test.mjs tools/wealth-calculator/decision.test.mjs tools/wealth-calculator/p2.integration.test.mjs tools/wealth-calculator/sensitivity.integration.test.mjs tools/wealth-calculator/offline.test.mjs
+WEALTH_BROWSER=chromium WEALTH_MOBILE=0 node --test --test-concurrency=1 tools/wealth-calculator/browser.test.mjs tools/wealth-calculator/financial.browser.test.mjs tools/wealth-calculator/p2.browser.test.mjs
+WEALTH_BROWSER=webkit WEALTH_MOBILE=1 node --test --test-concurrency=1 tools/wealth-calculator/browser.test.mjs tools/wealth-calculator/financial.browser.test.mjs tools/wealth-calculator/p2.browser.test.mjs
 ```
 Use Node 24 and Playwright 1.58 as pinned in CI. Real iOS device validation remains separate from emulated WebKit.
 
@@ -99,3 +99,7 @@ See [MANUAL_AUDIT.md](MANUAL_AUDIT.md) for the 20 workflow judgments, seven exac
 - The optional FI decision table applies the **specified** work/retirement plan unchanged. It shows initial liquid wealth, first/peak gap during the specified retirement period and net wealth 50 years from the starting date. It does not optimize early retirement, contribution strategies or tax residency, and does not deduct hypothetical one-time liquidation taxes. Parity searches sample a finite interval and refine detected sign changes; a missing crossing is not a global guarantee.
 - Existing chart event marks and retirement spending line reuse the same touch/keyboard interface; cumulative investment-tax burden compares actual modeled taxes with pre-tax financial investment returns. No new scenario, retirement-account, or income parameters were added beyond CPI.
 - L1 checks blank/zero/5% CPI and validation, L2 checks independent route/parity outcomes/cancellation and exact offline asset bytes, L3 drives real parameter editing, current-plan calculation, currency/real conversion, mobile layout and invalidation after edits. The build-only Terser version is pinned to preserve the 90 KB single-worker limit without modifying authored modules or weakening the offline byte-equality test.
+
+
+### Independent P2 acceptance
+The separate P2 suites supplement, not replace, the existing broad financial regression suite. Twenty-seven model integration tests independently calculate monthly balance equations across A–D and FI, 9 CPI cases (blank, negative, zero, fractional and high), CPI-adjusted living costs and purchasing power, four pension-cap and four CGT scenarios including the 48-month residency rebase, positive/negative/zero investment returns, tax quotient, parity thresholds, late sale, >50 working years and initial funding gap. The browser suite applies independent fictional profiles through actual upload, year/currency controls, retirement and decision panels, validates all route cards and new results (including exact monthly spending and ratios), and checks phone-width table geometry, nonoverlapping labels, grouped events and scrub/restore. The model-independent closed-form references and engine-to-UI mapping assertions play different roles and are both required.
