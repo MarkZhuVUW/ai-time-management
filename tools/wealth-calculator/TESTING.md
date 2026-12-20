@@ -59,7 +59,7 @@ Visualization regression: L1 tests signed waterfall running totals, tornado rang
 
 Joint stress includes stock/house and AU salary/job-gap matrices (C/D relative to A). FI additional work scenarios preserve retirement horizon; each is a full engine rerun. The annual ranking is derived from actual year-end net wealth, ties share rank.
 
-NZ retirement uses only KiwiSaver; AU retirement uses AU Super. Tests reconcile net assets, transfer timing, ignored unknown legacy parameters, and the exact two retirement series/columns in the browser. Existing canonical balances and contribution rates are preserved.
+NZ retirement uses only KiwiSaver; AU retirement uses AU Super. Tests reconcile net assets, transfer timing, ignored unknown legacy parameters, and the two retirement balances in the retained asset allocation and model columns. Existing canonical balances and contribution rates are preserved.
 
 Signed percentage regression: a full-text keyboard permits entering a negative NZ property growth rate on mobile; incomplete/out-of-range drafts retain the last valid value. Model tests cover the supported bounds, backup roundtrip, compounded NZ house values and B/C/D sale proceeds, and independence of AU apartment growth. Browser tests exercise typing a minus sign, visible annual property values, validation, and persistence.
 
@@ -70,3 +70,5 @@ Retirement cash and pension regression: dividends are carved out of total invest
 Fixed parameters now reject old resident-timing and bonus-ratio overrides; browser verifies absent controls and retained age input. Early retirement sells IBKR only when cash dividends are insufficient, and eligible Super may supply extra cash beyond mandatory pension minimums.
 
 Super dividend override: model and browser regressions cover blank inheritance, explicit zero, independent taxation, pension-phase exemption, validation and saved settings.
+
+Annual assets retain five charts; the standalone pension balance and debt/shortfall charts are intentionally removed. Browser assertions verify the exact remaining charts and retained pension allocations, including offline navigation.

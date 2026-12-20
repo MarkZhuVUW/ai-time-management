@@ -143,7 +143,12 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
   assert.match(await page.locator("#automaticTaxNote").innerText(),/实际须审批并完成宣誓/);
   const checkTables=async(years=6)=>{
    await selectView(page,"cash");assert.equal(await page.locator("#cashflow table").isVisible(),true);assert.equal(await page.locator("#cashVisuals svg").count(),8);assert.doesNotMatch(await page.locator("#cashVisuals").innerHTML(),/NaN|Infinity|undefined/);assert.equal(await page.locator("#fxHeading").isVisible(),true);assert.equal(await page.locator("#currency").isVisible(),true);
-   await selectView(page,"annual");assert.equal(await page.getByRole("heading",{name:"逐年资产明细",exact:true}).count(),0);assert.equal(await page.locator("#assetVisuals svg").count(),7);const pension=page.locator("#assetVisuals .analytic-card").filter({has:page.getByRole("heading",{name:"退休金账户余额",exact:true})});assert.equal(await pension.locator(".analytics-legend span").count(),2);assert.match(await pension.innerText(),/KiwiSaver/);assert.match(await pension.innerText(),/AU Super/);assert.doesNotMatch(await page.locator("#assetVisuals").innerHTML(),/NaN|Infinity|undefined/);assert.equal(await page.locator("#fxHeading").isVisible(),true);assert.equal(await page.locator("#currency").isVisible(),true);
+   await selectView(page,"annual");assert.equal(await page.getByRole("heading",{name:"逐年资产明细",exact:true}).count(),0);assert.equal(await page.locator("#assetVisuals svg").count(),5);
+   assert.deepEqual(await page.locator("#assetVisuals .analytic-card h3").allTextContents(),["所选年份资产配置","年度正资产构成","净资产与可动用金融资产","房产、房贷及资金缺口","累计投资税及税后 Super 供款"]);
+   for(const name of ["退休金账户余额","负债及未融资缺口"])assert.equal(await page.getByRole("heading",{name,exact:true}).count(),0);
+   const allocation=page.locator("#assetVisuals .allocation .analytics-legend");
+   assert.equal(await allocation.locator("span").filter({hasText:"KiwiSaver"}).count(),1);
+   assert.equal(await allocation.locator("span").filter({hasText:"AU Super"}).count(),1);assert.doesNotMatch(await page.locator("#assetVisuals").innerHTML(),/NaN|Infinity|undefined/);assert.equal(await page.locator("#fxHeading").isVisible(),true);assert.equal(await page.locator("#currency").isVisible(),true);
    assert.equal((await page.locator("#assetVisuals svg polyline").first().getAttribute("points")).split(" ").length,years+1);
    assert.equal(await page.locator("#cashflow thead th").count(),5);
    assert.ok(!/NaN|undefined|Infinity/.test(await page.locator("#cashflow").innerText()+await page.locator("#assetVisuals").innerText()));
@@ -753,7 +758,7 @@ test("offline: first online visit caches every tab, offline reload and fresh nav
    assert.equal(await boot.getAttribute("data-replays"),"0","Internal tab navigation must not play boot");
    assert.equal(await boot.isVisible(),false);
   }
-  await selectView(page,"annual");assert.equal(await page.locator("#assetVisuals svg").count(),7);
+  await selectView(page,"annual");assert.equal(await page.locator("#assetVisuals svg").count(),5);
   await nav("retirement.html","#fiCards article");
   assert.equal(await page.locator("#baseCurrency").isVisible(),false);
   assert.equal(await page.locator("#fxBaseLabel").innerText(),"1 AUD 等于");

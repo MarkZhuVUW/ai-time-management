@@ -105,7 +105,9 @@ test("cash flows and annual asset charts cover every route and horizon with fini
    }
    for(const r of results){
     const charts={};renderAssetAnalytics(charts,r,p,{currency,real});
-    assert.equal((charts.innerHTML.match(/<svg /g)??[]).length,7);
+    assert.equal((charts.innerHTML.match(/<svg /g)??[]).length,5);
+    assert.doesNotMatch(charts.innerHTML,/退休金账户余额|负债及未融资缺口/);
+    for(const title of ["所选年份资产配置","年度正资产构成","净资产与可动用金融资产","房产、房贷及资金缺口","累计投资税及税后 Super 供款"])assert.ok(charts.innerHTML.includes("<h3>"+title+"</h3>"));
     const curve=charts.innerHTML.match(/<polyline[^>]* points="([^"]+)"/)?.[1];
     assert.equal(curve?.split(" ").length,years+1);
     assert.match(charts.innerHTML,/KiwiSaver.*AU Super/);
