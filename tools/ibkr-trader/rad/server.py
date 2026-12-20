@@ -35,6 +35,16 @@ STATIC = {"/": "index.html", "/app.js": "app.js", "/model.js": "model.js", "/sty
 GATEWAY_STATIC = {"/gateway/vnc.html": "gateway.html", "/gateway/input.js": "gateway.js",
                   "/gateway/input.css": "gateway.css", "/gateway/input-model.js": "gateway-input.js"}
 
+def site_revision():
+    """Identify the active immutable public release, even after a static-only switch."""
+    if SITE != PRODUCTION_SITE:
+        return None
+    try:
+        revision = SITE.resolve(strict=True).parent.name
+    except OSError:
+        return None
+    return revision if re.fullmatch(r"[0-9a-f]{40}", revision) else None
+
 
 class App:
     def __init__(self, engine, password, origin, history_path=None, tailnet_user=None, gateway_login=None, history_store=None, benchmark_cache=None, flex_sync=None, tenant_pool=None):
@@ -237,6 +247,9 @@ def handler(app):
             self.send_header("Content-Type", content_type + "; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Cache-Control", "no-store")
+            revision = site_revision()
+            if revision:
+                self.send_header("X-Rad-Release", revision)
             self.send_header('X-Request-ID',self.request_id)
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")

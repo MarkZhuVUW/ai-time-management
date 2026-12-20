@@ -20,6 +20,18 @@ PASSWORD='test-pass'  # Synthetic and deliberately below the former length gates
 
 
 class HTTPTests(unittest.TestCase):
+    def test_release_header_tracks_static_switch_without_restart(self):
+        root=Path(self.tmp.name)
+        current=root/"current"
+        for revision in ("a"*40,"b"*40):
+            (root/revision/"site").mkdir(parents=True)
+        current.symlink_to(root/("a"*40))
+        site=current/"site"
+        with patch("rad.server.SITE",site),patch("rad.server.PRODUCTION_SITE",site):
+            self.assertEqual(self.request("/health")[1]["X-Rad-Release"],"a"*40)
+            current.unlink();current.symlink_to(root/("b"*40))
+            self.assertEqual(self.request("/api/dashboard")[1]["X-Rad-Release"],"b"*40)
+
     def test_attended_broker_auth_requires_web_session_origin_and_csrf_and_cannot_trade(self):
         bridge=Mock();bridge.status.return_value=gateway_response('login_ready')
         bridge.login.return_value=gateway_response('awaiting_confirmation')

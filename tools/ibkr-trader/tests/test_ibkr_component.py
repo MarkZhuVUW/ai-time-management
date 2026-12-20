@@ -339,3 +339,23 @@ class IBKRComponentTests(unittest.TestCase):
         self.assertEqual(self.mock.connections, 1)
         self.assertEqual(self.resets, 1)
         self.assertFalse(self.mock.errors)
+
+    def test_anonymous_browser_cannot_access_verified_resident_session(self):
+        self.submit()
+        self.pending()
+        self.approve()
+        owner_cookie, owner_csrf = self.cookie, self.csrf
+        self.cookie = self.csrf = ""
+        for path in ("/api/dashboard", "/api/history", "/api/session",
+                     "/api/gateway-login/status", "/api/gateway-login/ready",
+                     "/api/diagnostics", "/api/events"):
+            data = self.request(path, expected=401)
+            self.assertNotIn("nav_nzd", data)
+            self.assertNotIn("portfolio", data)
+        self.request("/api/start", {}, expected=403)
+        self.request("/api/logout", {}, expected=401)
+        self.cookie, self.csrf = owner_cookie, owner_csrf
+        self.assertEqual(self.request("/api/dashboard")["nav_nzd"], "4000")
+        self.assertEqual(len(self.mock.submissions), 1)
+        self.assertEqual(self.mock.connections, 1)
+        self.assertEqual(self.resets, 1)

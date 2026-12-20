@@ -1,5 +1,5 @@
 import {test} from 'node:test';import assert from 'node:assert/strict';
-import {finite,range,gain,portfolioCurve,comparison,benchmarkNzd,benchmarkSummary,nearest,path,benchmarkNames,liveHistory,sortPositions,netLiqPercent,accountDailyPnl,positionCostReturn,calendarPeriods,calendarTotal,calendarMonth} from '../site/model.js';
+import {releaseChange,finite,range,gain,portfolioCurve,comparison,benchmarkNzd,benchmarkSummary,nearest,path,benchmarkNames,liveHistory,sortPositions,netLiqPercent,accountDailyPnl,positionCostReturn,calendarPeriods,calendarTotal,calendarMonth} from '../site/model.js';
 const p=[{date:'2025-12-31',value:'10000',deposits:'0'},{date:'2026-01-15',value:'12500',deposits:'2000'},{date:'2026-03-01',value:'13000',deposits:'2000'}];
 test('cash adjusted deposits withdrawals and nonpositive denominator',()=>{
  assert.equal(gain(p).amount,1000);assert.equal(gain(p).percent,1000/12000*100);
@@ -230,4 +230,14 @@ test('invalid adjusted capital restarts only at a confirmed matched funded date'
  assert.ok(Math.abs(summary.portfolio-10)<1e-9);
  assert.ok(Math.abs(summary.benchmark-(130/120-1)*100)<1e-9);
  assert.equal(comparison(points.slice(0,3),levels).length,0);
+});
+
+test('release updates ignore malformed headers and detect a hot-switched runtime',()=>{
+ const a='a'.repeat(40),b='b'.repeat(40);
+ assert.deepEqual(releaseChange(null,null),{loaded:null,changed:false});
+ assert.deepEqual(releaseChange(null,'bad'),{loaded:null,changed:false});
+ assert.deepEqual(releaseChange(null,a),{loaded:a,changed:false});
+ assert.deepEqual(releaseChange(a,a),{loaded:a,changed:false});
+ assert.deepEqual(releaseChange(a,b),{loaded:a,changed:true});
+ assert.deepEqual(releaseChange(a,''),{loaded:a,changed:false});
 });

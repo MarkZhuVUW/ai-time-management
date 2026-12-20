@@ -12,11 +12,13 @@ from rad.engine import Engine
 from rad.journal import Journal
 from rad.gateway_login import response as login_response
 from types import SimpleNamespace
+from unittest.mock import patch
 from fakes import FakeBroker, history_fixture
 
 
 def run():
-    with tempfile.TemporaryDirectory() as tmp, sync_playwright() as p:
+    release=['a'*40]
+    with tempfile.TemporaryDirectory() as tmp, sync_playwright() as p, patch('rad.server.site_revision',side_effect=lambda:release[0]):
         history=Path(tmp)/'history.json';history.write_text(json.dumps(history_fixture()))
         broker=FakeBroker();engine=Engine(broker,Journal(Path(tmp)/'state'),{'USD':'2'})
         app=App(engine,'test-pass','http://127.0.0.1',str(history),gateway_login=SimpleNamespace(status=lambda:login_response('login_ready')))
@@ -24,7 +26,7 @@ def run():
         thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
         try:
             for browser_name in os.environ.get('RAD_TEST_BROWSERS','chromium,webkit').split(','):
-                engine.halt(True);broker.offline=False
+                engine.halt(True);broker.offline=False;release[0]='a'*40
                 executable=os.environ.get('RAD_CHROMIUM_PATH') if browser_name=='chromium' else None
                 # WPE headless binary avoids unused GTK desktop dependencies on Linux.
                 if browser_name=='webkit' and sys.platform=='linux':
@@ -73,6 +75,13 @@ def run():
                 assert not gateway_requests
                 page.locator('#password').fill('test-pass');page.get_by_role('button',name='进入终端').click()
                 expect(page.locator('#nav')).to_have_text('4,000');expect(page.locator('#leverage')).to_have_text('0.5×')
+                # Simulate a hot static release while the mobile app stays open.
+                # Its next normal read reloads the page, preserving authentication.
+                with page.expect_navigation(timeout=15000):
+                    release[0]='b'*40
+                expect(page.locator('#nav')).to_have_text('4,000')
+                expect(page.locator('#login-card')).to_be_hidden()
+
                 # A steady NAV must still show a polling indicator, not a fake price move.
                 expect(page.locator('#auto-refresh-status')).to_be_visible()
                 assert page.locator('#auto-refresh-status i').evaluate("(e)=>getComputedStyle(e,'::after').animationName")=='refresh-pulse'

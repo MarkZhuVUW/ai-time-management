@@ -1,4 +1,4 @@
-import {accountValuation,positionSessions,benchmarkNames,finite,range,gain,portfolioCurve,comparison,benchmarkNzd,indexCurve,benchmarkSummary,liveHistory,nearest,path,sortPositions,netLiqPercent,accountDailyPnl,positionCostReturn,calendarPeriods,calendarTotal,calendarMonth,calendarSelection,rankLatestPnl,rankOpenPositions} from './model.js';
+import {releaseChange,accountValuation,positionSessions,benchmarkNames,finite,range,gain,portfolioCurve,comparison,benchmarkNzd,indexCurve,benchmarkSummary,liveHistory,nearest,path,sortPositions,netLiqPercent,accountDailyPnl,positionCostReturn,calendarPeriods,calendarTotal,calendarMonth,calendarSelection,rankLatestPnl,rankOpenPositions} from './model.js';
 const $=id=>document.getElementById(id);
 // Persist only explicitly chosen UI preferences, never credentials, account data,
 // broker identity, session tokens, or automatically inferred account history.
@@ -91,6 +91,7 @@ function showOwnerProof(recover=false){
 let brokerOnly=false,ownerUnlock=false,ownerReauth=false,residentMode=false;
 let csrf='',account=null,history={portfolio:[],benchmarks:[]},currentRange=preferences.range||'ALL',plotted=[],poll=null,busy=false,selectedPoint=0;
 let valuation=accountValuation(null);
+let loadedRelease=null,releaseUpdatePending=false;
 let refreshRunning=false,lastHistoryRead=0,holdingsSignature='',indexOnly=false,lastChartNav='',historyRunning=false,manualHistoryPending=false;
 const activeReads=new Set();let pageLeaving=false;
 function cancelReads(){for(const controller of activeReads)controller.abort();activeReads.clear();}
@@ -268,6 +269,8 @@ async function api(url,body,timeout=30000){
     const response=await fetch(url,{method:body===undefined?'GET':'POST',credentials:'same-origin',cache:'no-store',
       headers:body===undefined?{}:{'Content-Type':'application/json','X-CSRF-Token':csrf},
       body:body===undefined?undefined:JSON.stringify(body),signal:controller.signal});
+    const release=releaseChange(loadedRelease,response.headers.get('X-Rad-Release'));
+    loadedRelease=release.loaded;releaseUpdatePending||=release.changed;
     if(response.status===401){if(url==='/api/owner/unlock'||(url==='/api/start'&&body?.password!==undefined))throw new Error('设备授权密码错误');if(!pageLeaving&&csrf===session)clearPrivate();const err=new Error('请登录 Rad Trader');err.status=401;throw err;}
     const id=response.headers.get('X-Request-ID')||'—';
     let data;try{data=await response.json();}catch{const err=new Error('服务器响应格式错误');err.code='invalid_response';err.requestId=id;throw err;}
@@ -453,7 +456,13 @@ async function refresh(withHistory=true){
     const current=()=>csrf===session&&generation===brokerGeneration&&!document.hidden&&!$('gateway-dialog').open&&navigator.onLine;
     try{
       const data=await api('/api/dashboard',undefined,account?4000:30000);
-      if(current()){resetRecovery();renderAccount(data);notify('');}
+      if(current()){
+        if(releaseUpdatePending&&!busy&&!entrySubmitting&&!brokerBusy()&&!$('flex-token').value&&!$('flex-query').matches(':focus')){
+          // Reload at a safe read-only boundary, never replay a login or a write.
+          pageLeaving=true;cancelReads();location.reload();return;
+        }
+        resetRecovery();renderAccount(data);notify('');
+      }
     }catch(error){if(current())dashboardUnavailable(error);}
     if(!current()||recoveryStopped)return;
     const interval=history.benchmark_status==='loading'||['configured','syncing'].includes(history.flex_sync?.status)?10000:60000;

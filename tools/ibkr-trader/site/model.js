@@ -346,3 +346,10 @@ export function positionSessions(p,now=Date.now()/1000){
     label:({ 'After-hours':'盘后','Pre-market':'盘前',Overnight:'24h',Early:'24h',Closed:p.extended_source==='Last mark'?'闭市估值':'闭市'}[session]||'闭市'),
     source,quoteSource:rawSource};
 }
+
+/** A running page must not keep rendering data using an older release.
+ * Ignore absent/invalid headers and never clear an already-detected change. */
+export function releaseChange(loaded,incoming) {
+  if(typeof incoming!=='string'||!(/^[a-f0-9]{40}$/).test(incoming))return {loaded,changed:false};
+  return {loaded:loaded||incoming,changed:Boolean(loaded&&loaded!==incoming)};
+}
