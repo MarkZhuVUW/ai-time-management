@@ -15,7 +15,7 @@
 2. Set base currency and required personal parameters. Defaults and official tax schedules fill the rest.
 3. Compare routes; change global year/currency/purchasing power. These display settings must not mutate financial inputs.
 4. Inspect decision drivers and stress assumptions without altering saved inputs. Open the sensitivity tab on demand; cache full scenario trajectories for subsequent display changes.
-5. Inspect annual assets, then evaluate retirement liquidity. The legacy #cash deep link retains monthly cash-flow and mortgage regression coverage without a navigation tab.
+5. Inspect annual assets, then evaluate retirement liquidity. The legacy #cash and #sensitivity deep links retain cash-flow, mortgage and sensitivity regression coverage without navigation tabs.
 6. Export nominal CSV or versioned settings; reopen/reload offline with preserved state.
 
 ## Testing pyramid
