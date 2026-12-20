@@ -721,6 +721,15 @@ test("staged UI: refresh, cross-tab state, full JSON export/import, personal def
   assert.ok((await copyFi.locator("#fiPeriod").innerText()).includes("IBKR 投资税 "+fmtMonth(first.ibkrTax)));
   assert.equal(await copyFi.getByRole("slider",{name:"退休每月收入、售股与投资税"}).count(),0);
   await graph.press("Home");assert.match(await graph.getAttribute("aria-valuetext"),/未融资缺口/);
+  const inspected=await graph.getAttribute("aria-valuetext");
+  await copyFi.evaluate(key=>{
+    // These are real redraw paths; no model data changed.
+    window.dispatchEvent(new Event("resize"));
+    window.dispatchEvent(new StorageEvent("storage",{key}));
+  },key);
+  assert.equal(await graph.getAttribute("aria-valuenow"),"0");
+  assert.equal(await graph.getAttribute("aria-valuetext"),inspected);
+  assert.equal(await graph.locator("..").locator(".plot-scrub-tip").isVisible(),true);
   const compare=copyFi.getByRole("slider",{name:"财务自由四条路线长期净资产"});
   assert.equal(await compare.locator("polyline").count(),4);
   const comparison=await compare.locator("..").evaluate(el=>JSON.parse(el.dataset.scrub).points);

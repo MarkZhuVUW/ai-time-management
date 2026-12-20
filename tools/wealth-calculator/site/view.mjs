@@ -70,7 +70,7 @@ export function updateContent(target, markup) {
   reconcileChildren(target, template.content);
 }
 
-function reconcileChildren(target, source) {
+function reconcileChildren(target, source, preserveInspection = false) {
   for (const [index, incoming] of [...source.childNodes].entries()) {
     const current = target.childNodes[index];
     if (current?.isEqualNode(incoming)) continue;
@@ -81,13 +81,22 @@ function reconcileChildren(target, source) {
     } else if (current.nodeType !== 1) {
       if (current.nodeValue !== incoming.nodeValue) current.nodeValue = incoming.nodeValue;
     } else {
+      // A resize or cross-tab storage event can redraw the same plot just after
+      // a user presses Home. Its model data did not change: only reconcile the
+      // static plot, leaving the live accessible readout and inspection overlays.
+      const keep = preserveInspection || (current.hasAttribute("data-inspecting") &&
+        current.hasAttribute("data-scrub") &&
+        current.getAttribute("data-scrub") === incoming.getAttribute("data-scrub"));
+      if (keep && current.matches(".plot-scrub-tip,.plot-scrub-marker,.plot-scrub-dots")) continue;
+      const transient = name => keep && (name === "data-inspecting" || name === "data-pointer-focus" ||
+        (current.getAttribute("role") === "slider" && ["aria-valuenow","aria-valuetext"].includes(name)));
       for (const { name } of [...current.attributes]) {
-        if (!incoming.hasAttribute(name)) current.removeAttribute(name);
+        if (!transient(name) && !incoming.hasAttribute(name)) current.removeAttribute(name);
       }
       for (const { name, value } of incoming.attributes) {
-        if (current.getAttribute(name) !== value) current.setAttribute(name, value);
+        if (!transient(name) && current.getAttribute(name) !== value) current.setAttribute(name, value);
       }
-      reconcileChildren(current, incoming);
+      reconcileChildren(current, incoming, keep);
     }
   }
   while (target.childNodes.length > source.childNodes.length) target.lastChild.remove();
