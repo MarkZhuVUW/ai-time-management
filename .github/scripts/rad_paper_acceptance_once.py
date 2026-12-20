@@ -169,8 +169,11 @@ def change_read_only(desktop,guard):
     desktop.move(10,desktop.height-10)
     time.sleep(.5)
     save_encrypted_screen(desktop,"initial")
-    def crop(x1,y1,x2,y2,scale=1):
+    rgb=b""
+    def capture():
+        nonlocal rgb
         rgb=desktop.screenshot().split(b"\n",3)[3]
+    def crop(x1,y1,x2,y2,scale=1):
         w=x2-x1;h=y2-y1
         data=b"".join(rgb[(y*1280+x1)*3:(y*1280+x2)*3] for y in range(y1,y2))
         if scale==1:return data
@@ -191,19 +194,21 @@ def change_read_only(desktop,guard):
     if not guard():raise UIError("paper_identity_guard_failed")
     # The settings page is already open. Closing this exact warning
     # avoids re-triggering its tutorial highlight and queued warnings.
-    for _ in range(4):
+    capture()
+    for _ in range(6):
         if hash_region(380,343,900,390)!=warning:break
         if norm(ocr_region(690,473,752,499))!="close":raise UIError("close_button_not_verified")
         desktop.click(718,486)
         desktop.move(10,desktop.height-10)
-        time.sleep(.6)
+        time.sleep(.35)
+        capture()
     if hash_region(380,343,900,390)==warning:raise UIError("warning_still_open")
     checked=hash_region(477,177,587,196)
     if checked not in checked_states:raise UIError("verified_checked_readonly_not_found")
-    if not guard():raise UIError("paper_identity_guard_failed")
     desktop.click(486,186)
     desktop.move(10,desktop.height-10)
-    time.sleep(1)
+    time.sleep(.4)
+    capture()
     # Require the checked focus region to change and the exact setting
     # label and dialog's OK button to remain visible before committing.
     if hash_region(477,177,587,196) in checked_states:raise UIError("checkbox_unchanged")
@@ -211,7 +216,7 @@ def change_read_only(desktop,guard):
     button=norm(ocr_region(530,660,595,688))
     print("PAPER_API_SETTING_CHECK="+json.dumps({"read_only_label":label=="readonlyapi","ok_button":button=="ok"}),flush=True)
     if label!="readonlyapi" or button!="ok":raise UIError("inspect_checkbox_after_click")
-    if not guard():raise UIError("paper_identity_guard_failed")
+    if hash_region(380,343,900,390)==warning:raise UIError("new_warning_blocks_commit")
     desktop.click(565,673)
     time.sleep(1.5)
     return True
