@@ -209,6 +209,9 @@ private-config and UI action.
   config migrates once); mode-aware Flex guidance in the UI. A Flex query
   missing the Trades section is surfaced as `section_missing` instead of
   silently showing an empty history.
+- [x] Tab styling is uniform: one highlighted active tab, all inactive
+  tabs (including both P&L tabs) share one background in every state;
+  sticky touch hover and P&L coloring cannot leak into tab backgrounds.
 - [ ] Owner configuration: Paper needs its own Flex token/query created in
   the Paper Client Portal (the live token cannot read the Paper account),
   with the Trades section included; then verify the Paper trade-history

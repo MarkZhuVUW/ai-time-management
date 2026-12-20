@@ -1173,7 +1173,7 @@ function strategyConfigFromForm(){
 function selectPage(page){
   const previous=document.querySelector('[data-page][aria-current="page"]')?.dataset.page;
   document.querySelectorAll('[data-view]').forEach(el=>el.hidden=el.dataset.view!==page);
-  document.querySelectorAll('[data-page]').forEach(el=>{if(el.dataset.page===page)el.setAttribute('aria-current','page');else el.removeAttribute('aria-current');});
+  document.querySelectorAll('[data-page]').forEach(el=>{el.classList.remove('pnl-positive','pnl-negative');if(el.dataset.page===page)el.setAttribute('aria-current','page');else el.removeAttribute('aria-current');});
   $('page-label').textContent=page==='strategies'?'TRADING STRATEGIES':page==='overview'?'OVERVIEW':'ANALYSIS';
   $('page-title').textContent=page==='calendar'?'P&L Calendar':page==='ranking'?'P&L Ranking':page==='strategies'?'Trading Strategies':'Portfolio';
   if(page==='calendar')renderCalendar();
