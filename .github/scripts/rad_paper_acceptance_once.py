@@ -186,22 +186,27 @@ def change_read_only(desktop,guard):
     def ocr_region(*r):
         return subprocess.run(["tesseract","stdin","stdout","--psm","7"],input=crop(*r,scale=4),stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,check=True,timeout=20).stdout.decode(errors="replace").strip()
     if (desktop.width,desktop.height)!=(1280,800):raise UIError("desktop_geometry_changed")
-    if hash_region(535,477,670,497)=="6a7aad9501251146a86b296278bd69fcc25e1f815842c42d6d2c28f0d7c61cc0" and hash_region(380,343,900,390)=="53837084a033643e3b4b2418c96e2a6e12acd34d459d2f94b3aa289b73bf8f5e":
-        if not guard():raise UIError("paper_identity_guard_failed")
-        desktop.click(603,488)
-    # The official warning opens its own settings highlight asynchronously.
-    checked="3a68b155c8e57d35b36f8b3dad91913d8cf17a208495e3f7d8ed3c1f1664fbfa"
-    for _ in range(10):
-        time.sleep(.65)
-        if hash_region(477,177,587,196)==checked:break
-    else:raise UIError("verified_checked_readonly_not_found")
+    warning="53837084a033643e3b4b2418c96e2a6e12acd34d459d2f94b3aa289b73bf8f5e"
+    checked_states={"3a68b155c8e57d35b36f8b3dad91913d8cf17a208495e3f7d8ed3c1f1664fbfa","3b8f696a6d4c9b19f997154c93f3473995fca9cd91e17c74df3f7730f6e64ef1"}
+    if not guard():raise UIError("paper_identity_guard_failed")
+    # The settings page is already open. Closing this exact warning
+    # avoids re-triggering its tutorial highlight and queued warnings.
+    for _ in range(4):
+        if hash_region(380,343,900,390)!=warning:break
+        if norm(ocr_region(690,473,752,499))!="close":raise UIError("close_button_not_verified")
+        desktop.click(718,486)
+        desktop.move(10,desktop.height-10)
+        time.sleep(.6)
+    if hash_region(380,343,900,390)==warning:raise UIError("warning_still_open")
+    checked=hash_region(477,177,587,196)
+    if checked not in checked_states:raise UIError("verified_checked_readonly_not_found")
     if not guard():raise UIError("paper_identity_guard_failed")
     desktop.click(486,186)
     desktop.move(10,desktop.height-10)
     time.sleep(1)
     # Require the checked focus region to change and the exact setting
     # label and dialog's OK button to remain visible before committing.
-    if hash_region(477,177,587,196)==checked:raise UIError("checkbox_unchanged")
+    if hash_region(477,177,587,196) in checked_states:raise UIError("checkbox_unchanged")
     label=norm(ocr_region(495,177,587,196))
     button=norm(ocr_region(530,660,595,688))
     print("PAPER_API_SETTING_CHECK="+json.dumps({"read_only_label":label=="readonlyapi","ok_button":button=="ok"}),flush=True)
