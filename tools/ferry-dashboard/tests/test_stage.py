@@ -1,6 +1,8 @@
 """Production package includes the complete, independently versioned PWA shell."""
 import base64
 import importlib.util
+from contextlib import nullcontext
+from unittest.mock import Mock
 from pathlib import Path
 import re
 import tempfile
@@ -62,13 +64,28 @@ class StageTests(unittest.TestCase):
             script=install.render_remote({
                 "host":"ferry-192-0-2-1.sslip.io","frontend_only":True,"files":files,
             })
+            tls = Mock()
+            tls.sendall = Mock()
+            response = Mock(status=200)
+            def body(_):
+                requested = tls.sendall.call_args.args[0].split()[1].decode()
+                return (release / (requested.lstrip("/") or "index.html")).read_bytes()
+            response.read.side_effect = body
             with patch("pathlib.Path",side_effect=lambda p: service if p=="/opt/ferry-express" else Path(p)), \
                  patch.object(install.os,"geteuid",return_value=0), \
-                 patch.object(install.subprocess,"run") as run:
+                 patch.object(install.subprocess,"run") as run, \
+                 patch("socket.create_connection",return_value=nullcontext(Mock())) as connect, \
+                 patch("ssl.create_default_context") as tls_factory, \
+                 patch("http.client.HTTPResponse",return_value=response):
+                tls_factory.return_value.wrap_socket.return_value = nullcontext(tls)
                 with self.assertRaises(SystemExit) as done:
                     exec(compile(script,"remote_installer","exec"),{})
                 self.assertEqual(done.exception.code,0)
                 run.assert_not_called()
+                self.assertTrue(all(call.args[0] == ("127.0.0.1",443) for call in connect.call_args_list))
+                self.assertEqual(connect.call_count,5)
+                self.assertEqual(tls_factory.return_value.wrap_socket.call_args.kwargs["server_hostname"],
+                                 "ferry-192-0-2-1.sslip.io")
             for p,data in runtime.items():
                 self.assertEqual(p.read_bytes(),data)
             for name in files:

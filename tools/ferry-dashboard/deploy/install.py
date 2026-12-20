@@ -23,7 +23,7 @@ def verify_site_assets(names, frontend_only=False):
 
 
 REMOTE = r'''
-import base64,json,os,pathlib,re,subprocess,sys,time
+import base64,http.client,json,os,pathlib,re,socket,ssl,subprocess,sys,time
 from urllib.request import urlopen
 data=json.loads(__DATA__)
 P=pathlib.Path
@@ -38,6 +38,21 @@ def write(path,raw,mode):
     with os.fdopen(fd,"wb") as stream:stream.write(raw)
     os.replace(tmp,target)
     os.chmod(target,mode)
+def verify_frontend(host,assets):
+    # Read through the actual HTTPS virtual host using its original certificate
+    # and Host header, without ever needing a public inbound connection.
+    for name in ("index.html","app.mjs","model.mjs","pwa.mjs","sw.js"):
+        path="/" if name=="index.html" else "/"+name
+        expected=assets[name]
+        with socket.create_connection(("127.0.0.1",443),timeout=8) as origin:
+            with ssl.create_default_context().wrap_socket(origin,server_hostname=host) as tls:
+                tls.sendall(("GET "+path+" HTTP/1.1\r\nHost: "+host+
+                             "\r\nConnection: close\r\n\r\n").encode("ascii"))
+                result=http.client.HTTPResponse(tls)
+                result.begin()
+                if result.status!=200 or result.read(len(expected)+1)!=expected:
+                    raise RuntimeError("Unexpected deployed Ferry asset")
+
 host=data["host"]
 if not re.fullmatch(r"ferry-\d+-\d+-\d+-\d+\.sslip\.io",host):raise RuntimeError("Invalid ferry host")
 if os.geteuid()!=0:raise RuntimeError("Root installer required")
@@ -56,7 +71,8 @@ if data.get("frontend_only"):
     last=("app.mjs","index.html","sw.js")
     for name in sorted(assets.keys()-set(last))+list(last):
         write(site/name,assets[name],0o644)
-    print("Ferry frontend assets updated; runtime configuration unchanged",flush=True)
+    verify_frontend(host,assets)
+    print("Ferry frontend HTTPS verified; runtime configuration unchanged",flush=True)
     sys.exit(0)
 key=data["key"]
 if not re.fullmatch(r"[a-fA-F0-9]{32}",key):raise RuntimeError("Invalid AT key format")
@@ -175,6 +191,8 @@ def main():
         result=subprocess.run(["ssh","-i",str(identity),"-o","BatchMode=yes","-o","IdentitiesOnly=yes","-o","StrictHostKeyChecking=yes","-o","UserKnownHostsFile="+str(known),"-o","ConnectTimeout=15","ubuntu@"+str(private),"sudo -n python3 -"],input=script.encode(),stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=420)
         if result.returncode:raise RuntimeError("Ferry remote installation failed (private diagnostic withheld)")
         print("Isolated remote installation successful",flush=True)
+    if frontend_only:
+        return
     for _ in range(18):
         try:
             for name in ("index.html","app.mjs","model.mjs","pwa.mjs","sw.js"):
@@ -183,9 +201,6 @@ def main():
                     expected=(stage/name).read_bytes()
                     if r.read(len(expected)+1)!=expected:
                         raise RuntimeError("Unexpected deployed Ferry asset: "+name)
-            if frontend_only:
-                print("Ferry frontend HTTPS release verified")
-                return
             with urlopen("https://"+host+"/ferry-realtime",timeout=25) as r:feeds=json.load(r)
             for name in ("trips","alerts"):
                 feed=feeds[name];stamp=float(feed["header"]["timestamp"])
