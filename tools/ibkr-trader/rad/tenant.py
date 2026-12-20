@@ -144,7 +144,8 @@ class BoundBroker:
                         and self.clock()-self.attempt_started>=25
                         and self.attempt_error in {"handshake_timeout","sdk_connect_failed"}
                         and not self.broker.history_identity()):
-                    self.reauth_required=self.attempt_returned=True
+                    self.reauth_required=True
+                    self.attempt_returned=True
                     event("resident_identity",outcome="returned_form",code=self.attempt_error)
                     return {**response("reauth_required"),"returned_to_form":True,
                             "message":"IBKR 已返回登录窗口，模拟盘 API 未建立连接。请重新准备登录，不会自动重发。"}

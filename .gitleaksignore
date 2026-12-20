@@ -1,0 +1,3 @@
+# Historical false positive: chained assignment of two boolean recovery flags to True.
+# Only this immutable commit/path/rule/line is exempt; current and other history remain scanned.
+4634281bc1659714311b2cd9fc9edc15a031d28d:tools/ibkr-trader/rad/tenant.py:generic-api-key:147
