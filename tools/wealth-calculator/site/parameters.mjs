@@ -79,14 +79,13 @@ export const groups = [
   ],
   [
     "可选 · 单独调整情景",
-    "卖房时间默认跟随赴澳月，退休金收益跟随 IBKR。清空单项即可恢复跟随。2025年底及以后开始的模拟默认雇主供款12%，特殊合同可改。自动供款：雇主供款后优先使用当年 CC，再按最早到期顺序使用过去5年未用 CC（上一财年末澳洲 Super 低于 A$50万才可用；无澳洲 Super 初始余额假设历史未用）。自动保留财年应税工资至少 A$45,000，避免低税档无效供款，并保留生活现金；税后可投资现金优先进入 Super，按上一财年末余额与 bring-forward 周期自动限额（2026–27：普通 A$130,000；余额低于 A$184万可用 A$39万/3年，A$184万至197万以下可用 A$26万/2年，A$197万至210万以下 A$13万/年，A$210万起为0）。首次 KiwiSaver 转入占额度。预支周期内不能重复取得年度额度；到期重新判断。剩余现金留 IBKR，不主动卖出已有持仓或将卖房本金强制转入。未模拟年龄限制或未公布的未来税表调整。初始澳洲 Super 非零时保守假定无已知历史额度。",
+    "卖房时间默认跟随赴澳月，退休金收益跟随 IBKR。清空单项即可恢复跟随。雇主 Super 供款按现行法定 SG 比例12%计算，不可手动修改；仍受法定 SG 基数上限约束。自动供款：雇主供款后优先使用当年 CC，再按最早到期顺序使用过去5年未用 CC（上一财年末澳洲 Super 低于 A$50万才可用；无澳洲 Super 初始余额假设历史未用）。自动保留财年应税工资至少 A$45,000，避免低税档无效供款，并保留生活现金；税后可投资现金优先进入 Super，按上一财年末余额与 bring-forward 周期自动限额（2026–27：普通 A$130,000；余额低于 A$184万可用 A$39万/3年，A$184万至197万以下可用 A$26万/2年，A$197万至210万以下 A$13万/年，A$210万起为0）。首次 KiwiSaver 转入占额度。预支周期内不能重复取得年度额度；到期重新判断。剩余现金留 IBKR，不主动卖出已有持仓或将卖房本金强制转入。未模拟年龄限制或未公布的未来税表调整。初始澳洲 Super 非零时保守假定无已知历史额度。",
     [
       ["sellNZ", "B 路线卖房时间（从现在起月数）", null, 0, 1, 1200],
       ["sellAU", "C、D 卖奥克兰房时间（从现在起月数）", null, 0, 1, 1200],
       ["salePct", "额外出售成本 (% 房价)", null, 0, 0.1, 100],
       ["pensionReturn", "KiwiSaver / 澳洲 Super 税前年化总回报（含股息，%）", null, -95, 0.01, 100],
       ["nzBonusBasis", "奖金计入供款比例 (%)", null, 0, 1, 100],
-      ["auEmployer", "雇主 Super 供款 (%)", null, 0, 0.1, 100],
     ],
   ],
 
@@ -125,7 +124,7 @@ export const automaticParameters=Object.freeze({
  aptFees:2500,aptDutyOverride:-1,aptOC:2000,aptHolding:3000,aptGrowth:0,
  auCitizenshipMonths:defaultAuCitizenshipMonths,
  investmentTax:1,officialTax:1,hospitalCover:0,
- auLowTax:15,auMedicare:2,auMLS:0,auContribTax:15,auCap:32500,
+ auEmployer:12,auLowTax:15,auMedicare:2,auMLS:0,auContribTax:15,auCap:32500,
  auDivThreshold:250000,auDivRate:15,auTaxIndex:0,
 });
 // Hidden legacy backup schema.
@@ -151,7 +150,6 @@ export function calculationReadiness(parameters,{retirement=false}={}){
    cash:0,ks:0,ausuper:0,bonus:0,other:0,gift:0,rentIn:0,relocate:0,salePct:0,
    chinaAsset:0,chinaSellYear:0,nzBonusBasis:100,return:sp500HistoricalReturn,
    pensionReturn:parameters.return??sp500HistoricalReturn,sellNZ:parameters.move,sellAU:parameters.move,
-   auEmployer:parameters.start>=2025?12:null,
  };
  for(const [key,value] of Object.entries(fallback))effective[key]??=value;
  const inactive=[];
