@@ -8,7 +8,7 @@ from pathlib import Path
 from datetime import date,datetime,timedelta
 from zoneinfo import ZoneInfo
 from urllib.parse import urlencode
-from urllib.request import Request,build_opener,HTTPRedirectHandler
+from urllib.request import Request,build_opener,HTTPRedirectHandler,ProxyHandler
 from .history_import import atomic_json,PrivateHistory,parse_flex
 from .risk import Rejected
 from .eventlog import event
@@ -46,7 +46,7 @@ class NoRedirect(HTTPRedirectHandler):
 def download(action,token,query,**override):
     # Fixed HTTPS endpoint, no redirect or token in any application log.
     url=BASE+action+"?"+urlencode({"t":token,"q":query,"v":"3",**override})
-    with build_opener(NoRedirect()).open(Request(url,headers={"User-Agent":"RadTrader/1.0"}),timeout=20) as response:
+    with build_opener(NoRedirect(),ProxyHandler({})).open(Request(url,headers={"User-Agent":"RadTrader/1.0"}),timeout=20) as response:
         body=response.read(4_000_001)
     if len(body)>4_000_000: raise FlexFailure("flex_report_too_large")
     return body.decode("utf-8")
@@ -188,7 +188,7 @@ class FlexSync:
         self.validate(account,token,query)
         with self.lock:
             self.save({"account":account,"token":token,"query":query,"next_due":0,"status":"configured","schema":11,"freshness_schema":1,
-                       "trades_status":"pending","trades_cursor":None,"trades_next_due":0,"trades_error":None})
+})
             self.generation+=1
         event("flex_sync",outcome="configured")
     def disable(self,account):
@@ -207,18 +207,14 @@ class FlexSync:
                     "last_success":self.config.get("last_success"),"error_code":self.config.get("error_code"),
                     "ranking_status":self.config.get("ranking_status","pending"),
                     "ranking_missing_dates":self.config.get("ranking_missing_dates"),
-                    "ranking_error":self.config.get("ranking_error"),
-                    "trades_status":self.config.get("trades_status","pending"),
-                    "trades_cursor":self.config.get("trades_cursor"),
-                    "trades_error":self.config.get("trades_error")}
+                    "ranking_error":self.config.get("ranking_error")}
     def retry(self,account):
         with self.lock:
             if self.config.get("account")!=account:raise Rejected("请先启用自动同步")
             if self.running:return
             if self.clock()-self.config.get("last_attempt",-1000)<60:
                 raise Rejected("请至少间隔一分钟再同步")
-            self.save({**self.config,"next_due":0,"status":"configured","error_code":None,"ranking_next_due":0,"ranking_cursor":None,"ranking_status":"pending","ranking_error":None,
-                       "trades_next_due":0,"trades_status":"pending" if self.config.get("trades_status")=="section_missing" else self.config.get("trades_status","pending"),"trades_error":None})
+            self.save({**self.config,"next_due":0,"status":"configured","error_code":None,"ranking_next_due":0,"ranking_cursor":None,"ranking_status":"pending","ranking_error":None})
 
     def recent_report(self,cfg):
         # The original daily query works, but a long XML statement may exceed
@@ -495,80 +491,12 @@ class FlexSync:
         finally:
             with self.lock:self.running=False
 
-    def run_trades_once(self):
-        # Entire trade history: scan bounded windows backwards from the
-        # latest confirmed statement to account opening (or the Flex
-        # retention boundary), one request per tick, resumable by cursor.
-        # Works identically for live (U) and paper (DU) accounts; each has
-        # its own Flex token/query and isolated storage.
-        with self.lock:
-            if self.running or not self.config or self.config.get("status")!="ready" or self.clock()<self.config.get("trades_next_due",0):return False
-            if self.config.get("trades_status") in ("complete","section_missing"):return False
-            cfg=self.config.copy();gen=self.generation
-            if cfg.get("ranking_error")=="flex_1018" and self.clock()<cfg.get("ranking_next_due",0):return False
-            data=self.store.read(cfg["account"])
-            if not data.get("portfolio") or not data.get("confirmed_through"):return False
-            last=date.fromisoformat(data["confirmed_through"])
-            retention=date(last.year-4,1,1)
-            target=max(retention,date.fromisoformat(data["account_opened"])) if data.get("account_opened") else retention
-            cursor=date.fromisoformat(cfg["trades_cursor"]) if cfg.get("trades_cursor") else last
-            if cursor<target:
-                self.save({**cfg,"trades_status":"complete","trades_next_due":self.clock()+86400,"trades_error":None})
-                return False
-            start=max(target,cursor-timedelta(days=29))
-            self.running=True
-            self.save({**cfg,"trades_status":"backfilling","trades_next_due":self.clock()+RANKING_BATCH_INTERVAL,"trades_error":None})
-        try:
-            try:
-                xml=self.fetch(cfg["token"],cfg["query"],fd=start.strftime("%Y%m%d"),td=cursor.strftime("%Y%m%d"))
-            except FlexFailure as exc:
-                if exc.code!="flex_report_too_large" or (cursor-start).days<7:raise
-                time.sleep(10)
-                with self.lock:
-                    if gen!=self.generation:return False
-                start=max(start,cursor-timedelta(days=6))
-                xml=self.fetch(cfg["token"],cfg["query"],fd=start.strftime("%Y%m%d"),td=cursor.strftime("%Y%m%d"))
-            with self.lock:
-                if gen!=self.generation:return False
-                updated=self.store.write(cfg["account"],xml)
-                # The returned statement range may shift around holidays;
-                # section presence is proven by any trades window in this
-                # report, not by exact containment of the requested range.
-                covered=bool(parse_flex(xml,cfg["account"]).get("trades_windows"))
-                if not covered:
-                    # Query template lacks the Trades section (or it is
-                    # invalid): stop hammering IBKR and surface it so the
-                    # owner adds the section to this account's query.
-                    self.save({**self.config,"trades_status":"section_missing","trades_next_due":self.clock()+86400,"trades_error":"trades_section_missing"})
-                    event("flex_sync",outcome="trades_section_missing")
-                    return True
-                nxt=start-timedelta(days=1)
-                done=nxt<target
-                self.save({**self.config,"trades_cursor":nxt.isoformat(),
-                           "trades_status":"complete" if done else "backfilling",
-                           "trades_next_due":self.clock()+(86400 if done else RANKING_BATCH_INTERVAL),
-                           "trades_error":None})
-                event("flex_sync",outcome="trades_backfill_batch",position_count=len(updated.get("trades",[])))
-            return True
-        except Exception as exc:
-            code=exc.code if isinstance(exc,FlexFailure) else "report_validation" if isinstance(exc,Rejected) else "network_or_storage"
-            with self.lock:
-                if gen==self.generation:
-                    now=self.clock()
-                    changes={"trades_status":"rate_limited" if code=="flex_1018" else "retry_pending","trades_error":code,"trades_next_due":now+(900 if code=="flex_1018" else 3600)}
-                    if code=="flex_1018":changes["next_due"]=max(self.config["next_due"],now+900)
-                    self.save({**self.config,**changes})
-            event("flex_sync",outcome="trades_backfill_retry",code=code)
-            return False
-        finally:
-            with self.lock:self.running=False
-
     def run_work_once(self):
         # Latest reports always win; one bounded repair job per tick prevents
         # a multi-year opening scan or NAV hole from starving the MTM queue.
         before=self.config
         if self.run_once() or self.config is not before:return
-        jobs=(self.run_trades_once,self.run_ranking_once,self.run_gap_once,self.run_inception_once)
+        jobs=(self.run_ranking_once,self.run_gap_once,self.run_inception_once)
         for offset in range(len(jobs)):
             index=(self.repair_cursor+offset)%len(jobs)
             before=self.config

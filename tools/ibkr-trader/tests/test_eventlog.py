@@ -2,13 +2,14 @@ import contextlib
 import io
 import json
 import unittest
-from rad.eventlog import event,recent,request_context
+from rad.eventlog import event,flush,recent,request_context
 
 class EventLogTests(unittest.TestCase):
     def test_structured_logging_drops_unknown_fields_and_free_text(self):
         with contextlib.redirect_stdout(io.StringIO()) as out:
             event("sdk_error",code=502,stage="unit_test",password="PRIVATE_SECRET",message="PRIVATE_SECRET",error_type="invalid free text")
-        row=json.loads(out.getvalue().split("RAD_EVENT ",1)[1])
+            flush()
+        row=next(json.loads(line.split("RAD_EVENT ",1)[1]) for line in out.getvalue().splitlines() if '"sdk_error"' in line)
         self.assertEqual(row["code"],502)
         self.assertNotIn("password",row)
         self.assertNotIn("message",row)

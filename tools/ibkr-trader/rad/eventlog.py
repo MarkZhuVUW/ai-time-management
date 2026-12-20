@@ -1,5 +1,7 @@
 """Bounded, credential-free diagnostic events shared by the broker and HTTP server."""
+import atexit
 import json
+import queue
 import re
 import threading
 import time
@@ -21,6 +23,51 @@ download_done connected outcome method event client_id live_count delayed_count 
 TOKEN = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 _lock = threading.Lock()
 _events = deque(maxlen=240)
+_print_queue = queue.Queue(maxsize=512)
+_writer_started = False
+
+_writer_thread = None
+
+def _writer():
+    while True:
+        line = _print_queue.get()
+        try:
+            if line is None:
+                return
+            print(line, flush=True)
+        except Exception:
+            pass  # A broken/closed log sink must never kill the writer.
+        finally:
+            _print_queue.task_done()
+
+def _shutdown():
+    # Drain and stop the writer before interpreter finalization, where a
+    # daemon thread printing to stdout can abort the process.
+    flush(timeout=1)
+    try:
+        _print_queue.put_nowait(None)
+    except queue.Full:
+        return
+    if _writer_thread is not None:
+        _writer_thread.join(timeout=1)
+
+def flush(timeout=2):
+    """Wait for queued event lines to print (tests/shutdown)."""
+    deadline = time.monotonic() + timeout
+    while _print_queue.unfinished_tasks and time.monotonic() < deadline:
+        time.sleep(0.005)
+
+def _emit(line):
+    global _writer_started, _writer_thread
+    if not _writer_started:
+        _writer_started = True
+        _writer_thread = threading.Thread(target=_writer, name="rad-eventlog", daemon=True)
+        _writer_thread.start()
+        atexit.register(_shutdown)
+    try:
+        _print_queue.put_nowait(line)
+    except queue.Full:
+        pass  # Never block a request path on a full/blocked log sink.
 _last = {}
 _request_id=ContextVar('rad_request_id',default=None)
 
@@ -55,8 +102,7 @@ def event(name, **fields):
             _last.clear()
         _last[key] = now
         _events.append(data)
-        try:print("RAD_EVENT " + json.dumps(data, separators=(",",":"), ensure_ascii=True), flush=True)
-        except OSError:pass  # An unavailable log sink must not break authentication.
+        _emit("RAD_EVENT " + json.dumps(data, separators=(",",":"), ensure_ascii=True))
 
 def recent():
     with _lock:

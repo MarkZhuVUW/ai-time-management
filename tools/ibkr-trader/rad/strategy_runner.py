@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from datetime import datetime
 
 from .risk import Rejected, number
+from .strategy_accounting import net_allocated_capital
 from .strategy_calendar import next_exit_day, strategy_days, window_state
 from .us_calendar import NY
 
@@ -41,6 +42,7 @@ class StrategyRunner:
         self._stop = threading.Event()
         self._thread = None
         self._reconciled = False
+        self._lag_streak = 0
         self._lock = threading.Lock()
         self._strategy_contracts = {}
 
@@ -111,9 +113,11 @@ class StrategyRunner:
         for fill in trades:
             fills_by_ref.setdefault(fill["order_ref"], []).append(fill)
         healthy = all(ref in local_by_ref for ref in fills_by_ref)
+        lagging_only = healthy
         for ref, matches in broker_by_ref.items():
             if ref not in local_by_ref or len(matches) != 1:
                 healthy = False
+                lagging_only = False
         for local in local_orders:
             ref = local["order_ref"]
             if ref in fills_by_ref:
@@ -130,6 +134,7 @@ class StrategyRunner:
             matches = broker_by_ref.get(ref, [])
             if len(matches) > 1:
                 healthy = False
+                lagging_only = False
                 continue
             if matches:
                 remote = matches[0]
@@ -137,45 +142,71 @@ class StrategyRunner:
                         or str(remote.get("side", "")).upper() != local["side"]
                         or number(remote.get("quantity", 0)) != local["quantity"]):
                     healthy = False
+                    lagging_only = False
                     continue
                 broker_id = str(remote.get("id", ""))
                 if not broker_id.isdigit():
                     healthy = False
+                    lagging_only = False
                     continue
                 try:
                     remote_filled = number(remote.get("filled", "0"))
                 except Rejected:
                     healthy = False
+                    lagging_only = False
                     continue
                 if remote_filled != local["filled_quantity"]:
                     healthy = False
                     continue
                 status = str(remote.get("status", ""))
-                if status in _ACTIVE_STATES:
+                if status in _ACTIVE_STATES or status in {"ApiPending", "PendingSubmit"}:
                     if local["status"] in {"FILLED", "CANCELLED", "REJECTED"}:
                         healthy = False
+                        lagging_only = False
                     elif local["status"] in {"INTENT", "SUBMISSION_UNKNOWN"}:
                         self.store.update_order(self.scope, ref, "ACCEPTED", broker_id)
-                elif status in _CANCELLED_STATES:
-                    if local["status"] in {"FILLED", "REJECTED"}:
+                elif status in _CANCELLED_STATES or status == "Inactive":
+                    # Inactive is IB's terminal rejected/held state; without
+                    # mapping it, reconciliation can never turn healthy.
+                    terminal = "CANCELLED" if status in _CANCELLED_STATES else "REJECTED"
+                    if local["status"] in {"FILLED", "REJECTED", "CANCELLED"} and terminal != local["status"]:
                         healthy = False
+                        lagging_only = False
                     elif local["status"] in {"INTENT", "SUBMISSION_UNKNOWN", "ACCEPTED",
                                             "PARTIALLY_FILLED", "CANCEL_PENDING"}:
                         if local["status"] in {"INTENT", "SUBMISSION_UNKNOWN"}:
                             self.store.update_order(self.scope, ref, "ACCEPTED", broker_id)
-                        self.store.update_order(self.scope, ref, "CANCELLED", broker_id)
+                        self.store.update_order(self.scope, ref, terminal, broker_id)
                 elif status == "Filled":
                     if remote_filled != local["quantity"] or local["status"] != "FILLED":
+                        # Executions may lag orderStatus: lagging, not structural.
                         healthy = False
                 else:
                     healthy = False
+                    lagging_only = False
             elif local["status"] in {"INTENT", "SUBMISSION_UNKNOWN", "ACCEPTED",
                                      "PARTIALLY_FILLED", "CANCEL_PENDING"}:
                 # An intent without broker evidence may already have reached IBKR.
                 if local["status"] == "INTENT":
                     self.store.update_order(self.scope, ref, "SUBMISSION_UNKNOWN")
                 healthy = False
-        if not healthy and not self.store.control_state(self.scope)["global_halt"]:
+                lagging_only = False
+        # Post-fill cash breach: a gap fill beyond the pre-trade estimate
+        # must terminate all strategies, never sit silently negative.
+        for strategy in self.store.list(self.scope, include_archived=True):
+            if number(self.store.cash_balance(self.scope, strategy["id"])) < 0:
+                self.store.terminate_all(
+                    self.scope, mode=self.mode, reason="post_fill_cash_breach")
+                healthy = False
+                lagging_only = False
+                break
+        if healthy:
+            self._lag_streak = 0
+        elif lagging_only and self._lag_streak < 2:
+            # Filled-qty/execution lag: block this tick, halt only if the
+            # mismatch persists across consecutive reconciliations.
+            self._lag_streak += 1
+        elif not self.store.control_state(self.scope)["global_halt"]:
             self.store.set_global_halt(self.scope, True, mode=self.mode)
         self._reconciled = healthy
         return healthy
@@ -195,6 +226,12 @@ class StrategyRunner:
         broker_quantity = number(snapshot["positions"].get(conid, "0"))
         return broker_quantity == self._owned_quantity(conid)
 
+    def _unknown_open_orders(self, snapshot):
+        local_refs = {row["order_ref"]
+                      for row in self.store.orders_for_scope(self.scope)}
+        return [row for row in snapshot.get("open_orders") or []
+                if row.get("ref") not in local_refs]
+
     def verify_strategy(self, strategy_id):
         strategy = next(
             (row for row in self.store.list(self.scope) if row["id"] == strategy_id), None
@@ -203,7 +240,7 @@ class StrategyRunner:
             raise Rejected("找不到策略")
         contract = self.broker.strategy_contract(strategy["symbol"], strategy["currency"])
         snapshot = self._snapshot()
-        if snapshot.get("open_orders") or not self._position_matches(snapshot, contract["conid"]):
+        if self._unknown_open_orders(snapshot) or not self._position_matches(snapshot, contract["conid"]):
             self.store.set_global_halt(self.scope, True, mode=self.mode)
             raise Rejected("账户订单或持仓尚未完成核对；已触发全局停止")
         return True
@@ -211,7 +248,7 @@ class StrategyRunner:
     def verify_all(self):
         self.broker.ready()
         snapshot = self._snapshot()
-        if snapshot.get("open_orders"):
+        if self._unknown_open_orders(snapshot):
             raise Rejected("账户存在未完成订单，不能清除全局停止")
         for strategy in self.store.list(self.scope):
             contract = self.broker.strategy_contract(strategy["symbol"], strategy["currency"])
@@ -305,6 +342,13 @@ class StrategyRunner:
     def _commission_reserve(quantity):
         return number(1) + number(quantity) * number("0.01")
 
+    def _allocation(self, strategy, strategy_cash):
+        if strategy["reinvest_profits"]:
+            return strategy_cash
+        events = self.store.financial_state(
+            self.scope, strategy["id"])["capital_events"]
+        return min(strategy_cash, net_allocated_capital(events))
+
     def _pre_trade_check(self, strategy, action, contract, quantity):
         quantity = int(quantity)
         if quantity < 1:
@@ -343,9 +387,7 @@ class StrategyRunner:
         # Available cash only: settled and balance, never buying power/margin.
         available = min(settled, balance)
         strategy_cash = number(self.store.cash_balance(self.scope, strategy["id"]))
-        allocation = strategy_cash if strategy["reinvest_profits"] else min(
-            strategy_cash, number(strategy["allocated_capital"]))
-        limit = min(available, allocation, order_cap)
+        allocation = self._allocation(strategy, strategy_cash)
         # Reserve cost of every other pending strategy buy in this scope.
         reserved = number(0)
         for local in self.store.orders_for_scope(self.scope, unresolved_only=True):
@@ -355,17 +397,23 @@ class StrategyRunner:
             pending_qty = number(local["quantity"]) - number(local["filled_quantity"])
             if pending_qty <= 0:
                 continue
+            estimate = number(local["estimated_price"]) if local.get("estimated_price") else ask
             if local["currency"] != currency:
                 other = snapshot.get("cash", {}).get(local["currency"])
                 if not isinstance(other, dict) or other.get("fx_nzd") is None:
                     raise Rejected("待处理订单币种汇率无法核实，策略订单已阻止")
-                reserved += (pending_qty * ask * number("1.05")
+                reserved += (pending_qty * estimate * number("1.05")
                              + self._commission_reserve(pending_qty)) * number(other["fx_nzd"]) / fx
             else:
-                reserved += pending_qty * ask * number("1.05") + self._commission_reserve(pending_qty)
-        estimated = quantity * ask * number("1.05") + self._commission_reserve(quantity) + reserved
-        if estimated > limit:
+                reserved += pending_qty * estimate * number("1.05") + self._commission_reserve(pending_qty)
+        own = quantity * ask * number("1.05") + self._commission_reserve(quantity)
+        # Own order must fit this strategy's allocation/order cap; own +
+        # other pending strategy buys must fit actual account cash. Counting
+        # other strategies' reservations against this allocation would make
+        # multi-strategy same-day entry impossible.
+        if own > min(allocation, order_cap) or own + reserved > available:
             self._terminate_all("cash_limit_exceeded")
+        return ask
 
     def run_once(self):
         with self.serialized():
@@ -385,33 +433,40 @@ class StrategyRunner:
             now = float(self.clock())
             current = datetime.fromtimestamp(now, NY).date()
             for strategy in self.store.list(self.scope):
-                if any(
-                    row["strategy_id"] == strategy["id"]
-                    for row in self.store.orders_for_scope(self.scope, unresolved_only=True)
-                ):
-                    continue
-                position = self.store.position(self.scope, strategy["id"])
-                if number(position["quantity"]) > 0:
-                    target_day = next_exit_day(datetime.strptime(position["entry_date"], "%Y-%m-%d").date())
-                    while target_day < current:
-                        target_day = next_exit_day(target_day)
-                    if target_day == current and window_state("EXIT", current, now) == "READY":
-                        self._run_exit(strategy, position, current, now)
-                elif strategy["status"] == "ENABLED" and not control["global_halt"]:
-                    if current.strftime("%A").upper() in strategy_days(strategy):
-                        if window_state("ENTRY", current, now) == "READY":
-                            try:
-                                next_exit_day(current)
-                            except Rejected:
-                                continue
-                            self._run_entry(strategy, current, now)
+                try:
+                    if any(
+                        row["strategy_id"] == strategy["id"]
+                        for row in self.store.orders_for_scope(self.scope, unresolved_only=True)
+                    ):
+                        continue
+                    position = self.store.position(self.scope, strategy["id"])
+                    if number(position["quantity"]) > 0:
+                        target_day = next_exit_day(datetime.strptime(position["entry_date"], "%Y-%m-%d").date())
+                        while target_day < current:
+                            target_day = next_exit_day(target_day)
+                        if target_day == current and window_state("EXIT", current, now) == "READY":
+                            self._run_exit(strategy, position, current, now)
+                    elif strategy["status"] == "ENABLED" and not control["global_halt"]:
+                        if current.strftime("%A").upper() in strategy_days(strategy):
+                            if window_state("ENTRY", current, now) == "READY":
+                                try:
+                                    next_exit_day(current)
+                                except Rejected:
+                                    continue
+                                self._run_entry(strategy, current, now)
+                except Rejected as error:
+                    # One broken strategy must not starve other strategies'
+                    # entries/exits in the same window.
+                    from .eventlog import event
+                    event("strategy_runner", outcome="strategy_tick_failed",
+                          error_type=type(error).__name__)
 
     def _preflight(self, strategy, action, conid):
         snapshot = self._snapshot()
         if not self._position_matches(snapshot, conid):
             self.store.set_global_halt(self.scope, True, mode=self.mode)
             raise Rejected("券商持仓与策略账本不一致；已触发全局停止")
-        if snapshot.get("open_orders"):
+        if self._unknown_open_orders(snapshot):
             raise Rejected("账户存在未完成订单，策略订单暂缓")
         return snapshot
 
@@ -426,9 +481,7 @@ class StrategyRunner:
             raise Rejected("可用现金数据缺失，策略订单已阻止")
         cash = min(number(currency_cash["settled"]), number(currency_cash["balance"]))
         strategy_cash = number(self.store.cash_balance(self.scope, strategy["id"]))
-        allocation = strategy_cash if strategy["reinvest_profits"] else min(
-            strategy_cash, number(strategy["allocated_capital"])
-        )
+        allocation = self._allocation(strategy, strategy_cash)
         order_cap = number(snapshot["max_order_nzd"]) / number(currency_cash["fx_nzd"])
         budget = min(cash, allocation, order_cap)
         # A 5% gap reserve reduces, but cannot eliminate, market-on-close slippage risk.
@@ -447,10 +500,11 @@ class StrategyRunner:
         self._submit(strategy, day, "EXIT", contract, int(number(position["quantity"])))
 
     def _submit(self, strategy, day, action, contract, quantity):
-        self._pre_trade_check(strategy, action, contract, quantity)
+        estimate = self._pre_trade_check(strategy, action, contract, quantity)
         intent = self.store.begin_order(
             self.scope, strategy["id"], day.isoformat(), action, contract["conid"],
             contract["listing_exchange"], quantity, mode=self.mode,
+            estimated_price=str(estimate) if estimate else None,
         )
         if not intent["created"]:
             return

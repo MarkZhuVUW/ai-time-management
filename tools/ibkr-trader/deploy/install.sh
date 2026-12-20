@@ -16,8 +16,15 @@ getent passwd rad-trader >/dev/null || useradd --system --home /var/lib/rad-trad
 install -d -m 0755 /opt/rad-trader/releases
 install -d -m 0700 -o rad-trader -g rad-trader /var/lib/rad-trader
 target="/opt/rad-trader/releases/$release"
-mkdir "$target"
-cp -R "$source_dir/rad" "$source_dir/site" "$target/"
+mkdir "$target" "$target/rad" "$target/site"
+# Same allowlist as deploy/package.py: no retired modules, caches or strays.
+for module in "$source_dir"/rad/*.py; do
+  case "$(basename "$module")" in engine.py|journal.py) continue;; esac
+  install -m 0644 "$module" "$target/rad/"
+done
+for asset in index.html app.js model.js style.css icon.svg manifest.webmanifest gateway.html gateway.js gateway.css gateway-input.js; do
+  install -m 0644 "$source_dir/site/$asset" "$target/site/"
+done
 chown -R root:root "$target"
 chmod -R go-w "$target"
 chown root:root /etc/rad-trader.env

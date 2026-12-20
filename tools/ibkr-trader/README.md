@@ -20,13 +20,17 @@ strategies then show that account), unticked logs into the live account.
 Strategy execution for both Paper and Live exists behind separate
 private-config opt-ins and is disabled by default; see the roadmap.
 Existing functionality has Paper parity: dashboard, performance history,
-P&L calendar/ranking, benchmarks, diagnostics and the entire historical
-trade record all follow the logged-in account. Live and Paper history are
-account-isolated and never mixed. Each account needs its own Activity Flex
-token/query (Paper's are created in the Paper Client Portal; the live token
-cannot read the Paper account), and the query must include the Trades
-section at Execution level for the full trade-history backfill; a missing
-Trades section is surfaced in the UI instead of showing an empty history.
+P&L calendar/ranking, benchmarks and diagnostics all follow the logged-in
+account. P&L Calendar and P&L Ranking are computed over the entire
+account history (full-history totals from inception, with missing report
+days surfaced rather than treated as zero), and each calendar block
+labels its top mover/loser ticker from the same per-symbol MTM
+attribution as Ranking. Live and Paper history are account-isolated and
+never mixed. Each account needs its own Activity Flex token/query
+(Paper's are created in the Paper Client Portal; the live token cannot
+read the Paper account), stored per account on the server only, and the
+query must include the Change in NAV fields for the Calendar/Ranking
+reconciliation bridge.
 No strategy order may use margin: a pre-trade cash guard requires the full
 estimated cost (including commission reserve and pending orders) to fit
 available settled cash and allocated capital, fails closed on stale or

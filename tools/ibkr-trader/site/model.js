@@ -44,8 +44,15 @@ export function accountValuation(account) {
 export function range(points, days, now = new Date()) {
   if (!points.length || days === 'ALL') return points;
   const last = new Date(points.at(-1).date+'T00:00:00Z');
-  // Previous year-end close is the correct opening NAV for YTD.
-  const cutoff = days === 'YTD' ? Date.UTC(last.getUTCFullYear(),0,1)-86400000 : +last - finite(days)*86400000;
+  if(days==='YTD'){
+    // Previous year-end close is the correct opening NAV for YTD: keep
+    // the last statement point before Jan 1 (usually Dec 29/30, not
+    // exactly Dec 31) plus every point in the current year.
+    const jan1=last.getUTCFullYear()+'-01-01';
+    const opening=[...points].reverse().find(p=>p.date<jan1&&(Date.parse(jan1)-Date.parse(p.date))<=14*86400000);
+    return points.filter(p=>p.date>=jan1||p===opening);
+  }
+  const cutoff = +last - finite(days)*86400000;
   return points.filter(p => +new Date(p.date+'T00:00:00Z') >= cutoff);
 }
 export function liveHistory(points,nav,date,confirmedThrough) {
@@ -209,7 +216,11 @@ export function calendarSelection(periods,prefix){
   const start=prefix.length===4?prefix+'-01-01':prefix+'-01';
   const boundary=new Date(Date.parse(start+'T00:00:00Z')-86400000).toISOString().slice(0,10);
   const selected=periods.filter(p=>p.date.startsWith(prefix));
-  const included=selected.filter(p=>p.start>=boundary);
+  // A statement close a few days before the period (year/month-end
+  // trading day, e.g. Dec 29) is the period's opening boundary; a long
+  // cross-boundary interval stays excluded and is reported partial.
+  const included=selected.filter(p=>p.start>=boundary
+    ||(p.start<start&&p.days<=7&&(Date.parse(start)-Date.parse(p.start))<=7*86400000));
   return {included,excluded:selected.length-included.length,total:calendarTotal(included)};
 }
 
@@ -229,7 +240,7 @@ export function rankPnl(days,period='ALL'){
     ranges.push({start,end:day.date});covered.add(day.date);
     for(const row of day.rows){
       const amount=finite(row.amount),old=byId.get(row.conid);
-      byId.set(row.conid,{conid:row.conid,symbol:row.symbol,amount:(old?.amount||0)+amount});
+      byId.set(row.conid,{conid:row.conid,symbol:old?.symbol??row.symbol,amount:(old?.amount||0)+amount});
     }
   }
   const rows=[...byId.values()].map(r=>({...r,amount:Math.round(r.amount*100)/100}));
@@ -237,6 +248,17 @@ export function rankPnl(days,period='ALL'){
   const gains=rows.filter(r=>r.amount>0).sort((a,b)=>b.amount-a.amount||tie(a,b));
   const losses=rows.filter(r=>r.amount<0).sort((a,b)=>a.amount-b.amount||tie(a,b));
   return {gains,losses,flat:rows.length-gains.length-losses.length,days:[...covered].sort(),ranges:ranges.reverse(),profit:gains.reduce((a,r)=>a+r.amount,0),loss:losses.reduce((a,r)=>a+r.amount,0)};
+}
+
+/** Largest absolute per-symbol MTM contributor for a calendar block
+ * (prefix 'YYYY-MM' month, 'YYYY-MM-DD' day, 'ALL' full history), from
+ * the same ranking attribution. Ties break by symbol then conid so the
+ * label is deterministic. Null when the period has no attribution. */
+export function topMover(days,prefix){
+  const {gains,losses}=rankPnl(days,prefix);
+  const best=[gains[0],losses[0]].filter(Boolean)
+    .sort((a,b)=>Math.abs(b.amount)-Math.abs(a.amount)||a.symbol.localeCompare(b.symbol)||a.conid.localeCompare(b.conid))[0];
+  return best?{symbol:best.symbol,amount:best.amount}:null;
 }
 
 export function rankOpenPositions(holdings){

@@ -54,14 +54,20 @@ test('malformed numerical statement data fails closed',()=>{
 });
 test('month boundary: previous calendar close accepted, missing boundary excluded',()=>{
   const p=calendarPeriods([row('2026-01-29',1000),row('2026-02-02',1200),row('2026-02-28',1300),row('2026-03-01',1400)]);
-  const feb=calendarSelection(p,'2026-02');assert.equal(feb.excluded,1);assert.equal(feb.total.amount,100);
+  // Jan 29 is the month-end statement close: the short interval into
+  // February is February P&L, consistent with Portfolio YTD baselines.
+  const feb=calendarSelection(p,'2026-02');assert.equal(feb.excluded,0);assert.equal(feb.total.amount,300);
   const mar=calendarSelection(p,'2026-03');assert.equal(mar.excluded,0);assert.equal(mar.total.amount,100);
   assert.equal(calendarSelection(p,'2026').total.amount,400);
   assert.equal(calendarSelection(p,'2027').total,null);
 });
 test('year boundary does not fabricate annual return',()=>{
+  // Dec 29 year-end close opens the new year (short holiday interval).
   const p=calendarPeriods([row('2025-12-29',1000),row('2026-01-03',1200)]);
-  assert.equal(calendarSelection(p,'2026').excluded,1);assert.equal(calendarSelection(p,'2026').total,null);
+  assert.equal(calendarSelection(p,'2026').excluded,0);assert.equal(calendarSelection(p,'2026').total.amount,200);
+  // A long cross-year interval is still excluded, never allocated.
+  const sparse=calendarPeriods([row('2025-11-03',1000),row('2026-01-03',1200)]);
+  assert.equal(calendarSelection(sparse,'2026').excluded,1);assert.equal(calendarSelection(sparse,'2026').total,null);
   const exact=calendarPeriods([row('2025-12-31',1000),row('2026-01-01',1200)]);
   assert.equal(calendarSelection(exact,'2026').total.amount,200);
 });
@@ -93,4 +99,54 @@ test('YTD calendar and Portfolio reconcile with the same year-end baseline and p
  const partial=[row('2025-12-29',9000),...confirmed.slice(1),live.at(-1)];
  near(calendarSelection(calendarPeriods(partial,true),'2026').total.amount,gain(range(partial,'YTD')).amount);
  near(calendarSelection(calendarPeriods(partial,true),'2026').total.percent,gain(range(partial,'YTD')).percent);
+});
+
+import {topMover,rankPnl} from '../site/model.js';
+const rday=(date,rows,start)=>({date,...(start?{start}:{}),rows:rows.map(([conid,symbol,amount])=>({conid,symbol,amount}))});
+test('top mover: largest absolute contributor, gainer or loser',()=>{
+  const days=[rday('2026-03-02',[['1','AAA',500],['2','BBB',-900]]),
+              rday('2026-03-03',[['1','AAA',300],['2','BBB',100]])];
+  assert.deepEqual(topMover(days,'2026-03'),{symbol:'AAA',amount:800});
+  assert.deepEqual(topMover(days,'2026-03-02'),{symbol:'BBB',amount:-900});
+});
+test('top mover: all-negative period shows top loser',()=>{
+  const days=[rday('2026-03-02',[['1','AAA',-50],['2','BBB',-700]])];
+  assert.deepEqual(topMover(days,'2026-03'),{symbol:'BBB',amount:-700});
+});
+test('top mover: deterministic tie-break and empty period',()=>{
+  const days=[rday('2026-03-02',[['2','ZZZ',400],['1','AAA',-400]])];
+  assert.equal(topMover(days,'2026-03').symbol,'AAA');
+  assert.equal(topMover(days,'2026-04'),null);
+  assert.equal(topMover([],'2026-03'),null);
+});
+test('top mover: long ticker retained for CSS truncation; month vs year scope',()=>{
+  const days=[rday('2025-12-31',[['1','VERYLONGTICKER',9999]]),
+              rday('2026-01-05',[['2','BBB',10]])];
+  assert.equal(topMover(days,'2025-12').symbol,'VERYLONGTICKER');
+  assert.equal(topMover(days,'2026-01').symbol,'BBB');
+  assert.equal(topMover(days,'ALL').symbol,'VERYLONGTICKER');
+});
+test('full-history calendar total equals sum of year selections',()=>{
+  const points=[row('2023-12-29',1000,1000),row('2024-01-02',1100,1000),row('2024-12-31',1200,1000),
+    row('2025-12-30',2000,1500),row('2026-01-02',1950,1500),row('2026-03-02',1900,1500)];
+  const periods=calendarPeriods(points);
+  const all=calendarTotal(periods).amount;
+  const years=['2024','2025','2026'].map(y=>calendarSelection(periods,y).total?.amount||0);
+  assert.equal(all,400);
+  assert.equal(years.reduce((a,b)=>a+b,0),all);
+  // Sparse history: a long cross-year interval is excluded from the year
+  // selection and surfaced, never silently allocated.
+  const sparse=calendarPeriods([row('2024-06-28',1300,1000),row('2025-12-30',2000,1500)]);
+  assert.equal(calendarSelection(sparse,'2025').excluded,1);
+});
+test('ranking all-history net equals sum over full history; missing days surfaced as gaps',()=>{
+  const days=[rday('2024-06-28',[['1','AAA',300]]),rday('2025-12-30',[['1','AAA',-100],['2','BBB',50]])];
+  const all=rankPnl(days,'ALL');
+  assert.equal(all.profit+all.loss,250);
+  assert.deepEqual(all.days,['2024-06-28','2025-12-30']);
+  assert.equal(rankPnl(days,'2026').days.length,0);
+});
+test('YTD range keeps last prior-year statement point as opening',()=>{
+  const points=[row('2025-12-30',1000),row('2026-01-02',1100),row('2026-03-02',1200)];
+  assert.deepEqual(range(points,'YTD').map(p=>p.date),['2025-12-30','2026-01-02','2026-03-02']);
 });

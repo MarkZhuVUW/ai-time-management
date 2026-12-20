@@ -3,7 +3,14 @@ import argparse
 import json
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import Request, build_opener, HTTPRedirectHandler, ProxyHandler
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+def _opener(request, timeout=10):
+    return build_opener(_NoRedirect(), ProxyHandler({})).open(request, timeout=timeout)
 
 PUBLIC_PROBES = {
     "oracle_console": "https://cloud.oracle.com/",
@@ -36,7 +43,7 @@ def classify_http(status, headers=None, body=""):
     return "http_error"
 
 
-def public_probe(name, opener=urlopen):
+def public_probe(name, opener=_opener):
     # Targets are server-owned. No caller URLs, account ids, cookies or tokens.
     if name not in PUBLIC_PROBES:
         raise ValueError("Unknown diagnostic target")

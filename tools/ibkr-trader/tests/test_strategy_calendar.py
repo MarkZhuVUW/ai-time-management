@@ -32,9 +32,9 @@ class StrategyCalendarTests(unittest.TestCase):
         self.assertIsNone(order_window("ENTRY", date(2026, 12, 26)))
         self.assertEqual(next_exit_day(date(2026, 11, 25)), date(2026, 11, 27))
         with self.assertRaises(Rejected):
-            order_window("ENTRY", date(2029, 1, 2))
+            order_window("ENTRY", date(2031, 1, 2))
         with self.assertRaises(Rejected):
-            next_exit_day(date(2028, 12, 29))
+            next_exit_day(date(2030, 12, 31))
 
     def test_weekend_entry_policy_does_not_change_configured_weekdays(self):
         config = {

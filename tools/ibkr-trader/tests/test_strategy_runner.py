@@ -104,8 +104,7 @@ class StrategyRunnerTests(unittest.TestCase):
 
     def test_uncertain_submission_is_halted_and_never_blindly_retried(self):
         self.broker.fail_submission = True
-        with self.assertRaises(Rejected):
-            self.runner.run_once()
+        self.runner.run_once()  # isolated per strategy; state assertions below
         order = self.store.order_history(self.scope, self.strategy["id"])[0]
         self.assertEqual(order["status"], "SUBMISSION_UNKNOWN")
         self.assertTrue(self.store.control_state(self.scope)["global_halt"])
@@ -132,7 +131,7 @@ class StrategyRunnerTests(unittest.TestCase):
         self.assertIn("100", self.broker.contracts)
 
     def test_last_supported_market_day_cannot_open_an_unexitable_position(self):
-        self.now = datetime(2028, 12, 29, 15, 32, tzinfo=NY).timestamp()
+        self.now = datetime(2030, 12, 31, 15, 32, tzinfo=NY).timestamp()
         self.runner.run_once()
         self.assertEqual(self.broker.rows, [])
         self.assertEqual(self.store.order_history(self.scope, self.strategy["id"]), [])
@@ -238,6 +237,10 @@ class StrategyRunnerTests(unittest.TestCase):
                 self.store.set_global_halt(self.scope, False, "RESUME PAPER STRATEGIES")
                 self.broker.rows = [self.broker_row(order["order_ref"], **variant)]
                 self.assertFalse(self.runner.reconcile())
+                if variant == {"filled": "1"}:
+                    # Execution lag: halt only if mismatch persists.
+                    self.assertFalse(self.runner.reconcile())
+                    self.assertFalse(self.runner.reconcile())
                 self.assertTrue(self.store.control_state(self.scope)["global_halt"])
 
     def test_reconcile_cancelled_remote_closes_local_intent(self):
@@ -367,8 +370,7 @@ class StrategyRunnerTests(unittest.TestCase):
     def test_entry_skips_without_settled_cash_or_affordable_quantity(self):
         # Fail closed: missing cash data blocks submission loudly.
         self.broker.cash = {}
-        with self.assertRaises(Rejected):
-            self.runner.run_once()
+        self.runner.run_once()  # fail-closed, isolated per strategy
         self.assertEqual(self.broker.rows, [])
         self.broker.cash = {"USD": {"settled": "1000", "balance": "1000", "fx_nzd": "1.5"}}
         self.broker.ask = "100000"
@@ -378,22 +380,19 @@ class StrategyRunnerTests(unittest.TestCase):
 
     def test_entry_preflight_position_mismatch_halts(self):
         self.broker.positions = {"100": "3"}
-        with self.assertRaises(Rejected):
-            self.runner.run_once()
+        self.runner.run_once()
         self.assertTrue(self.store.control_state(self.scope)["global_halt"])
         self.assertEqual(self.broker.rows, [])
 
     def test_entry_preflight_open_orders_defer_without_halt(self):
         self.broker.rows = [self.broker_row("manual-order")]
-        with self.assertRaises(Rejected):
-            self.runner.run_once()
+        self.runner.run_once()
         self.assertFalse(self.store.control_state(self.scope)["global_halt"])
         self.assertEqual(len(self.broker.rows), 1)
 
     def test_malformed_submission_response_is_unknown_and_halted(self):
         self.broker.submit_response = [{"order_id": "x", "order_status": "Submitted"}]
-        with self.assertRaises(Rejected):
-            self.runner.run_once()
+        self.runner.run_once()
         order = self.store.order_history(self.scope, self.strategy["id"])[0]
         self.assertEqual(order["status"], "SUBMISSION_UNKNOWN")
         self.assertTrue(self.store.control_state(self.scope)["global_halt"])

@@ -100,64 +100,6 @@ def parse_pnl_bridge(ch,first,last):
             components[key]=str(number(ch.get(attr)))
     return [{"date":last,**({"start":first} if first!=last else {}),"components":components}]
 
-def parse_trades(st,account,first,last):
-    """Execution-level trade records from the Trades section.
-
-    Returns (rows, available). A missing/invalid section never breaks the
-    verified NAV import, but availability is reported honestly so sync can
-    tell the owner to add the Trades section to their Flex query instead of
-    silently showing an empty trade history."""
-    section=st.find("Trades")
-    if section is None:
-        event("flex_sync",outcome="trades_section_missing")
-        return [],False
-    rows={}
-    try:
-        for item in section:
-            if item.tag!="Trade":continue
-            detail=(item.get("levelOfDetail") or "EXECUTION").upper()
-            if detail not in ("EXECUTION","ORDER"):continue
-            if item.get("accountId")!=account:raise Rejected("成交记录账户不一致")
-            symbol=item.get("symbol")
-            currency=item.get("currency")
-            side={"BUY":"BUY","B":"BUY","SELL":"SELL","S":"SELL"}.get((item.get("buySell") or "").upper())
-            stamp=item.get("dateTime") or item.get("tradeDate")
-            traded=day(item.get("tradeDate") or stamp)
-            if (not symbol or len(symbol)>80 or not currency or not re.fullmatch(r"[A-Z]{3}",currency)
-                    or side is None or not first<=traded<=last):
-                raise Rejected("成交记录字段不完整")
-            def optional(name):
-                value=item.get(name)
-                return str(number(value)) if value not in (None,"") else None
-            row={"id":None,"date":traded,"datetime":stamp,"symbol":symbol,
-                 "conid":item.get("conid"),"asset_category":item.get("assetCategory"),
-                 "currency":currency,"side":side,"quantity":str(number(item.get("quantity"))),
-                 "price":str(number(item.get("tradePrice"))),"proceeds":optional("proceeds"),
-                 "commission":optional("ibCommission"),"realized_pnl":optional("fifoPnlRealized"),
-                 "open_close":item.get("openCloseIndicator"),"exchange":item.get("exchange") or item.get("listingExchange"),
-                 "order_id":item.get("ibOrderID")}
-            ident=item.get("ibExecID") or item.get("tradeID")
-            if not ident:
-                ident="h:"+hashlib.sha256(json.dumps(row,sort_keys=True).encode()).hexdigest()[:40]
-            if len(ident)>128:raise Rejected("成交记录编号无效")
-            row["id"]=ident
-            previous=rows.get(ident)
-            if previous is not None and previous!=row:raise Rejected("成交记录编号冲突")
-            rows[ident]=row
-    except Rejected:
-        event("flex_sync",outcome="trades_invalid")
-        return [],False
-    event("flex_sync",outcome="trades_available",position_count=len(rows))
-    return sorted(rows.values(),key=lambda r:(r["datetime"] or r["date"],r["id"])),True
-
-def coalesce_windows(windows):
-    merged=[]
-    for first,last in sorted(windows):
-        if merged and first<=(date.fromisoformat(merged[-1][1])+timedelta(days=1)).isoformat():
-            merged[-1][1]=max(merged[-1][1],last)
-        else:merged.append([first,last])
-    return merged
-
 def parse_statement(st,account):
     info=st.find("AccountInformation")
     if st.get("accountId")!=account or info is None or info.get("accountId")!=account or info.get("currency")!="NZD":
@@ -233,11 +175,9 @@ def parse_statement(st,account):
         deposits=sum((v for k,v in flows.items() if k<=d),number(0))
         points.append({"date":d,"value":str(nav_rows[d]),"deposits":str(deposits)})
     inception=bool(opened and (first<=opened or (prior and prior[0]<=opened)) and opening==0)
-    trades,trades_available=parse_trades(st,account,first,last)
     return {"currency":"NZD","pnl_bridge":parse_pnl_bridge(ch,first,last),"method":"CASH_ADJUSTED_GAIN","source":"IBKR Activity Flex XML · "+first+" 至 "+last,
             "inception":inception,"account_opened":opened,"confirmed_through":last,"portfolio":points,"benchmarks":[],
-            "ranking_days":parse_ranking(st,account,first,last),
-            "trades":trades,"trades_windows":[[first,last]] if trades_available else []}
+            "ranking_days":parse_ranking(st,account,first,last)}
 def merge_history(old, new):
     """Join only overlapping verified cumulative ledgers, never infer missing flows."""
     if not old.get("portfolio"): return new
@@ -260,14 +200,7 @@ def merge_history(old, new):
     ranking.update({(p.get("start",p["date"]),p["date"]):p for p in new.get("ranking_days",[])})
     bridge={(p.get("start",p["date"]),p["date"]):p for p in old.get("pnl_bridge",[])}
     bridge.update({(p.get("start",p["date"]),p["date"]):p for p in new.get("pnl_bridge",[])})
-    trades={t["id"]:t for t in old.get("trades",[])}
-    for trade in new.get("trades",[]):
-        previous=trades.get(trade["id"])
-        if previous is not None and previous!=trade:raise Rejected("成交记录编号冲突，请核对报表")
-        trades[trade["id"]]=trade
-    windows=coalesce_windows([list(w) for w in old.get("trades_windows",[])]+[list(w) for w in new.get("trades_windows",[])])
     return {**new,"ranking_days":[ranking[d] for d in sorted(ranking)],"pnl_bridge":[bridge[d] for d in sorted(bridge)],"account_opened":opened,"inception":bool(old.get("inception") or new.get("inception")),
-            "trades":sorted(trades.values(),key=lambda r:(r["datetime"] or r["date"],r["id"])),"trades_windows":windows,
             "confirmed_through":max(old.get("confirmed_through") or max(a),new["confirmed_through"]),
             "source":"IBKR Activity Flex · 已核对合并历史","portfolio":[a[d] for d in sorted(a)]}
 
@@ -279,6 +212,12 @@ def atomic_json(path,data):
             json.dump(data,stream,ensure_ascii=False)
             stream.flush();os.fsync(stream.fileno())
         os.replace(temp,path)
+        try:
+            dir_fd=os.open(path.parent,os.O_RDONLY)
+            try:os.fsync(dir_fd)
+            finally:os.close(dir_fd)
+        except OSError:
+            pass
     finally:
         if os.path.exists(temp): os.unlink(temp)
 

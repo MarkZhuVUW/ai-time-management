@@ -223,7 +223,9 @@ class StrategyStoreTests(unittest.TestCase):
         self.assertEqual(self.store.order_history("owner", item["id"])[0]["status"], "CANCEL_PENDING")
         self.store.update_order("owner", ref, "CANCELLED", "123")
         self.store.record_fill("owner", ref, "exec-2", "100", "BUY", 1, "101", "0", "USD", 91)
-        self.assertEqual(self.store.order_history("owner", item["id"])[0]["status"], "CANCELLED")
+        # Cancel lost the race with execution: fully filled order is FILLED,
+        # otherwise reconciliation can never turn healthy again.
+        self.assertEqual(self.store.order_history("owner", item["id"])[0]["status"], "FILLED")
         self.assertEqual(self.store.position("owner", item["id"])["quantity"], 2)
         with self.assertRaises(Rejected):
             self.store.record_fill("owner", ref, "exec-3", "100", "SELL", 1, "99", "0", "USD", 92)
@@ -320,7 +322,8 @@ class StrategyStoreTests(unittest.TestCase):
             self.store.capital_events("owner", "missing")
         with self.assertRaises(Rejected):
             self.store.fill_history("owner", "missing")
-        self.assertEqual(self.store.order_history("owner", "missing"), [])
+        with self.assertRaises(Rejected):
+            self.store.order_history("owner", "missing")
         self.assertEqual(self.store.position("owner", "missing")["quantity"], 0)
 
         self.enable_strategy("owner", item["id"])

@@ -43,7 +43,7 @@ The existing portfolio and account API retain their read-only behavior:
 | Persist strategies, enforce concurrent limit, and add APIs | Done | Private SQLite store, account-scoped CRUD, lifecycle, audit, order/fill/position ledgers, and snapshots |
 | Paper/Live order integration and market scheduler | Implemented | Opt-in per-mode runner (Gateway TWS path for both modes, Paper Web API retained), MOC/MOO constraints, idempotent intents, reconciliation, and fail-closed calendar windows |
 | Strategy management UI | Done | Responsive configuration, lifecycle and emergency-stop controls, history, valuation chart, and CSV export |
-| Paper parity for existing functionality | Implemented | Dashboard, history, calendar/ranking, benchmarks, diagnostics and entire trade history follow the logged-in account; live/paper isolated (section 6) |
+| Paper parity for existing functionality | Implemented | Dashboard, history, calendar/ranking (full-history totals), benchmarks and diagnostics follow the logged-in account; live/paper isolated (section 6) |
 | Acceptance and integration | Pending | GitHub CI verify (incl. Chromium/WebKit) and Oracle deploy succeeded for the strategy and Paper-toggle releases; broker-owner Paper/Live acceptance, bridge-jar refresh and Paper Flex configuration remain |
 
 Progress is recorded only when work is implemented and verified. Synthetic
@@ -204,7 +204,7 @@ controls and reject unauthorized actions.
 default-off; opening Paper or Live execution remains the owner's separate
 private-config and UI action.
 
-### 6. Paper parity and entire trade history — Implemented; owner Flex setup pending
+### 6. Paper parity and full-history P&L — Implemented; owner Flex setup pending
 
 - [x] Audit every existing feature under Paper login (dashboard/portfolio,
   positions/P&L, performance history, P&L calendar/ranking, benchmarks,
@@ -212,15 +212,21 @@ private-config and UI action.
   history storage, Flex configuration and live-P&L observations are
   account-bound and accept DU accounts; live and Paper data never mix.
   Paper base currency mirrors the live account per IBKR.
-- [x] Parse, merge, dedupe and display the entire historical trade record
-  from the Activity Flex Trades section (Execution level), with a resumable
-  backfill scan to account opening (or the Flex retention boundary),
-  coverage windows, a Trade History view and CSV export — identical
-  capability for live and Paper.
+- [x] P&L Calendar and P&L Ranking computed over the entire account
+  history: calendar all-years total equals the sum of year selections,
+  ranking All-history net sums the full per-symbol MTM history, missing
+  report days are surfaced (never zero-filled), and the ChangeInNAV
+  reconciliation bridge stays intact (FX differences labelled).
+  Calendar month/day blocks label the top mover/loser ticker
+  (▲/▼ symbol, largest absolute MTM contribution, deterministic ties).
 - [x] Per-account Flex configurations in every runtime (legacy single
-  config migrates once); mode-aware Flex guidance in the UI. A Flex query
-  missing the Trades section is surfaced as `section_missing` instead of
-  silently showing an empty history.
+  config migrates once, legacy token file deleted after migration);
+  mode-aware Flex guidance in the UI. Tokens are stored per account on
+  the server private config directory only, never returned to the
+  browser or logged.
+- [x] Owner correction 2026-12-21: the Trade History view/CSV shipped in
+  b8009c0 was not requested and has been removed, including the Flex
+  Trades parsing/backfill backend (not needed for P&L correctness).
 - [x] Tab styling is uniform: one highlighted active tab, all inactive
   tabs (including both P&L tabs) share one background in every state;
   sticky touch hover and P&L coloring cannot leak into tab backgrounds.
@@ -244,12 +250,12 @@ private-config and UI action.
   Live identically.
 - [ ] Owner configuration: Paper needs its own Flex token/query created in
   the Paper Client Portal (the live token cannot read the Paper account),
-  with the Trades section included; then verify the Paper trade-history
-  backfill reaches `complete` on the real account.
+  with Change in NAV fields included; then verify Paper full-history
+  Calendar/Ranking totals on the real account.
 
 **Exit gate:** Paper-login acceptance on the real account shows dashboard,
-history, calendar/ranking and the entire Paper trade record; live behavior
-unchanged in regression tests.
+history and full-history calendar/ranking; live behavior unchanged in
+regression tests.
 
 ## Out of scope
 
@@ -266,3 +272,18 @@ repository work. Do not commit credentials, account identifiers, broker
 reports, cookies, live balances, or private operational records. The project
 `PROGRESS.md` is intentionally ignored by Git and must not be used as a
 substitute for this public roadmap.
+
+
+### 7. Full project review and bug fixing — 2026-12-21
+
+Systematic review (money path, security/concurrency, UI, deploy) with
+regression tests per fix. Highlights: fill-while-cancel-pending no longer
+traps positions; leverage-breach termination leaves strategies HALTED
+(exit-eligible) instead of DISABLED; multiple strategies can submit in
+one window; post-fill cash breach terminates strategies; strategy quotes
+require live (non-delayed) ticks and fresh position downloads; tenant
+pool lock no longer held across requests; strategy scope requires a
+verified broker session; login hashing outside the auth lock; captcha
+pre-throttle; Flex/diagnostics requests ignore environment proxies;
+Trade History removed and calendar top-mover labels added per owner
+correction. Execution remains default-off in both modes.

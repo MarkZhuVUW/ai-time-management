@@ -22,6 +22,10 @@ def build(source, revision, output):
         raise ValueError("Missing application entry point")
     payloads = {}
     for path in paths:
+        name = path.relative_to(source).as_posix()
+        # Fail in CI, not on the host: receiver only accepts these names.
+        if name.startswith("rad/") and not re.fullmatch(r"rad/[a-z_]+[.]py", name):
+            raise ValueError("Runtime module name rejected by receiver: " + name)
         if path.is_symlink() or not path.is_file():
             raise ValueError("Runtime files must be regular files")
         payloads[path.relative_to(source).as_posix()] = path.read_bytes()

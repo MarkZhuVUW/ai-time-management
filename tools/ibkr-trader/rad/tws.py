@@ -1346,17 +1346,28 @@ class TWSReader:
                     "conid": str(conid), "kind": None, "requested": self.clock(),
                     "venue": "SMART", "farm_disconnected": self.session.market_data_down,
                 }
+            set_type = getattr(self.session.client, "reqMarketDataType", None)
             try:
+                # Strategy sizing must never use delayed quotes: request live
+                # data for this quote, restore the dashboard mode after.
+                if callable(set_type):
+                    set_type(1)
                 self.session.client.reqMktData(req_id, contract, "", False, False, [])
                 deadline = time.monotonic() + 8
                 while time.monotonic() < deadline:
                     with self.session.mutex:
                         quote = dict(self.session.quotes.get(req_id, {}))
-                    bid = quote.get(1) or quote.get(66)
-                    ask = quote.get(2) or quote.get(67)
+                    if quote.get("kind") in (3, 4) or (
+                            (quote.get(66) or quote.get(67))
+                            and not (quote.get(1) and quote.get(2))):
+                        raise Rejected("策略订单需要实时行情，延迟行情已阻止下单")
+                    if quote.get("farm_disconnected") or quote.get("error"):
+                        raise Rejected("行情连接已断开，策略订单已阻止")
+                    bid, ask = quote.get(1), quote.get(2)
                     if bid and ask and number(ask) >= number(bid) > 0:
+                        stamp = quote.get("times", {}).get(2, self.clock())
                         return {"bid": str(positive(bid)), "ask": str(positive(ask)),
-                                "timestamp": str(self.clock())}
+                                "timestamp": str(stamp)}
                     if self.session is None or not self.session.connected():
                         raise failure("broker_disconnected", "IBKR 已断开连接，请重新登录")
                     time.sleep(0.05)
@@ -1366,6 +1377,11 @@ class TWSReader:
                     self.session.client.cancelMktData(req_id)
                 except Exception:
                     pass
+                if callable(set_type):
+                    try:
+                        set_type(3)
+                    except Exception:
+                        pass
                 with self.session.mutex:
                     self.session.quotes.pop(req_id, None)
 
@@ -1409,6 +1425,12 @@ class TWSReader:
         with self.lock:
             self._require_execution()
             self.ready()
+            downloaded = self.session.positions_downloaded_at
+            if downloaded is None or self.clock() - downloaded > 15:
+                # Cash/positions must be a fresh completed download, not a
+                # silently-dead subscription cache stamped as now.
+                if not self.session.refresh_positions(self.account):
+                    raise Rejected("账户现金/持仓无法刷新核实，策略订单已阻止")
             summary, values, positions, nav_time, account_time = self.session.fetch(self.account)
             prefixed = any(tag.startswith("$LEDGER-") for tag, _ in values)
             ledger = {(tag.removeprefix("$LEDGER-"), ccy): value

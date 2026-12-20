@@ -54,6 +54,11 @@ def unpack(raw):
             raise DeploymentError("Invalid revision")
         if not (STATIC | {"rad/__init__.py", "rad/server.py"}) <= files.keys():
             raise DeploymentError("Incomplete runtime")
+        # Gateway login assets are all-or-none (old rollback releases have
+        # none): a partial set would deploy a broken IBKR login page.
+        gateway = OPTIONAL_STATIC & files.keys()
+        if gateway and gateway != OPTIONAL_STATIC:
+            raise DeploymentError("Incomplete gateway assets")
         hashes = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
         if hashes != manifest["files"]:
             raise DeploymentError("Release checksum mismatch")
@@ -105,7 +110,7 @@ def healthy(files):
     opener = build_opener(ProxyHandler({}))
     # Verify every public static asset, including CSS-only releases.
     expected = {"/" if name == "site/index.html" else "/" + name.removeprefix("site/"):
-                hashlib.sha256(data).hexdigest() for name, data in files.items() if name in STATIC}
+                hashlib.sha256(data).hexdigest() for name, data in files.items() if name in STATIC | OPTIONAL_STATIC}
     for _ in range(20):
         try:
             with opener.open(HEALTH_ORIGIN + "/health", timeout=2) as response:

@@ -5,7 +5,7 @@ from .risk import Rejected, number
 from .us_calendar import NY, US_EARLY_CLOSE, trading_day
 
 CALENDAR_START = date(2026, 1, 1)
-CALENDAR_END = date(2028, 12, 31)
+CALENDAR_END = date(2030, 12, 31)
 ENTRY_WINDOW_MINUTES = 10
 ENTRY_BUFFER_MINUTES = 10
 EXIT_WINDOW_START = time(9, 0)

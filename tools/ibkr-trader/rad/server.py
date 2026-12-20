@@ -74,7 +74,7 @@ class App:
         self.password = hashlib.pbkdf2_hmac("sha256", password.encode(), self.salt, 200000)
         self.sessions, self.attempts = {}, {}
         self.auth_lock = threading.Lock()
-        self.public_attempts = {"start":deque(),"broker_login":deque()}
+        self.public_attempts = {"start":deque(),"broker_login":deque(),"captcha":deque()}
         self.gateway_login = gateway_login
         self.history_store, self.benchmark_cache = history_store, benchmark_cache
         self.flex_sync=flex_sync
@@ -115,7 +115,7 @@ class App:
     def throttle(self, kind):
         # Global per-service limits cannot be bypassed using spoofed forwarding
         # headers, new browser cookies or a newly reset Gateway login bridge.
-        limit,window={"start":(12,60),"broker_login":(12,300)}[kind]
+        limit,window={"start":(12,60),"broker_login":(12,300),"captcha":(30,60)}[kind]
         with self.auth_lock:
             now=time.monotonic()
             attempts=self.public_attempts[kind]
@@ -131,13 +131,18 @@ class App:
         with self.auth_lock:
             now = time.time()
             self.attempts = {k: [t for t in v if now - t < 300] for k, v in self.attempts.items() if any(now-t < 300 for t in v)}
+            while len(self.attempts) > 256:
+                self.attempts.pop(next(iter(self.attempts)))
             attempts = self.attempts.setdefault(ip, [])
-            if len(attempts) >= 10 or len(self.attempts) > 256:
+            if len(attempts) >= 10:
                 raise Rejected("尝试过多，请五分钟后再试")
             attempts.append(now)
-            actual = hashlib.pbkdf2_hmac("sha256", str(password).encode(), self.salt, 200000)
-            if not hmac.compare_digest(actual, self.password):
-                raise PermissionError()
+        # PBKDF2 outside the lock so login attempts cannot serialize
+        # every session check behind the hash.
+        actual = hashlib.pbkdf2_hmac("sha256", str(password).encode(), self.salt, 200000)
+        if not hmac.compare_digest(actual, self.password):
+            raise PermissionError()
+        with self.auth_lock:
             self.attempts.pop(ip, None)
             return self.new_session(now)
 
@@ -183,6 +188,10 @@ class App:
             raise Rejected("策略需要先登录 IBKR 账户")
         if getattr(broker,"paper",None) is not account.startswith("DU"):
             raise Rejected("策略账户模式无法核实")
+        if hasattr(broker,"verified_session") and not (
+                broker.verified_session and broker.submitted
+                and not broker.reauth_required and broker.lost_since is None):
+            raise Rejected("IBKR 会话尚未核实，策略功能暂不可用")
         return account
 
     def strategy_mode(self, target):
@@ -204,7 +213,18 @@ class App:
         with self._strategy_runner_lock:
             runner=self.strategy_runner
             if runner is not None and runner.scope==account and runner.mode==mode:
-                return runner
+                enabled=getattr(broker,"execution_enabled",None)
+                if not hasattr(broker,"verified_session") and not callable(enabled):
+                    return runner
+                verified=not hasattr(broker,"verified_session") or (
+                    broker.verified_session and broker.submitted
+                    and not broker.reauth_required and broker.lost_since is None)
+                if verified and callable(enabled) and enabled(mode) is True:
+                    return runner
+                try:runner.stop()
+                except Exception:pass
+                self.strategy_runner=None
+                return None
             if runner is not None:
                 try:runner.stop()
                 except Exception:pass
@@ -273,8 +293,8 @@ class App:
         }
 
     def history(self):
+        account=self.history_account()
         if self.history_store is not None:
-            account=self.history_account()
             result=self.history_store.read(account) if account else load(None)
             if account:
                 result["ranking_estimates"]=self.history_store.live_pnl.pending(account,result.get("ranking_days",[]))
@@ -284,10 +304,9 @@ class App:
             series,status=self.benchmark_cache.read()
             result["benchmarks"]=series
             result["benchmark_status"]=status
-        result["sync_enabled"]=self.flex_sync is not None and self.history_account() is not None
+        result["sync_enabled"]=self.flex_sync is not None and account is not None
         if self.flex_sync is not None:
-            result["flex_sync"]=self.flex_sync.status(self.history_account())
-        account=self.history_account()
+            result["flex_sync"]=self.flex_sync.status(account)
         result["mode"]=("PAPER" if account.startswith("DU") else "LIVE") if account else None
         result["paper"]=bool(account and account.startswith("DU"))
         return result
@@ -303,7 +322,7 @@ class App:
     def observe_pnl(self,account,source):
         if not self.history_store or not account:return
         try:self.history_store.live_pnl.record(account,source)
-        except (OSError,ValueError,Rejected):
+        except (OSError,ValueError,Rejected,AttributeError,TypeError):
             event("flex_sync",outcome="live_pnl_cache_write_failed")
 
     def portfolio(self):
@@ -432,6 +451,8 @@ def handler(app):
 
         def do_GET(self):
             try:
+                if self.path.startswith(("http://","https://")):
+                    return self.output(403,{"error":"请求来源无效"})
                 # Browser cross-origin API requests are never legitimate.
                 # Non-browser local diagnostics may omit Fetch Metadata.
                 if self.path.startswith("/api/") and (self.headers.get("Sec-Fetch-Site") in {"cross-site","same-site"} or self.headers.get("Origin") not in (None,app.origin)):
@@ -590,7 +611,8 @@ def handler(app):
                 body = self.body()
                 if self.path == "/api/owner/unlock":
                     if not app.owner_key or set(body)!=( {"password","captcha"} if app.captcha else {"password"} ):return self.output(405,{"error":"设备授权不可用"})
-                    if app.captcha:app.captcha.require(body.get("captcha"))
+                    if app.captcha:
+                        app.throttle("captcha");app.captcha.require(body.get("captcha"))
                     cookie=app.unlock_owner(body["password"],self.client_address[0])
                     return self.output(200,{"trusted":True},cookie=cookie)
                 if self.path in ("/api/login","/api/start"):
@@ -606,7 +628,8 @@ def handler(app):
                         if body:
                             # Fresh proof is required to claim a locked authenticated runtime.
                             # A persistent device cookie alone is deliberately insufficient.
-                            if app.captcha:app.captcha.require(body.get("captcha"))
+                            if app.captcha:
+                                app.throttle("captcha");app.captcha.require(body.get("captcha"))
                             app.unlock_owner(body["password"],self.client_address[0]);fresh=True
                         if app.owner_key and not fresh and not app.owner_device(self.device_token()):
                             event("auth_stage",stage="device_gate",outcome="denied")

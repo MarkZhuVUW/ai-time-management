@@ -1,4 +1,5 @@
 """Pure cash policy. All money enters as decimal strings, never binary floats."""
+import re
 from decimal import Decimal, InvalidOperation, ROUND_CEILING
 
 
@@ -7,6 +8,9 @@ class Rejected(ValueError):
 
 
 def number(value):
+    if isinstance(value, bool) or (isinstance(value, str)
+            and not re.fullmatch(r"[+-]?(?:[0-9]+(?:[.][0-9]*)?|[.][0-9]+)(?:[eE][+-]?[0-9]+)?", value)):
+        raise Rejected("金额无效")
     try:
         result = Decimal(str(value))
     except (InvalidOperation, ValueError):

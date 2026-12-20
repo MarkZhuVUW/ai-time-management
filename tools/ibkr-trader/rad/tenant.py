@@ -297,6 +297,8 @@ class Lease:
     started:float
     touched:float
     logs:deque=field(default_factory=lambda:deque(maxlen=120))
+    refs:int=0
+    releasing:bool=False
 
 class TenantPool:
     def __init__(self,slots,clock=time.monotonic,pending_ttl=300,idle_ttl=900,max_ttl=43200):
@@ -312,9 +314,7 @@ class TenantPool:
         now=self.clock()
         bound=lease.target.engine.broker.account is not None
         return now-lease.started>=self.max_ttl or (not bound and now-lease.started>=self.pending_ttl) or now-lease.touched>=self.idle_ttl
-    def _release(self,token):
-        lease=self.leases.pop(token,None)
-        if lease is None:return
+    def _close_lease(self,lease):
         try:
             lease.target.engine.broker.close()
             lease.slot.release()
@@ -322,10 +322,21 @@ class TenantPool:
             lease.slot.quarantined=True
             event("tenant_slot",outcome="quarantined")
         finally:lease.slot.occupied=False
+    def _release(self,token):
+        # Detach under the pool lock; close outside it. In-flight requests
+        # hold a refcount, so release completes when the last one finishes
+        # instead of blocking (or being blocked by) slow broker reads.
+        with self.lock:
+            lease=self.leases.pop(token,None)
+            if lease is None:return
+            lease.releasing=True
+            close_now=lease.refs==0
+        if close_now:self._close_lease(lease)
     def reap(self):
         with self.lock:
-            for token,lease in list(self.leases.items()):
-                if self.expired(lease):self._release(token)
+            expired=[token for token,lease in list(self.leases.items())
+                     if self.expired(lease)]
+        for token in expired:self._release(token)
     def start(self):
         with self.lock:
             self.reap()
@@ -337,37 +348,49 @@ class TenantPool:
                 raise TenantError("tenant_rate_limited","独立实例启动过于频繁，请稍后重试")
             self.allocations.append(now)
             slot.occupied=True
-            try:
-                target=slot.prepare()
-                if target.engine.broker.submitted or target.engine.broker.account is not None:
-                    raise RuntimeError("Slot not fresh")
-                token,csrf=secrets.token_urlsafe(32),secrets.token_urlsafe(32)
-                now=self.clock()
-                self.leases[token]=Lease(slot,target,csrf,now,now)
-                event("tenant_slot",outcome="allocated")
-                return token,csrf
-            except Exception:
-                try:slot.release()
-                except Exception:slot.quarantined=True
-                slot.occupied=False
-                event("tenant_slot",outcome="prepare_failed")
-                raise TenantError("tenant_unavailable","独立 IBKR 实例未能安全启动；没有连接共享账户") from None
+        try:
+            target=slot.prepare()
+            if target.engine.broker.submitted or target.engine.broker.account is not None:
+                raise RuntimeError("Slot not fresh")
+        except Exception:
+            try:slot.release()
+            except Exception:slot.quarantined=True
+            slot.occupied=False
+            event("tenant_slot",outcome="prepare_failed")
+            raise TenantError("tenant_unavailable","独立 IBKR 实例未能安全启动；没有连接共享账户") from None
+        token,csrf=secrets.token_urlsafe(32),secrets.token_urlsafe(32)
+        now=self.clock()
+        with self.lock:
+            self.leases[token]=Lease(slot,target,csrf,now,now)
+        event("tenant_slot",outcome="allocated")
+        return token,csrf
     @contextmanager
     def access(self,token):
-        # Pin slot ownership for the entire operation, including blocking reads.
-        # A release/reallocation can never race a private API request.
-        # Unknown cookies must not queue behind slow authorized broker reads.
-        # Recheck under the ownership lock before granting access.
+        # Refcount the lease, then run the request WITHOUT the pool lock:
+        # a slow dashboard/reset must never block halt, logout or other
+        # tenants. Release/reallocation still cannot race a request because
+        # closing waits for the refcount to drain.
         if token not in self.leases:raise PermissionError()
         with self.lock:
             lease=self.leases.get(token)
-            if not lease:raise PermissionError()
+            if not lease or lease.releasing:raise PermissionError()
             if self.expired(lease):
-                self._release(token);raise PermissionError()
-            lease.touched=self.clock()
+                expired=True
+            else:
+                expired=False
+                lease.touched=self.clock()
+                lease.refs+=1
+        if expired:
+            self._release(token);raise PermissionError()
+        try:
             yield lease
+        finally:
+            with self.lock:
+                lease.refs-=1
+                close_now=lease.releasing and lease.refs==0
+            if close_now:self._close_lease(lease)
     def logout(self,token):
-        with self.lock:self._release(token)
+        self._release(token)
     def worker(self,stop):
         while not stop.wait(15):self.reap()
     def start_reaper(self):
@@ -561,10 +584,12 @@ class ResidentPool(TenantPool):
             event("tenant_slot",outcome="resident_allocated")
             return token,csrf
     def persist(self,key,lease):
-        account=lease.target.engine.broker.account
-        if account and (not self.state.exists() or self.wall()-self.last_saved>=3600):
-            atomic_json(self.state,{"key":key,"csrf":lease.csrf,"account":account,"expires":self.wall()+self.cookie_age})
-            self.last_saved=self.wall()
+        with self.lock:
+            if self.leases.get(key) is not lease:return
+            account=lease.target.engine.broker.account
+            if account and (not self.state.exists() or self.wall()-self.last_saved>=3600):
+                atomic_json(self.state,{"key":key,"csrf":lease.csrf,"account":account,"expires":self.wall()+self.cookie_age})
+                self.last_saved=self.wall()
     @contextmanager
     def access(self,token):
         key=self.key(token)
@@ -573,7 +598,8 @@ class ResidentPool(TenantPool):
             finally:
                 if self.leases.get(key) is lease:self.persist(key,lease)
     def _release(self,key):
-        if key in self.leases:self.state.unlink(missing_ok=True)
+        with self.lock:
+            if key in self.leases:self.state.unlink(missing_ok=True)
         super()._release(key)
     def lock_session(self,token):
         with self.lock:
@@ -590,7 +616,7 @@ class ResidentPool(TenantPool):
             return True
 
     def logout(self,token):
-        with self.lock:self._release(self.key(token))
+        self._release(self.key(token))
         # Wake the already-running service worker immediately. The old
         # authenticated runtime is destroyed before a fresh one can be used.
         self.wake.set()
@@ -607,13 +633,13 @@ class ResidentPool(TenantPool):
                         finally:lease.slot.occupied=False
                     resident=list(self.leases.values())
                     if self.parked is not None:resident.append(self.parked)
-                    for lease in resident:
-                        now=self.clock()
-                        if lease.target.engine.broker.account and now-lease.touched>30 and now>=self.background_read_at:
-                            self.background_read_at=now+30
-                            try:lease.target.engine.broker.snapshot()
-                            except Exception as exc:
-                                event("tenant_slot",outcome="background_read_failed",error_type=type(exc).__name__,code=getattr(exc,"code","read_failed"))
+                for lease in resident:
+                    now=self.clock()
+                    if lease.target.engine.broker.account and now-lease.touched>30 and now>=self.background_read_at:
+                        self.background_read_at=now+30
+                        try:lease.target.engine.broker.snapshot()
+                        except Exception as exc:
+                            event("tenant_slot",outcome="background_read_failed",error_type=type(exc).__name__,code=getattr(exc,"code","read_failed"))
             except Exception as exc:
                 event("tenant_slot",outcome="resident_check_failed",error_type=type(exc).__name__)
             self.wake.wait(1)

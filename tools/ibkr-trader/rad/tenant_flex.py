@@ -21,8 +21,13 @@ class AccountFlex:
                 if not target.exists():
                     job=FlexSync(target,store)
                     job.save(cfg)
-            # Do not resurrect a token the owner subsequently disabled.
+            # Do not resurrect a token the owner subsequently disabled,
+            # and never leave a second copy of the token on disk.
             (self.root/".legacy-migrated").touch(mode=0o600)
+            try:
+                Path(legacy).unlink(missing_ok=True)
+            except OSError:
+                pass
         for path in self.root.glob("*.json"):
             if len(self.jobs)>=64:break
             job=FlexSync(path,store)

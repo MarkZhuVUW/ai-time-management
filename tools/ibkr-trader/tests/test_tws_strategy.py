@@ -59,6 +59,14 @@ class FakeClient:
     def cancelMktData(self, req_id):
         pass
 
+    def reqMarketDataType(self, kind):
+        self.market_data_type = kind
+
+    def reqAccountUpdates(self, subscribe, account):
+        if subscribe:
+            self.session.selected = account
+            self.session.accountDownloadEnd(account)
+
     def reqAllOpenOrders(self):
         order = SimpleNamespace(orderId=501, orderRef=REF, action="BUY",
                                 totalQuantity=2, account=self.account)

@@ -19,7 +19,7 @@ def classify(paths):
         name = path[len(PROJECT):]
         if name in {"deploy/activate_broker_only.py", "deploy/tenant_supervisor.py", "deploy/bootstrap_tenants.py"}:
             controller = True
-        if name in {"README.md", "PROGRESS.md", "ROADMAP.md", ".gitignore"}:
+        if name in {"README.md", "PROGRESS.md", "ROADMAP.md", "TRADING_STRATEGIES_ROADMAP.md", "AGENTS.md", "deploy/README.md", ".gitignore"}:
             continue
         if name.startswith("site/"):
             frontend = release = True

@@ -98,7 +98,7 @@ class LeverageGuardTests(unittest.TestCase):
         control = self.store.control_state(scope)
         self.assertTrue(control["global_halt"])
         self.assertTrue(control.get("alert"))
-        self.assertTrue(all(s["status"] == "DISABLED" for s in self.store.list(scope)))
+        self.assertTrue(all(s["status"] in {"HALTED", "DISABLED"} for s in self.store.list(scope)))
         events = [row["event"] for row in self.store.audit_history(scope)]
         self.assertIn("LEVERAGE_LIMIT_TERMINATED", events)
 
@@ -183,8 +183,8 @@ class LeverageGuardTests(unittest.TestCase):
         state = self.store.set_global_halt(scope, False, "RESUME PAPER STRATEGIES", mode=mode)
         self.assertFalse(state["global_halt"])
         self.assertFalse(state.get("alert"))
-        # Strategies stay DISABLED until explicitly re-enabled by owner.
-        self.assertTrue(all(s["status"] == "DISABLED" for s in self.store.list(scope)))
+        # Strategies stay stopped (HALTED/DISABLED) until owner resumes; HALTED keeps open positions exit-eligible.
+        self.assertTrue(all(s["status"] in {"HALTED", "DISABLED"} for s in self.store.list(scope)))
 
 
 if __name__ == "__main__":

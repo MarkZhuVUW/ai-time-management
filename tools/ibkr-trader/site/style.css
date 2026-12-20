@@ -224,10 +224,6 @@ nav button{display:flex;align-items:center;gap:8px;min-height:48px;border:1px so
 .paper-toggle input:checked + .paper-switch{background:#2f9e44}
 .paper-toggle input:checked + .paper-switch::after{transform:translateX(22px)}
 .paper-toggle input:focus-visible + .paper-switch{outline:2px solid currentColor;outline-offset:2px}
-.trades-table{width:100%;border-collapse:collapse;font-size:12px;font-variant-numeric:tabular-nums}
-.trades-table th,.trades-table td{padding:7px 6px;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap}
-.trades-table th:first-child,.trades-table td:first-child,.trades-table th:nth-child(2),.trades-table td:nth-child(2){text-align:left}
-#trades{overflow-x:auto;max-height:480px;overflow-y:auto}
 /* Tab state is authoritative and uniform: one highlighted active tab,
    every inactive tab shares the same background. Hover styling only on
    hover-capable pointers so a tapped tab cannot keep a sticky hover
@@ -238,5 +234,6 @@ nav button[aria-current="page"]{background:#263d2b;color:var(--accent);border-co
 @media(hover:none){nav button:not([aria-current="page"]):hover{background:transparent}}
 .section-heading>*{min-width:0}
 #trade-coverage{text-align:right;overflow-wrap:anywhere}
-#trades{max-width:100%}
-.trades-table{min-width:560px}
+
+.pnl-cell-mover{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:clamp(8px,1.4vw,11px);font-weight:600;letter-spacing:.1px;opacity:.92}
+@media(max-width:650px){.pnl-cell-mover{font-size:8px}.pnl-year-grid .pnl-cell-mover{font-size:10px}}

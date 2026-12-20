@@ -23,11 +23,14 @@ _ORDER_STATES = {
 _ORDER_TRANSITIONS = {
     "INTENT": {"SUBMISSION_UNKNOWN", "ACCEPTED", "REJECTED"},
     "SUBMISSION_UNKNOWN": {"ACCEPTED", "REJECTED"},
-    "ACCEPTED": {"CANCEL_PENDING", "CANCELLED"},
-    "PARTIALLY_FILLED": {"CANCEL_PENDING", "CANCELLED"},
-    "CANCEL_PENDING": {"ACCEPTED", "CANCELLED"},
+    "ACCEPTED": {"CANCEL_PENDING", "CANCELLED", "FILLED", "REJECTED"},
+    "PARTIALLY_FILLED": {"CANCEL_PENDING", "CANCELLED", "FILLED", "REJECTED"},
+    # A cancel can lose the race with execution (e.g. MOC after the cancel
+    # cutoff): a fully filled order must still reach FILLED or the position
+    # is trapped behind a permanently unhealthy reconciliation.
+    "CANCEL_PENDING": {"ACCEPTED", "CANCELLED", "FILLED", "REJECTED"},
     "FILLED": set(),
-    "CANCELLED": set(),
+    "CANCELLED": {"FILLED"},
     "REJECTED": set(),
 }
 _UNRESOLVED_ORDER_STATES = {"INTENT", "SUBMISSION_UNKNOWN", "ACCEPTED", "PARTIALLY_FILLED", "CANCEL_PENDING"}
@@ -163,6 +166,9 @@ class StrategyStore:
             control_columns = {row["name"] for row in connection.execute("PRAGMA table_info(strategy_controls)")}
             if "alert" not in control_columns:
                 connection.execute("ALTER TABLE strategy_controls ADD COLUMN alert TEXT")
+            order_columns = {row["name"] for row in connection.execute("PRAGMA table_info(strategy_orders)")}
+            if "estimated_price" not in order_columns:
+                connection.execute("ALTER TABLE strategy_orders ADD COLUMN estimated_price TEXT")
 
     @contextmanager
     def _connection(self):
@@ -274,6 +280,12 @@ class StrategyStore:
                 raise Rejected("策略交易模式与当前登录账户不匹配")
             if normalized["allocated_capital"] != previous["allocated_capital"]:
                 raise Rejected("初始资金不可编辑；请通过资金流水调整")
+            if (normalized["symbol"], normalized["currency"]) != (previous["symbol"], previous["currency"]):
+                filled = connection.execute(
+                    "SELECT COUNT(*) FROM strategy_fills WHERE strategy_id = ?", (strategy_id,)
+                ).fetchone()[0]
+                if filled:
+                    raise Rejected("已有成交记录，标的与币种不可更改；请归档后新建策略")
             cursor = connection.execute(
                 "UPDATE strategies SET config = ?, updated_at = ? "
                 "WHERE id = ? AND scope_hash = ? AND status != 'ARCHIVED'",
@@ -355,10 +367,12 @@ class StrategyStore:
         return self.control_state(scope)
 
     def terminate_all(self, scope, mode="PAPER", reason="leverage_limit"):
-        """Cash-limit breach: halt, disable every strategy, persist alert.
+        """Cash-limit breach: halt, stop every strategy, persist alert.
 
-        Never auto-resumes: clearing requires the mode's explicit resume
-        confirmation, and strategies stay DISABLED until re-enabled."""
+        Active strategies become HALTED (never DISABLED): a strategy holding
+        an overnight position must remain exit-eligible or the position is
+        trapped with no UI/API path out. Never auto-resumes: clearing
+        requires the mode's explicit resume confirmation, then RESUME."""
         scope_hash = self._scope(scope)
         mode = self._mode(mode)
         now = float(self.clock())
@@ -372,8 +386,8 @@ class StrategyStore:
                 (scope_hash, now, alert),
             )
             connection.execute(
-                "UPDATE strategies SET status='DISABLED', updated_at=? "
-                "WHERE scope_hash=? AND status!='ARCHIVED'",
+                "UPDATE strategies SET status='HALTED', updated_at=? "
+                "WHERE scope_hash=? AND status IN ('ENABLED','PAUSED','HALTED')",
                 (now, scope_hash),
             )
             connection.execute(
@@ -506,9 +520,10 @@ class StrategyStore:
             "broker_order_id": row["broker_order_id"],
             # The runner ages terminal orders out of reconciliation by this.
             "created_at": row["created_at"],
+            "estimated_price": row["estimated_price"] if "estimated_price" in row.keys() else None,
         }
 
-    def begin_order(self, scope, strategy_id, trading_date, action, conid, listing_exchange, quantity, mode="PAPER"):
+    def begin_order(self, scope, strategy_id, trading_date, action, conid, listing_exchange, quantity, mode="PAPER", estimated_price=None):
         """Persist the unique daily order intent before any external submission."""
         scope_hash = self._scope(scope)
         if not isinstance(trading_date, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", trading_date):
@@ -551,7 +566,8 @@ class StrategyStore:
                     raise Rejected("策略未启用或全局紧急停止仍启用")
             if action == "EXIT" and number(strategy["position_quantity"]) <= 0:
                 raise Rejected("策略账本没有可退出的持仓")
-            if action == "EXIT" and strategy["status"] not in {"ENABLED", "PAUSED", "HALTED"}:
+            if action == "EXIT" and strategy["status"] not in {
+                    "ENABLED", "PAUSED", "HALTED", "DISABLED"}:
                 raise Rejected("策略状态不允许退出订单")
             if action == "EXIT" and raw_quantity > number(strategy["position_quantity"]):
                 raise Rejected("策略订单数量超过该策略独立持仓")
@@ -578,12 +594,15 @@ class StrategyStore:
                     raise Rejected("同一策略日期的订单意图与已保存订单不匹配")
                 connection.commit()
                 return {"created": False, "order": order}
+            estimate = None
+            if estimated_price is not None:
+                estimate = str(positive(estimated_price))
             connection.execute(
                 "INSERT INTO strategy_orders(order_ref, strategy_id, scope_hash, trading_date, action, conid, "
-                "listing_exchange, symbol, currency, side, order_type, tif, quantity, status, created_at, updated_at) "
-                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'INTENT', ?, ?)",
+                "listing_exchange, symbol, currency, side, order_type, tif, quantity, status, created_at, updated_at, estimated_price) "
+                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'INTENT', ?, ?, ?)",
                 (order_ref, strategy_id, scope_hash, trading_date, action, conid, listing_exchange,
-                 config["symbol"], config["currency"], side, order_type, tif, int(raw_quantity), now, now),
+                 config["symbol"], config["currency"], side, order_type, tif, int(raw_quantity), now, now, estimate),
             )
             connection.execute(
                 "INSERT INTO strategy_audit(scope_hash, strategy_id, event, details, created_at) "
@@ -637,13 +656,14 @@ class StrategyStore:
                     "WHERE id = ? AND scope_hash = ?",
                     (-1 if old_unresolved else 1, now, row["strategy_id"], scope_hash),
                 )
-            connection.execute(
-                "INSERT INTO strategy_audit(scope_hash, strategy_id, event, details, created_at) "
-                "VALUES(?, ?, 'ORDER_STATE', ?, ?)",
-                (scope_hash, row["strategy_id"], json.dumps(
-                    {"order_ref": order_ref, "from": row["status"], "to": state}, separators=(",", ":")
-                ), now),
-            )
+            if state != row["status"]:
+                connection.execute(
+                    "INSERT INTO strategy_audit(scope_hash, strategy_id, event, details, created_at) "
+                    "VALUES(?, ?, 'ORDER_STATE', ?, ?)",
+                    (scope_hash, row["strategy_id"], json.dumps(
+                        {"order_ref": order_ref, "from": row["status"], "to": state}, separators=(",", ":")
+                    ), now),
+                )
             updated = connection.execute(
                 "SELECT * FROM strategy_orders WHERE order_ref = ?", (order_ref,)
             ).fetchone()
@@ -752,9 +772,12 @@ class StrategyStore:
                  str(new_cost), str(new_realized), str(new_fees), now),
             )
             total_filled = filled + fill_qty
-            next_state = order["status"] if order["status"] in {"CANCEL_PENDING", "CANCELLED"} else (
-                "FILLED" if total_filled == order["quantity"] else "PARTIALLY_FILLED"
-            )
+            if total_filled == order["quantity"]:
+                next_state = "FILLED"
+            elif order["status"] in {"CANCEL_PENDING", "CANCELLED"}:
+                next_state = order["status"]
+            else:
+                next_state = "PARTIALLY_FILLED"
             connection.execute(
                 "UPDATE strategy_orders SET filled_quantity = ?, average_fill_price = ?, status = ?, updated_at = ? "
                 "WHERE order_ref = ? AND scope_hash = ?",
@@ -800,6 +823,12 @@ class StrategyStore:
     def order_history(self, scope, strategy_id):
         scope_hash = self._scope(scope)
         with self._connection() as connection:
+            exists = connection.execute(
+                "SELECT 1 FROM strategies WHERE id=? AND scope_hash=?",
+                (strategy_id, scope_hash),
+            ).fetchone()
+            if exists is None:
+                raise Rejected("找不到策略")
             rows = connection.execute(
                 "SELECT * FROM strategy_orders WHERE strategy_id = ? AND scope_hash = ? "
                 "ORDER BY created_at, order_ref",
@@ -932,6 +961,7 @@ class StrategyStore:
         if mark_price is not None:
             mark_price = positive(mark_price)
         with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
             exists = connection.execute(
                 "SELECT 1 FROM strategies WHERE id=? AND scope_hash=? AND status!='ARCHIVED'",
                 (strategy_id, scope_hash),
@@ -965,6 +995,7 @@ class StrategyStore:
                 "WHERE scope_hash=? AND strategy_id=? AND snapshot_date=?",
                 (scope_hash, strategy_id, snapshot["date"]),
             ).fetchone()
+            connection.commit()
         return dict(row)
 
     def performance_history(self, scope, strategy_id):
@@ -1013,8 +1044,22 @@ class StrategyStore:
                 (strategy_id, scope_hash),
             ).fetchall()
             current_capital = net_allocated_capital([dict(row) for row in events])
-            if event_type in {"WITHDRAWAL", "TRANSFER"} and value > current_capital:
-                raise Rejected("资金流水不能超过策略净投入资本")
+            if event_type in {"WITHDRAWAL", "TRANSFER"}:
+                # Cap at actual virtual cash, not net allocated capital:
+                # after a realized loss, withdrawing the full allocated
+                # amount would drive cash negative and break valuation.
+                cash = current_capital
+                for fill in connection.execute(
+                        "SELECT o.side, f.quantity, f.price, f.commission "
+                        "FROM strategy_fills f JOIN strategy_orders o "
+                        "ON o.order_ref=f.order_ref "
+                        "WHERE f.strategy_id=? AND f.scope_hash=?",
+                        (strategy_id, scope_hash)):
+                    notional = number(fill["quantity"]) * number(fill["price"])
+                    fee = number(fill["commission"])
+                    cash += -notional - fee if fill["side"] == "BUY" else notional - fee
+                if value > min(current_capital, cash):
+                    raise Rejected("资金流水不能超过策略可用现金")
 
             transfer_id = secrets.token_urlsafe(18) if event_type == "TRANSFER" else None
             entries = []

@@ -1,5 +1,8 @@
 """Attended native login, no credential storage or trading commands."""
+import hashlib
+import hmac
 import re
+import secrets
 import socket
 import struct
 import threading
@@ -32,6 +35,7 @@ class GatewayLogin:
         self.path, self.clock = path, clock
         self.lock = threading.Lock()
         self.results, self.attempts = {}, []
+        self._bind_key = secrets.token_bytes(32)
 
     @staticmethod
     def read(channel, size):
@@ -85,7 +89,14 @@ class GatewayLogin:
         try:
             now = self.clock()
             self.results = {key: value for key, value in self.results.items() if now-value[0] < 300}
-            if attempt in self.results: return self.results[attempt][1]
+            bind = hmac.new(self._bind_key,
+                            (body["username"] + "\0" + str(paper)).encode(),
+                            hashlib.sha256).hexdigest()
+            if attempt in self.results:
+                stored_bind, result = self.results[attempt][1], self.results[attempt][2]
+                if not hmac.compare_digest(stored_bind, bind):
+                    raise Rejected("登录请求标识与本次登录不匹配")
+                return result
             self.attempts = [value for value in self.attempts if now-value < 300]
             if len(self.attempts) >= 3: return response("rate_limited")
             ready = self.status()
@@ -94,7 +105,7 @@ class GatewayLogin:
             if not ready["can_submit"]: return {**ready,"submitted":False}
             self.attempts.append(now)
             # Record uncertainty BEFORE transmission. Never retry a lost reply.
-            self.results[attempt] = (now, response("uncertain"))
+            self.results[attempt] = (now, bind, response("uncertain"))
             event("bridge_submit",stage="forward_to_gateway")
             try:
                 # LOGIN_PAPER keeps the live wire format byte-identical for
@@ -107,6 +118,6 @@ class GatewayLogin:
             except (OSError,ValueError,UnicodeError) as exc:
                 event("bridge_error",stage="submit",error_type=type(exc).__name__)
                 result=response("uncertain")
-            self.results[attempt] = (now, result)
+            self.results[attempt] = (now, bind, result)
             return result
         finally: self.lock.release()

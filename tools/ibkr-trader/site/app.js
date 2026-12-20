@@ -1,4 +1,4 @@
-import {releaseChange,accountValuation,positionSessions,benchmarkNames,finite,range,gain,portfolioCurve,comparison,benchmarkNzd,indexCurve,benchmarkSummary,liveHistory,nearest,path,sortPositions,netLiqPercent,accountDailyPnl,positionCostReturn,calendarPeriods,calendarTotal,calendarMonth,calendarSelection,rankLatestPnl,rankOpenPositions,reconcilePnl} from './model.js';
+import {releaseChange,accountValuation,positionSessions,benchmarkNames,finite,range,gain,portfolioCurve,comparison,benchmarkNzd,indexCurve,benchmarkSummary,liveHistory,nearest,path,sortPositions,netLiqPercent,accountDailyPnl,positionCostReturn,calendarPeriods,calendarTotal,calendarMonth,calendarSelection,topMover,rankLatestPnl,rankOpenPositions,reconcilePnl} from './model.js';
 const $=id=>document.getElementById(id);
 // Persist only explicitly chosen UI preferences, never credentials, account data,
 // broker identity, session tokens, or automatically inferred account history.
@@ -89,7 +89,7 @@ function showOwnerProof(recover=false){
   ensureCaptcha();entryControls();
 }
 let brokerOnly=false,ownerUnlock=false,ownerReauth=false,residentMode=false;
-let csrf='',account=null,history={portfolio:[],benchmarks:[]},currentRange=preferences.range||'ALL',plotted=[],poll=null,busy=false,selectedPoint=0,selectedChartDate=null;
+let csrf='',account=null,accountPaper=null,historyEpoch=0,history={portfolio:[],benchmarks:[]},currentRange=preferences.range||'ALL',plotted=[],poll=null,busy=false,selectedPoint=0,selectedChartDate=null;
 let strategyRows=[],strategyControl={global_halt:true},strategyExecutionEnabled=false,strategyMode=null,strategyRequest=false,strategyReloadPending=false,strategyEpoch=0;
 let strategyLoading=false,strategyLoaded=false,strategyLoadError='',strategyUpdatedAt=null,strategyOffline=false;
 let valuation=accountValuation(null);
@@ -238,36 +238,10 @@ function clearBrokerLogin(){
   beginBrokerCheck();
 }
 function node(tag,text,className=''){const e=document.createElement(tag);e.textContent=text;if(className)e.className=className;return e;}
-let tradesSignature='';
-function renderTrades(){
-  const trades=history.trades||[],windows=history.trades_windows||[],sync=history.flex_sync||{};
-  const signature=[history.mode,trades.length,trades.at(-1)?.id,JSON.stringify(windows),sync.trades_status,sync.status].join('|');
-  if(signature===tradesSignature)return;tradesSignature=signature;
-  const mode=history.mode==='PAPER'?'Paper Trading':history.mode==='LIVE'?'Live':'';
-  $('trade-count').textContent=String(trades.length);$('trade-count').hidden=!trades.length;
-  $('trade-coverage').textContent=(mode?mode+' · ':'')+(windows.length?'Coverage '+windows.map(w=>w[0]+' → '+w[1]).join(', '):'Entire historical executions');
-  const labels={complete:'全部历史成交已回填完成',backfilling:'正在回填全部历史成交…',pending:'等待回填全部历史成交',section_missing:'Flex Query 缺少 Trades section，请在该账户的 Activity Flex Query 中加入 Trades（Execution 明细）后重新同步',retry_pending:'成交回填等待重试',rate_limited:'IBKR 限流，成交回填稍后继续'};
-  $('trades-status').textContent=sync.status==='not_configured'?'尚未配置该账户的 Flex 同步；实盘与 Paper 各自需要自己的 Token 与 Query ID。':(labels[sync.trades_status]||'');
-  $('trades-export').hidden=!trades.length;
-  const box=$('trades');
-  if(!trades.length){box.replaceChildren(node('p',sync.status==='not_configured'?'配置 Flex 同步后，这里显示该账户的全部历史成交':'暂无已核实成交记录','empty'));return;}
-  const table=node('table','','trades-table'),head=node('tr');
-  for(const label of ['Date','Symbol','Side','Qty','Price','Commission','Realized P&L'])head.append(node('th',label));
-  table.append(head);
-  for(const trade of [...trades].reverse().slice(0,500)){
-    const row=node('tr');
-    for(const value of [trade.date,trade.symbol,trade.side,trade.quantity,trade.price+' '+trade.currency,trade.commission??'—',trade.realized_pnl??'—'])row.append(node('td',String(value)));
-    table.append(row);
-  }
-  box.replaceChildren(table);
-  if(trades.length>500)box.append(node('p','Showing latest 500 of '+trades.length+' trades; export CSV for the entire history.','footnote'));
-}
-$('trades-export').addEventListener('click',()=>{
-  const fields=['date','datetime','symbol','conid','asset_category','currency','side','quantity','price','proceeds','commission','realized_pnl','open_close','exchange','order_id','id'];
-  const csv=[fields.join(','),...(history.trades||[]).map(t=>fields.map(f=>'"'+String(t[f]??'').replaceAll('"','""')+'"').join(','))].join('\n');
-  const link=document.createElement('a');link.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));link.download='rad-trader-trades-'+(history.mode||'account').toLowerCase()+'.csv';link.click();URL.revokeObjectURL(link.href);
-});
-function notify(message){const el=$('notice');if(el.textContent===message&&el.hidden===!message)return;el.textContent=message;el.hidden=!message;if(message)reveal(el);}
+function notify(message){
+  const open=document.querySelector('dialog[open]');
+  if(open&&message){let status=open.querySelector('[data-dialog-status]');if(!status){status=node('p','','footnote');status.dataset.dialogStatus='';status.setAttribute('role','alert');open.append(status);}status.textContent=message;}
+  const el=$('notice');if(el.textContent===message&&el.hidden===!message)return;el.textContent=message;el.hidden=!message;if(message)reveal(el);}
 function gatewayButtons(connected,checking=false){
   if(!brokerOnly)return;
   document.querySelectorAll('[data-gateway-open]').forEach(button=>button.hidden=connected||checking||!csrf||button.id!=='gateway-open');
@@ -285,8 +259,11 @@ function clearAccount(message='账户未连接',checking=false){
 function clearPrivate(){
   selectPage('overview');$('pnl-detail').hidden=true;document.querySelector('[data-page="calendar"]').hidden=true;document.querySelector('[data-page="ranking"]').hidden=true;rankingMode=preferences.rankingMode||'gains';$('ranking-period').value=preferences.rankingPeriod||'ALL';calendarDate=preferences.calendarDate||'';calendarSelected=preferences.calendarSelected||'';
   document.querySelector('[data-page="strategies"]').hidden=true;strategyEpoch++;strategyRequest=false;strategyReloadPending=false;strategyRows=[];strategyControl={global_halt:true};strategyExecutionEnabled=false;strategyMode=null;strategyLoading=false;strategyLoaded=false;strategyLoadError='';strategyUpdatedAt=null;strategyOffline=false;renderStrategies();
-  resetRecovery();csrf='';clearTimeout(poll);cancelReads();manualHistoryPending=false;clearAccount();lastHistoryRead=0;history={portfolio:[],benchmarks:[],trades:[],trades_windows:[]};tradesSignature='';renderChart();renderRanking();renderTrades();
+  resetRecovery();csrf='';clearTimeout(poll);cancelReads();manualHistoryPending=false;clearAccount();lastHistoryRead=0;history={portfolio:[],benchmarks:[]};renderChart();renderRanking();
   $('flex-token').value='';$('flex-query').value='';$('flex-status').textContent='';$('history-source').textContent='';$('diagnostics-output').textContent='尚未检查';
+  for(const dialog of document.querySelectorAll('dialog[open]'))dialog.close();
+  for(const form of document.querySelectorAll('#strategy-form,#strategy-capital-form'))form.reset();
+  accountPaper=null;historyEpoch++;
   $('workspace').hidden=true;$('login-card').hidden=false;
   $('gateway-open').hidden=true;
   clearBrokerLogin();$('gateway-dialog').close();
@@ -328,6 +305,16 @@ function renderDailyPnl(){
 }
 function renderAccount(data){
   const wasConnected=Boolean(account);
+  if(accountPaper!==null&&Boolean(data.paper)!==accountPaper){
+    // Paper<->Live switch in the same website session: never render the
+    // previous account's history/strategy/Flex state against this one.
+    historyEpoch++;history={portfolio:[],benchmarks:[]};lastHistoryRead=0;
+    manualHistoryPending=true;calendarSignature='';calendarPoints=null;
+    rankingSignature='';strategyEpoch++;strategyRows=[];strategyLoaded=false;
+    strategyMode=null;$('flex-query').value='';$('flex-token').value='';
+    renderCalendar();renderRanking();renderStrategies();
+  }
+  accountPaper=Boolean(data.paper);
   account=data;
   valuation=accountValuation(data);
   const {nav:displayedNav,date,time,estimated}=valuation;
@@ -503,7 +490,7 @@ async function refresh(withHistory=true){
       manualHistoryPending=false;historyRunning=true;renderRanking();
       // History network requests must not delay the one-second quote loop.
       void (async()=>{
-        try{const data=await api('/api/history');if(csrf&&csrf===session){if(!history.portfolio.length&&data.portfolio.length&&!preferences.calendarDate){calendarDate=liveHistory(data.portfolio,valuation.nav,valuation.date,data.confirmed_through).at(-1).date.slice(0,7);calendarSelected='';}history=data;lastHistoryRead=Date.now();$('history-source').textContent='来源：'+history.source;renderChart(true);}}
+        try{const epoch=historyEpoch;const data=await api('/api/history');if(csrf&&csrf===session&&epoch===historyEpoch){if(!history.portfolio.length&&data.portfolio.length&&!preferences.calendarDate){calendarDate=liveHistory(data.portfolio,valuation.nav,valuation.date,data.confirmed_through).at(-1).date.slice(0,7);calendarSelected='';}history=data;lastHistoryRead=Date.now();$('history-source').textContent='来源：'+history.source;renderChart(true);}}
         catch(error){if(current()&&account)notify(error.message);}
         finally{historyRunning=false;if(csrf===session)renderRanking();}
       })();
@@ -823,9 +810,8 @@ function renderChart(keepSelection=false) {
   const failures={flex_1012:'Token 已过期',flex_1015:'Token 或 Query ID 无效',report_validation:'IBKR 报表缺少所需数据或校验失败',network_or_storage:'连接或存储错误'};
   $('flex-status').textContent=(labels[sync.status]||'')+(saved?' · 设置已保存':'')+(sync.last_success?' · 最近成功 '+new Date(sync.last_success*1000).toLocaleString('en-NZ'):'')+(sync.error_code?' · '+(failures[sync.error_code]||'IBKR 返回错误')+' ('+sync.error_code+')':'');
   $('flex-guide').textContent=history.mode==='PAPER'?
-    'Paper 账户需要自己的 Flex Token 与 Query ID：在 Paper Client Portal 的 Performance & Reports → Flex Queries 创建 Activity Flex Query（包含 Trades 的 Execution 明细及其余历史 section），再生成 Token 填在这里。实盘的 Token 不能用于 Paper。历史每日自动更新并回填全部成交。':
-    '设置只需填写一次。Activity Flex Query 需包含 Trades 的 Execution 明细，才能回填全部历史成交。历史每日自动更新，失败时可立即重试；关闭同步会删除授权。';
-  renderTrades();
+    'Paper 账户需要自己的 Flex Token 与 Query ID：在 Paper Client Portal 的 Performance & Reports → Flex Queries 创建 Activity Flex Query（包含 Change in NAV 全部字段及其余历史 section），再生成 Token 填在这里。实盘的 Token 不能用于 Paper。P&L Calendar 与 Ranking 按全部历史计算并每日自动更新。':
+    '设置只需填写一次。Activity Flex Query 需包含 Change in NAV 全部字段，P&L Calendar 与 Ranking 才能按全部历史对账。历史每日自动更新，失败时可立即重试；关闭同步会删除授权。';
   const {all}=performancePoints(),points=range(all,currentRange),inception=currentRange==='ALL'&&history.inception===true,profit=gain(points,inception);
   const provisional=points.at(-1)?.provisional===true;
   const statementOnly=Boolean(history.portfolio.length&&!provisional);
@@ -867,7 +853,7 @@ let lastPointer=null,keyboardChartNav=false;
 $('chart').addEventListener('pointermove',event=>{if(keyboardChartNav){if(!lastPointer){lastPointer=[event.clientX,event.clientY];return;}if(Math.abs(lastPointer[0]-event.clientX)<=10&&Math.abs(lastPointer[1]-event.clientY)<=10)return;keyboardChartNav=false;}lastPointer=[event.clientX,event.clientY];if(event.pointerType==='mouse'||event.buttons){const r=$('chart').getBoundingClientRect();showPoint(((event.clientX-r.left)/r.width*900-20)/860);}});
 $('chart').addEventListener('keydown',event=>{if(['ArrowLeft','ArrowRight'].includes(event.key)){event.preventDefault();keyboardChartNav=true;lastPointer=null;const current=plotted.findIndex(p=>p.date===selectedChartDate);const base=current>=0?current:selectedPoint;showPoint((base+(event.key==='ArrowRight'?1:-1))/Math.max(1,plotted.length-1));}});
 $('benchmark').addEventListener('change',()=>{remember('benchmark',$('benchmark').value);renderChart();reveal($('chart'));});
-document.querySelectorAll('[data-range]').forEach(button=>button.addEventListener('click',()=>{currentRange=button.dataset.range;remember('range',currentRange);document.querySelectorAll('[data-range]').forEach(b=>b.classList.toggle('selected',b===button));renderChart();reveal($('chart'));}));
+document.querySelectorAll('[data-range]').forEach(button=>button.addEventListener('click',()=>{currentRange=button.dataset.range;remember('range',currentRange);document.querySelectorAll('[data-range]').forEach(b=>{b.classList.toggle('selected',b===button);b.setAttribute('aria-pressed',String(b===button));});renderChart();reveal($('chart'));}));
 
 addEventListener('offline',()=>{clearTimeout(poll);clearAccount('网络离线');strategyOffline=true;renderStrategyStatus();notify('离线状态，未缓存账户数据');});
 addEventListener('online',()=>{strategyOffline=false;renderStrategyStatus();if(csrf){if($('gateway-dialog').open)resumeBrokerDialog();else{refresh();if(!document.querySelector('[data-view="strategies"]').hidden)void loadStrategies();}}});
@@ -991,6 +977,7 @@ function renderStrategyStatus(){
 }
 function renderStrategies(){
   renderStrategyStatus();
+  $('strategy-eyebrow').textContent=(strategyMode==='LIVE'?'LIVE':'PAPER')+' · INDEPENDENT CAPITAL · '+(strategyExecutionEnabled?'EXECUTION CONFIGURED':'EXECUTION DEFAULT OFF');
   const rows=strategyRows.filter(item=>item.status!=='ARCHIVED');
   $('strategy-count').textContent=rows.length+' / 10 Strategies';
   $('strategy-active-count').textContent=String(rows.filter(item=>['ENABLED','PAUSED','HALTED'].includes(item.status)).length);
@@ -1014,10 +1001,11 @@ function renderStrategies(){
     }
   }else if(!strategyExecutionEnabled){
     safety.hidden=false;safety.append(node('strong',(strategyMode==='LIVE'?'LIVE':'PAPER')+' execution is not configured.'));
-    safety.append(node('p','Strategy records stay disabled; no broker orders can be submitted.','footnote'));
+    if(strategyControl.alert)safety.append(node('p','⚠ '+strategyControl.alert+' Strategies are halted; manual resume confirmation is required.','footnote'));
+    safety.append(node('p','No broker orders can be submitted while execution is not configured.','footnote'));
   }else if(strategyControl.global_halt){
     safety.hidden=false;safety.append(node('strong','Global emergency stop is active.'));
-    if(strategyControl.alert)safety.append(node('p','⚠ '+strategyControl.alert+' All strategies are disabled; manual resume confirmation is required.','footnote'));
+    if(strategyControl.alert)safety.append(node('p','⚠ '+strategyControl.alert+' Strategies are halted (exits remain eligible); manual resume confirmation is required.','footnote'));
     safety.append(node('p','New entries are blocked; reconciled pending entries receive a cancellation request. Existing exits remain eligible.','footnote'));
     const clear=node('button','Clear Global Stop','secondary');clear.type='button';
     clear.addEventListener('click',()=>action(async()=>{
@@ -1094,13 +1082,12 @@ function renderStrategies(){
     const performance=node('button','Performance','secondary');performance.type='button';performance.addEventListener('click',()=>action(()=>showStrategyPerformance(item,card,actions)));
     const exportButton=node('button','CSV Export','secondary');exportButton.type='button';exportButton.addEventListener('click',()=>action(()=>downloadStrategyCSV(item)));
     actions.append(capitalButton,historyButton,orderHistory,fills,audit,performance,exportButton,edit,archive);
-    if(strategyExecutionEnabled&&!strategyControl.global_halt){
-      if(item.status==='DISABLED'){const enable=node('button','Enable','secondary');enable.type='button';enable.addEventListener('click',()=>strategyLifecycle(item,'ENABLE'));actions.append(enable);}
-      if(item.status==='ENABLED'){const pause=node('button','Pause','secondary');pause.type='button';pause.addEventListener('click',()=>strategyLifecycle(item,'PAUSE'));const halt=node('button','Stop','danger');halt.type='button';halt.addEventListener('click',()=>strategyLifecycle(item,'HALT'));actions.append(pause,halt);}
-      if(item.status==='PAUSED'||item.status==='HALTED'){
-        const resume=node('button','Resume','secondary');resume.type='button';resume.addEventListener('click',()=>strategyLifecycle(item,'RESUME'));
-        const disable=node('button','Disable','secondary');disable.type='button';disable.addEventListener('click',()=>strategyLifecycle(item,'DISABLE'));actions.append(resume,disable);
-      }
+    const armed=strategyExecutionEnabled&&!strategyControl.global_halt;
+    if(armed&&item.status==='DISABLED'){const enable=node('button','Enable','secondary');enable.type='button';enable.addEventListener('click',()=>strategyLifecycle(item,'ENABLE'));actions.append(enable);}
+    if(item.status==='ENABLED'){const pause=node('button','Pause','secondary');pause.type='button';pause.addEventListener('click',()=>strategyLifecycle(item,'PAUSE'));const halt=node('button','Stop','danger');halt.type='button';halt.addEventListener('click',()=>strategyLifecycle(item,'HALT'));actions.append(pause,halt);}
+    if(item.status==='PAUSED'||item.status==='HALTED'){
+      if(armed){const resume=node('button','Resume','secondary');resume.type='button';resume.addEventListener('click',()=>strategyLifecycle(item,'RESUME'));actions.append(resume);}
+      const disable=node('button','Disable','secondary');disable.type='button';disable.addEventListener('click',()=>strategyLifecycle(item,'DISABLE'));actions.append(disable);
     }
     card.append(actions);list.append(card);
   }
@@ -1262,7 +1249,16 @@ function renderCalendar(){
     if(data){
       if(calendarMetric!=='return')cell.append(node('strong',pnlMoney(data.amount,true),'pnl-cell-amount'));
       if(calendarMetric!=='amount')cell.append(node('span',pnlPercent(data.percent),'pnl-cell-return'));
-      cell.setAttribute('aria-label',key+' P&L NZD '+pnlMoney(data.amount)+', return '+pnlPercent(data.percent)+(multi?', multiple days':'')+(data.provisional?', intraday estimate, cash flows pending':''));
+      const mover=topMover(history.ranking_days||[],key);
+      let moverLabel='';
+      if(mover){
+        const up=mover.amount>0;
+        const chip=node('span',(up?'▲ ':'▼ ')+mover.symbol,'pnl-cell-mover '+(up?'pnl-positive':'pnl-negative'));
+        chip.title=mover.symbol+' NZ$ '+pnlMoney(mover.amount);
+        cell.append(chip);
+        moverLabel=', top '+(up?'gainer ':'loser ')+mover.symbol+' NZD '+pnlMoney(mover.amount);
+      }
+      cell.setAttribute('aria-label',key+' P&L NZD '+pnlMoney(data.amount)+', return '+pnlPercent(data.percent)+moverLabel+(multi?', multiple days':'')+(data.provisional?', intraday estimate, cash flows pending':''));
       cell.setAttribute('aria-pressed',String(calendarSelected===key));
       cell.addEventListener('click',()=>{calendarSelected=key;remember('calendarSelected',key);remember('calendarDate',calendarDate);renderCalendar();});
       if(calendarSelected===key){picked=data;pickedLabel=annual?monthLabel(key):key;}
@@ -1337,7 +1333,7 @@ function renderRanking(){
 document.querySelectorAll('[data-ranking-mode]').forEach(b=>b.addEventListener('click',()=>{rankingMode=b.dataset.rankingMode;remember('rankingMode',rankingMode);renderRanking();}));
 $('ranking-period').addEventListener('change',()=>{remember('rankingPeriod',$('ranking-period').value);renderRanking();});
 $('ranking-period').value=preferences.rankingPeriod||'ALL';
-document.querySelectorAll('[data-range]').forEach(b=>b.classList.toggle('selected',b.dataset.range===currentRange));
+document.querySelectorAll('[data-range]').forEach(b=>{b.classList.toggle('selected',b.dataset.range===currentRange);b.setAttribute('aria-pressed',String(b.dataset.range===currentRange));});
 $('password-site').textContent=location.hostname;
 $('copy-password-site').addEventListener('click',async()=>{try{await navigator.clipboard.writeText(location.hostname);$('copy-password-site').textContent='已复制';}catch{$('copy-password-site').textContent='请手动复制上方网站地址';}});
 function startupFailure(code,requestId){
