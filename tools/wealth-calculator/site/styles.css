@@ -468,7 +468,7 @@ td.best {
   .rankbar { animation:grow-bar .45s ease-out; }
   .kpi { animation:appear .25s ease-out; }
   @keyframes grow-bar { from {transform:scaleX(0)} }
-  @keyframes appear { from {opacity:.4; transform:translateY(3px)} }
+  @keyframes appear { from {opacity:.4} }
 }
 
 /* User-selectable theme; default follows the OS. */
@@ -550,7 +550,7 @@ button,input,select{border-radius:5px!important}.field input,.field select,thead
  input[type=range]::-webkit-slider-thumb{transition:box-shadow .16s ease}
  input[type=range]:active::-webkit-slider-thumb{box-shadow:0 0 0 5px #7bb34d55}
  @keyframes pip-boot{0%{opacity:0;transform:translateY(-3px)}45%{opacity:.55}100%{opacity:1;transform:none}}
- @keyframes pip-enter{from{opacity:.55;transform:translateY(4px)}to{opacity:1;transform:none}}
+ @keyframes pip-enter{from{opacity:.55}to{opacity:1}}
  @keyframes pip-draw{from{stroke-dashoffset:1}to{stroke-dashoffset:0}}
  @keyframes pip-number{from{opacity:.5;transform:translateY(2px)}to{opacity:1;transform:none}}
 }
@@ -854,9 +854,16 @@ body{line-height:1.55;font-size:15px;-webkit-text-size-adjust:100%}
 .chart .plot-scrub{height:100%}
 .plot-scrub svg{touch-action:pan-y pinch-zoom;cursor:crosshair}
 .plot-scrub[data-axis="y"] svg,.plot-scrub[data-axis="ring"] svg{touch-action:pinch-zoom}
-.plot-scrub-marker{stroke:var(--accent);stroke-dasharray:3 3;stroke-width:1.5;vector-effect:non-scaling-stroke;fill:none;pointer-events:none}
-.plot-scrub-tip{position:absolute;z-index:2;inset-block-start:5px;inset-inline-end:7px;max-width:66%;color:var(--ink);font-size:.78rem;line-height:1.35;font-variant-numeric:tabular-nums;text-shadow:1px 0 var(--surface),-1px 0 var(--surface),0 1px var(--surface),0 -1px var(--surface);pointer-events:none;overflow-wrap:anywhere}
-.plot-scrub-tip[data-side="left"]{inset-inline-start:7px;inset-inline-end:auto}
+/* Compact floating financial readout: one unit, aligned values and matching series colors. */
+.plot-scrub-marker{stroke:var(--muted);stroke-dasharray:3 3;stroke-width:1;vector-effect:non-scaling-stroke;fill:none;pointer-events:none}
+.plot-scrub-dots circle{stroke:var(--surface);stroke-width:1.5;vector-effect:non-scaling-stroke}
+.plot-scrub-tip{position:fixed;z-index:20;box-sizing:border-box;width:max-content;min-width:112px;max-width:min(260px,calc(100vw - 20px));padding:9px 11px;border:1px solid var(--line);border-radius:10px;background:var(--surface);background:color-mix(in srgb,var(--surface) 92%,transparent);box-shadow:0 4px 16px #0002;color:var(--ink);font-size:12px;line-height:1.4;font-variant-numeric:tabular-nums;pointer-events:none;overflow-wrap:anywhere}
+.plot-scrub-tip strong{display:block;font-size:12px;padding-bottom:5px;margin-bottom:4px;border-bottom:1px solid var(--line);font-weight:650}
+.plot-tip-row{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin:3px 0}
+.plot-tip-name{display:flex;align-items:baseline;gap:6px;min-width:0;color:var(--muted)}
+.plot-tip-name i{flex:none;width:7px;height:7px;border-radius:50%;display:inline-block}
+.plot-tip-row b{font-weight:650;text-align:right;white-space:nowrap}
+.plot-scrub-tip small{display:block;margin-top:5px;color:var(--muted);font-size:10px;text-align:right}
 .plot-scrub-tip[hidden]{display:none}
 .allocation>.plot-scrub{width:42%;flex-shrink:0}
 .allocation>.plot-scrub svg{width:100%}

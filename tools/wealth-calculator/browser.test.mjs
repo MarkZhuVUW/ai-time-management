@@ -107,20 +107,59 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
   assert.match(await taxTrend.getAttribute("aria-valuetext"),/6年.*A.*B.*C.*D/);
   assert.equal(await taxTrend.locator(".plot-scrub-marker").getAttribute("visibility"),"visible");
   assert.equal(await tooltip.getAttribute("data-side"),"left");
-  assert.equal(await tooltip.evaluate(el=>getComputedStyle(el).backgroundColor),"rgba(0, 0, 0, 0)");
+  // The revised readout is a translucent, color-keyed panel, not a wall of
+  // repeated units painted over the graph. All four values remain exact.
+  const tipData=await tooltip.evaluate(el=>{
+   const rect=el.getBoundingClientRect(),values=[...el.querySelectorAll(".plot-tip-row b")].map(n=>n.textContent);
+   const expected=JSON.parse(el.parentElement.dataset.scrub).points.at(-1)[2].map(([,n])=>new Intl.NumberFormat("en-NZ",{minimumFractionDigits:1,maximumFractionDigits:1}).format(n));
+   return {values,expected,inside:rect.left>=0&&rect.right<=innerWidth+1&&rect.top>=0&&rect.bottom<=innerHeight+1,
+    colors:el.querySelectorAll(".plot-tip-name i").length,units:el.querySelectorAll("small").length};
+  });
+  assert.deepEqual(tipData.values,tipData.expected);
+  assert.equal(tipData.inside,true);assert.equal(tipData.colors,4);assert.equal(tipData.units,1);
+  assert.equal(await taxTrend.locator(".plot-scrub-dots circle").count(),4);
+  assert.equal(await taxTrend.locator(".plot-scrub-dots").getAttribute("visibility"),"visible");
   const tap = locator => locator.evaluate(el=>el.dispatchEvent(new PointerEvent("pointerdown",{bubbles:true,pointerType:"touch",pointerId:5})));
   await tap(taxChart.getByRole("heading",{name:/^税费对比/}));
   assert.equal(await tooltip.isVisible(),false);
   assert.equal(await taxTrend.locator(".plot-scrub-marker").getAttribute("visibility"),"hidden");
+  assert.equal(await taxTrend.locator(".plot-scrub-dots").getAttribute("visibility"),"hidden");
   await taxTrend.press("Home");
   assert.equal(await tooltip.isVisible(),true);
   const breakdown=taxChart.getByRole("slider",{name:"各路径累计税费"});
   await breakdown.press("End");
   assert.equal(await tooltip.isVisible(),false);
   assert.match(await breakdown.getAttribute("aria-valuetext"),/^D.*股票投资税/);
+  const breakdownTip=breakdown.locator("..").locator(".plot-scrub-tip");
+  assert.equal(await breakdownTip.locator(".plot-tip-row").count(),7);
+  assert.equal(await breakdownTip.locator(".plot-tip-name i").count(),7);
+  await breakdown.scrollIntoViewIfNeeded();
+  await breakdown.press("End");
+  await breakdownTip.waitFor({state:"visible"});
+  assert.equal(await breakdownTip.evaluate(el=>{const r=el.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth+1&&r.top>=0&&r.bottom<=innerHeight+1;}),true);
+  if(process.env.WEALTH_AUDIT_SCREENSHOTS)await page.screenshot({path:process.env.WEALTH_AUDIT_SCREENSHOTS+"/tax-chart-touch.png"});
+  await breakdown.press("Escape");
+
   const ring=page.locator("#assetVisuals").getByRole("slider",{name:"正资产配置比例"});
   await ring.press("Home");
   assert.match(await ring.getAttribute("aria-valuetext"),/金额.*占比/);
+  const ringTip=ring.locator("..").locator(".plot-scrub-tip");
+  assert.equal(await ringTip.locator(".plot-tip-name i").count(),1);
+  // Exercise every currently visible chart type with a real pointer/touch,
+  // including the narrow KPI sparkline and D3 stacked area.
+  for(const chart of [page.locator("#summaryChart svg"),page.locator("#kpis .sparkline").first(),page.locator("#assetVisuals").getByRole("slider",{name:"年度正资产构成"}),ring]){
+    await chart.scrollIntoViewIfNeeded();
+    if(process.env.WEALTH_MOBILE==="1")await chart.tap();else await chart.click();
+    const readout=chart.locator("..").locator(".plot-scrub-tip");
+    await readout.waitFor({state:"visible"});
+    const plotted=await chart.locator("..").evaluate(el=>{
+      const selected=Number(el.querySelector("svg").getAttribute("aria-valuenow"));
+      return JSON.parse(el.dataset.scrub).points[selected][2].map(([,value])=>typeof value==="number"?new Intl.NumberFormat("en-NZ",{minimumFractionDigits:1,maximumFractionDigits:1}).format(value):value);
+    });
+    assert.deepEqual(await readout.locator(".plot-tip-row b").allTextContents(),plotted);
+    assert.equal(await readout.evaluate(el=>{const r=el.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth+1&&r.top>=0&&r.bottom<=innerHeight+1;}),true);
+    await chart.press("Escape");assert.equal(await readout.isVisible(),false);
+  }
 
   await taxTrend.press("End");
   const inheritedTax=await taxTrend.getAttribute("aria-valuetext");

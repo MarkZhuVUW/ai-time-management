@@ -1,0 +1,133 @@
+import {bisector,pointer} from "./d3-charts.mjs";
+
+const escape = value => String(value).replace(/[&<>"']/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[ch]);
+const number = new Intl.NumberFormat("en-NZ",{minimumFractionDigits:1,maximumFractionDigits:1});
+const nearest = bisector(p=>p[0]).center;
+const cache = new WeakMap();
+const pointers = new Map();
+let visible;
+
+// All chart types share the same D3 nearest-point lookup and accessible readout.
+export function scrubPlot(name,unit,svg,points,{axis="x",start=0,end=0,initial=0,colors=[],line=false}={}){
+ const i=Math.max(0,Math.min(points.length-1,initial)), label=points[i]?.[1]??"";
+ const settings=escape(JSON.stringify({points,axis,start,end,unit,colors,line}));
+ return `<div class="plot-scrub" data-axis="${axis}" data-scrub="${settings}">${svg.replace("<svg",`<svg role="slider" tabindex="0" aria-label="${escape(name)}" aria-valuemin="0" aria-valuemax="${Math.max(0,points.length-1)}" aria-valuenow="${i}" aria-valuetext="${escape(label)}"`).replace("</svg>",'<path class="plot-scrub-marker" visibility="hidden"/><g class="plot-scrub-dots" pointer-events="none" visibility="hidden"/></svg>')}<div class="plot-scrub-tip" hidden></div></div>`;
+}
+
+function target(node){
+ const root=node?.closest?.("[data-scrub]");
+ if(!root)return null;
+ const raw=root.dataset.scrub,previous=cache.get(root);
+ if(previous?.raw===raw)return previous;
+ const data={...JSON.parse(raw),raw,root,svg:root.querySelector("svg"),tip:root.querySelector(".plot-scrub-tip")};
+ cache.set(root,data);return data;
+}
+function indexAt(data,x,y){
+ if(data.axis==="ring"){
+  const turn=(Math.atan2(y-80,x-80)/(2*Math.PI)+1.25)%1;
+  return Math.max(0,data.points.findIndex((p,i)=>turn>=p[0]&&turn<(data.points[i+1]?.[0]??1)));
+ }
+ return nearest(data.points,data.axis==="y"?y:x);
+}
+function clear(data=visible){
+ if(!data)return;
+ data.tip.hidden=true;
+ data.svg.querySelector(".plot-scrub-marker")?.setAttribute("visibility","hidden");
+ data.svg.querySelector(".plot-scrub-dots")?.setAttribute("visibility","hidden");
+ if(visible?.root===data.root)visible=null;
+}
+function position(data,at){
+ const {svg,tip,axis}=data, bounds=svg.getBoundingClientRect(), matrix=svg.getScreenCTM();
+ if(!matrix)return;
+ const p=svg.createSVGPoint();
+ p.x=axis==="x"?at:svg.viewBox.baseVal.width/2;
+ p.y=axis==="y"?at:svg.viewBox.baseVal.height/2;
+ const anchor=p.matrixTransform(matrix), viewport=window.visualViewport;
+ const left=viewport?.offsetLeft??0,top=viewport?.offsetTop??0,
+ right=left+(viewport?.width??window.innerWidth),bottom=top+(viewport?.height??window.innerHeight);
+ const padding=10,gap=12;
+ // Use the opposite side of the cursor, with a viewport clamp for tiny charts,
+ // narrow screens, or the seven-series tax chart. Never cover the touch point.
+ const width=tip.offsetWidth,height=tip.offsetHeight;
+ const useLeft=axis==="x"&&anchor.x>(bounds.left+bounds.right)/2;
+ tip.dataset.side=useLeft?"left":"right";
+ let x=useLeft?anchor.x-width-gap:anchor.x+gap;
+ let y=axis==="y"?anchor.y-height-gap:bounds.top+4;
+ if(x<left+padding||x+width>right-padding){
+  const alternate=useLeft?anchor.x+gap:anchor.x-width-gap;
+  if(alternate>=left+padding&&alternate+width<=right-padding)x=alternate;
+  else {x=Math.max(left+padding,Math.min(right-width-padding,x));y=bounds.top-height-gap;
+    if(y<top+padding)y=bounds.bottom+gap;}
+ }
+ // For rings and sparklines, keep the data off the drawing itself.
+ if(axis==="ring"||svg.classList.contains("sparkline")){
+  y=bounds.top-height-gap;if(y<top+padding)y=bounds.bottom+gap;
+ }
+ tip.style.left=Math.max(left+padding,Math.min(right-width-padding,x))+"px";
+ tip.style.top=Math.max(top+padding,Math.min(bottom-height-padding,y))+"px";
+}
+function select(data,i){
+ const {svg,tip,axis,unit,start,end,points,colors,line}=data;
+ if(!points.length)return;
+ if(visible&&visible.root!==data.root)clear();
+ visible=data;i=Math.max(0,Math.min(points.length-1,i));
+ const [at,label,entries]=points[i];
+ const marker=svg.querySelector(".plot-scrub-marker"),dots=svg.querySelector(".plot-scrub-dots");
+ marker.setAttribute("d",axis==="x"?`M ${at} ${start} V ${end}`:axis==="y"?`M ${start} ${at} H ${end}`:"");
+ marker.setAttribute("visibility",axis==="ring"?"hidden":"visible");
+ const changed=tip.hidden||Number(svg.getAttribute("aria-valuenow"))!==i;
+ if(line&&changed){
+  // Match the actual plotted coordinates rather than re-computing model values.
+  const marks=[...svg.querySelectorAll("polyline")].map((curve,j)=>{
+   const p=curve.points.getItem(i),dot=svg.ownerDocument.createElementNS("http://www.w3.org/2000/svg","circle");
+   dot.setAttribute("cx",p.x);dot.setAttribute("cy",p.y);dot.setAttribute("r",svg.classList.contains("sparkline")?"2.2":"4");
+   dot.setAttribute("fill",colors[j]??"var(--accent)");return dot;
+  });
+  dots.replaceChildren(...marks);dots.setAttribute("visibility","visible");
+ }
+ if(changed){
+  const doc=svg.ownerDocument,heading=doc.createElement("strong");
+  heading.textContent=label;
+  const rows=entries.map(([series,value],j)=>{
+   const row=doc.createElement("div"),name=doc.createElement("span"),amount=doc.createElement("b");
+   row.className="plot-tip-row";name.className="plot-tip-name";name.textContent=series||"数值";
+   const color=axis==="ring"?(j===0?colors[i]:null):colors[j];
+   if(color){const dot=doc.createElement("i");dot.style.background=color;name.prepend(dot);}
+   amount.textContent=typeof value==="number"?number.format(value):String(value);
+   row.append(name,amount);return row;
+  });
+  const units=doc.createElement("small");units.textContent=unit;
+  tip.replaceChildren(heading,...rows,units);
+  svg.setAttribute("aria-valuenow",String(i));
+  svg.setAttribute("aria-valuetext",[label,...entries.map(([name,value])=>name+"："+(typeof value==="number"?number.format(value)+" "+unit:value))].join("，"));
+ }
+ tip.hidden=false;position(data,at);
+}
+function onPointer(event){
+ const data=target(event.target);
+ if(!data||event.type==="pointermove"&&event.pointerType!=="mouse"&&pointers.get(event.pointerId)!==data.root)return;
+ const [x,y]=pointer(event,data.svg);
+ if(event.type==="pointerdown"){
+  pointers.set(event.pointerId,data.root);
+  if(event.isTrusted)data.svg.setPointerCapture?.(event.pointerId);
+ }
+ select(data,indexAt(data,x,y));
+}
+function outside(event){if(visible&&!visible.root.contains(event.target))clear();}
+if(typeof document!=="undefined"){
+ document.addEventListener("pointerdown",event=>{outside(event);onPointer(event);},true);
+ document.addEventListener("click",outside,true);
+ document.addEventListener("pointermove",onPointer);
+ document.addEventListener("pointerup",event=>pointers.delete(event.pointerId));
+ document.addEventListener("pointercancel",event=>{clear(target(event.target)??undefined);pointers.delete(event.pointerId);});
+ document.addEventListener("pointerout",event=>{const data=target(event.target);if(data&&event.pointerType==="mouse"&&!data.root.contains(event.relatedTarget))clear(data);});
+ document.addEventListener("keydown",event=>{
+  const data=target(event.target);if(!data)return;
+  const current=Number(data.svg.getAttribute("aria-valuenow")),next={Home:0,End:data.points.length-1,ArrowLeft:current-1,ArrowRight:current+1,ArrowDown:current-1,ArrowUp:current+1}[event.key];
+  if(next===undefined&&event.key!=="Escape")return;
+  event.preventDefault();if(next===undefined)clear(data);else select(data,next);
+ });
+ // Scrolling or resizing invalidates viewport-anchored tips.
+ window.addEventListener("scroll",()=>clear(),{passive:true,capture:true});
+ window.addEventListener("resize",()=>clear(),{passive:true});
+}

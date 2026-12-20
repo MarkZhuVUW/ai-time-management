@@ -43,7 +43,7 @@ function tornado(data,scale,unit,reference){
  const svg='<svg viewBox="0 0 480 180" font-size="11" fill="var(--muted)"><path d="M270 0 V175" stroke="var(--line)"/>'+ranges.map((r,i)=>'<text x="4" y="'+(i*34+21)+'">'+r.label+'</text><rect x="'+x(r.low)+'" y="'+(i*34+5)+'" width="'+(270-x(r.low))+'" height="20" fill="#d97587"><title>'+scale(r.low).toFixed(1)+'</title></rect><rect x="270" y="'+(i*34+5)+'" width="'+(x(r.high)-270)+'" height="20" fill="#19a889"><title>'+scale(r.high).toFixed(1)+'</title></rect><text x="475" y="'+(i*34+21)+'" text-anchor="end">'+(scale(r.high-r.low)).toFixed(1)+'</text>').join("")+'</svg>';
  const points=ranges.map((r,i)=>[i*34+15,r.label,[["下限",scale(r.low)],["上限",scale(r.high)],["区间宽度",scale(r.high-r.low)]]]);
  return '<article class="analytic-card"><h3>'+name+' 差额变化</h3><small>'+unit+' · 相对于基准的变动，范围为所有离散测试点</small>'
-  +scrubPlot(name,unit,svg,points,{axis:"y",start:0,end:480})+'<small>右侧数值：完整波动区间宽度</small></article>';
+  +scrubPlot(name,unit,svg,points,{axis:"y",start:0,end:480,colors:["#d97587","#19a889","#7899ad"]})+'<small>右侧数值：完整波动区间宽度</small></article>';
 }
 
 export function drawSensitivity(target,analysis,p,views,year){
