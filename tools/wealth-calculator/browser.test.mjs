@@ -57,6 +57,7 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
   const base="http://127.0.0.1:"+server.address().port+"/";
   await page.goto(base);await ready(page);
    assert.equal(await page.locator("nav [data-view]").first().getAttribute("data-view"),"annual");
+   assert.deepEqual(await page.locator("nav.page-tabs a").allTextContents(),["年度资产构成","财务自由","参数修改"]);
    assert.equal(await page.locator('nav a[href$="#cash"],nav a[href$="#sensitivity"]').count(),0);
    assert.equal(await page.locator("#annual").isVisible(),true);
    assert.equal(await page.locator("#parameters").isVisible(),false);
@@ -184,6 +185,7 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
   await basis.fill("50");await bonus.fill("");assert.equal(await basis.isVisible(),false);
   await bonus.fill("300");assert.equal(await basis.inputValue(),"50");
   await page.locator('nav a[href="./retirement.html"]').click();
+  assert.deepEqual(await page.locator("nav.page-tabs a").allTextContents(),["年度资产构成","财务自由","参数修改"]);
   assert.equal(await page.locator('nav a[href$="#cash"],nav a[href$="#sensitivity"]').count(),0);
   await page.locator("#fiCards article").first().waitFor();
   assert.equal(await page.locator('[data-key="fiLife"]').inputValue(),"");
@@ -542,6 +544,7 @@ test("offline: first online visit caches every tab, offline reload and fresh nav
   await page.locator('#fxStatus[data-fx-state="cached"]').waitFor({state:"attached"});
   assert.equal(await page.locator('[data-fx-rate="USD"]').innerText(),"0.60");
   await page.locator('nav a[href="./retirement.html"]').click();
+  assert.deepEqual(await page.locator("nav.page-tabs a").allTextContents(),["年度资产构成","财务自由","参数修改"]);
   await page.locator("#fiCards article").first().waitFor();
   assert.equal(await page.locator("[data-fx-rate]").count(),4);
   await page.evaluate(()=>window.dispatchEvent(new Event("online")));
