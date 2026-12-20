@@ -150,3 +150,23 @@ test('YTD range keeps last prior-year statement point as opening',()=>{
   const points=[row('2025-12-30',1000),row('2026-01-02',1100),row('2026-03-02',1200)];
   assert.deepEqual(range(points,'YTD').map(p=>p.date),['2025-12-30','2026-01-02','2026-03-02']);
 });
+
+test('all-history includes the opening gain only for a verified zero opening NAV',()=>{
+  const points=[row('2025-12-30',1050,1000),row('2025-12-31',1075,1000),
+    row('2026-01-02',1375,1200),row('2026-01-03',1400,1200,true)];
+  const complete=calendarPeriods(points,true,'2025-12-30');
+  const all=calendarSelection(complete,'ALL').total;
+  assert.equal(all.amount,200);
+  assert.equal(all.amount,gain(points,true).amount);
+  assert.equal(all.provisional,true);
+  assert.equal(all.amount,calendarSelection(complete,'2025').total.amount+calendarSelection(complete,'2026').total.amount);
+  assert.equal(calendarTotal(calendarPeriods(points,true)).amount,150);
+  assert.equal(calendarTotal(calendarPeriods(points,false,'2025-12-30')).amount,175);
+  assert.equal(calendarSelection([],'ALL').total,null);
+});
+test('a spanning interval contributes once to the full total without inventing a year split',()=>{
+  const periods=calendarPeriods([row('2025-12-01',250),row('2026-01-31',290)]);
+  assert.equal(calendarSelection(periods,'ALL').total.amount,40);
+  assert.equal(calendarSelection(periods,'2026').excluded,1);
+  assert.equal(calendarSelection(periods,'2026').total,null);
+});

@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import time
 import threading
 from http.server import ThreadingHTTPServer
 from playwright.sync_api import sync_playwright, expect
@@ -75,6 +76,8 @@ def run():
                 expect(page.locator('#gateway-open')).to_be_hidden()
                 assert page.locator('#gateway-frame').get_attribute('src') in (None,'about:blank')
                 assert not gateway_requests
+                expect(page.locator('#startup-status')).to_be_hidden()
+                expect(page.locator('#password')).to_be_editable()
                 page.locator('#password').fill('test-pass');page.get_by_role('button',name='进入终端').click()
                 expect(page.locator('#nav')).to_have_text('4,000.00');expect(page.locator('#leverage')).to_have_text('0.50×')
                 # Simulate a hot static release while the mobile app stays open.
@@ -150,6 +153,9 @@ def run():
                 expect(page.locator('#pnl-period')).to_have_value('2026-03')
                 # Sparse month-to-month statements cannot prove a daily/monthly P&L.
                 expect(page.locator('#pnl-total')).to_have_text('—')
+                expect(page.locator('#pnl-coverage')).to_be_hidden()
+                page.locator('#pnl-coverage-summary').click()
+                expect(page.locator('#pnl-coverage')).to_be_visible()
                 expect(page.locator('#pnl-coverage')).to_contain_text('cross-period interval')
                 expect(page.locator('[data-date="2026-03-01"]')).to_be_disabled()
                 page.locator('[data-calendar-view="year"]').click()
@@ -173,6 +179,19 @@ def run():
                 page.locator('[data-calendar-view="month"]').click()
                 expect(page.locator('#pnl-total')).to_have_text('+300.00')
                 expect(page.locator('#pnl-return')).to_have_text('+2.73%')
+                page.locator('[data-calendar-view="all"]').click()
+                expect(page.locator('#pnl-prev')).to_be_hidden()
+                expect(page.locator('#pnl-period-label')).to_contain_text('Available history')
+                expect(page.locator('#pnl-total')).to_have_text('+300.00')
+                expect(page.locator('[data-date="2026"] .pnl-cell-mover')).to_have_text('▲ AAA')
+                page.locator('[data-date="2026"]').click()
+                expect(page.locator('#pnl-detail')).to_contain_text('NZ$ +300.00')
+                page.locator('#calendar-reconciliation summary').click()
+                expect(page.locator('#calendar-reconciliation .recon-rows')).to_contain_text('Ranking net NZ$ +150.00')
+                for width in [320,402]:
+                    page.set_viewport_size({'width':width,'height':874})
+                    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth'),width
+                page.locator('[data-calendar-view="month"]').click()
                 expect(page.locator('[data-date="2026-03-01"]')).to_have_class(__import__('re').compile('pnl-positive'))
                 expect(page.locator('[data-date="2026-03-02"]')).to_have_class(__import__('re').compile('pnl-negative'))
                 expect(page.locator('[data-date="2026-03-03"]')).to_be_disabled()
@@ -208,6 +227,10 @@ def run():
                 page.locator('[data-page="ranking"]').click()
                 page.locator('#ranking-period').select_option('OPEN')
                 expect(page.locator('#ranking-profit')).to_have_text('+150.00')
+                expect(page.locator('#ranking-coverage-summary')).to_contain_text('Current holdings')
+                expect(page.locator('#pnl-reconciliation')).to_be_hidden()
+                page.locator('#ranking-coverage-summary').click()
+                expect(page.locator('#ranking-coverage')).to_be_visible()
                 expect(page.locator('#ranking-coverage')).to_contain_text('Current holdings')
                 # Unchanged quote polls must not tear down or replay ranking rows.
                 first=page.locator('#ranking-list .ranking-row').first.element_handle()
@@ -219,6 +242,9 @@ def run():
                 expect(page.locator('#ranking-loss')).to_have_text('−300.00')
                 expect(page.locator('#ranking-list .ranking-symbol')).to_have_text('AAA')
                 expect(page.locator('#ranking-coverage')).to_contain_text('report days missing')
+                page.locator('#pnl-reconciliation summary').click()
+                expect(page.locator('#pnl-reconciliation .recon-rows')).to_contain_text('Ranking net NZ$ +150.00')
+                expect(page.locator('#pnl-reconciliation .recon-rows')).to_be_visible()
                 # One live amount must update All automatically without a
                 # separate daily ranking and without a manual refresh.
                 from datetime import datetime
@@ -334,6 +360,8 @@ def run():
                 expect(card).to_contain_text('MU')
                 expect(card).to_contain_text('Disabled')
                 expect(card).to_contain_text('ZZZ 1,000.00')
+                expect(card.locator('.strategy-more')).not_to_have_attribute('open','')
+                card.locator('.strategy-more summary').click()
                 page.get_by_role('button',name='Capital',exact=True).click()
                 page.locator('#strategy-capital-amount').fill('250')
                 page.locator('#strategy-capital-form button[type=submit]').click()
@@ -343,6 +371,8 @@ def run():
                 page.get_by_role('button',name='Performance').click()
                 expect(card.locator('.strategy-history')).to_contain_text('Strategy Equity')
                 expect(card.locator('.strategy-history')).to_contain_text('ZZZ 1,250.00')
+                expect(page.locator('#strategy-total-equity')).to_have_text('ZZZ 1,250.00')
+                expect(page.locator('#strategy-combined-return')).to_have_text('0.00%')
                 # A failed refresh keeps loaded rows, explicitly marked stale.
                 strategy_fail[0]=True
                 page.locator('[data-page="overview"]').click()
@@ -350,6 +380,8 @@ def run():
                 expect(page.locator('#strategy-status')).to_contain_text("Couldn't refresh strategies")
                 expect(page.locator('#strategy-status')).to_contain_text('may be stale')
                 expect(card).to_have_count(1)
+                expect(card.get_by_role('button',name='Edit')).to_be_disabled()
+                expect(card.get_by_role('button',name='Archive')).to_be_disabled()
                 expect(page.locator('#strategy-add')).to_be_disabled()
                 strategy_fail[0]=False
                 page.locator('#strategy-status').get_by_role('button',name='Retry').click()
@@ -362,6 +394,7 @@ def run():
                 expect(page.locator('#strategy-status')).to_contain_text('Offline — showing strategies last loaded')
                 expect(page.locator('#strategy-add')).to_be_disabled()
                 expect(page.locator('#strategy-status').get_by_role('button',name='Retry')).to_be_disabled()
+                expect(card.get_by_role('button',name='Capital',exact=True)).to_be_disabled()
                 context.set_offline(False)
                 expect(page.locator('#strategy-status')).to_contain_text('Last updated')
                 expect(page.locator('#strategy-add')).to_be_enabled()
@@ -378,6 +411,44 @@ def run():
                 page.get_by_role('button',name='Archive').click()
                 expect(page.locator('.strategy-card')).to_have_count(0)
                 expect(page.locator('#strategy-count')).to_have_text('0 / 10 Strategies')
+                # Synthetic open lot and stop controls. Never forward a real control request.
+                position={'conid':'100','quantity':'2','average_cost':'60','realized_pnl':'0','total_fees':'0'}
+                row={'id':'mock','name':'Marked','type':'Overnight','exchange':'NASDAQ','symbol':'TEST',
+                     'currency':'ZZZ','status':'HALTED','trading_mode':'PAPER','net_allocated_capital':'200',
+                     'cash_balance':'80','position':position}
+                control={'global_halt':True}
+                actions=[]
+                def simulated_control(route):
+                    actions.append(route.request.post_data_json)
+                    route.fulfill(json={'control':control})
+                def simulated_list(route):
+                    route.fulfill(json={'strategies':[row],'mode':'PAPER','control':control,'execution_enabled':True})
+                def simulated_mark(route):
+                    current={'equity':'220','cash_balance':'80','net_allocated_capital':'200',
+                             'mark_price':'70','as_of':str(time.time()),'position_market_value':'140',
+                             'capital_return':'10','net_pnl':'20'}
+                    route.fulfill(json={'verified_mark':True,'current':current,'position':position,'history':[]})
+                page.route('**/api/strategy-control',simulated_control)
+                page.route('**/api/strategies',simulated_list)
+                page.route('**/api/strategies/mock/performance',simulated_mark)
+                page.locator('[data-page="overview"]').click()
+                page.locator('[data-page="strategies"]').click()
+                expect(card).to_contain_text('Marked')
+                expect(page.locator('#strategy-combined-return')).to_have_text('N/A')
+                expect(page.locator('#strategy-valuation-note')).to_be_visible()
+                card.locator('.strategy-more summary').click()
+                page.get_by_role('button',name='Performance').click()
+                expect(card.locator('[data-capital-return]')).to_have_text('+10.00%')
+                expect(page.locator('#strategy-combined-return')).to_have_text('+10.00%')
+                expect(page.locator('#strategy-total-equity')).to_have_text('ZZZ 220.00')
+                expect(page.locator('#strategy-valuation-note')).to_be_hidden()
+                page.once('dialog',lambda dialog:dialog.accept('RESUME LIVE STRATEGIES'))
+                page.get_by_role('button',name='Clear Global Stop').click()
+                expect(page.locator('#notice')).to_contain_text('Global stop remains active')
+                assert actions==[]
+                page.unroute('**/api/strategy-control',simulated_control)
+                page.unroute('**/api/strategies/mock/performance',simulated_mark)
+                page.unroute('**/api/strategies',simulated_list)
                 page.locator('[data-page="overview"]').click()
                 expect(page.locator('[data-view="overview"]')).to_be_visible()
                 expect(page.locator('[data-range="ALL"]')).to_have_text('Since Inception')

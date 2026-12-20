@@ -3,16 +3,33 @@ import ipaddress
 import json
 import os
 import re
+import socket
 from urllib.request import urlopen
 from playwright.sync_api import sync_playwright,expect
+
+def acceptance_origin(address, private_route, resolve=socket.getaddrinfo):
+    host = ipaddress.IPv4Address(address)
+    if not host.is_global:
+        raise ValueError("Unexpected TLS hostname")
+    name = "rad-trader." + str(host).replace(".", "-") + ".sslip.io"
+    if private_route:
+        # Only accept the existing private HTTPS route, including dual-stack DNS.
+        addresses = {row[4][0] for row in resolve(name, 443, type=socket.SOCK_STREAM)}
+        expected = "127.0.0.1" if private_route == "maintenance" else "10.250.251.1"
+        if addresses != {expected}:
+            raise ValueError("Private HTTPS route is not ready")
+    return "https://" + name
+
 
 def main():
     stage="configuration"
     summary={}
     try:
-        host=str(ipaddress.IPv4Address(os.environ["RAD_OCI_PUBLIC_HOST"]))
-        if not ipaddress.ip_address(host).is_global:raise ValueError()
-        origin="https://rad-trader."+host.replace(".","-")+".sslip.io"
+        route=os.environ.get("RAD_CHECK_PRIVATE_ROUTE","false")
+        if route not in ("true", "false", "maintenance"):raise ValueError()
+        stage="private_https_route" if route!="false" else "https_route"
+        origin=acceptance_origin(os.environ["RAD_OCI_PUBLIC_HOST"], route if route!="false" else False)
+        stage="https_health"
         with urlopen(origin+"/health",timeout=15) as response:
             mode=json.load(response).get("login_mode")
         if mode=="broker":

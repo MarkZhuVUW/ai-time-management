@@ -10,8 +10,10 @@ from datetime import datetime
 
 from .risk import Rejected, number
 from .strategy_accounting import net_allocated_capital
-from .strategy_calendar import next_exit_day, strategy_days, window_state
-from .us_calendar import NY
+from .strategy_calendar import (CALENDAR_START, CALENDAR_END, entry_exit_day,
+                                next_exit_day, strategy_days, window_state)
+from .strategy_valuation import record_valuation
+from .us_calendar import NY, regular_end, trading_day
 
 
 _ACTIVE_STATES = {"Submitted", "PreSubmitted", "PendingSubmit", "PendingCancel"}
@@ -45,6 +47,7 @@ class StrategyRunner:
         self._lag_streak = 0
         self._lock = threading.Lock()
         self._strategy_contracts = {}
+        self._valued = {}
 
     @contextmanager
     def serialized(self):
@@ -296,6 +299,8 @@ class StrategyRunner:
             remote = orders.get(local["broker_order_id"])
             if remote is None or not remote.get("active"):
                 continue
+            if remote.get("ref") != local["order_ref"]:
+                raise Rejected("券商订单引用不匹配，不能撤单")
             self.store.update_order(
                 self.scope, local["order_ref"], "CANCEL_PENDING", local["broker_order_id"]
             )
@@ -321,7 +326,7 @@ class StrategyRunner:
                 if local["status"] not in {"ACCEPTED", "PARTIALLY_FILLED"} or not local["broker_order_id"]:
                     continue
                 remote = orders.get(local["broker_order_id"])
-                if remote is None or not remote.get("active"):
+                if not remote or not remote.get("active") or remote.get("ref") != local["order_ref"]:
                     continue
                 self.store.update_order(self.scope, local["order_ref"],
                                         "CANCEL_PENDING", local["broker_order_id"])
@@ -365,6 +370,7 @@ class StrategyRunner:
             raise Rejected("策略订单类型无效")
         quote = self.broker.quote(contract["conid"])
         self._fresh(quote.get("timestamp"), "行情")
+        self._fresh(snapshot.get("timestamp"), "账户现金")
         try:
             ask = number(quote["ask"])
         except Exception:
@@ -431,8 +437,16 @@ class StrategyRunner:
             if not healthy or not self._reconciled:
                 return
             now = float(self.clock())
-            current = datetime.fromtimestamp(now, NY).date()
-            for strategy in self.store.list(self.scope):
+            local_time = datetime.fromtimestamp(now, NY)
+            current = local_time.date()
+            strategies = self.store.list(self.scope)
+            if (CALENDAR_START <= current <= CALENDAR_END and trading_day(current)
+                    and local_time.hour == regular_end(current)
+                    and local_time.minute >= 5 and not self._stop.is_set()):
+                self._capture_close(strategies, current, now)
+            for strategy in strategies:
+                if self._stop.is_set():
+                    return
                 try:
                     if any(
                         row["strategy_id"] == strategy["id"]
@@ -450,7 +464,7 @@ class StrategyRunner:
                         if current.strftime("%A").upper() in strategy_days(strategy):
                             if window_state("ENTRY", current, now) == "READY":
                                 try:
-                                    next_exit_day(current)
+                                    entry_exit_day(current, strategy["hold_over_weekend"])
                                 except Rejected:
                                     continue
                                 self._run_entry(strategy, current, now)
@@ -460,6 +474,26 @@ class StrategyRunner:
                     from .eventlog import event
                     event("strategy_runner", outcome="strategy_tick_failed",
                           error_type=type(error).__name__)
+
+    def _capture_close(self, strategies, day, now):
+        """One valuation per tick after close, never in a submission window."""
+        pending = {o["strategy_id"] for o in self.store.orders_for_scope(
+            self.scope, unresolved_only=True)}
+        self._valued = {key: state for key, state in self._valued.items() if state[0] == day}
+        for item in strategies:
+            key = item["id"]
+            previous = self._valued.get(key)
+            if key in pending or (previous and previous[1] == item["updated_at"] and now < previous[2]):
+                continue
+            try:
+                record_valuation(self.store, self.scope, key, self.broker, self.clock)
+            except (Rejected, OSError):
+                from .eventlog import event
+                event("strategy_runner", outcome="valuation_unavailable")
+                self._valued[key] = (day, item["updated_at"], now + 300)
+            else:
+                self._valued[key] = (day, item["updated_at"], float("inf"))
+            break
 
     def _preflight(self, strategy, action, conid):
         snapshot = self._snapshot()
@@ -501,6 +535,9 @@ class StrategyRunner:
 
     def _submit(self, strategy, day, action, contract, quantity):
         estimate = self._pre_trade_check(strategy, action, contract, quantity)
+        # Slow broker reads can cross the auction deadline or a logout.
+        if self._stop.is_set() or window_state(action, day, self.clock()) != "READY":
+            raise Rejected("策略已停止或订单已错过提交时间")
         intent = self.store.begin_order(
             self.scope, strategy["id"], day.isoformat(), action, contract["conid"],
             contract["listing_exchange"], quantity, mode=self.mode,
@@ -516,6 +553,9 @@ class StrategyRunner:
             "order_type": order["order_type"], "tif": order["tif"],
             "quantity": order["quantity"],
         }
+        if self._stop.is_set() or window_state(action, day, self.clock()) != "READY":
+            self.store.update_order(self.scope, order["order_ref"], "REJECTED")
+            return
         try:
             response = self.broker.submit_strategy_order(request)
             accepted = (

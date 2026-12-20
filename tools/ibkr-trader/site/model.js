@@ -4,10 +4,32 @@ export const benchmarkNames = {sp500:'S&P 500',nasdaq100:'Nasdaq 100',dax:'DAX',
 // estimate is only a fallback when IBKR's value is unavailable, and the
 // two never alternate for the same figure.
 export function positionValue(position) {
-  for(const raw of [position?.value_nzd,position?.marked_value_nzd]){
-    if(raw!=null&&raw!==''&&Number.isFinite(Number(raw)))return {value:Number(raw),estimated:raw===position.marked_value_nzd&&position.value_nzd==null};
+  for(const [raw,estimated] of [[position?.value_nzd,false],[position?.marked_value_nzd,true]]){
+    if(raw!=null&&String(raw).trim()!==''&&Number.isFinite(Number(raw)))return {value:Number(raw),estimated};
   }
   return {value:null,estimated:false};
+}
+// Carry a missing broker value only across a brief gap for the same open
+// lot. The caller owns one cache per login and clears it on account changes.
+export function displayPositions(holdings,cache,now){
+  const present=new Set();
+  const rows=holdings.map(p=>{
+    const key=String(p.conid),lot=JSON.stringify([p.symbol,p.currency,p.quantity,p.cost_basis_local]);
+    present.add(key);
+    const {value,estimated}=positionValue(p);
+    if(value!==null&&!estimated){
+      cache.set(key,{lot,value,at:now});
+      return p;
+    }
+    const previous=cache.get(key);
+    if(previous?.lot===lot&&now>=previous.at&&now-previous.at<=15000){
+      return {...p,value_nzd:previous.value,lastReported:true};
+    }
+    cache.delete(key);
+    return {...p,value_nzd:null,marked_value_nzd:value};
+  });
+  for(const key of cache.keys())if(!present.has(key))cache.delete(key);
+  return sortPositions(rows);
 }
 export function sortPositions(positions) {
   // Same NZD amount as displayed; unavailable values last. Do not mutate broker data.
@@ -93,54 +115,46 @@ export function gain(points, inception=false) {
  * restarts the chain instead of manufacturing a return. A provisional
  * intraday endpoint is included but flagged, with the confirmed-only
  * figure reported alongside so the two are never conflated. */
-export function twr(points,inception=false){
-  if(!points||points.length<1)return null;
-  let growth=1,started=null,restarted=false,intervals=0,funded=false,confirmedGrowth=null,confirmedEnd=null;
-  const factor=(capital,nav)=>{
-    if(capital>0&&nav>=0)return nav/capital;
-    if(capital===0&&nav===0)return 1;
-    return null;
-  };
+function linkedReturns(points,inception,curve){
+  if(!points?.length)return null;
+  let growth=1,started=null,restarted=false,intervals=0,confirmedGrowth=null,confirmedEnd=null,approximate=false;
   for(let i=0;i<points.length;i++){
-    const p=points[i],nav=finite(p.value);
-    let f=null;
-    if(i===0){
-      if(inception)f=factor(finite(p.deposits),nav);
-      else if(nav>0){started=p.date;continue;}
-      else continue;
+    const p=points[i],prior=points[i-1],nav=finite(p.value);
+    if(!inception&&started===null){
+      if(nav>0){started=p.date;curve?.push({date:p.date,value:0});}
+      continue;
+    }
+    const flow=finite(p.deposits)-(prior?finite(prior.deposits):0);
+    const capital=(prior?finite(prior.value):0)+flow;
+    if(capital===0&&nav===0){
+      if(started===null)continue;
+    }else if(capital<=0||nav<0||!Number.isFinite(nav/capital)){
+      growth=1;intervals=0;restarted=true;started=nav>0?p.date:null;
+      confirmedGrowth=null;confirmedEnd=null;approximate=false;
+      if(started)curve?.push({date:p.date,value:0,restarted:true});
+      continue;
     }else{
-      const prior=points[i-1];
-      if(started===null&&!inception){if(nav>0)started=p.date;continue;}
-      f=factor(finite(prior.value)+finite(p.deposits)-finite(prior.deposits),nav);
+      if(started===null)started=p.date;
+      growth*=nav/capital;
+      if(prior&&flow!==0&&dayNumber(p.date)-dayNumber(prior.date)>1)approximate=true;
     }
-    if(f===null||!Number.isFinite(f)){
-      growth=1;intervals=0;funded=false;restarted=true;started=nav>0?p.date:null;continue;
-    }
-    if(nav>0)funded=true;
-    if(started===null)started=inception?points[0].date:p.date;
-    growth*=f;intervals++;
+    intervals++;
     if(!p.provisional){confirmedGrowth=growth;confirmedEnd=p.date;}
+    curve?.push({date:p.date,value:(growth-1)*100,...(p.provisional?{provisional:true}:{})});
   }
-  if(started===null||!intervals||!funded)return null;
+  if(started===null||!intervals)return null;
   const last=points.at(-1);
-  return {percent:(growth-1)*100,start:started,end:last.date,restarted,intervals,
+  return {percent:(growth-1)*100,start:started,end:last.date,restarted,intervals,approximate,
     provisional:last.provisional===true,
     confirmedPercent:confirmedGrowth===null?null:(confirmedGrowth-1)*100,confirmedEnd};
 }
-/** Cumulative TWR curve for the portfolio line (same factors as twr()). */
+export function twr(points,inception=false){
+  return linkedReturns(points,inception);
+}
 export function twrCurve(points,inception=false){
-  const out=[];let growth=1,started=false;
-  for(let i=0;i<points.length;i++){
-    const p=points[i],nav=finite(p.value);
-    if(i===0&&!inception){if(nav>0){started=true;out.push({date:p.date,value:0});}continue;}
-    const capital=i===0?finite(p.deposits)
-      :finite(points[i-1].value)+finite(p.deposits)-finite(points[i-1].deposits);
-    if(capital>0&&nav>=0){growth*=nav/capital;started=true;}
-    else if(capital===0&&nav===0){/* unfunded, no return */}
-    else{growth=1;started=nav>0;if(started)out.push({date:p.date,value:0,restarted:true});continue;}
-    if(started)out.push({date:p.date,value:(growth-1)*100,...(p.provisional?{provisional:true}:{})});
-  }
-  return out;
+  const curve=[];
+  linkedReturns(points,inception,curve);
+  return curve;
 }
 /** Monotonic snapshot gate: an older or duplicate response never
  * overwrites a newer applied snapshot. */
@@ -251,17 +265,28 @@ export function path(points, field, width=900, height=300, bounds=null, domainCo
   let previous=false;
   return points.flatMap((p,i)=>{
     if(p[field]===undefined){previous=false;return [];}
-    const segment=previous?'L':'M';previous=true;
+    const segment=previous&&!p.restarted?'L':'M';previous=true;
     return [`${segment}${(20+i*(width-40)/Math.max(1,domainCount-1)).toFixed(2)},${(20+(hi-finite(p[field]))*(height-40)/span).toFixed(2)}`];
   }).join(' ');
 }
 
 /** Statement-close P&L, using verified cumulative external cash flows only.
  * Missing dates remain unknown; a multi-day interval is not a daily observation.
- * Return uses the same simple cash-adjusted denominator as the Portfolio report.
+ * Calendar return uses simple cash-adjusted capital. Portfolio TWR is linked separately.
  */
-export function calendarPeriods(points,includeIntraday=false) {
+export function calendarPeriods(points,includeIntraday=false,openingDate=null) {
   const result=[];
+  // A verified zero opening NAV may not have a separate row. Include the
+  // first statement's actual P&L only with an explicit inception boundary.
+  const first=points[0];
+  if(first&&!first.provisional&&openingDate&&openingDate<=first.date){
+    const days=dayNumber(first.date)-dayNumber(openingDate)+1;
+    if(Number.isInteger(days)&&days>0){
+      const ending=finite(first.value),flow=finite(first.deposits),amount=ending-flow;
+      result.push({date:first.date,start:openingDate,days,starting:0,ending,flow,amount,
+        percent:flow>0?amount/flow*100:null});
+    }
+  }
   for(let i=1;i<points.length;i++){
     const a=points[i-1],b=points[i];
     if(a.provisional||(b.provisional&&!includeIntraday))continue;
@@ -288,6 +313,7 @@ export function calendarMonth(year,month) {
  * day's closing NAV is a valid opening boundary). Never allocate an
  * unobserved cross-boundary gain to the later period. */
 export function calendarSelection(periods,prefix){
+  if(prefix==='ALL')return {included:periods,excluded:0,total:calendarTotal(periods)};
   const start=prefix.length===4?prefix+'-01-01':prefix+'-01';
   const boundary=new Date(Date.parse(start+'T00:00:00Z')-86400000).toISOString().slice(0,10);
   const selected=periods.filter(p=>p.date.startsWith(prefix));
@@ -493,4 +519,33 @@ export function reconcilePnl(calendarAmount,rankingNet,bridgeDays,period='ALL'){
   const explained=round(ranking+rows.reduce((a,r)=>a+r.amount,0));
   rows.push({key:'residual',label:'Residual (coverage/timing)',amount:round(calendar-explained)});
   return {calendar,ranking,available:true,rows:rows.filter(r=>r.amount!==0),ranges:ranges.reverse()};
+}
+
+// Linked to one strategy response in one login. Never combine currencies,
+// average percentages, or treat an unpriced open position as cash.
+export function strategyFigures(rows,now){
+  const byId=new Map();
+  const currencies=new Set(rows.map(row=>row.currency));
+  let capital=0,equity=0,expires=null,unpriced=0;
+  for(const row of rows){
+    const allocated=finite(row.net_allocated_capital),cash=finite(row.cash_balance);
+    const quantity=finite(row.position.quantity);
+    let value=quantity===0?cash:null;
+    const mark=row.valuation;
+    if(quantity>0&&mark&&mark.as_of!=null&&mark.mark_price!=null){
+      const stamp=finite(mark.as_of),bid=finite(mark.mark_price);
+      if(stamp<=now&&now<stamp+15&&bid>0){
+        value=cash+quantity*bid;
+        expires=Math.min(expires??Infinity,stamp+15);
+      }
+    }
+    if(value===null)unpriced++;
+    else equity+=value;
+    capital+=allocated;
+    byId.set(row.id,value===null||allocated<=0?null:(value-allocated)/allocated*100);
+  }
+  const currency=currencies.size===1?rows[0].currency:null;
+  const pnl=currency&&!unpriced?equity-capital:null;
+  return {byId,currency,unpriced,expires,capital:currency?capital:null,
+    equity:pnl===null?null:equity,pnl,percent:pnl===null||capital<=0?null:pnl/capital*100};
 }

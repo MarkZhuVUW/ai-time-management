@@ -33,7 +33,8 @@ from .tenant import TenantPool, ResidentPool, ResetClient, provision_slot
 from .captcha import Turnstile, ORIGIN as CAPTCHA_ORIGIN
 from .strategy_store import StrategyStore
 from .strategy_runner import StrategyRunner
-from .strategy_accounting import net_allocated_capital, strategy_performance
+from .strategy_accounting import net_allocated_capital
+from .strategy_valuation import record_valuation
 from .us_calendar import NY
 
 RELEASE_ROOT = Path(__file__).resolve().parent.parent
@@ -252,44 +253,14 @@ class App:
             return self._strategy_performance_snapshot(target,scope,strategy_id)
 
     def _strategy_performance_snapshot(self, target, scope, strategy_id):
-        store=target.strategy_store
-        financial=store.financial_state(scope,strategy_id)
-        strategy=financial["strategy"]
-        position=financial["position"]
-        quantity=number(position["quantity"])
-        market_value=number(0)
-        mark_price=None
-        as_of=time.time()
-        if quantity>0:
-            if target.strategy_runner is None:
-                raise Rejected("持仓估值不可用；未连接已启用的策略行情")
-            contract=target.engine.broker.strategy_contract(strategy["symbol"],strategy["currency"])
-            if contract["conid"]!=position["conid"]:
-                raise Rejected("策略持仓与已核实证券合约不匹配")
-            quote=target.engine.broker.quote(contract["conid"])
-            mark_price=str(number(quote["bid"]))
-            market_value=quantity*number(mark_price)
-            as_of=number(quote["timestamp"])
-        cash=number(financial["cash_balance"])
-        events=financial["capital_events"]
-        performance=strategy_performance(cash,market_value,events)
-        snapshot={
-            "date":datetime.fromtimestamp(float(as_of),NY).date().isoformat(),
-            "as_of":str(as_of),
-            "cash_balance":str(cash),
-            "position_market_value":str(market_value),
-            "equity":str(performance["equity"]),
-            "net_allocated_capital":str(performance["net_allocated_capital"]),
-            "net_pnl":str(performance["net_pnl"]),
-            "capital_return":None if performance["capital_return"] is None else str(performance["capital_return"]),
-            "mark_price":mark_price,
-        }
-        current=store.record_performance_snapshot(scope,strategy_id,snapshot)
+        store = target.strategy_store
+        broker = target.engine.broker if target.strategy_runner is not None else None
+        current, position = record_valuation(store, scope, strategy_id, broker, time.time)
         return {
-            "current":current,
-            "history":store.performance_history(scope,strategy_id),
-            "position":position,
-            "verified_mark":mark_price is not None,
+            "current": current,
+            "history": store.performance_history(scope, strategy_id),
+            "position": position,
+            "verified_mark": current["mark_price"] is not None,
         }
 
     def history(self):

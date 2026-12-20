@@ -231,7 +231,7 @@ def run():
                     expect(page.locator("#profit")).to_have_text("NZ$ 60.00")
                     expect(page.locator("#profit-return")).to_have_text("+30.00%")
                     broker.nav="190"
-                    expect(page.locator("#profit-return")).to_have_text("-5.00%",timeout=15000)
+                    expect(page.locator("#profit-return")).to_have_text("−5.00%",timeout=15000)
                     expect(page.locator("#profit-return")).to_have_class("profit-return negative")
                     broker.nav="260.00"
                     expect(page.locator("#profit-return")).to_have_text("+30.00%",timeout=15000)

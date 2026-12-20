@@ -1,10 +1,32 @@
 # Read-only viewer deployment
 
-Latest owner scope (2026-12-21): keep real-time portfolio reads and account operations read-only, with phone access without Tailscale. The IBKR login form has a Paper Trading toggle; ticked logs into the Paper account through the attended Gateway flow (Paper API port 4002 by default, live 4001) and existing functionality then shows the Paper account. Trading Strategies is a separate, authenticated and CSRF-protected capability integrated with that login: strategy scope and mode follow the logged-in account (DU = PAPER, U = LIVE). Strategy execution is default-off in code and deployment for both modes. It can only be opened by explicitly setting the private per-mode opt-in flags (`strategy_execution_enabled` for Paper, `live_strategy_execution_enabled` for Live) in the private runtime config — CI and deployment never set them — then clearing the global halt in the UI with the mode's confirmation phrase and enabling a strategy. The restricted order path is MOC BUY entry / MKT SELL OPG exit on verified Nasdaq NMS stocks only, via the Gateway (TWS) API for both modes or the existing Paper Web API runtime. The old manual trading engine/journal are excluded from releases. Real broker permissions/market data remain separate acceptance gates. The native login bridge jar is only refreshed by the setup_readonly workflow dispatch; paper login requires the updated bridge (the live wire format is unchanged, so an older bridge fails paper login cleanly instead of misrouting credentials). If execution is ever opted in, the Gateway's Read-Only API setting must be turned off by the owner in the Gateway settings, or IBKR will reject strategy orders.
+Latest owner scope (2026-12-21): keep real-time portfolio reads and account operations read-only, with phone access without Tailscale. The IBKR login form has a Paper Trading toggle; ticked logs into the Paper account through the attended Gateway flow (Paper API port 4002 by default, live 4001) and existing functionality then shows the Paper account. Trading Strategies is a separate, authenticated and CSRF-protected capability integrated with that login: strategy scope and mode follow the logged-in account (DU = PAPER, U = LIVE). Strategy execution is default-off in code and deployment for both modes. It can only be opened by explicitly setting the private per-mode opt-in flags (`strategy_execution_enabled` for Paper, `live_strategy_execution_enabled` for Live) in the private runtime config — CI and deployment never set them — then clearing the global halt in the UI with the mode's confirmation phrase and enabling a strategy. The restricted order path is MOC BUY entry / MKT SELL OPG exit on verified Nasdaq NMS stocks only, via the Gateway (TWS) API for both modes or the existing Paper Web API runtime. The old manual trading engine/journal are excluded from releases. Real broker permissions/market data remain separate acceptance gates. Use the private bridge update below for the installed Gateway. Paper login requires the updated bridge (the live wire format is unchanged, so an older bridge fails paper login cleanly instead of misrouting credentials). If execution is ever opted in, the Gateway's Read-Only API setting must be turned off by the owner in the Gateway settings, or IBKR will reject strategy orders.
 
 Normal relevant master pushes use Rad Trader CI to test, package and deploy through the existing private forced-command SSH transport. Unrelated monorepo commits are permitted only when the exact Rad Trader directory tree and CI workflow blob still match the tested commit. New project/workflow content rejects obsolete artifacts. No deployment secrets are sent to PRs.
 
-## One-time public read-only setup
+## Private installation and owner-approved bridge update
+
+Use the protected master workflow with only `refresh_bridge` selected after
+the owner approves interruption of the Gateway session. Ordinary pushes do
+not update the jar. The workflow verifies the release, matches its revision
+to the installed application and replaces the agent atomically only when
+execution is off. A failed native readiness check restores the old jar and
+restarts the Gateway. The owner must log in again after a restart.
+
+The maintenance run verifies the original TLS name with Playwright through
+a temporary loopback-only connection on its disposable hosted runner. The
+existing restricted jump and operator keys are separate. No keys reach
+the browser process. Nothing changes on the host's HTTPS or SSH listeners.
+For routine checks, `RAD_LIVE_CHECK_RUNNER` can designate a trusted isolated
+ephemeral runner with Chromium system dependencies and the existing private
+DNS route. It receives no operator keys. Absent that label the ordinary
+hosted runner retains the HTTPS gate and cannot reach a private-only site.
+Do not restore public ingress to pass acceptance.
+
+## Historical public setup (inapplicable to the private host)
+
+The remaining public provisioning instructions describe the original
+single-host installation only. Never run them on the private deployment.
 
 Run **Rad Trader CI and Oracle deploy** on master with **setup_readonly** checked and **bootstrap_host** unchecked. Tests and normal deployment must succeed first. The new setup job uses the separate operator key and verified host key, checks the exact deployed revision and read_only health flag, then installs the pinned official IB Gateway/SDK, a small GUI desktop and local-only noVNC. It measures available host RAM/storage and applies service memory limits; no paid compute fallback is allowed.
 

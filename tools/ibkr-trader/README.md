@@ -55,8 +55,8 @@ limit would be exceeded.
   until a covering report arrives. Do not infer closed-position P&L or missing
   cash flows. Recent statements have priority; NAV and security MTM backfill
   alternate and preserve [Flex request pacing](https://www.interactivebrokers.com/docs/web-api/flex-web-service/using-flex-web-service/generate-the-report).
-- The headline remains the actual NZD investment P&L and simple return.
-  For comparisons use [IBKR's daily time-weighted return (TWR) formula](https://www.interactivebrokers.com/support/faq/content/time-weighted-rate-return-different-28219741):
+- The headline shows NZD investment P&L and time-weighted return.
+  The return chart and comparisons use [IBKR's daily time-weighted return (TWR) formula](https://www.interactivebrokers.com/support/faq/content/time-weighted-rate-return-different-28219741):
   geometrically link daily ending NAV / (opening NAV + external flows).
   Compare with published index levels converted to NZD, both anchored to the
   same funded closing observation. The comparison ends on the latest common

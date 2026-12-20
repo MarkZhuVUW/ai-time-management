@@ -100,7 +100,7 @@ def run():
                 # Phone approval alone must trigger the transition.
                 broker.offline=False
                 expect(page.locator('#gateway-dialog')).to_be_hidden(timeout=15000)
-                expect(page.locator('#nav')).to_have_text('4,000')
+                expect(page.locator('#nav')).to_have_text('4,000.00')
                 expect(page.locator('#connection')).to_have_text('只读已连接')
                 assert len(bridge.calls)==1 and broker.submit_calls==0
                 assert page.evaluate('localStorage.length===0&&sessionStorage.length===0')

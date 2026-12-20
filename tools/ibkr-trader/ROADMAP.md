@@ -9,6 +9,36 @@ Paper account (unticked = live), existing functionality shows the logged-in
 account with full Paper parity, and strategy execution for both modes is
 default-off behind separate private-config opt-ins plus the global halt.
 
+## Current handover · 2026-12-21
+
+- Reproduced the pass-2 browser failure before login. Rendering the empty
+  calendar references missing coverage summaries. The reconciliation
+  containers also lack their summary and detail rows.
+- Repaired the empty-state boot and the Calendar/Ranking disclosure controls.
+  The mobile UI now retains the expanded strategy after a refresh, exposes an
+  All view with yearly contributors, and distinguishes incomplete statements.
+  TWR headline and chart use one chain. Position weight, order and value use
+  one account-local mark, discarded on lot change, closure or expiry.
+- First checkpoint: 77 JS tests passed with coverage. Both browser engines
+  passed the login and portfolio suites using fixtures. Full revision CI and
+  real-account acceptance remain separate gates.
+
+- Second checkpoint. Closed a stale session access path and stopped late
+  submissions after slow quotes, logout or missed auction windows. Exclude
+  unintended weekend holds on holiday weeks. Added verified, fee-aware open
+  position returns and close snapshots. See the strategy ledger below.
+- Local validation on the handover revision passed 81 JS checks, 88
+  deployment checks, 7 infrastructure checks and 3 network checks. All five
+  Playwright suites passed in Chromium and WebKit with synthetic data.
+  323 of 330 Python tests passed locally. The seven component setups need Unix
+  sockets and the native bridge test needs X11. The hosted run must verify both.
+- Release record. Track the exact commit in [Rad Trader CI](https://github.com/MarkZhuVUW/ai-time-management/actions/workflows/rad-trader-ci.yml).
+  Verify, publication, Oracle health, attended bridge maintenance, private
+  browser acceptance and owner broker acceptance are distinct gates. The
+  bridge update has explicit owner approval for this handover only. No
+  execution opt-in, broker order, exposure of public ports or real login
+  is part of that approval.
+
 ## Product
 
 - Keep the responsive account overview, NZD totals, holdings, quotes, history,
@@ -24,7 +54,7 @@ default-off behind separate private-config opt-ins plus the global halt.
 
 ## Delivery gates and progress
 
-1. **Deterministic strategy domain — Complete.** Validated Paper-only
+1. **Deterministic strategy domain — Complete.** Validated mode-specific
    configuration, 10-strategy limit, capital-event calculations, equity, and
    weighted-return calculations.
 2. **Persistence, API, and lifecycle — Implemented.** Private SQLite storage,
@@ -35,7 +65,7 @@ default-off behind separate private-config opt-ins plus the global halt.
    modes, Paper Web API retained), restricted MOC/MOO orders, fill
    reconciliation, and a fail-closed `America/New_York` calendar.
 4. **UI and charts — Implemented.** Strategy controls, capital/order/fill
-   history, on-demand equity snapshots and chart, and CSV export are available.
+   history, verified snapshots and chart, and CSV export are available.
 5. **Paper parity and full-history P&L — Implemented.** Existing
    functionality follows the logged-in account; live/Paper history and Flex
    configurations are isolated; P&L Calendar and Ranking totals cover the

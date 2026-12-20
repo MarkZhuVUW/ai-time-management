@@ -926,7 +926,7 @@ class StrategyStore:
             "position": position,
         }
 
-    def record_performance_snapshot(self, scope, strategy_id, snapshot):
+    def record_performance_snapshot(self, scope, strategy_id, snapshot, *, expected_update=None):
         scope_hash = self._scope(scope)
         if not isinstance(snapshot, dict) or set(snapshot) != {
             "date", "as_of", "cash_balance", "position_market_value", "equity",
@@ -963,11 +963,13 @@ class StrategyStore:
         with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             exists = connection.execute(
-                "SELECT 1 FROM strategies WHERE id=? AND scope_hash=? AND status!='ARCHIVED'",
+                "SELECT updated_at FROM strategies WHERE id=? AND scope_hash=? AND status!='ARCHIVED'",
                 (strategy_id, scope_hash),
             ).fetchone()
             if exists is None:
                 raise Rejected("找不到策略")
+            if expected_update is not None and exists["updated_at"] != expected_update:
+                raise Rejected("策略账本已更新，请重新获取估值")
             previous = connection.execute(
                 "SELECT as_of FROM strategy_snapshots WHERE scope_hash=? AND strategy_id=? "
                 "AND snapshot_date=?",

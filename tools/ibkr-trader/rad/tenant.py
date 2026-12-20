@@ -51,13 +51,18 @@ class BoundBroker:
         if not self.account:
             return None
         return "PAPER" if self.account.startswith("DU") else "LIVE"
+    def _strategy_session_ready(self):
+        return (self.account and self.submitted and self.verified_session
+                and not self.reauth_required and self.lost_since is None)
+
     def execution_enabled(self, mode):
-        if not self.account or self.mode != mode or not self.verified_session:
+        if (not self._strategy_session_ready() or self.mode != mode
+                or getattr(self.broker, "account", None) != self.account):
             return False
         enabled=getattr(self.broker,"execution_enabled",None)
         return bool(enabled and enabled(mode) is True)
     def _strategy_broker(self):
-        if not self.account or not self.verified_session or self.reauth_required:
+        if not self._strategy_session_ready():
             raise TenantError("broker_login_required","请先登录自己的 IBKR 账户")
         if getattr(self.broker,"account",None) != self.account:
             raise TenantError("broker_identity_changed","账户身份发生变化，请退出并重新登录")

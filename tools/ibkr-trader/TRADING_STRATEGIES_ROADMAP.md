@@ -1,6 +1,6 @@
 # Trading Strategies — Roadmap and Progress
 
-Last reviewed: 2026-12-21 (pass-2 review shipment)
+Last reviewed: 2026-12-21 (handover and recovery)
 
 ## Status
 
@@ -26,8 +26,8 @@ selected the Gateway's Live Trading mode and never accepted the
 "Paper Log In" submit, so Paper credentials were submitted in live mode and
 rejected; the bridge now selects the requested mode and fails closed when
 Paper mode cannot be proven, and the reader uses the Paper API port (4002
-by default) with identity-prefix verification. The bridge jar is refreshed
-only by the setup_readonly workflow dispatch.
+by default) with identity-prefix verification. The private installation uses the separate
+owner-dispatched `refresh_bridge` maintenance option.
 
 Review shipment live on master 79a3cf8 (2026-12-21); pass-2 (TWR
 headline, IBKR-verbatim figures, displaced-session one-entry re-login,
@@ -35,6 +35,30 @@ UX simplification, flaky-test hardening) implemented 2026-12-21 with
 execution default-off. The existing portfolio and account API retain
 their read-only behavior:
 [current Rad Trader roadmap](ROADMAP.md) and [project instructions](AGENTS.md).
+
+## Handover log · 2026-12-21
+
+- Reproduced the failed browser boot in run 50654570617. Restored the missing
+  P&L disclosure elements. Checked the two-decimal display, negative sign,
+  expanded-card state and account changes in both mobile browser engines.
+- Account and strategy returns are independent. A held strategy requires a
+  matching contract and two-sided fresh bid/ask. Its return and the combined
+  same-currency return expire with the quote. Flat strategies use cash.
+  Concurrent ledger changes invalidate the snapshot. A reconciled runner
+  attempts one close valuation at a time starting five minutes after the
+  regular or early close. No synthetic backfill or quotes for missing dates.
+- Closed stale-session, stale cash, reused cancellation ID, late auction,
+  stop-during-read and holiday week edge cases. Calendar support for order
+  submission ends in 2028. Clearing the global stop requires typed confirmation.
+  Stale views keep stop controls available and block edits or activation.
+- Ten new strategy backend tests, nine maintenance and routing tests, and
+  additional browser and model regressions passed locally. See [release
+  checkpoints](ROADMAP.md) for the full results and pending CI checks.
+- Operator maintenance is isolated from public provisioning. It requires a
+  tested matching release, inactive execution flags, an installed agent,
+  a successful restart and native form readiness. Failure restores the
+  previous jar. Approval is limited to this update and restart. The real
+  Paper account, Flex history and any change to execution stay owner gates.
 
 ## Progress
 
@@ -122,8 +146,8 @@ remain unchanged; negative authorization tests pass.
   stale/missing/unverifiable cash, FX or price data blocks submission
   (fail closed); sells exceeding the owned position are blocked. Exceeding
   the cash limit immediately terminates ALL strategies in the scope:
-  global halt, every strategy DISABLED, cancellation requested for open
-  strategy orders, audit event and a persistent UI alert. Resuming requires
+  global halt, active strategies HALTED with exits eligible, cancellation
+  requested for open entries, audit event and a persistent UI alert. Resuming requires
   the explicit mode confirmation phrase and manual re-enable; never
   auto-resumes.
 
@@ -199,10 +223,10 @@ controls and reject unauthorized actions.
   strategy release and the Paper-toggle/live-paper release; execution
   shipped default-off both times.
 - [ ] Owner acceptance: refresh the native login bridge jar once via the
-  setup_readonly workflow dispatch (Paper login needs it; live unaffected),
+  private `refresh_bridge` dispatch (Paper login needs it),
   log in with the Paper toggle, and verify Paper/Live execution with the
-  real accounts after the private opt-ins. Production read-only acceptance
-  probe migration is separate private-route work, not part of this feature.
+  real accounts only under separate authorization for execution.
+  Private browser acceptance never substitutes for owner broker verification.
 
 **Exit gate:** all required checks pass. Deployment ships execution
 default-off; opening Paper or Live execution remains the owner's separate

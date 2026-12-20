@@ -1405,7 +1405,7 @@ class TWSReader:
                 while time.monotonic() < deadline:
                     with self.session.mutex:
                         quote = dict(self.session.quotes.get(req_id, {}))
-                    if quote.get("kind") in (3, 4) or (
+                    if quote.get("kind") in (2, 3, 4) or (
                             (quote.get(66) or quote.get(67))
                             and not (quote.get(1) and quote.get(2))):
                         raise Rejected("策略订单需要实时行情，延迟行情已阻止下单")
@@ -1413,7 +1413,11 @@ class TWSReader:
                         raise Rejected("行情连接已断开，策略订单已阻止")
                     bid, ask = quote.get(1), quote.get(2)
                     if bid and ask and number(ask) >= number(bid) > 0:
-                        stamp = quote.get("times", {}).get(2, self.clock())
+                        ticks = quote.get("times", {})
+                        now = self.clock()
+                        if any(key not in ticks or not 0 <= now - ticks[key] <= 15 for key in (1, 2)):
+                            raise Rejected("策略买卖报价时间无法核实")
+                        stamp = min(ticks[1], ticks[2])
                         return {"bid": str(positive(bid)), "ask": str(positive(ask)),
                                 "timestamp": str(stamp)}
                     if self.session is None or not self.session.connected():

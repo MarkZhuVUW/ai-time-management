@@ -1,5 +1,5 @@
 import {test} from 'node:test';import assert from 'node:assert/strict';
-import {accountValuation,positionValue,sortPositions,netLiqPercent,twr,twrCurve,gain,dailyPnlFigure,shouldApplySnapshot} from '../site/model.js';
+import {path,accountValuation,positionValue,displayPositions,sortPositions,netLiqPercent,twr,twrCurve,gain,dailyPnlFigure,shouldApplySnapshot} from '../site/model.js';
 
 test('IBKR Net Liq verbatim; estimate only marked fallback, never alternating',()=>{
   const base={nav_nzd:'1000.00',nav_timestamp:1767225600,timestamp:1767225600};
@@ -99,4 +99,43 @@ test('TWR curve endpoints match headline TWR',()=>{
   assert.ok(Math.abs(curve.at(-1).value-twr(pts,true).percent)<1e-9);
   assert.equal(curve.at(-1).provisional,true);
   assert.deepEqual(twrCurve([{date:'2026-01-01',value:'0',deposits:'0'}],true),[]);
+});
+
+test('position value, sort and weight agree through quote gaps and closed lots',()=>{
+  const cache=new Map();
+  const a={symbol:'AAA',conid:'1',currency:'USD',quantity:'2',value_nzd:'200'};
+  const b={symbol:'BBB',conid:'2',currency:'USD',quantity:'1',value_nzd:'150'};
+  const gap={...a,value_nzd:null,marked_value_nzd:'110'};
+  displayPositions([a,b],cache,0);
+  const temporary=displayPositions([b,gap],cache,1000);
+  assert.equal(temporary[0].lastReported,true);
+  assert.equal(netLiqPercent(temporary[0],400),50);
+  assert.equal(gap.value_nzd,null);
+  const stale=displayPositions([gap,b],cache,16000);
+  assert.equal(stale[0].symbol,'BBB');
+  assert.deepEqual(positionValue(stale[1]),{value:110,estimated:true});
+  displayPositions([a],cache,17000);
+  assert.equal(displayPositions([{...gap,quantity:'1'}],cache,17100)[0].lastReported,undefined);
+  displayPositions([a],cache,18000);
+  displayPositions([],cache,18100);
+  assert.equal(cache.size,0);
+  assert.equal(positionValue(displayPositions([gap],cache,18200)[0]).value,110);
+});
+test('headline and curve start at the same funded close and label multi-day flows',()=>{
+  const points=[{date:'2025-12-31',value:'0',deposits:'0'},
+    {date:'2026-01-01',value:'105',deposits:'100'},
+    {date:'2026-01-07',value:'231',deposits:'205'}];
+  for(const inception of [false,true]){
+    const headline=twr(points,inception),curve=twrCurve(points,inception);
+    assert.equal(headline.start,curve[0].date);
+    assert.equal(headline.start,'2026-01-01');
+    assert.equal(headline.approximate,true);
+    assert.equal(headline.percent,curve.at(-1).value);
+    assert.ok(Math.abs(headline.percent-(inception?15.5:10))<1e-8);
+  }
+});
+
+test('chart breaks the line when invalid capital starts a new return series',()=>{
+  const d=path([{value:0},{value:10},{value:0,restarted:true},{value:5}],'value');
+  assert.deepEqual(d.match(/[ML]/g),['M','L','M','L']);
 });

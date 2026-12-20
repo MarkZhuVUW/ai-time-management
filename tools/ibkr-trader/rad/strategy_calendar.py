@@ -5,7 +5,9 @@ from .risk import Rejected, number
 from .us_calendar import NY, US_EARLY_CLOSE, trading_day
 
 CALENDAR_START = date(2026, 1, 1)
-CALENDAR_END = date(2030, 12, 31)
+# The public trading calendar is currently confirmed only through 2028.
+# Do not arm orders using projected dates from the valuation calendar.
+CALENDAR_END = date(2028, 12, 31)
 ENTRY_WINDOW_MINUTES = 10
 ENTRY_BUFFER_MINUTES = 10
 EXIT_WINDOW_START = time(9, 0)
@@ -83,3 +85,11 @@ def window_state(action, day, now):
 
 def next_exit_day(entry_day):
     return next_trading_day(entry_day)
+
+
+def entry_exit_day(entry_day, hold_over_weekend):
+    """Also catch Thursday entries before a Friday holiday."""
+    exit_day = next_exit_day(entry_day)
+    if not hold_over_weekend and exit_day.isocalendar()[:2] != entry_day.isocalendar()[:2]:
+        raise Rejected("下一次开盘跨周，策略禁止周末持仓")
+    return exit_day

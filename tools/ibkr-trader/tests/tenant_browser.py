@@ -64,7 +64,7 @@ def run():
                         expect(page.locator("#entry-button")).to_have_text("登录 IBKR")
                         assert ctx.request.get(app.origin+"/api/dashboard").status==401
                     assert c.request.post(app.origin+"/api/login",data={"password":"legacy-pass"},headers={"Origin":app.origin}).status==405
-                    for ctx,page,user,nav in ((a,pages[0],"alice","1,111"),(b,pages[1],"bob","2,222")):
+                    for ctx,page,user,nav in ((a,pages[0],"alice","1,111.00"),(b,pages[1],"bob","2,222.00")):
                         page.locator("#entry-button").click()
                         expect(page.locator("#gateway-dialog")).to_be_visible()
                         expect(page.locator("#ibkr-connect")).to_be_enabled()
@@ -195,7 +195,7 @@ def run():
                         page.set_viewport_size({"width":402,"height":874})
                     finally:
                         page.unroute("**/api/dashboard",live_quote)
-                    expect(page.locator("#nav")).to_have_text("1,111")
+                    expect(page.locator("#nav")).to_have_text("1,111.00")
                     pages[0].locator("#flex-token").fill("synthetic-token")
                     pages[0].locator("#flex-query").fill("1234")
                     pages[0].locator("#flex-form button[type=submit]").click()
@@ -203,7 +203,7 @@ def run():
                     # The initial history read must have completed before testing persistence.
                     expect(pages[0].locator("#history-source")).to_contain_text("来源：")
                     pages[0].reload()
-                    expect(pages[0].locator("#nav")).to_have_text("1,111")
+                    expect(pages[0].locator("#nav")).to_have_text("1,111.00")
                     expect(pages[0].locator("#flex-query")).to_have_value("1234")
                     expect(pages[0].locator("#flex-token")).to_have_value("")
                     assert b.request.get(app.origin+"/api/history").json()["flex_sync"]["status"]=="not_configured"
@@ -275,7 +275,7 @@ def run_resident():
                     with page.expect_request(lambda req: req.method=="POST" and req.url.endswith("/api/gateway-login")):
                         page.locator("#ibkr-connect").click()
                     expect(page.locator("#gateway-dialog")).to_be_hidden(timeout=20000)
-                    expect(page.locator("#nav")).to_have_text("1,111")
+                    expect(page.locator("#nav")).to_have_text("1,111.00")
                     assert state.exists()
                     expect(page.locator("#gateway-open")).to_be_hidden()
                     # A previously authenticated connection can disappear
@@ -287,7 +287,7 @@ def run_resident():
                     expect(page.locator("#nav")).to_have_text("—")
                     # Simulate automatic recovery, without any login click.
                     runtime[0].offline=False
-                    expect(page.locator("#nav")).to_have_text("1,111",timeout=8000)
+                    expect(page.locator("#nav")).to_have_text("1,111.00",timeout=8000)
                     expect(page.locator("#gateway-open")).to_be_hidden()
                     expect(page.locator("#gateway-dialog")).to_be_hidden()
                     page.close()
@@ -297,7 +297,7 @@ def run_resident():
                     app.tenant_pool=pool();app.tenant_pool.warm()
                     assert counts["prepare"]==warmed
                     page=context.new_page();page.goto(app.origin)
-                    expect(page.locator("#nav")).to_have_text("1,111",timeout=20000)
+                    expect(page.locator("#nav")).to_have_text("1,111.00",timeout=20000)
                     expect(page.locator("#gateway-dialog")).to_be_hidden()
                     assert guest.request.get(app.origin+"/api/dashboard").status==401
                     assert guest.request.post(app.origin+"/api/start",data={},headers={"Origin":app.origin}).status==409
@@ -346,7 +346,7 @@ def run_resident():
                     page.locator("#ibkr-password").fill("synthetic-password")
                     page.locator("#ibkr-connect").click()
                     expect(page.locator("#gateway-dialog")).to_be_hidden(timeout=20000)
-                    expect(page.locator("#nav")).to_have_text("1,111")
+                    expect(page.locator("#nav")).to_have_text("1,111.00")
                     # With credentials already filled, one explicit re-login click
                     # prepares the runtime and submits once, without a second click.
                     bound=next(iter(app.tenant_pool.leases.values())).target.engine.broker
@@ -363,7 +363,7 @@ def run_resident():
                     page.on("request",record_submit)
                     page.locator("#ibkr-reset").click()
                     expect(page.locator("#gateway-dialog")).to_be_hidden(timeout=20000)
-                    expect(page.locator("#nav")).to_have_text("1,111")
+                    expect(page.locator("#nav")).to_have_text("1,111.00")
                     assert submissions==[True]
                     assert counts["prepare"]==warmed+2
                     page.remove_listener("request",record_submit)
@@ -388,7 +388,7 @@ def run_resident():
                     expect(page.locator("#password")).to_be_visible()
                     page.locator("#password").fill("legacy-pass")
                     page.locator("#entry-button").click()
-                    expect(page.locator("#nav")).to_have_text("1,111",timeout=20000)
+                    expect(page.locator("#nav")).to_have_text("1,111.00",timeout=20000)
                     expect(page.locator("#gateway-dialog")).to_be_hidden()
                     assert counts["prepare"]==old_prepare and counts["release"]==old_release
                     assert next(c["value"] for c in context.cookies() if c["name"]=="rad_session")!=old_cookie
@@ -450,7 +450,7 @@ def run_displaced():
                     page.locator("#entry-button").click()
                     expect(page.locator("#ibkr-connect")).to_be_enabled()
                     submit(page,"#ibkr-connect")
-                    expect(page.locator("#nav")).to_have_text("1,111")
+                    expect(page.locator("#nav")).to_have_text("1,111.00")
                     # The stale SDK still has a matching identity, but no account read.
                     runtimes[-1].displaced=True
                     expect(page.locator("#notice")).to_contain_text("60 秒")
@@ -502,7 +502,7 @@ def run_displaced():
                     runtimes[-1].offline=False
                     page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
                     expect(page.locator("#gateway-dialog")).to_be_hidden(timeout=5000)
-                    expect(page.locator("#nav")).to_have_text("1,111")
+                    expect(page.locator("#nav")).to_have_text("1,111.00")
                     assert len(runtimes)==len(submissions)==4
                     assert not errors,errors
                     print(f"{name}: displaced account, stalled phone approval, bounded recovery, reload, deliberate retry and foreground approval PASS")
@@ -591,7 +591,7 @@ def run_captcha():
                 page.locator("#ibkr-username").fill("alice")
                 page.locator("#ibkr-password").fill("synthetic-password")
                 page.locator("#ibkr-connect").click()
-                expect(page.locator("#nav")).to_have_text("1,111",timeout=20000)
+                expect(page.locator("#nav")).to_have_text("1,111.00",timeout=20000)
                 # A trusted device with a lost/different browser session must be
                 # offered fresh owner proof; its device cookie cannot take over.
                 old_context=context;old_csrf=context.request.get(app.origin+"/api/session").json()["csrf"]
@@ -621,7 +621,7 @@ def run_captcha():
                 next_page.evaluate("window.challenge.callback('synthetic-token-owner-recover')")
                 next_page.locator("#password").fill("legacy-pass")
                 next_page.locator("#entry-button").click()
-                expect(next_page.locator("#nav")).to_have_text("1,111",timeout=20000)
+                expect(next_page.locator("#nav")).to_have_text("1,111.00",timeout=20000)
                 assert old_context.request.get(app.origin+"/api/dashboard").status==401
                 assert old_context.request.post(app.origin+"/api/logout",data={},headers={"Origin":app.origin,"X-CSRF-Token":old_csrf}).status==401
                 assert recovered.request.get(app.origin+"/api/dashboard").status==200
@@ -636,7 +636,7 @@ def run_captcha():
                 page.evaluate("window.challenge.callback('synthetic-token-recovery')")
                 page.locator("#password").fill("legacy-pass")
                 page.locator("#entry-button").click()
-                expect(page.locator("#nav")).to_have_text("1,111",timeout=20000)
+                expect(page.locator("#nav")).to_have_text("1,111.00",timeout=20000)
                 assert redeemed=={"synthetic-token","synthetic-token-fresh","synthetic-token-owner-wrong","synthetic-token-owner-recover","synthetic-token-recovery"}
                 session=context.request.get(app.origin+"/api/session").json()
                 assert context.request.post(app.origin+"/api/disconnect",data={},headers={"Origin":app.origin,"X-CSRF-Token":session["csrf"]}).status==200
