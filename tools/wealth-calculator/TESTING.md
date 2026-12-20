@@ -73,7 +73,7 @@ Super dividend override: model and browser regressions cover blank inheritance, 
 
 Annual assets retain four charts including net/liquid wealth; standalone pension balance, debt/shortfall and home/mortgage/gap charts are intentionally removed. Browser assertions verify the exact remaining charts and retained pension allocations, including offline navigation.
 
-FI chart displays IBKR tax and Super investment tax (including Division 296 estimate) separately; browser points reconcile to the monthly ledger before and after age-60 pension commencement.
+FI chart displays IBKR tax and Super accumulation investment tax (excluding annual Division 296) separately; browser points reconcile to the monthly ledger before and after age-60 pension commencement.
 
 FI removes annual housing/living expense and delayed-resignation comparison charts; their unused UI scenario simulations are no longer run. Browser expects the exact two remaining FI analytics charts.
 
@@ -85,4 +85,4 @@ Liquid wealth includes unlocked AU Super from age 60 with retirement or age 65 u
 
 FI parameters now share the top FX-and-display panel; browser asserts all four inputs are in the panel and above the retirement charts.
 
-Division 296 annual tax is spread over its displayed fiscal-year months only in the FI chart; totals reconcile in nominal and real display, without changing actual June ledger charges.
+The FI monthly Super line represents actual accumulation-account dividend and realised-gain taxes, excluding the annual Division 296 surcharge. Model and browser tests verify both taxes remain in the cumulative ledger, while the monthly chart reports only the ordinary investment-tax series.
