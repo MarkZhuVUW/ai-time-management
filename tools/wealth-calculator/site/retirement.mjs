@@ -27,7 +27,7 @@ function draw(){
  const firstMonth=result.months[0];
  const monthly=(v,m)=>fmt.format(scale(v,m.year));
  if(firstMonth){
-  const message=`辞职首月：卖出股票 ${monthly(firstMonth.withdrawal,firstMonth)} ${cur}，其中模型计入的股票税 ${monthly(firstMonth.ibkrTax,firstMonth)} ${cur}。`;
+  const message=`辞职首月：卖出股票 ${monthly(firstMonth.withdrawal,firstMonth)} ${cur}；模型估算股票投资税 ${monthly(firstMonth.ibkrTax,firstMonth)} ${cur}。`;
   $("fiPeriod").textContent+=" "+message;
  }
  $("fiStatus").textContent=short===null?"模拟期内未出现退休资金缺口（并非保证财务自由）。":`首次资金缺口：辞职后第 ${Math.floor(short/12)+1} 年、第 ${short%12+1} 个月；期末累计缺口 ${value(last.short,n)} 万 ${cur}。`;

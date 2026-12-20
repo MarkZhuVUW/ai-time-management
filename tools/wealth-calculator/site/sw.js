@@ -38,7 +38,17 @@ self.addEventListener("activate",event=>{
  })());
 });
 self.addEventListener("message",event=>{
- if(event.data==="wealth-offline-version")event.ports[0]?.postMessage({version:VERSION});
+ const port=event.ports[0];
+ if(!port)return;
+ if(event.data==="wealth-offline-version")port.postMessage({version:VERSION});
+ if(event.data==="wealth-online-release")event.waitUntil((async()=>{
+  let result=null;
+  try{
+    const response=await fetch(urlFor("release.json?t="+Date.now()),{cache:"no-store"});
+    if(response.ok)result=await response.json();
+  }catch{} // Offline is a normal result, not a page exception.
+  port.postMessage(result);
+ })());
 });
 self.addEventListener("fetch",event=>{
  const req=event.request,u=new URL(req.url);

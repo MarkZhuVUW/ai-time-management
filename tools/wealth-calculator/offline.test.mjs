@@ -23,7 +23,8 @@ function harness({requested=version,failAfter=Infinity,existing=new Map(),networ
  vm.runInNewContext(source,{self,caches,URL,Response,AbortController,DecompressionStream,atob,setTimeout,clearTimeout,fetch:async req=>{net++;if(network)return network(req);throw Error("offline");},console:{error(){}}});
  const lifecycle=async name=>{let task;events.get(name)({waitUntil:p=>{task=p;}});await task;};
  const request=async(url,mode="navigate")=>{let result;events.get("fetch")({request:{url,method:"GET",mode},respondWith:p=>{result=p;}});return await result;};
- return {storage,lifecycle,request,get skipped(){return skipped;},get claimed(){return claimed;},get net(){return net;}};
+ const message=async data=>{let result,task;events.get("message")({data,ports:[{postMessage:value=>{result=value;}}],waitUntil:promise=>{task=promise;}});await task;return result;};
+ return {storage,lifecycle,request,message,get skipped(){return skipped;},get claimed(){return claimed;},get net(){return net;}};
 }
 test("offline bundle includes every site page/module/style and contains exact staged contents",async()=>{
  const h=harness();await h.lifecycle("install");assert.equal(h.skipped,true);assert.equal(h.net,0);
@@ -61,6 +62,20 @@ test("release manifest is fetched fresh and reports unavailable offline, never a
  assert.equal(h.net,1);
  const offline=harness({existing:h.storage});
  assert.equal((await offline.request(url,"cors")).status,503);
+ assert.equal(offline.net,1);
+});
+test("controlled tabs discover releases via the worker, without cached or failed page fetches",async()=>{
+ const h=harness({network:(url)=>{
+  const request=new URL(url);
+  assert.equal(request.pathname,new URL("release.json",scope).pathname);
+  assert.ok(request.searchParams.has("t"));
+  return Response.json({version:"new-release"});
+ }});
+ await h.lifecycle("install");
+ assert.equal((await h.message("wealth-online-release")).version,"new-release");
+ assert.equal(h.net,1);
+ const offline=harness({existing:h.storage});
+ assert.equal(await offline.message("wealth-online-release"),null);
  assert.equal(offline.net,1);
 });
 test("partial install or version mismatch cannot activate or erase previous release",async()=>{

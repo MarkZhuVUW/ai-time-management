@@ -114,18 +114,33 @@
           }
           return false;
         }
+        async function loadRelease(){
+          const active=sw?.controller;
+          // A controlled offline tab delegates discovery to its worker, so
+          // WebKit cannot surface a rejected page fetch during navigation.
+          if(versionOf(active)===current) return new Promise((resolve,reject)=>{
+            const channel=new MessageChannel();
+            const finish=value=>{clearTimeout(timer);channel.port1.close();resolve(value);};
+            const timer=setTimeout(()=>finish(null),6000);
+            channel.port1.onmessage=event=>finish(event.data);
+            try{active.postMessage("wealth-online-release",[channel.port2]);}
+            catch(error){clearTimeout(timer);channel.port1.close();reject(error);}
+          });
+          const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),6000);
+          try{
+            const response=await fetch("./release.json?t="+Date.now(),{cache:"no-store",mode:"same-origin",signal:abort.signal});
+            return response.ok?await response.json():null;
+          }finally{clearTimeout(timer);}
+        }
         async function check(install=false){
           if(current==="dev"||reloading||pending)return;
           if(!navigator.onLine){networkFailed=true;status();if(install){message.textContent="当前离线，恢复网络后可重试。";now.disabled=false;later.disabled=false;approved=null;}return;}
           if(!install&&Date.now()-lastCheck<30000)return;
           lastCheck=Date.now();pending=true;
           try{
-            const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),6000);
             let manifest;
             try{
-              const response=await fetch("./release.json?t="+Date.now(),{cache:"no-store",signal:abort.signal});
-              if(!response.ok)throw Error("Release unavailable");
-              manifest=normalizeManifest(await response.json());
+              manifest=normalizeManifest(await loadRelease());
               if(!manifest)throw Error("Invalid release");
               remember(manifest);
               retryCount=0;clearTimeout(retryTimer);retryTimer=null;
@@ -135,7 +150,7 @@
               // still download, validate its version and complete installation.
               if(!install||!known||known.version!==approved)throw e;
               manifest=known;
-            }finally{clearTimeout(timer);}
+            }
             const version=manifest.version;
             networkFailed=false;target=version;
             if(version===current){offered=null;if(dialog.open&&!install)dialog.close();}
