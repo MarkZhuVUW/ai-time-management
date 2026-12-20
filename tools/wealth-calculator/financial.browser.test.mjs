@@ -125,6 +125,12 @@ test("each independent mock profile through rendered UI: all route cards, asset/
      if(expected.fund!==undefined)close(point(breakdown,i)[taxes[4][0]],expected.fund/10000,name+" independent contribution tax");
     }
     await page.locator("#detailRoute").selectOption(String(i));
+    const note=page.locator("#assetVisuals [data-ncc-note]");
+    assert.equal(await note.count(),i>=2?1:0);
+    if(i>=2){
+     assert.match(await note.innerText(),/上一财年末 Super 总余额.*A\$210 万.*剩余可投资资金进入 IBKR.*税前供款仍可继续/);
+     assert.equal(await note.locator("..").locator("h3").innerText(),"累计投资税及税后 Super 供款");
+    }
     const [asset,net,tax]=await Promise.all([chart(page,"#assetVisuals","年度正资产构成"),chart(page,"#assetVisuals","净资产与可动用金融资产"),chart(page,"#assetVisuals","累计投资税及税后 Super 供款")]);
     const ring=await chart(page,"#assetVisuals","正资产配置比例");
     const end=r.annual.at(-1);
