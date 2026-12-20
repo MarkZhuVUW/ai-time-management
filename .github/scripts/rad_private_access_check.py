@@ -39,18 +39,44 @@ def verify(host):
     except Exception:
         return 43
     try:
-        with socket.create_connection((ADDRESS, 443), timeout=5) as connection:
-            with ssl.create_default_context().wrap_socket(connection, server_hostname=host) as tls:
-                tls.sendall(("GET /api/dashboard HTTP/1.1\r\nHost: " + host +
+        connection = socket.create_connection((ADDRESS, 443), timeout=5)
+    except ConnectionRefusedError:
+        # Distinguish an address-scoped listener from a fail-closed local reject.
+        try:
+            listeners = subprocess.check_output(
+                ["/usr/bin/ss", "-Hln", "-t", "sport = :443"], timeout=5, text=True)
+            local = [line.split()[3].rsplit(":", 1)[0].strip("[]")
+                     for line in listeners.splitlines() if len(line.split()) >= 5]
+            if local and not any(value in (ADDRESS, "*", "::", "0.0.0.0") for value in local):
+                return 47
+        except (OSError, subprocess.SubprocessError):
+            pass
+        return 48
+    except TimeoutError:
+        return 49
+    except OSError:
+        return 50
+    with connection:
+        try:
+            tls = ssl.create_default_context().wrap_socket(connection, server_hostname=host)
+        except ssl.SSLCertVerificationError:
+            return 45
+        except TimeoutError:
+            return 51
+        except ssl.SSLError:
+            return 52
+        except OSError:
+            return 53
+        with tls as active:
+            try:
+                active.sendall(("GET /api/dashboard HTTP/1.1\r\nHost: " + host +
                              "\r\nConnection: close\r\n\r\n").encode("ascii"))
-                response = http.client.HTTPResponse(tls)
+                response = http.client.HTTPResponse(active)
                 response.begin()
                 if response.status not in (401, 403):
                     return 46
-    except ssl.SSLCertVerificationError:
-        return 45
-    except (OSError, http.client.HTTPException):
-        return 44
+            except (OSError, http.client.HTTPException):
+                return 54
     return 0
 
 if __name__ == "__main__":
@@ -77,7 +103,7 @@ def main():
                    "-o", "ConnectTimeout=15", "ubuntu@" + target, "python3 -"]
         result = subprocess.run(command, input=REMOTE.replace("__HOST__", repr(tls_name)).encode(),
                                 capture_output=True, timeout=50)
-        return result.returncode if result.returncode in (0, 39, 42, 43, 44, 45, 46) else 24
+        return result.returncode if result.returncode in (0, 39, *range(42, 55)) else 24
 
 
 if __name__ == "__main__":

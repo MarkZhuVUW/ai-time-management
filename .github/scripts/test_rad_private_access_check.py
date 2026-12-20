@@ -26,8 +26,11 @@ class PrivateAccessTests(unittest.TestCase):
         _, self.address, self.connection, self.tls, self.response = mocks
         self.ns["build_opener"].return_value.open.return_value = manager(types.SimpleNamespace(status=200))
         self.ssh = Mock()
+        self.connection_context = Mock()
+        self.connection_context.__enter__ = Mock(return_value=self.connection_context)
+        self.connection_context.__exit__ = Mock(return_value=False)
         self.ssh.recv.return_value = b"SSH-2.0-test"
-        self.connection.side_effect = lambda addr, **kw: manager(self.ssh if addr[1] == 22 else Mock())
+        self.connection.side_effect = lambda addr, **kw: manager(self.ssh) if addr[1] == 22 else self.connection_context
         self.tls.return_value.wrap_socket.return_value = manager(Mock())
         self.response.return_value.status = 401
 
@@ -46,6 +49,15 @@ class PrivateAccessTests(unittest.TestCase):
         self.ssh.recv.return_value = b"SSH-2.0-test"
         self.tls.return_value.wrap_socket.side_effect = self.ns["ssl"].SSLCertVerificationError()
         self.assertEqual(self.ns["verify"]("example.test"), 45)
+
+
+    def test_distinguishes_address_scoped_https_listener_from_local_reject(self):
+        self.connection.side_effect = [manager(self.ssh), ConnectionRefusedError()]
+        self.address.side_effect = [self.address.return_value, "LISTEN 0 4096 192.0.2.1:443 0.0.0.0:*"]
+        self.assertEqual(self.ns["verify"]("example.test"), 47)
+        self.connection.side_effect = [manager(self.ssh), ConnectionRefusedError()]
+        self.address.side_effect = [self.address.return_value, "LISTEN 0 4096 0.0.0.0:443 0.0.0.0:*"]
+        self.assertEqual(self.ns["verify"]("example.test"), 48)
 
 
 def manager(value):
