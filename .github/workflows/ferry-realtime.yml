@@ -14,6 +14,11 @@ on:
       - '!tools/ferry-dashboard/README.md'
       - '!tools/ferry-dashboard/deploy/README.md'
   workflow_dispatch:
+    inputs:
+      frontend_only:
+        description: Update only the existing Ferry frontend, without restarting services
+        type: boolean
+        default: true
 permissions:
   contents: read
 concurrency:
@@ -62,6 +67,7 @@ jobs:
         with:
           node-version: 24
       - name: Verify real AT API subscription and response shape
+        if: inputs.frontend_only == false
         env:
           AT_API_KEY: ${{ secrets.AT_API_KEY }}
         run: |
@@ -86,7 +92,12 @@ jobs:
               print(path+" verified: "+str(len(feed["entity"]))+" entities")
           PY
       - name: Stage isolated Ferry site
-        run: python3 tools/ferry-dashboard/scripts/stage.py "${{ runner.temp }}/ferry-site"
+        env:
+          FERRY_FRONTEND_ONLY: ${{ inputs.frontend_only }}
+        run: |
+          args=()
+          if [[ "$FERRY_FRONTEND_ONLY" == true ]]; then args+=(--frontend-only); fi
+          python3 tools/ferry-dashboard/scripts/stage.py "${{ runner.temp }}/ferry-site" "${args[@]}"
       - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
         with:
           oauth-client-id: ${{ secrets.RAD_TS_OAUTH_CLIENT_ID }}
@@ -94,9 +105,10 @@ jobs:
           tags: tag:rad-deploy
           log-mode: quiet
           use-cache: false
-      - name: Deploy independent Ferry service over pinned private transport
+      - name: Publish Ferry over pinned private transport
         env:
-          AT_API_KEY: ${{ secrets.AT_API_KEY }}
+          FERRY_FRONTEND_ONLY: ${{ inputs.frontend_only }}
+          AT_API_KEY: ${{ inputs.frontend_only == false && secrets.AT_API_KEY || '' }}
           RAD_DEPLOY_HOST: ${{ secrets.RAD_DEPLOY_JUMP_HOST || secrets.RAD_DEPLOY_HOST }}
           RAD_DEPLOY_KNOWN_HOSTS: ${{ secrets.RAD_DEPLOY_KNOWN_HOSTS }}
           RAD_OCI_ADMIN_SSH_KEY: ${{ secrets.RAD_OCI_ADMIN_SSH_KEY }}

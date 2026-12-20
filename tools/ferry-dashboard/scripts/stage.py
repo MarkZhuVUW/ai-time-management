@@ -91,13 +91,13 @@ def extract(z, today, horizon=36):
         raise ValueError("No current departures")
     return dates
 
-def stage(dest):
+def stage(dest, frontend_only=False):
     dest.mkdir(parents=True,exist_ok=True)
     site=Path(__file__).resolve().parents[1]/"site"
     for name in FILES:
         shutil.copyfile(site/name,dest/name)
-    endpoint=os.environ.get("FERRY_REALTIME_URL", "").strip()
-    if endpoint and not endpoint.startswith("https://"):
+    endpoint="/ferry-realtime" if frontend_only else os.environ.get("FERRY_REALTIME_URL", "").strip()
+    if not frontend_only and endpoint and not endpoint.startswith("https://"):
         raise ValueError("FERRY_REALTIME_URL must be HTTPS")
     (dest/"realtime-config.mjs").write_text("export const endpoint="+json.dumps(endpoint)+";\n",encoding="utf-8")
     # Only Ferry app assets determine the app release; fresh timetables do not.
@@ -108,6 +108,8 @@ def stage(dest):
     worker = dest/"sw.js"
     worker.write_text(worker.read_text(encoding="utf-8").replace(
         "ferry-dev-v11", digest.hexdigest()[:16]), encoding="utf-8")
+    if frontend_only:
+        return
     data=dest/"schedule.json"
     try:
         req=urllib.request.Request(URL,headers={"User-Agent":"FerryExpress/1.0 (AT open data consumer)"})
@@ -126,4 +128,6 @@ def stage(dest):
 if __name__=="__main__":
     p=argparse.ArgumentParser()
     p.add_argument("dest",type=Path)
-    stage(p.parse_args().dest)
+    p.add_argument("--frontend-only", action="store_true")
+    args=p.parse_args()
+    stage(args.dest, frontend_only=args.frontend_only)

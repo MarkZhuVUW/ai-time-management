@@ -1,4 +1,5 @@
 """Production package includes the complete, independently versioned PWA shell."""
+import base64
 import importlib.util
 from pathlib import Path
 import re
@@ -35,6 +36,43 @@ class StageTests(unittest.TestCase):
             with patch.dict(stage.os.environ, {"FERRY_REALTIME_URL": "https://example.test/live"}):
                 stage.stage(c)
             self.assertNotEqual((a/"sw.js").read_bytes(), (c/"sw.js").read_bytes())
+
+    def test_frontend_only_does_not_touch_runtime_or_fetch_new_schedule(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            release=root/"release"
+            with patch.object(stage.urllib.request, "urlopen") as download:
+                stage.stage(release, frontend_only=True)
+                download.assert_not_called()
+            self.assertFalse((release/"schedule.json").exists())
+            files={p.name:base64.b64encode(p.read_bytes()).decode()
+                   for p in release.iterdir() if p.name!="realtime-config.mjs"}
+            install.verify_site_assets(files,frontend_only=True)
+            for unexpected in ("realtime-config.mjs","schedule.json","proxy.py"):
+                with self.assertRaisesRegex(ValueError,"Unexpected Ferry staged assets"):
+                    install.verify_site_assets({**files,unexpected:""},frontend_only=True)
+            service=root/"existing"
+            site=service/"site"
+            site.mkdir(parents=True)
+            runtime={site/"realtime-config.mjs":b"existing config",
+                     site/"schedule.json":b"existing schedule",
+                     service/"proxy.py":b"existing proxy"}
+            for p,data in runtime.items():
+                p.write_bytes(data)
+            script=install.render_remote({
+                "host":"ferry-192-0-2-1.sslip.io","frontend_only":True,"files":files,
+            })
+            with patch("pathlib.Path",side_effect=lambda p: service if p=="/opt/ferry-express" else Path(p)), \
+                 patch.object(install.os,"geteuid",return_value=0), \
+                 patch.object(install.subprocess,"run") as run:
+                with self.assertRaises(SystemExit) as done:
+                    exec(compile(script,"remote_installer","exec"),{})
+                self.assertEqual(done.exception.code,0)
+                run.assert_not_called()
+            for p,data in runtime.items():
+                self.assertEqual(p.read_bytes(),data)
+            for name in files:
+                self.assertEqual((site/name).read_bytes(),(release/name).read_bytes())
 
 if __name__ == "__main__":
     unittest.main()
