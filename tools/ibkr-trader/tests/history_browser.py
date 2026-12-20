@@ -67,6 +67,11 @@ def login(page,origin):
     expect(page.locator("#flex-form")).to_be_visible()
 
 def run():
+    import sys,traceback
+    def hook(exc_type,exc,tb):
+        text="".join(traceback.format_exception(exc_type,exc,tb))
+        print("::error::"+text.replace("%","%25").replace("\r","%0D").replace("\n","%0A"),flush=True)
+    sys.excepthook=hook
     with sync_playwright() as p:
         for name in os.environ.get("RAD_TEST_BROWSERS","chromium,webkit").split(","):
             with tempfile.TemporaryDirectory() as tmp:
