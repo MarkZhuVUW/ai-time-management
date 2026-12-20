@@ -860,3 +860,12 @@ body{line-height:1.55;font-size:15px;-webkit-text-size-adjust:100%}
 .plot-scrub-tip[hidden]{display:none}
 .allocation>.plot-scrub{width:42%;flex-shrink:0}
 .allocation>.plot-scrub svg{width:100%}
+
+/* Keep the compact comparison readable without horizontal panning. */
+#decision-analysis .table-scroll { margin-block: 10px; }
+#decision-analysis table { width:100%; min-width:0; table-layout:fixed; }
+#decision-analysis th,#decision-analysis td { white-space:normal; overflow-wrap:anywhere; min-width:0; padding:8px 5px; }
+#decision-analysis .table-scroll:first-of-type table th:first-child { width:12%; }
+@media(max-width:480px) {
+ #decision-analysis th,#decision-analysis td { font-size:.73rem; padding:7px 4px; }
+}

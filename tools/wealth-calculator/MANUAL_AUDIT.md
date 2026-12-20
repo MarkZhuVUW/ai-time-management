@@ -50,3 +50,13 @@ All assets, income, dates and expenditure below are invented test values; no per
 - Evidence for age rules: [IRD KiwiSaver retirement/withdrawal guidance](https://www.ird.govt.nz/kiwisaver/kiwisaver-individuals/getting-my-kiwisaver-when-i-retire); [ATO Trans-Tasman retirement savings transfers](https://www.ato.gov.au/individuals/super/foreign-super-funds/trans-tasman-retirement-savings-transfers/); [SIS Regulations Part 12A source-component preservation](https://www.legislation.gov.au/F1996B00580/2026-07-01/2026-07-01/text/1/epub/OEBPS/document_1/document_1.html). The release does not optimize a second retirement-phase transfer after later unlock; untransferred accumulation balances retain modeled tax treatment. It does not promise decades of future tax legislation, benefits or realized returns. The hypothetical years/returns are stress tests.
 
 The automated tests rerun the exact workflow and retain the independent arithmetic and constraints. Run with WEALTH_AUDIT_SCREENSHOTS set to a local output directory to reproduce synthetic captures without committing images.
+
+## Follow-up: adjustable CPI and current-plan decision display
+
+Scope revised before release: no new retirement optimization, cost-basis, tax-residency, contribution, cash-reserve, offer, stress-scenario, pension or migration-preset inputs. Only CPI is newly configurable. Existing retirement plan is not changed when calculating route thresholds.
+
+Independent browser check: fictional NZ$10,000 stock plus NZ$100,000 property, zero investment/house returns, no working cash income, three-year comparison, 5% CPI. Nominal net assets NZ$110,000 therefore have real year-three purchasing power of NZ$95,022.14 (9.5万 shown). At one year of continued work, a NZ$500 monthly current-value retirement budget becomes NZ$525 at retirement start. The browser confirmed both values, preserved the saved CPI, and recalculated the existing charts.
+
+Decision panel: same fictional parameters, four routes and four threshold rows, no change to parameters; revised table fits all columns in 390px mobile Chromium and iPhone 13 WebKit without page overflow. D is marked as still renting if purchase funds are insufficient. Editing retirement spending invalidates the old comparison. Manual visual review confirmed the two compact tables and no horizontal clipping after the layout fix. The 50-year result extrapolates the specified budget when necessary; gaps are evaluated only for the selected retirement duration.
+
+All figures in this record are synthetic regression inputs, not user financial records.

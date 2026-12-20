@@ -204,6 +204,8 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
   const superDividendYield = p.superDividendYield ?? p.dividendYield;
   const pensionRate = p.pensionReturn ?? sp500HistoricalReturn;
   const pensionMonthlyFactor = (1+pensionRate/100)**(1/12);
+  const inflation=p.inflation??annualInflation;
+  let cumGrossReturn=0;
   const buyMonth = Math.max(p.move, p.sellAU) + p.aptWait;
   let purchase = null, housingCash = 0, purchaseFundingGap = 0;
   let cumulativeNetTaxSaved = 0, cumInvestmentTax = 0, cumNcc = 0;
@@ -256,6 +258,7 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
     auAccumulation:au,auPension:0,auLockedNZ:0,kiwiPension:0,superPension:0,dividendCash:0,
     total: stock + ks + au + home + china - debt,
     liquid:stock+unlockedPensionAt(0)-short, housingCash:0, purchaseFundingGap:0, cumInvestmentTax:0, cumNcc:0,
+    cumGrossReturn,
     cumInterest: 0,
     cumPrincipal: 0,
     cumDca: 0,
@@ -330,7 +333,7 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
     const startPension=!pensionStarted&&eligibleAu>0&&retired&&age>=60;
     if(startPension){
       pensionStarted=true;
-      pensionBalance=Math.min(eligibleAu,pensionTransferCap(y,p.fx));
+      pensionBalance=Math.min(eligibleAu,pensionTransferCap(y,p.fx,inflation));
       auBasis*=Math.max(0,1-pensionBalance/au);
     }
     if(startPension||m%12===6){
@@ -339,6 +342,7 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
     }
     const accumulationStart=au-pensionBalance;
     const pensionDividend=pensionBalance*superDividendYield/100/12;
+    const pensionGross=pensionBalance*(pensionMonthlyFactor-1);
     pensionBalance*=pensionMonthlyFactor;
     let superPension=Math.min(pensionBalance,pensionMinimum);
     pensionBalance-=superPension;
@@ -364,7 +368,7 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
         ? 0
         : ((p.nzRent * 52) / 12) * power(growth.nzRent, y);
     // Retirement spending is a common NZD-equivalent non-housing budget in today's purchasing power.
-    const life = retired ? (p.fiLife??(abroad?p.auLife*p.fx:p.nzLife))*power(annualInflation,y) : (abroad ? p.auLife * p.fx : p.nzLife) * power(abroad ? growth.auLiving : growth.nzLiving, y);
+    const life = retired ? (p.fiLife??(abroad?p.auLife*p.fx:p.nzLife))*power(inflation,y) : (abroad ? p.auLife * p.fx : p.nzLife) * power(inflation+(abroad?growth.auLiving:growth.nzLiving)-annualInflation, y);
     let mortgage = 0,
       interest = 0,
       principal = 0,
@@ -443,7 +447,7 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
     const saleFraction=preWithdrawalValue>0?Math.min(1,settlementSale/preWithdrawalValue):0;
     stockBasis*=1-saleFraction;
     stockOldGain*=1-saleFraction;
-    const stockReturn = investmentStep({balance:stock,basis:stockBasis,oldGain:stockOldGain,rate:stockRate,dividend:p.dividendYield,turnover:0,inflation:annualInflation, reform:abroad && policy.auFiscalYear>=2027, previousReform:stockTaxYear>=2027,reinvestDividends:!retired});
+    const stockReturn = investmentStep({balance:stock,basis:stockBasis,oldGain:stockOldGain,rate:stockRate,dividend:p.dividendYield,turnover:0,inflation, reform:abroad && policy.auFiscalYear>=2027, previousReform:stockTaxYear>=2027,reinvestDividends:!retired});
     stockTaxYear = abroad ? policy.auFiscalYear : null;
     const dividendCash=retired?stockReturn.dividends:0;
     dca+=dividendCash;
@@ -550,6 +554,7 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
       nzPeakCost=Math.max(nzPeakCost,stockBasis);
     }
     if(retired&&short>1e-7&&firstRetirementShortfall===null)firstRetirementShortfall=m;
+    cumGrossReturn+=stockGrowth+dividendCash+pensionGross+(sr.balance-accumulationStart)+ks*(pensionMonthlyFactor-1);
     ks=kiwiAfterGrowth-kiwiPension;
     const superGain=Math.max(0,auDeferred+accGain);
     auDeferred=Math.min(0,auDeferred+accGain);
@@ -596,7 +601,7 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
       retired:retired?1:0,
       withdrawal, dividendCash, kiwiPension, superPension, auLockedNZ:nzSourceInAu, auPension:pensionBalance, auAccumulation:Math.max(0,au-pensionBalance),
       dca: invested,
-      stockGrowth,
+      stockGrowth,cumGrossReturn,
       surplus: dca-housingFeesFunded+settlementShortfall,
       mortgage,
       interest,
@@ -641,7 +646,7 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
         annualSuperIn: months.slice(-12).reduce((a, x) => a + x.superIn, 0),
       });
   }
-  return { ...r, annual, months, cleared, sale, purchase, purchaseFundingGap, chinaSale, citizenshipMonth:r.au&&Number.isFinite(citizenshipMonth)?citizenshipMonth:null, retirementMonth:Number.isFinite(stopWork)?stopWork:null, firstRetirementShortfall };
+  return { ...r, annual, months, cleared, sale, purchase, purchaseFundingGap, chinaSale, moveMonth:r.au?p.move:null,citizenshipMonth:r.au&&Number.isFinite(citizenshipMonth)?citizenshipMonth:null, retirementMonth:Number.isFinite(stopWork)?stopWork:null, firstRetirementShortfall };
 }
 
 /** Static input ceilings reference route C's first working year; monthly simulation

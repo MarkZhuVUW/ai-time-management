@@ -624,15 +624,22 @@ test("four-route audit isolates the increase from 8% to historical return",async
  console.log("EXEMPT_AUDIT",JSON.stringify({old:a.annual[30].total,new:b.annual[30].total}));
 });
 
-test("fixed CPI ignores legacy user inflation and supplies the purchasing-power assumption",async()=>{
- const {annualInflation,power}=await import("./site/model.mjs");
+test("CPI is adjustable; blank preserves the default 2% and all real-value calculations",async()=>{
+ const {annualInflation,power,simulateRetirement}=await import("./site/model.mjs");
+ const {moneyScale}=await import("./site/view.mjs");
  assert.equal(annualInflation,2);
- assert.equal(Object.hasOwn(defaults,"inflation"),false);
- assert.equal(Object.hasOwn(mergeParameters({inflation:9},defaults),"inflation"),false);
- assert.equal(validValue("inflation",2),false);
+ assert.equal(mergeParameters({inflation:9},defaults).inflation,9);
+ assert.equal(validValue("inflation",2),true);
+ assert.equal(validValue("inflation",-6),false);
+ assert.equal(validValue("inflation",21),false);
  assert.ok(Math.abs(10200/power(annualInflation,1)-10000)<1e-8);
  const p={...defaults,years:3,move:0,sellAU:0};
- assert.deepEqual(simulateModel({...p,inflation:0},routeDefs[2]),simulateModel({...p,inflation:20},routeDefs[2]));
+ assert.deepEqual(simulateModel({...p,inflation:null},routeDefs[2]),simulateModel({...p,inflation:2},routeDefs[2]));
+ assert.ok(simulateModel({...p,inflation:0},routeDefs[2]).annual[3].total>simulateModel({...p,inflation:20},routeDefs[2]).annual[3].total);
+ assert.equal(moneyScale({...p,inflation:0},"NZD",true)(10200,1),10200);
+ assert.equal(moneyScale({...p,inflation:2},"NZD",true)(10200,1),10000);
+ const fixture={...p,fiWorkYears:0,fiYears:3,fiLife:800,inflation:5};
+ assert.ok(Math.abs(simulateRetirement(fixture).months[12].life-840)<1e-8);
 });
 
 test("E follows the selected base route before retirement; A-D ignore E settings",()=>{

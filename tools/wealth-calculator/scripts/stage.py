@@ -6,10 +6,11 @@ import base64
 from pathlib import Path
 import shutil
 import sys
+import subprocess
 
 SITE = Path(__file__).resolve().parents[1] / 'site'
 # Group related assets so gzip can reuse content within its compression window.
-ASSETS = ['theme.js', 'styles.css', 'tax-data.mjs', 'tax.mjs', 'model.mjs', 'investment.mjs', 'parameters.mjs', 'fx.mjs', 'app.mjs', 'retirement.mjs', 'view.mjs', 'sensitivity.mjs']
+ASSETS = ['theme.js', 'styles.css', 'tax-data.mjs', 'tax.mjs', 'model.mjs', 'investment.mjs', 'parameters.mjs', 'fx.mjs', 'app.mjs', 'retirement.mjs', 'view.mjs', 'sensitivity.mjs', 'decision.mjs']
 target = Path(sys.argv[1])
 digest = sha256()
 PAGES = ['index.html', 'retirement.html']
@@ -21,6 +22,25 @@ assets = target / 'assets' / version
 assets.mkdir(parents=True, exist_ok=True)
 for name in ASSETS:
     shutil.copyfile(SITE / name, assets / name)
+# Minify release JS only; retain readable sources. Exact offline bundle bytes
+# must still match the staged release and meet the unchanged 90 KB gate.
+candidates = [SITE.parent/'node_modules', Path.cwd()/'tools/wealth-calculator/node_modules',
+              Path.cwd()/'node_modules']
+module_root = next((p for p in candidates if (p/'terser').exists()), None)
+if module_root is None:
+    raise SystemExit('Install the pinned build dependency terser@5.44.1')
+subprocess.run(['node', '-e', """
+const fs=require('node:fs'),path=require('node:path');
+const terser=require(process.argv[1]+'/terser');
+(async()=>{
+ for(const name of process.argv.slice(3)){
+  const file=path.resolve(process.argv[2],name);
+  const result=await terser.minify(fs.readFileSync(file,'utf8'),{module:name.endsWith('.mjs'),compress:{passes:2},mangle:true,format:{comments:/@license|@preserve/}});
+  if(!result.code)throw Error('Empty minified asset: '+name);
+  fs.writeFileSync(file,result.code);
+ }
+})().catch(error=>{console.error(error);process.exitCode=1});
+""", str(module_root.resolve()), str(assets.resolve()), *[name for name in ASSETS if name.endswith(('.js','.mjs'))]],check=True)
 index = (SITE / 'index.html').read_text()
 updater = index.split('<script>', 1)[1].split('</script>', 1)[0]
 for name in PAGES:
@@ -38,7 +58,7 @@ files = [f'assets/{version}/{name}' for name in PAGES + ASSETS]
 types = {'.html': 'text/html; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8'}
 # Put the two pages last so their shared updater remains in the gzip window.
 packing_order = ['theme.js','index.html','retirement.html','fx.mjs','parameters.mjs','app.mjs',
-                 'sensitivity.mjs','retirement.mjs','view.mjs','investment.mjs','model.mjs',
+                 'sensitivity.mjs','retirement.mjs','decision.mjs','view.mjs','investment.mjs','model.mjs',
                  'tax.mjs','tax-data.mjs','styles.css']
 bundle = {name: {'body': (target / name).read_text(), 'type': types[Path(name).suffix]}
           for name in sorted(files, key=lambda path: packing_order.index(Path(path).name))}

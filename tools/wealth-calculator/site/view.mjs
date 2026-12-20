@@ -125,7 +125,7 @@ export function currencyFactor(parameters, currency) {
 // Model balances and flows are NZD. Input presentation converts separately; storage retains native units.
 export function moneyScale(parameters, currency, real=false) {
   const factor=currencyFactor(parameters,currency);
-  return (value, year=0, divisor=1)=>value*factor/(real?power(annualInflation,year):1)/divisor;
+  return (value, year=0, divisor=1)=>value*factor/(real?power(parameters.inflation??annualInflation,year):1)/divisor;
 }
 function displayScale(parameters, { metric, currency, real, yearOffset=0 }) {
   const scale=moneyScale(parameters,currency,real);
@@ -303,15 +303,33 @@ export function renderChart(target, results, parameters, options) {
       <circle cx="${x(markerYear)}" cy="${y(series[markerYear])}" r="4"
       fill="${color}" stroke="var(--surface)" stroke-width="1.5" visibility="${markerVisibility}"/>`;
   });
+  const offset=options.yearOffset??0,events=new Map();
+  if(["summaryChart","fiCompareChart"].includes(target.id)){
+   const add=(route,label,month)=>{
+    if(month==null||!Number.isFinite(month))return;
+    const year=month/12-offset;if(year<0||year>parameters.years)return;
+    const at=Math.round(year),name=route.id+" "+label+"（第"+(Math.floor(month/12)+1)+"年）";
+    const found=events.get(at)??[];if(!found.includes(name))found.push(name);events.set(at,found);
+   };
+   for(const route of results){
+    add(route,"卖房",route.sale?.month);add(route,"赴澳",route.moveMonth);
+    add(route,"购房",route.purchase?.month);add(route,"还清房贷",route.cleared==null?null:route.cleared*12);
+    add(route,"辞职",route.retirementMonth);
+    const age=parameters.currentAge??30;
+    if(route.annual.some(row=>row.ks>0||row.auLockedNZ>0))add(route,"NZ退休金65岁解锁",Math.max(0,(65-age)*12));
+    if(route.retirementMonth!=null&&route.annual.some(row=>row.au>row.auLockedNZ))add(route,"AU退休金达到领取条件",Math.max(route.retirementMonth,(60-age)*12,0));
+   }
+  }
+  const markers=[...events].map(([year,names])=>`<path data-event-marker d="M ${x(year)} ${top} v 7" stroke="var(--muted)" stroke-width="2"><title>${attribute(names.join("、"))}</title></path>`).join("");
   const svg=`<svg viewBox="0 0 ${width} ${height}" fill="var(--muted)" font-size="11">
-    ${grid.join("")}${labels.join("")}
+    ${grid.join("")}${labels.join("")}${markers}
     <path d="M ${x(markerYear)} ${top} V ${bottom}" stroke="#849bb3" stroke-dasharray="4 4" visibility="${markerVisibility}"/>
     ${lines.join("")}</svg>`;
   const names=target.id==="fiChart"?["净资产","可动用金融资产"]:[];
   const entries=results.map((route,i)=>[route.id??names[i]??"",values[i]]);
   const pointLabels=results[0].annual.map(row=>row.year);
   const unit=(metric==="avgDca"?"":"万 ")+options.currency;
-  updateContent(target,scrubPlot(target.getAttribute("aria-label")??"净资产走势",unit,svg,seriesPoints(pointLabels,entries,x),{start:top,end:bottom,initial:markerYear}));
+  updateContent(target,scrubPlot(target.getAttribute("aria-label")??"净资产走势",unit,svg,seriesPoints(pointLabels,entries,x).map((point,i)=>events.has(i)?[point[0],point[1]+" · "+events.get(i).join("、"),point[2]]:point),{start:top,end:bottom,initial:markerYear}));
 }
 
 export function renderOverview(elements, results, parameters, options) {
@@ -321,7 +339,7 @@ export function renderOverview(elements, results, parameters, options) {
     metric: "total",
   });
   const display = (value) => format(netAssetScale(value, year), 1);
-  const basis = real ? ` · 今天购买力（${annualInflation}% 年通胀）` : "";
+  const basis = real ? ` · 今天购买力（${parameters.inflation??annualInflation}% 年通胀）` : "";
   elements.horizon.textContent = `${year ? `第 ${year} 年` : "当前"}净资产 · 万 ${currency}`;
   if(elements.summaryUnit)elements.summaryUnit.textContent=`万 ${currency}`+basis;
   if(elements.summaryChart)renderChart(elements.summaryChart,results,parameters,{...options,metric:"total"});
@@ -513,7 +531,7 @@ export function monthlyCsv(results, parameters, currency="NZD") {
     "home",
     "debt",
     "short",
-    "total",
+    "total","cumGrossReturn",
   ];
   // Fiscal CC/NCC limits are tracked natively in AUD; other money fields are NZD.
   // CSV is nominal audit data, independent of the purchasing-power toggle.
@@ -557,10 +575,20 @@ function taxComparisonMarkup(results,parameters,options){
  const sets=taxCategories.map(([name],i)=>series(name,[...palette,"#64748b"][i],data.map(r=>r.totals[i])));
  const lines=data.map(r=>series(r.id,r.color,r.investment));
  const labels=results[0].annual.map(a=>a.year);
+ const scale=moneyScale(parameters,options.currency,options.real);
+ const ratios=results.map((route,i)=>{
+   let prior=0,gross=0;
+   for(const row of route.months.slice(0,year*12)){
+     const total=row.cumGrossReturn??0;gross+=scale(total-prior,row.year,10000);prior=total;
+   }
+   const tax=data[i].investment[year];
+   return [route.id,format(gross,1),format(tax,1),gross>0?format(100*tax/gross,1)+"%":"—"];
+ });
+ const taxRatio=table(["路线","税前投资收益（万 "+options.currency+"）","累计投资税（万 "+options.currency+"）","税 / 收益"],ratios);
  const breakdown=analyticPlot("各路径累计税费",unit,sets,data.map(r=>r.id),0,"stack",null,true)
   .replace(/<div class="analytics-legend">[\s\S]*?<\/div>/,'<div class="analytics-legend">'+sets.map(s=>'<span><i style="background:'+s.color+'"></i>'+s.name+'</span>').join("")+'</div>');
  const trend=analyticPlot("累计投资税走势",unit,lines,labels.map(year=>year+"年"),year,"line",null,true);
  return '<section class="tax-analysis" aria-label="税务负担对比"><h3>税费对比 · 第 '+year+' 年</h3>'
   +'<p class="muted">按实际模拟扣税月份累计；股票投资税包含 FIF 或 CGT 与股息税。不含未单列的 ESCT、印花税及未实现利得潜在税款。</p>'
-  +'<div class="analytics-grid tax-charts">'+trend+breakdown+'</div></section>';
+  +'<div class="analytics-grid tax-charts">'+trend+breakdown+'</div><details class="data-disclosure"><summary>累计投资税占税前投资收益</summary><div class="table-scroll">'+taxRatio+'</div><p class="muted">股票及退休账户税前投资收益，不含房产升值、工资、本金及供款税；收益非正时比例不显示。</p></details></section>';
 }

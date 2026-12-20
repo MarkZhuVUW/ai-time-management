@@ -127,6 +127,7 @@ function recalculate() {
   const readiness=calculationReadiness(parameters);
   const effective=readiness.parameters;
   updateAuSalaryPreview(effective);
+  elements.inflationLabel.textContent="以今天购买力显示（"+effective.inflation+"% 通胀）";
   for(const [key,input] of inputs){
     input.closest("label").hidden=readiness.inactive.includes(key);
     if(numericInput(input)&&parameters[key]==null&&Number.isFinite(effective[key])){

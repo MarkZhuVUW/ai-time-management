@@ -1,3 +1,4 @@
+import {mountDecision} from "./decision.mjs";
 import {connectFx} from "./fx.mjs";
 import {routeDefs,simulateRetirement} from "./model.mjs";
 import {loadSettings,storeSettings,retirementFields,fieldChoices,validValue,normalizeViews,storageKey,calculationReadiness,monetaryInputs,refreshMoneyInput,parseInputValue,recordMoneyEdit,displayInputValue} from "./parameters.mjs";
@@ -7,9 +8,13 @@ let state=loadSettings(),result=null,routeResults=[];
 const fmt=new Intl.NumberFormat("zh-CN",{maximumFractionDigits:1,minimumFractionDigits:1});
 const fields=$("fiFields");
 const yearSlider=$("fiSnapshotYear");
+const decision=mountDecision($("decision-analysis"));
+let effectiveFi=null;
+function updateDecision(){decision.update(effectiveFi,{currency:state.views.currency,real:state.views.real,pensionFollowsStocks:state.parameters.pensionReturn==null});}
 fields.innerHTML=retirementFields.map(([key,label,_,min,step,max=1e12])=>`<label class="field"><span class="field-label">${label}</span>${fieldChoices[key]?`<select data-key="${key}"><option value="">请选择</option>${fieldChoices[key].map(([v,n])=>`<option value="${v}">${n}</option>`).join("")}</select>`:`<input data-key="${key}" type="number" ${key==="fiLife"?'placeholder="沿用所在国预算"':""} min="${min}" max="${max}" step="${step}" inputmode="decimal">`}<span class="field-help">${monetaryInputs[key]?'<small class="muted money-input-help" hidden></small>':""}</span></label>`).join("");
 function sync(){for(const input of fields.querySelectorAll("[data-key]")){const key=input.dataset.key;if(monetaryInputs[key])refreshMoneyInput(input,key,state.parameters,state.views.baseCurrency);else input.value=input.type==="number"?displayInputValue(key,state.parameters[key],state.parameters,state.views.baseCurrency):state.parameters[key]??"";}$("fiCurrency").value=state.views.currency;$("fiReal").checked=state.views.real;}
 function draw(){
+ updateDecision();
  if(!result)return;
  const p=state.parameters,cur=$("fiCurrency").value,real=$("fiReal").checked;
  const scale=moneyScale(p,cur,real);
@@ -21,10 +26,10 @@ function draw(){
  $("fiChartUnit").textContent="万 "+cur+(real?" · 今天购买力":" · 名义金额");
  $("fiCompareUnit").textContent=$("fiChartUnit").textContent+" · 辞职后第0–"+n+"年";
  const chartOptions={metric:"total",currency:cur,real,yearOffset:result.workYears,snapshotYear:selected>=result.workYears&&selected<=result.workYears+n?selected-result.workYears:null};
- renderChart($("fiCompareChart"),routeDefs.map((route,i)=>({...route,annual:routeResults[i].annual})),{...p,years:n},chartOptions);
+ renderChart($("fiCompareChart"),routeDefs.map((route,i)=>({...routeResults[i],...route,annual:routeResults[i].annual})),{...p,years:n},chartOptions);
 
  updateContent($("fiSnapshot"),point?`<span>统一对比时点 · ${selected===0?"当前":`第 ${selected} 年`} · ${p.start+selected} 年底 · ${selected<result.workYears?"工作阶段":"退休阶段"}</span><strong>${at(point.total,selected)} 万 ${cur}</strong><span>可动用 ${at(point.liquid,selected)} 万 ${cur} · 中国资产余值 ${at(point.china??0,selected)} 万 ${cur}</span>`:`<span>统一对比时点 · 第 ${selected} 年</span><strong>超出本页模拟范围</strong><small>本页模拟至从现在起第 ${result.workYears+result.retirementYears} 年；可增加退休模拟年限，原参数不会自动修改。</small>`);
- $("fiPeriod").textContent=`基于 ${routeDefs[p.fiRoute].id} · ${routeDefs[p.fiRoute].name}；工作 ${result.workYears} 年，${result.retirementStartYear} 年1月辞职，退休第 ${n} 年末为 ${last.calendarYear} 年底（主页面模拟年限不限制此页）。${real?" 今天购买力（年通胀2%）。":" 名义金额。"}`;
+ $("fiPeriod").textContent=`基于 ${routeDefs[p.fiRoute].id} · ${routeDefs[p.fiRoute].name}；工作 ${result.workYears} 年，${result.retirementStartYear} 年1月辞职，退休第 ${n} 年末为 ${last.calendarYear} 年底（主页面模拟年限不限制此页）。${real?` 今天购买力（年通胀${p.inflation??2}%）。`:" 名义金额。"}`;
  updateContent($("fiCards"),[["辞职时净资产",first.total,0],["辞职时可动用资产",first.liquid,0],[`辞职 ${n} 年后净资产`,last.total,n],[`辞职 ${n} 年后可动用资产`,last.liquid,n]].map(([label,amount,y])=>`<article><small>${label}</small><strong>${value(amount,y)} 万 ${cur}</strong></article>`).join(""));
  const short=result.firstRetirementShortfall;
  const firstMonth=result.months[0];
@@ -42,6 +47,7 @@ function draw(){
   {name:"IBKR 股息",color:"#3e8de5",values:months.map(m=>scale(m.dividendCash,m.year))},
   {name:"Super 养老金",color:"#d4a04b",values:months.map(m=>scale(m.superPension,m.year))},
   ...(months.some(m=>m.kiwiPension>0)?[{name:"KiwiSaver 提款",color:"#19a889",values:months.map(m=>scale(m.kiwiPension,m.year))}]:[]),
+  {name:"月生活及住房支出",color:"#849bb3",values:months.map(m=>scale(m.life+m.ownRent+m.propertyCost+m.mortgage,m.year))},
   {name:"IBKR 投资税",color:"#be185d",values:months.map(m=>scale(m.ibkrTax,m.year))},
   {name:"Super 投资税",color:"#a78bfa",values:retirementSuperTaxSeries(months,scale)},
   ...(months.some(m=>m.nzPensionTax>0)?[{name:"KiwiSaver 投资税",color:"#7899ad",values:months.map(m=>scale(m.nzPensionTax,m.year))}]:[]),
@@ -52,8 +58,10 @@ function draw(){
 }
 let lastKey=null;function recalc(){
  const ready=calculationReadiness(state.parameters,{retirement:true});
+ $("fiInflationLabel").textContent="以今天购买力显示（"+ready.parameters.inflation+"% 通胀）";
  setYearSlider(yearSlider,state.parameters,state.views.snapshotYear,ready.ready);
- if(!ready.ready){result=null;routeResults=[];lastKey=null;$("fiPeriod").textContent="请先填写基础及本页退休参数（尚缺 "+ready.missing.length+" 项）。";for(const id of ["fiCards","fiChart","fiVisuals","fiStatus","fiSnapshot","fiChartUnit","fiCompareChart","fiCompareUnit"])$(id).replaceChildren();return;}
+ effectiveFi=ready.ready?ready.parameters:null;
+ if(!ready.ready){updateDecision();result=null;routeResults=[];lastKey=null;$("fiPeriod").textContent="请先填写基础及本页退休参数（尚缺 "+ready.missing.length+" 项）。";for(const id of ["fiCards","fiChart","fiVisuals","fiStatus","fiSnapshot","fiChartUnit","fiCompareChart","fiCompareUnit"])$(id).replaceChildren();return;}
  const {fiRoute,...shared}=ready.parameters,key=JSON.stringify(shared);
  if(key!==lastKey){routeResults=routeDefs.map((_,i)=>simulateRetirement({...shared,fiRoute:i}));lastKey=key;}
  result=routeResults[fiRoute];

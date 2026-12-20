@@ -1,4 +1,5 @@
 import {testParameters} from "./test-fixtures.mjs";
+import {simple} from "./financial.mock.mjs";
 import {automaticParameters} from "./site/parameters.mjs";
 import {test} from "node:test";
 import assert from "node:assert/strict";
@@ -14,6 +15,7 @@ const mobile=process.env.WEALTH_MOBILE==="1"?iphone:{};
 
 const key="ai-time-management:wealth-calculator:parameters";
 const root=resolve("dist/wealth-calculator");
+const launchOptions={headless:true,...(browserType===chromium&&process.env.WEALTH_CHROMIUM_EXECUTABLE?{executablePath:process.env.WEALTH_CHROMIUM_EXECUTABLE,args:["--no-sandbox","--disable-dev-shm-usage"]}:{})};
 const mime={".html":"text/html; charset=utf-8",".js":"text/javascript; charset=utf-8",".mjs":"text/javascript; charset=utf-8",".css":"text/css; charset=utf-8",".json":"application/json"};
 const saved=page=>page.evaluate(k=>JSON.parse(localStorage.getItem(k)),key);
 const waitSaved=(page,field,value)=>page.waitForFunction(([key,field,value])=>JSON.parse(localStorage.getItem(key))?.views?.[field]===value,[key,field,value]);
@@ -50,7 +52,7 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
  await new Promise(r=>server.listen(0,"127.0.0.1",r));
  let browser;
  try{
-  browser=await browserType.launch({headless:true});
+  browser=await browserType.launch(launchOptions);
   const context=await browser.newContext({...mobile,acceptDownloads:true});
   await context.addInitScript(()=>{const fetchOriginal=window.fetch;window.fetch=(url,...args)=>String(url).startsWith("https://api.frankfurter.dev/")?Promise.reject(Error("FX offline regression")):fetchOriginal(url,...args);});
   const page=await context.newPage(),errors=[];page.on("pageerror",e=>errors.push(e.message));
@@ -318,7 +320,7 @@ test("staged UI: refresh, cross-tab state, full JSON export/import, personal def
  await new Promise(r=>server.listen(0,"127.0.0.1",r));
  let browser;
  try{
-  browser=await browserType.launch({headless:true});
+  browser=await browserType.launch(launchOptions);
   const base="http://127.0.0.1:"+server.address().port+"/";
   const context=await browser.newContext({...mobile,acceptDownloads:true});
   await context.addInitScript(()=>{const original=window.fetch;window.fetch=(url,...args)=>String(url).startsWith("https://api.frankfurter.dev/")?Promise.reject(new Error("deterministic FX offline fixture")):original(url,...args);});
@@ -676,7 +678,7 @@ test("offline: first online visit caches every tab, offline reload and fresh nav
  await new Promise(r=>server.listen(0,"127.0.0.1",r));
  let browser;
  try{
-  browser=await browserType.launch({headless:true});
+  browser=await browserType.launch(launchOptions);
   const port=server.address().port;
   const base="http://127.0.0.1:"+port+"/wealth-calculator/";
   const context=await browser.newContext({...mobile,acceptDownloads:true});
@@ -900,7 +902,7 @@ test("automatic update popup defers safely and upgrades after approval without c
   const next=JSON.parse(await readFile(resolve(root,"release.json"),"utf8")).version;
   assert.notEqual(old,next);
   await new Promise(r=>server.listen(0,"127.0.0.1",r));
-  browser=await browserType.launch({headless:true});
+  browser=await browserType.launch(launchOptions);
   const context=await browser.newContext({...mobile});
   // Suppress controllerchange delivery to the application, not the actual worker.
   // This reproduces a delayed event in a home-screen Web App.
@@ -1025,7 +1027,7 @@ test("signed NZ house growth can be typed, rejects invalid drafts, and survives 
  await new Promise(r=>server.listen(0,"127.0.0.1",r));
  let browser;
  try {
-  browser=await browserType.launch({headless:true});
+  browser=await browserType.launch(launchOptions);
   const context=await browser.newContext({...mobile});
   await context.addInitScript(()=>{const original=window.fetch;window.fetch=(url,...args)=>String(url).startsWith("https://api.frankfurter.dev/")?Promise.reject(Error("FX offline regression")):original(url,...args);});
   const page=await context.newPage();
@@ -1061,4 +1063,53 @@ test("signed NZ house growth can be typed, rejects invalid drafts, and survives 
   await browser?.close();
   await new Promise(r=>server.close(r));
  }
+});
+
+
+test("editable CPI and current-plan decision table through real controls",{timeout:90000},async()=>{
+ const server=createServer(async(req,res)=>{
+  try{const u=new URL(req.url,"http://localhost"),path=resolve(root,"."+(u.pathname==="/" ? "/index.html":u.pathname));
+   if(!path.startsWith(root+sep)){res.writeHead(403).end();return;}
+   res.writeHead(200,{"Content-Type":mime[extname(path)]??"application/octet-stream","Cache-Control":"no-store"}).end(await readFile(path));
+  }catch{res.writeHead(404).end();}
+ });
+ await new Promise(r=>server.listen(0,"127.0.0.1",r));let browser;
+ try{
+  browser=await browserType.launch(launchOptions);
+  const context=await browser.newContext(mobile),p=await context.newPage(),errors=[];
+  p.on("pageerror",e=>errors.push(e.message));
+  await context.addInitScript(()=>{const f=window.fetch;window.fetch=(url,...args)=>String(url).startsWith("https://api.frankfurter.dev/")?Promise.reject(Error("mock FX")):f(url,...args);});
+  await p.goto("http://127.0.0.1:"+server.address().port+"/");await ready(p);
+  await upload(p,{...simple,years:3,home:100000,stock:10000,housegrowth:0,fiRoute:0,move:8,sellNZ:4,sellAU:8,fiWorkYears:1,fiYears:3,fiLife:500,inflation:null});
+  await p.waitForFunction(k=>JSON.parse(localStorage.getItem(k))?.parameters.home===100000,key);
+  const input=p.locator('[data-key="inflation"]');
+  const group=input.locator("xpath=ancestor::details[1]");
+  if(!await group.evaluate(el=>el.open))await group.locator("summary").first().click();
+  assert.equal(await input.getAttribute("placeholder"),"2");
+  await input.fill("5");await input.blur();
+  assert.equal((await saved(p)).parameters.inflation,5);
+  await selectView(p,"annual");
+  await p.locator("#real").check();
+  const number=Number((await p.locator("#kpis article strong").first().textContent()).replaceAll(",",""));
+  assert.ok(Math.abs(number-11/1.05**3)<=.051);
+  assert.ok(await p.locator("#summaryChart [data-event-marker]").count()>0);
+  await p.locator("#taxComparison summary").click();assert.equal(await p.locator("#taxComparison table tbody tr").count(),4);
+  await p.locator("#real").uncheck();
+  await p.locator('nav a[href="./retirement.html"]').click();
+  await p.waitForURL(u=>u.pathname.endsWith("retirement.html"));await dismissBoot(p);
+  const series=await p.locator('#fiVisuals svg[aria-label="退休每月收入、售股与投资税"]').locator("..").evaluate(el=>JSON.parse(el.dataset.scrub));
+  assert.equal(Object.fromEntries(series.points[0][2])["月生活及住房支出"],525);
+  const decision=p.locator("#decision-analysis");
+  await decision.locator("summary").click();await decision.getByRole("button",{name:"计算当前计划"}).click();
+  await decision.getByText("已计算当前方案。").waitFor();
+  assert.equal(await decision.locator("table").count(),2);
+  assert.equal(await decision.locator("table").first().locator("tbody tr").count(),4);
+  assert.equal(await decision.locator("table").last().locator("tbody tr").count(),4);
+  assert.doesNotMatch(await decision.innerText(),/NaN|undefined/);
+  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);
+  if(process.env.WEALTH_AUDIT_SCREENSHOTS){await mkdir(process.env.WEALTH_AUDIT_SCREENSHOTS,{recursive:true});await decision.screenshot({path:resolve(process.env.WEALTH_AUDIT_SCREENSHOTS,"decision-"+process.env.WEALTH_BROWSER+".png")});}
+  await p.locator('[data-key="fiLife"]').fill("600");await decision.getByText("点击计算；参数修改后需重新计算。").waitFor();
+  assert.equal(await decision.locator("table").count(),0);
+  assert.deepEqual(errors,[]);
+ }finally{await browser?.close();await new Promise(r=>server.close(r));}
 });

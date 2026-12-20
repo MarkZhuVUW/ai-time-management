@@ -22,8 +22,8 @@ export function division296(earnings,balance,fx) {
 }
 
 // Project today's general transfer cap in $100k CPI steps.
-export function pensionTransferCap(years,fx){
-  return Math.floor(2100000*1.02**Math.max(0,years)/100000)*100000*fx;
+export function pensionTransferCap(years,fx,inflation=2){
+  return Math.floor(2100000*(1+Math.max(0,inflation)/100)**Math.max(0,years)/100000)*100000*fx;
 }
 export function pensionDrawRate(age){
   return age<65 ? .04 : age<75 ? .05 : age<80 ? .06 : age<85 ? .07 : age<90 ? .09 : age<95 ? .11 : .14;

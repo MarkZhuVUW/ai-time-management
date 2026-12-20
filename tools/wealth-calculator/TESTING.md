@@ -7,7 +7,7 @@
 | Sensitivity analysis | Stress assumptions and explain tradeoffs | Automatic single-factor scenarios, joint matrix, A/B attribution; no extra inputs |
 | Cash flow & mortgage | Validate affordability | Annual month-average inflows/outflows, DCA, debt, principal/interest and cumulative flows |
 | Annual assets | Audit where wealth sits | Selected route, global year, allocation, pensions, assets/liabilities, net-worth projection and a separate tax comparison, monthly CSV (no five-year or annual detail table) |
-| Financial independence | Test stopping work | Route, work years, retirement years, spending; liquidity/shortfall |
+| Financial independence | Test stopping work | Route, work years, retirement years, spending; liquidity/shortfall, optional current-plan comparison and parity thresholds |
 | Parameters (within comparison) | Configure once | Native base currency, personal assumptions, automatic defaults, backup/import/reset |
 
 ## User journey
@@ -22,7 +22,7 @@
 | Level | Scope | Files | CI |
 |---|---|---|---|
 | L1 unit/model | Pure formulas, bounds, defaults, tax brackets, currency, contributions, sensitivity levels/patches/ties/cache | calculator.test.mjs (legacy mixed model suite), sensitivity.unit.test.mjs | First |
-| L2 integration/contracts | Actual engine across routes, model/view agreement, stress baseline equivalence, FX/real display, immutable release integrity and size, service worker lifecycle | financial.integration.test.mjs, sensitivity.integration.test.mjs, offline.test.mjs; existing model integration cases in calculator.test.mjs retained | Second |
+| L2 integration/contracts | Actual engine across routes, model/view agreement, stress baseline equivalence, FX/real display, immutable release integrity and size, service worker lifecycle | financial.integration.test.mjs, decision.test.mjs, sensitivity.integration.test.mjs, offline.test.mjs; existing model integration cases in calculator.test.mjs retained | Second |
 | L3 end-to-end | Real controls and visible results, mobile layout, settings persistence, navigation, offline server shutdown, release upgrade | browser.test.mjs, financial.browser.test.mjs | Last: desktop Chromium + mobile WebKit |
 
 Prefer many inexpensive focused assertions; only cross-component risks need integration tests; exercise a small number of complete real user journeys in browser tests. Do not relocate existing tests merely to change counts, remove assertions or relax release limits. Use synthetic fixtures only. New features must include positive, edge and regression cases at the lowest appropriate layer.
@@ -41,10 +41,11 @@ Prefer many inexpensive focused assertions; only cross-component risks need inte
 
 ## Commands (from repo root)
 ```sh
+npm install --prefix tools/wealth-calculator --no-save --no-package-lock playwright@1.58.0 terser@5.44.1
 python3 -m pip install zopfli==0.4.3  # build-only; use a virtualenv
 python3 tools/wealth-calculator/scripts/stage.py dist/wealth-calculator
 node --test tools/wealth-calculator/calculator.test.mjs tools/wealth-calculator/sensitivity.unit.test.mjs
-node --test tools/wealth-calculator/financial.integration.test.mjs tools/wealth-calculator/sensitivity.integration.test.mjs tools/wealth-calculator/offline.test.mjs
+node --test tools/wealth-calculator/financial.integration.test.mjs tools/wealth-calculator/decision.test.mjs tools/wealth-calculator/sensitivity.integration.test.mjs tools/wealth-calculator/offline.test.mjs
 WEALTH_BROWSER=chromium WEALTH_MOBILE=0 node --test --test-concurrency=1 tools/wealth-calculator/browser.test.mjs tools/wealth-calculator/financial.browser.test.mjs
 WEALTH_BROWSER=webkit WEALTH_MOBILE=1 node --test --test-concurrency=1 tools/wealth-calculator/browser.test.mjs tools/wealth-calculator/financial.browser.test.mjs
 ```
@@ -91,3 +92,10 @@ Super monthly chart combines accumulation dividends, realised-gain tax and the a
 The fixture is fictional and unrelated to any owner settings, with adversarial and realistic profiles across A–D and each route's continuous FI trajectory. Validate monthly cash/debt/net-worth ledgers, liquid/illiquid balances, funding deficits, age 60/65 retirement access (including the NZ-source transfer restriction), tax and contribution cap boundaries, zero/negative/high returns, sale/move/job-gap order, transfers above NCC, FX/real display, invalid imports, 100-year horizon, and closed-form reference values. IRD confirms ordinary KiwiSaver access at 65 and no withdrawal tax; ATO requires NZ-source KiwiSaver transfers to remain preserved until 65. The engine assumes the input KiwiSaver balance is NZ sourced; accrued AU-host investment growth is Australian sourced. No actual personal values in tests.
 
 See [MANUAL_AUDIT.md](MANUAL_AUDIT.md) for the 20 workflow judgments, seven exact hand-derived cases and visual findings. L3 independently verifies every rendered snapshot field and numeric chart series using the real form, including total and available assets, taxes, and contribution amounts. Synthetic captures can be generated locally; do not publish screenshots.
+
+
+## Adjustable CPI and current-plan decision analysis
+- CPI is editable in the investment group; blank uses 2%, explicit zero or negative CPI is accepted. The selected rate drives purchasing power, NZ and AU living-cost escalation (AU maintains the existing 0.5-point working-stage premium), retirement budget and CPI-linked CGT / pension-cap estimates. Wage, rent, housing-price and holding-cost growth keep their existing independent assumptions.
+- The optional FI decision table applies the **specified** work/retirement plan unchanged. It shows initial liquid wealth, first/peak gap during the specified retirement period and net wealth 50 years from the starting date. It does not optimize early retirement, contribution strategies or tax residency, and does not deduct hypothetical one-time liquidation taxes. Parity searches sample a finite interval and refine detected sign changes; a missing crossing is not a global guarantee.
+- Existing chart event marks and retirement spending line reuse the same touch/keyboard interface; cumulative investment-tax burden compares actual modeled taxes with pre-tax financial investment returns. No new scenario, retirement-account, or income parameters were added beyond CPI.
+- L1 checks blank/zero/5% CPI and validation, L2 checks independent route/parity outcomes/cancellation and exact offline asset bytes, L3 drives real parameter editing, current-plan calculation, currency/real conversion, mobile layout and invalidation after edits. The build-only Terser version is pinned to preserve the 90 KB single-worker limit without modifying authored modules or weakening the offline byte-equality test.
