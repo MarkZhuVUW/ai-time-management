@@ -13,14 +13,14 @@ const scope="https://example.test/project/wealth-calculator/";
 const prefix="wealth-offline:"+scope+":";
 const cacheName=prefix+version;
 const localFiles=(await readdir(site)).filter(n=>/\.(html|mjs|js|css)$/.test(n)&&n!=="sw.js");
-function harness({requested=version,failAfter=Infinity,existing=new Map()}={}){
+function harness({requested=version,failAfter=Infinity,existing=new Map(),network}={}){
  const events=new Map(),storage=existing;let puts=0,skipped=false,claimed=false,net=0;
  const caches={keys:async()=>[...storage.keys()],delete:async k=>storage.delete(k),open:async k=>{
    if(!storage.has(k))storage.set(k,new Map());const store=storage.get(k);
    return {keys:async()=>[...store.keys()],put:async(k,v)=>{if(++puts>failAfter)throw Error("quota");store.set(k,v.clone());},match:async k=>store.get(k)?.clone()};
  }};
  const self={registration:{scope},location:{href:scope+"sw.js?v="+requested,origin:new URL(scope).origin},addEventListener:(name,cb)=>events.set(name,cb),skipWaiting:async()=>{skipped=true;},clients:{claim:async()=>{claimed=true;}}};
- vm.runInNewContext(source,{self,caches,URL,Response,AbortController,DecompressionStream,atob,setTimeout,clearTimeout,fetch:async()=>{net++;throw Error("offline");},console:{error(){}}});
+ vm.runInNewContext(source,{self,caches,URL,Response,AbortController,DecompressionStream,atob,setTimeout,clearTimeout,fetch:async req=>{net++;if(network)return network(req);throw Error("offline");},console:{error(){}}});
  const lifecycle=async name=>{let task;events.get(name)({waitUntil:p=>{task=p;}});await task;};
  const request=async(url,mode="navigate")=>{let result;events.get("fetch")({request:{url,method:"GET",mode},respondWith:p=>{result=p;}});return await result;};
  return {storage,lifecycle,request,get skipped(){return skipped;},get claimed(){return claimed;},get net(){return net;}};
@@ -46,9 +46,22 @@ test("offline bundle includes every site page/module/style and contains exact st
  for(const file of localFiles.filter(n=>!n.endsWith(".html"))){
   const r=await h.request(scope+"assets/"+version+"/"+file,"cors");assert.equal(r.status,200);
  }
- assert.equal(await h.request(scope+"release.json?t=123","cors"),undefined);
+
  assert.equal(await h.request("https://elsewhere.test/", "navigate"),undefined);
  assert.equal(h.net,0);
+});
+test("release manifest is fetched fresh and reports unavailable offline, never a cached version",async()=>{
+ const url=scope+"release.json?t=123";
+ const h=harness({network:req=>{
+  assert.equal(req.url,url);
+  return Response.json({version:"new-release"});
+ }});
+ await h.lifecycle("install");
+ assert.deepEqual(await (await h.request(url,"cors")).json(),{version:"new-release"});
+ assert.equal(h.net,1);
+ const offline=harness({existing:h.storage});
+ assert.equal((await offline.request(url,"cors")).status,503);
+ assert.equal(offline.net,1);
 });
 test("partial install or version mismatch cannot activate or erase previous release",async()=>{
  const old=prefix+"old",other="other-app";const storage=new Map([[old,new Map()],[other,new Map()]]);

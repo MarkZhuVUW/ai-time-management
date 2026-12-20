@@ -44,8 +44,11 @@ self.addEventListener("fetch",event=>{
  const req=event.request,u=new URL(req.url);
  if(req.method!=="GET"||u.origin!==self.location.origin)return;
  const page=pages.get(u.pathname);
- // Always let release.json and external tax/source links go to the network.
- if(req.mode==="navigate"&&page){
+ // The manifest is network-only. Give an explicit unavailable response when
+ // offline rather than letting a rejected fetch surface as a browser error.
+ if(u.pathname===new URL("release.json",self.registration.scope).pathname){
+  event.respondWith(fetch(req).catch(()=>new Response(null,{status:503})));
+ }else if(req.mode==="navigate"&&page){
   event.respondWith((async()=>{const cache=await caches.open(CACHE);const hit=await cache.match(urlFor(pageCachePath(page)));if(hit)return hit;
    const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),4000);
    try{const response=await fetch(req,{signal:abort.signal});if(response.ok)return response;}catch{}finally{clearTimeout(timer);}
