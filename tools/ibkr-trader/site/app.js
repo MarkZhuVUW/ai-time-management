@@ -91,7 +91,7 @@ function showOwnerProof(recover=false){
 let brokerOnly=false,ownerUnlock=false,ownerReauth=false,residentMode=false;
 let csrf='',account=null,accountPaper=null,historyEpoch=0,history={portfolio:[],benchmarks:[]},currentRange=preferences.range||'ALL',plotted=[],poll=null,busy=false,selectedPoint=0,selectedChartDate=null;
 let strategyRows=[],strategyControl={global_halt:true},strategyExecutionEnabled=false,strategyMode=null,strategyRequest=false,strategyReloadPending=false,strategyEpoch=0;
-let strategyExpiry=null;
+let strategyExpiry=null,strategyReconciliation=false,strategyReconciliationEpoch=0;
 let strategyLoading=false,strategyLoaded=false,strategyLoadError='',strategyUpdatedAt=null,strategyOffline=false;
 let valuation=accountValuation(null);
 let loadedRelease=null,releaseUpdatePending=false;
@@ -251,6 +251,11 @@ function notify(message){
   const el=$('notice');if(el.textContent===message&&el.hidden===!message)return;el.textContent=message;el.hidden=!message;if(message)reveal(el);}
 // Dashboard polls must not erase the outcome of an explicit user action.
 function notifyActionError(error){notify(error.message);actionNotice=error.message;}
+function notifyConnection(message){
+  const previous=actionNotice;
+  notify(previous?previous+' · '+message:message);
+  actionNotice=previous;
+}
 function clearActionNotice(){if(actionNotice!==null)notify('');}
 function gatewayButtons(connected,checking=false){
   if(!brokerOnly)return;
@@ -265,6 +270,7 @@ function clearAccount(message='账户未连接',checking=false){
   gatewayButtons(false,checking);
   // Do not retain a provisional estimate after its live source is cleared.
   if(history.portfolio.length)renderChart();
+  if(strategyLoaded)renderStrategyStatus();
 }
 function clearPrivate(){
   selectPage('overview');$('pnl-detail').hidden=true;document.querySelector('[data-page="calendar"]').hidden=true;document.querySelector('[data-page="ranking"]').hidden=true;rankingMode=preferences.rankingMode||'gains';$('ranking-period').value=preferences.rankingPeriod||'ALL';calendarDate=preferences.calendarDate||'';calendarSelected=preferences.calendarSelected||'';
@@ -351,6 +357,7 @@ function renderAccount(data){
   $('account-mode').textContent=(data.paper?'IBKR Paper':'IBKR Live')+' · '+(estimated?'Est. Net Liq (fallback)':'IBKR Net Liq')+(data.market_session?' · '+data.market_session:'');
   $('account-mode').title=estimated?'IBKR NetLiquidation unavailable; showing a local estimate':'IBKR NetLiquidation, as reported by IBKR · '+feed;
   $('connection').textContent='只读已连接';$('connection').classList.add('connected');
+  if(!wasConnected&&strategyLoaded)renderStrategyStatus();
   $('gateway-help').hidden=true;gatewayButtons(true);
   const performanceKey=String(displayedNav)+'|'+date;
   if(history.portfolio.length&&lastChartNav!==performanceKey){
@@ -451,7 +458,7 @@ function showInterrupted(){
   recoveryStopped=true;clearTimeout(poll);
   clearAccount('IBKR 连接已中断');
   $('gateway-open').textContent='重新登录 IBKR';
-  notify('连接未能恢复，自动检查已暂停。请刷新检查，或重新登录 IBKR。');
+  notifyConnection('连接未能恢复，自动检查已暂停。请刷新检查，或重新登录 IBKR。');
 }
 function dashboardUnavailable(error){
   const recovering=transientBrokerErrors.has(error.code);
@@ -463,15 +470,15 @@ function dashboardUnavailable(error){
     if(remaining<=0){showInterrupted();return;}
     recoveryTimer=setTimeout(showInterrupted,remaining);
     clearAccount('正在检查 IBKR 连接');
-    notify('IBKR 连接中断，最多自动检查 60 秒。若刚在其他设备登录，可直接选择「重新登录 IBKR」。');
+    notifyConnection('IBKR 连接中断，最多自动检查 60 秒。若刚在其他设备登录，可直接选择「重新登录 IBKR」。');
     return;
   }
   resetRecovery();
   clearAccount(recovering?'正在恢复 IBKR 连接':'IBKR 已断开连接');
   if(['reauth_required','broker_login_required'].includes(error.code)){
-    notify('IBKR 会话已失效，请重新登录。');
+    notifyConnection('IBKR 会话已失效，请重新登录。');
     recoveryStopped=residentMode;
-  }else notify(recovering?'IBKR 连接暂不可用，正在自动恢复。':brokerOnly?'IBKR 已断开连接，请重新登录。':error.message);
+  }else notifyConnection(recovering?'IBKR 连接暂不可用，正在自动恢复。':brokerOnly?'IBKR 已断开连接，请重新登录。':error.message);
 }
 function resumeWorkspace(session,opening=false){
   if(!brokerOnly)return refresh();
@@ -483,15 +490,15 @@ function resumeWorkspace(session,opening=false){
   return refresh().then(()=>{if(opening&&!account&&csrf&&!document.hidden)$('gateway-open').click();});
 }
 async function refresh(withHistory=true){
-  if(pageLeaving||!csrf||$('gateway-dialog').open)return;
+  if(pageLeaving||!csrf||$('gateway-dialog').open||strategyReconciliation)return;
   if(withHistory)manualHistoryPending=true;
   if(refreshRunning)return;
-  clearTimeout(poll);const session=csrf,generation=brokerGeneration;
+  clearTimeout(poll);const session=csrf,generation=brokerGeneration,reconciliation=strategyReconciliationEpoch;
   refreshRunning=true;
   $('workspace').dataset.loading=String(!account);
   const started=performance.now();
   try{
-    const current=()=>csrf===session&&generation===brokerGeneration&&!document.hidden&&!$('gateway-dialog').open&&navigator.onLine;
+    const current=()=>csrf===session&&generation===brokerGeneration&&reconciliation===strategyReconciliationEpoch&&!strategyReconciliation&&!document.hidden&&!$('gateway-dialog').open&&navigator.onLine;
     const seq=++dashboardSeq;
     try{
       const data=await api('/api/dashboard',undefined,account?4000:30000);
@@ -517,7 +524,7 @@ async function refresh(withHistory=true){
     }
   }finally{
     refreshRunning=false;$('workspace').dataset.loading='false';
-    if(!recoveryStopped&&!pageLeaving&&csrf&&!document.hidden&&!$('gateway-dialog').open)poll=setTimeout(()=>refresh(false),account?Math.max(0,1000-(performance.now()-started)):3000);
+    if(!recoveryStopped&&!pageLeaving&&csrf&&!document.hidden&&!$('gateway-dialog').open&&!strategyReconciliation)poll=setTimeout(()=>refresh(false),account?Math.max(0,1000-(performance.now()-started)):3000);
   }
 }
 async function action(fn){
@@ -993,13 +1000,13 @@ function strategyLifecycle(item,actionName){
   });
 }
 function canChangeStrategy(){
-  return strategyLoaded&&!strategyLoading&&!strategyOffline&&!strategyLoadError;
+  return strategyLoaded&&!strategyLoading&&!strategyOffline&&!strategyLoadError&&!strategyReconciliation;
 }
 function protectStrategyControls(){
   const disabled=!canChangeStrategy();
   for(const button of document.querySelectorAll('#strategy-list button:not(.danger), #strategy-safety button:not(.danger), #strategy-form [type="submit"], #strategy-capital-form [type="submit"]')){
     if(button.dataset.blocked===undefined)button.dataset.blocked=String(button.disabled);
-    button.disabled=disabled||button.dataset.blocked==='true';
+    button.disabled=disabled||button.dataset.blocked==='true'||(button.dataset.requiresAccount==='true'&&(!account||Boolean(account.paper)!==(strategyMode==='PAPER')));
   }
 }
 function renderStrategyStatus(){
@@ -1010,7 +1017,8 @@ function renderStrategyStatus(){
   $('strategy-add').disabled=!canChangeStrategy()||saved>=10;
   const loadedAt=strategyUpdatedAt?strategyUpdatedAt.toLocaleTimeString('en-NZ'):'';
   let message='';
-  if(strategyLoading)message=strategyLoaded?'Refreshing strategies…':'Loading strategies…';
+  if(strategyReconciliation)message='Reconciling IBKR orders and positions. Please wait; no new changes can be made.';
+  else if(strategyLoading)message=strategyLoaded?'Refreshing strategies…':'Loading strategies…';
   else if(strategyOffline)message=strategyLoaded?
     'Offline — showing strategies last loaded at '+loadedAt+'. They may be stale; changes are unavailable until you reconnect.':
     'Offline — strategies cannot be loaded until you reconnect.';
@@ -1068,15 +1076,15 @@ function renderStrategies(){
     safety.hidden=false;safety.append(node('strong','Global emergency stop is active.'));
     if(strategyControl.alert)safety.append(node('p','⚠ '+strategyControl.alert+' Strategies are halted (exits remain eligible); manual resume confirmation is required.','footnote'));
     safety.append(node('p','New entries blocked; exits remain eligible.','footnote'));
-    const clear=node('button','Clear Global Stop','secondary');clear.type='button';
-    clear.addEventListener('click',()=>action(async()=>{
-      const required='RESUME '+strategyMode+' STRATEGIES';
-      const confirmation=prompt('Clear the '+strategyMode+' global stop after reconciliation. Type '+required+' to continue.');
-      if(confirmation===null)return;
-      if(confirmation!==required||!canChangeStrategy())throw new Error('Global stop remains active. Check the confirmation phrase and connection.');
-      await api('/api/strategy-control',{halted:false,confirmation});
-      await loadStrategies();
-    }));
+    const clear=node('button','Clear Global Stop','secondary');clear.type='button';clear.dataset.requiresAccount='true';
+    clear.addEventListener('click',()=>{
+      if(!canChangeStrategy()||!account||Boolean(account.paper)!==(strategyMode==='PAPER'))return;
+      $('strategy-resume-mode').textContent=strategyMode+' EXECUTION';
+      $('strategy-resume-phrase').textContent='RESUME '+strategyMode+' STRATEGIES';
+      $('strategy-resume-input').value='';
+      $('strategy-resume-dialog').showModal();
+      $('strategy-resume-input').focus();
+    });
     safety.append(clear);
   }else{
     safety.hidden=false;safety.append(node('strong',(strategyMode==='LIVE'?'LIVE':'PAPER')+' strategy execution is armed.'));
@@ -1196,6 +1204,47 @@ async function loadStrategies(){
   }while(strategyReloadPending&&csrf&&epoch===strategyEpoch);
   if(epoch===strategyEpoch){strategyRequest=false;strategyLoading=false;renderStrategyStatus();}
 }
+async function reconcileGlobalStop(confirmation){
+  // An intentional broker round trip may hold the SDK lock longer than the
+  // dashboard's four-second polling timeout. A pending reconciliation is
+  // neither proof of connectivity nor evidence of a disconnected account.
+  const session=csrf,epoch=strategyEpoch;
+  strategyReconciliation=true;strategyReconciliationEpoch++;clearTimeout(poll);
+  $('connection').textContent='正在核对';$('connection').classList.remove('connected');
+  renderStrategyStatus();
+  let failure=null;
+  try{
+    await api('/api/strategy-control',{halted:false,confirmation},60000);
+  }catch(error){
+    failure=error.code==='request_timeout'?new Error('Clear Global Stop result not confirmed. Check the current status; do not submit again.'):error;
+  }finally{
+    try{if(csrf===session&&epoch===strategyEpoch)await loadStrategies();}
+    finally{
+      strategyReconciliation=false;
+      if(csrf===session&&epoch===strategyEpoch){
+        renderStrategyStatus();
+        $('connection').textContent='正在检查';
+      }
+      if(csrf&&!document.hidden)void refresh(false);
+    }
+  }
+  if(failure)throw failure;
+}
+$('strategy-resume-close').addEventListener('click',()=>$('strategy-resume-dialog').close());
+$('strategy-resume-dialog').addEventListener('click',event=>{if(event.target===$('strategy-resume-dialog'))$('strategy-resume-dialog').close();});
+$('strategy-resume-form').addEventListener('submit',event=>{
+  event.preventDefault();
+  action(async()=>{
+    const required='RESUME '+strategyMode+' STRATEGIES';
+    const confirmation=$('strategy-resume-input').value;
+    if(confirmation!==required||$('strategy-resume-phrase').textContent!==required||!canChangeStrategy()||!account||Boolean(account.paper)!==(strategyMode==='PAPER')){
+      $('strategy-resume-dialog').close();
+      throw new Error('Global stop remains active. Check the confirmation phrase and connection.');
+    }
+    $('strategy-resume-dialog').close();
+    await reconcileGlobalStop(confirmation);
+  });
+});
 function openStrategyEditor(item=null){
   $('strategy-id').value=item?.id||'';
   $('strategy-name').value=item?.name||'';

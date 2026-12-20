@@ -326,3 +326,13 @@ correction. Execution remains default-off in both modes.
 
 CI verification for this review shipment runs on master push; execution
 remains default-off pending owner Paper/Live acceptance.
+
+### 8. Global stop confirmation responsiveness
+
+Use a non-blocking, mode-bound confirmation dialog. During the explicit
+broker reconciliation, display a pending state instead of interpreting
+the normal four-second dashboard polling budget as a transport failure;
+refresh authoritative control and account state afterward. Retain all
+broker-side reconciliation and execution permissions. Browser regression
+covers wrong-mode confirmation, a delayed rejected request and a
+simulated successful reconciliation. No live order is used for these tests.
