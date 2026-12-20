@@ -1,6 +1,8 @@
 """Authenticated, same-origin HTTP application for read-only portfolio access."""
 import hashlib
 import hmac
+import csv
+import io
 import json
 import mimetypes
 import os
@@ -12,12 +14,13 @@ import time
 from http.cookies import SimpleCookie, CookieError
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
+from datetime import datetime
 from contextlib import contextmanager
 from collections import deque
 from .broker import Broker, Transport, UnconfiguredBroker
 from .history import load
 from .diagnostics import diagnose_runtime
-from .risk import Rejected
+from .risk import Rejected, number
 from .gateway_login import GatewayLogin, response as login_response
 from .eventlog import event, recent, request_context, start_memory_monitor
 from .history_import import PrivateHistory
@@ -25,6 +28,10 @@ from .benchmark import BenchmarkCache,fetch_fx_rates
 from .flex_sync import FlexSync
 from .tenant import TenantPool, ResidentPool, ResetClient, provision_slot
 from .captcha import Turnstile, ORIGIN as CAPTCHA_ORIGIN
+from .strategy_store import StrategyStore
+from .strategy_runner import StrategyRunner
+from .strategy_accounting import net_allocated_capital, strategy_performance
+from .us_calendar import NY
 
 RELEASE_ROOT = Path(__file__).resolve().parent.parent
 PRODUCTION_SITE = Path("/opt/rad-trader/current/site")
@@ -47,7 +54,7 @@ def site_revision():
 
 
 class App:
-    def __init__(self, engine, password, origin, history_path=None, tailnet_user=None, gateway_login=None, history_store=None, benchmark_cache=None, flex_sync=None, tenant_pool=None):
+    def __init__(self, engine, password, origin, history_path=None, tailnet_user=None, gateway_login=None, history_store=None, benchmark_cache=None, flex_sync=None, tenant_pool=None, strategy_store=None, strategy_runner=None):
         if not isinstance(password, str) or not password or any(c in password for c in "\r\n\x00"):
             raise Rejected("应用密码不能为空或包含换行、空字符")
         parts = urlsplit(origin)
@@ -69,6 +76,8 @@ class App:
         self.history_store, self.benchmark_cache = history_store, benchmark_cache
         self.flex_sync=flex_sync
         self.tenant_pool=tenant_pool
+        self.strategy_store=strategy_store
+        self.strategy_runner=strategy_runner
         self.owner_key=None
         self.captcha=None
 
@@ -161,6 +170,62 @@ class App:
         identity=getattr(self.engine.broker,"history_identity",None)
         return identity() if identity else None
 
+    def strategy_scope(self, target):
+        if target.strategy_store is None:
+            raise Rejected("策略服务尚未配置")
+        broker=target.engine.broker
+        account=getattr(broker,"account",None)
+        if not isinstance(account,str) or not re.fullmatch(r"DU[0-9]+",account) or getattr(broker,"paper",None) is not True:
+            raise Rejected("策略仅允许绑定已配置的 Paper Trading 账户")
+        return account
+
+    def strategy_performance_snapshot(self, target, scope, strategy_id):
+        if target.strategy_runner is None:
+            return self._strategy_performance_snapshot(target,scope,strategy_id)
+        with target.strategy_runner.serialized():
+            return self._strategy_performance_snapshot(target,scope,strategy_id)
+
+    def _strategy_performance_snapshot(self, target, scope, strategy_id):
+        store=target.strategy_store
+        financial=store.financial_state(scope,strategy_id)
+        strategy=financial["strategy"]
+        position=financial["position"]
+        quantity=number(position["quantity"])
+        market_value=number(0)
+        mark_price=None
+        as_of=time.time()
+        if quantity>0:
+            if target.strategy_runner is None:
+                raise Rejected("持仓估值不可用；未连接已启用的 Paper 行情")
+            contract=target.engine.broker.strategy_contract(strategy["symbol"],strategy["currency"])
+            if contract["conid"]!=position["conid"]:
+                raise Rejected("策略持仓与已核实证券合约不匹配")
+            quote=target.engine.broker.quote(contract["conid"])
+            mark_price=str(number(quote["bid"]))
+            market_value=quantity*number(mark_price)
+            as_of=number(quote["timestamp"])
+        cash=number(financial["cash_balance"])
+        events=financial["capital_events"]
+        performance=strategy_performance(cash,market_value,events)
+        snapshot={
+            "date":datetime.fromtimestamp(float(as_of),NY).date().isoformat(),
+            "as_of":str(as_of),
+            "cash_balance":str(cash),
+            "position_market_value":str(market_value),
+            "equity":str(performance["equity"]),
+            "net_allocated_capital":str(performance["net_allocated_capital"]),
+            "net_pnl":str(performance["net_pnl"]),
+            "capital_return":None if performance["capital_return"] is None else str(performance["capital_return"]),
+            "mark_price":mark_price,
+        }
+        current=store.record_performance_snapshot(scope,strategy_id,snapshot)
+        return {
+            "current":current,
+            "history":store.performance_history(scope,strategy_id),
+            "position":position,
+            "verified_mark":mark_price is not None,
+        }
+
     def history(self):
         if self.history_store is not None:
             account=self.history_account()
@@ -226,6 +291,8 @@ def handler(app):
         def trace(self, status, code=None):
             path = urlsplit(self.path).path
             route = self.ROUTES.get(path, 'unknown_api' if path.startswith('/api/') else None)
+            if path.startswith('/api/strategies'):
+                route = 'strategies'
             if route and route != 'events':
                 if self.active_lease is not None:
                     self.active_lease.logs.append({"event":"http_response","route":route,"status":status,"request_id":self.request_id,"code":code or "ok"})
@@ -385,6 +452,74 @@ def handler(app):
                             return self.output(200, target.engine.broker.diagnostics() if lease is not None else diagnose_runtime(target.engine.broker))
                     if self.path == "/api/history":
                         return self.output(200, target.history())
+                    if path == "/api/strategies":
+                        scope=target.strategy_scope(target)
+                        rows=target.strategy_store.list(scope)
+                        expanded=[]
+                        for item in rows:
+                            financial=target.strategy_store.financial_state(scope,item["id"])
+                            expanded.append({
+                                **item,
+                                "net_allocated_capital":str(net_allocated_capital(
+                                    financial["capital_events"])),
+                                "cash_balance":financial["cash_balance"],
+                                "position":financial["position"],
+                            })
+                        rows=expanded
+                        return self.output(200,{"strategies":rows,"limit":10,"count":len(rows),
+                                                "control":target.strategy_store.control_state(scope),
+                                                "execution_enabled":target.strategy_runner is not None})
+                    if path == "/api/strategy-control":
+                        scope=target.strategy_scope(target)
+                        return self.output(200,{"control":target.strategy_store.control_state(scope),
+                                                "execution_enabled":target.strategy_runner is not None})
+                    history_match=re.fullmatch(
+                        r"/api/strategies/([A-Za-z0-9_-]+)/(orders|fills|audit|performance|export[.]csv)",path
+                    )
+                    if history_match:
+                        scope=target.strategy_scope(target)
+                        strategy_id,kind=history_match.groups()
+                        if kind=="performance":
+                            return self.output(
+                                200,target.strategy_performance_snapshot(target,scope,strategy_id))
+                        if kind=="export.csv":
+                            output=io.StringIO(newline="")
+                            writer=csv.writer(output)
+                            writer.writerow(["record_type","date","action","symbol","side","quantity",
+                                             "price","commission","currency","status","order_ref"])
+                            for order in target.strategy_store.order_history(scope,strategy_id):
+                                writer.writerow(["ORDER",order["trading_date"],order["action"],order["symbol"],
+                                                 order["side"],order["quantity"],order["average_fill_price"] or "",
+                                                 "",order["currency"],order["status"],order["order_ref"]])
+                            for fill in target.strategy_store.fill_history(scope,strategy_id):
+                                writer.writerow(["FILL",datetime.fromtimestamp(
+                                    float(fill["executed_at"]),NY).isoformat(),fill["action"],fill["symbol"],
+                                    fill["side"],fill["quantity"],fill["price"],fill["commission"],
+                                    fill["currency"],"FILLED",fill["order_ref"]])
+                            return self.output(200,output.getvalue().encode("utf-8"),"text/csv")
+                        if kind=="orders":
+                            rows=target.strategy_store.order_history(scope,strategy_id)
+                        elif kind=="fills":
+                            rows=target.strategy_store.fill_history(scope,strategy_id)
+                        else:
+                            rows=target.strategy_store.audit_history(scope,strategy_id)
+                        return self.output(200,{"history":rows})
+                    lifecycle_match=re.fullmatch(r"/api/strategies/([A-Za-z0-9_-]+)/lifecycle",path)
+                    if lifecycle_match:
+                        scope=target.strategy_scope(target)
+                        return self.output(200,{"history":target.strategy_store.audit_history(
+                            scope,lifecycle_match[1])})
+                    capital_match=re.fullmatch(r"/api/strategies/([A-Za-z0-9_-]+)/capital-events",path)
+                    if capital_match:
+                        scope=target.strategy_scope(target)
+                        return self.output(200,{"events":target.strategy_store.capital_events(scope,capital_match[1])})
+                    match=re.fullmatch(r"/api/strategies/([A-Za-z0-9_-]+)",path)
+                    if match:
+                        scope=target.strategy_scope(target)
+                        rows=target.strategy_store.list(scope,include_archived=True)
+                        row=next((item for item in rows if item["id"]==match[1]),None)
+                        if row is None:return self.output(404,{"error":"找不到策略"})
+                        return self.output(200,row)
                     self.output(404, {"error": "找不到页面"})
             except PermissionError:
                 self.failure(401, "website_auth_required", "请先登录 Rad Trader")
@@ -466,6 +601,55 @@ def handler(app):
                             return self.output(503, login_response("unavailable"))
                         app.throttle("broker_login")
                         return self.output(202, target.gateway_login.login(body))
+                    if self.path == "/api/strategies":
+                        scope=target.strategy_scope(target)
+                        return self.output(201,target.strategy_store.create(scope,body))
+                    if self.path == "/api/strategy-control":
+                        if set(body)-{"halted","confirmation"} or type(body.get("halted")) is not bool:
+                            return self.output(400,{"error":"请求格式无效"})
+                        scope=target.strategy_scope(target)
+                        halted=body["halted"]
+                        if target.strategy_runner is not None:
+                            state=target.strategy_runner.set_global_halt(
+                                halted,body.get("confirmation"))
+                        elif halted:
+                            state=target.strategy_store.set_global_halt(
+                                scope,True,body.get("confirmation"))
+                        else:
+                            raise Rejected("Paper 策略执行尚未启用")
+                        return self.output(200,{"control":state})
+                    capital_match=re.fullmatch(r"/api/strategies/([A-Za-z0-9_-]+)/capital-events",urlsplit(self.path).path)
+                    if capital_match:
+                        if set(body)-{"type","amount","peer_strategy_id"} or not {"type","amount"}<=set(body):
+                            return self.output(400,{"error":"请求格式无效"})
+                        scope=target.strategy_scope(target)
+                        return self.output(201,target.strategy_store.record_capital_event(
+                            scope,capital_match[1],body["type"],body["amount"],body.get("peer_strategy_id")))
+                    strategy_match=re.fullmatch(r"/api/strategies/([A-Za-z0-9_-]+)(/archive)?",urlsplit(self.path).path)
+                    if strategy_match:
+                        if strategy_match[2]:
+                            if body:return self.output(400,{"error":"请求格式无效"})
+                            scope=target.strategy_scope(target)
+                            return self.output(200,target.strategy_store.archive(scope,strategy_match[1]))
+                        scope=target.strategy_scope(target)
+                        return self.output(200,target.strategy_store.update(scope,strategy_match[1],body))
+                    lifecycle_match=re.fullmatch(
+                        r"/api/strategies/([A-Za-z0-9_-]+)/lifecycle",urlsplit(self.path).path
+                    )
+                    if lifecycle_match:
+                        if set(body)!={"action"} or not isinstance(body["action"],str):
+                            return self.output(400,{"error":"请求格式无效"})
+                        scope=target.strategy_scope(target)
+                        action=body["action"]
+                        runner=target.strategy_runner
+                        if runner is not None:
+                            result=runner.transition_strategy(lifecycle_match[1],action)
+                        elif action not in {"ENABLE","RESUME"}:
+                            result=target.strategy_store.transition_strategy(
+                                scope,lifecycle_match[1],action)
+                        else:
+                            raise Rejected("Paper 策略执行尚未启用")
+                        return self.output(200,result)
                     return self.output(405, {"error": "此版本仅供查看；券商写入接口已移除"})
             except PermissionError:
                 self.failure(401,"website_auth_required","登录失败或会话已过期")
@@ -500,29 +684,91 @@ class BoundedHTTPServer(ThreadingHTTPServer):
 def configured_broker(config):
     if config.get("live_enabled") is True:
         raise Rejected("只读版本不能启用交易")
+    strategy_execution_enabled = config.get("strategy_execution_enabled", False)
+    if type(strategy_execution_enabled) is not bool:
+        raise Rejected("策略执行开关无效")
     if config.get("broker_kind") == "tws":
+        if strategy_execution_enabled:
+            raise Rejected("TWS 只读连接不支持策略订单")
         from .tws import TWSReader
         return TWSReader(config.get("account"), config.get("gateway_port", 4001))
     if config.get("account") is None:
+        if strategy_execution_enabled:
+            raise Rejected("Paper 策略执行需要明确配置 Paper 账户")
         return UnconfiguredBroker()
+    if strategy_execution_enabled and not (
+        isinstance(config["account"], str) and re.fullmatch(r"DU[0-9]+", config["account"])
+    ):
+        raise Rejected("策略执行仅允许 Paper Trading 账户")
+
     class ReadTransport(Transport):
         def __call__(self, method, path, body=None):
-            if method != "GET" or body is not None:
+            allowed = method == "GET" and body is None
+            if strategy_execution_enabled and method == "POST" and body is not None:
+                allowed = (
+                    path == f"/iserver/account/{config['account']}/orders"
+                    and isinstance(body, dict)
+                    and set(body) == {"orders"}
+                    and isinstance(body["orders"], list)
+                    and len(body["orders"]) == 1
+                    and self._strategy_order_ticket(body["orders"][0], config["account"])
+                )
+            if strategy_execution_enabled and method == "DELETE" and body is None:
+                allowed = re.fullmatch(
+                    rf"/iserver/account/{re.escape(config['account'])}/order/[0-9]{{1,20}}", path
+                ) is not None
+            if not allowed:
                 raise Rejected("只读连接不允许券商写入")
             return super().__call__(method, path, body)
+
+        @staticmethod
+        def _strategy_order_ticket(ticket, account):
+            expected = {
+                "acctId", "conid", "secType", "orderType", "side", "tif", "quantity",
+                "cOID", "outsideRTH", "listingExchange",
+            }
+            if not isinstance(ticket, dict) or set(ticket) != expected:
+                return False
+            valid_order = (
+                (ticket.get("orderType"), ticket.get("side"), ticket.get("tif")) == ("MOC", "BUY", "DAY")
+                or (ticket.get("orderType"), ticket.get("side"), ticket.get("tif")) == ("MKT", "SELL", "OPG")
+            )
+            return (
+                ticket.get("acctId") == account
+                and ticket.get("secType") == "STK"
+                and valid_order
+                and type(ticket.get("conid")) is int
+                and ticket["conid"] > 0
+                and type(ticket.get("quantity")) is int
+                and 0 < ticket["quantity"] <= 1_000_000
+                and re.fullmatch(r"rad-strat-[a-f0-9]{40}", ticket.get("cOID", "")) is not None
+                and ticket.get("outsideRTH") is False
+                and ticket.get("listingExchange") == "NASDAQ.NMS"
+            )
+
     return Broker(ReadTransport(config["broker_url"], config.get("ca_file"), config.get("bearer_file")),
-                  config["account"], config["contracts"], config["max_order_nzd"])
+                  config["account"], config["contracts"], config["max_order_nzd"],
+                  strategy_execution_enabled=strategy_execution_enabled)
 
 
 def main():
     from types import SimpleNamespace
     config = json.loads(Path(os.environ["RAD_CONFIG"]).read_text())
-    reader = SimpleNamespace(broker=configured_broker(config), lock=threading.RLock())
+    broker=configured_broker(config)
+    if config.get("strategy_execution_enabled") is True and (
+        config.get("tenant_slots") is not None or config.get("resident_gateway") is True
+    ):
+        raise Rejected("Paper 策略执行目前只允许单一私有账户运行")
+    reader = SimpleNamespace(broker=broker, lock=threading.RLock())
     private=Path(os.environ["RAD_CONFIG"]).parent
+    strategy_store=StrategyStore(private/"strategies.sqlite3")
+    strategy_runner=(StrategyRunner(strategy_store,broker,broker.account)
+                     if getattr(broker,"strategy_execution_enabled",False) else None)
     history_store=PrivateHistory(private/"history")
     flex_sync=FlexSync(private/"flex-sync.json",history_store)
     app = App(reader, os.environ["RAD_PASSWORD"], config["origin"], config.get("history_file"), config.get("tailnet_user"), GatewayLogin(),
-              history_store=history_store, benchmark_cache=BenchmarkCache(fx_fetch=fetch_fx_rates),flex_sync=flex_sync)
+              history_store=history_store, benchmark_cache=BenchmarkCache(fx_fetch=fetch_fx_rates),flex_sync=flex_sync,
+              strategy_store=strategy_store,strategy_runner=strategy_runner)
     slots=config.get("tenant_slots")
     if slots is not None:
         # Explicitly provisioned, isolated local runtimes only. No default
@@ -536,7 +782,7 @@ def main():
         def make_target(bound):
             target=App(SimpleNamespace(broker=bound,lock=threading.RLock()),secrets.token_urlsafe(32),
                        config["origin"],gateway_login=bound,history_store=history_store,
-                       benchmark_cache=benchmarks,flex_sync=account_flex)
+                       benchmark_cache=benchmarks,flex_sync=account_flex,strategy_store=strategy_store)
             bound.snapshot_observer=target.observe_pnl
             return target
         ports=set();paths=set();prepared=[]
@@ -570,7 +816,13 @@ def main():
     else: flex_sync.start()
     app.benchmark_cache.read()  # asynchronous public-data warmup
     start_memory_monitor()
-    BoundedHTTPServer(("127.0.0.1", config.get("port", 8787)), handler(app)).serve_forever()
+    if strategy_runner is not None:
+        strategy_runner.start()
+    try:
+        BoundedHTTPServer(("127.0.0.1", config.get("port", 8787)), handler(app)).serve_forever()
+    finally:
+        if strategy_runner is not None:
+            strategy_runner.stop()
 
 
 if __name__ == "__main__":

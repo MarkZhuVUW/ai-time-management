@@ -12,6 +12,10 @@ python -m unittest discover -s deploy/tests -v
 
 CI additionally covers both browser engines, Java gateway bridge, OCI guards, packaging and network boundaries. Trading and production deployment require separate explicit configuration and acceptance.
 
+The Trading Strategies feature and its current implementation status are
+tracked in [TRADING_STRATEGIES_ROADMAP.md](TRADING_STRATEGIES_ROADMAP.md).
+Existing portfolio operations remain read-only; Live Trading is not enabled.
+
 ## Data correctness and recovery
 
 - [IBKR position P&L](https://www.interactivebrokers.com/docs/tws-api/doc/accounts/pnl):

@@ -3,7 +3,7 @@ const $=id=>document.getElementById(id);
 // Persist only explicitly chosen UI preferences, never credentials, account data,
 // broker identity, session tokens, or automatically inferred account history.
 const preferenceKey='rad-trader-ui-v1';
-const choices={range:['30','90','YTD','365','ALL'],benchmark:['',...Object.keys(benchmarkNames)],page:['overview','calendar','ranking'],calendarView:['month','year'],calendarMetric:['both','amount','return'],rankingPeriod:['OPEN','ALL','YTD','MTD'],rankingMode:['gains','losses']};
+const choices={range:['30','90','YTD','365','ALL'],benchmark:['',...Object.keys(benchmarkNames)],page:['overview','calendar','ranking','strategies'],calendarView:['month','year'],calendarMetric:['both','amount','return'],rankingPeriod:['OPEN','ALL','YTD','MTD'],rankingMode:['gains','losses']};
 function validPreference(key,value){
   if(typeof value!=='string')return false;
   if(Object.hasOwn(choices,key))return choices[key].includes(value);
@@ -90,6 +90,8 @@ function showOwnerProof(recover=false){
 }
 let brokerOnly=false,ownerUnlock=false,ownerReauth=false,residentMode=false;
 let csrf='',account=null,history={portfolio:[],benchmarks:[]},currentRange=preferences.range||'ALL',plotted=[],poll=null,busy=false,selectedPoint=0;
+let strategyRows=[],strategyControl={global_halt:true},strategyExecutionEnabled=false,strategyRequest=false,strategyReloadPending=false,strategyEpoch=0;
+let strategyLoading=false,strategyLoaded=false,strategyLoadError='',strategyUpdatedAt=null,strategyOffline=false;
 let valuation=accountValuation(null);
 let loadedRelease=null,releaseUpdatePending=false;
 let refreshRunning=false,lastHistoryRead=0,holdingsSignature='',indexOnly=false,lastChartNav='',historyRunning=false,manualHistoryPending=false;
@@ -253,6 +255,7 @@ function clearAccount(message='账户未连接',checking=false){
 }
 function clearPrivate(){
   selectPage('overview');$('pnl-detail').hidden=true;document.querySelector('[data-page="calendar"]').hidden=true;document.querySelector('[data-page="ranking"]').hidden=true;rankingMode=preferences.rankingMode||'gains';$('ranking-period').value=preferences.rankingPeriod||'ALL';calendarDate=preferences.calendarDate||'';calendarSelected=preferences.calendarSelected||'';
+  document.querySelector('[data-page="strategies"]').hidden=true;strategyEpoch++;strategyRequest=false;strategyReloadPending=false;strategyRows=[];strategyControl={global_halt:true};strategyExecutionEnabled=false;strategyLoading=false;strategyLoaded=false;strategyLoadError='';strategyUpdatedAt=null;strategyOffline=false;renderStrategies();
   resetRecovery();csrf='';clearTimeout(poll);cancelReads();manualHistoryPending=false;clearAccount();lastHistoryRead=0;history={portfolio:[],benchmarks:[]};renderChart();renderRanking();
   $('flex-token').value='';$('flex-query').value='';$('flex-status').textContent='';$('history-source').textContent='';$('diagnostics-output').textContent='尚未检查';
   $('workspace').hidden=true;$('login-card').hidden=false;
@@ -260,7 +263,8 @@ function clearPrivate(){
   clearBrokerLogin();$('gateway-dialog').close();
 }
 async function api(url,body,timeout=30000){
-  if(body!==undefined&&!['/api/start','/api/login','/api/owner/unlock','/api/logout','/api/disconnect','/api/gateway-login','/api/gateway-login/reset','/api/history/sync'].includes(url))throw new Error('此版本仅供查看');
+  const strategyWrite=typeof url==='string'&&(/^\/api\/strategy-control$/.test(url)||/^\/api\/strategies(?:\/[A-Za-z0-9_-]+(?:\/(?:archive|capital-events|lifecycle|orders|fills|audit))?)?$/.test(url));
+  if(body!==undefined&&!strategyWrite&&!['/api/start','/api/login','/api/owner/unlock','/api/logout','/api/disconnect','/api/gateway-login','/api/gateway-login/reset','/api/history/sync'].includes(url))throw new Error('此版本仅供查看');
   const session=csrf,read=body===undefined;
   if(read&&pageLeaving)throw new Error('页面已离开');
   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeout);
@@ -536,7 +540,7 @@ $('login-form').addEventListener('submit',event=>{event.preventDefault();action(
   }
   finally{entrySubmitting=false;$('password').value='';if((ownerUnlock||ownerReauth)&&captchaSitekey&&!captchaToken&&!captchaLoading&&captchaWidget!==null&&$('captcha-retry').hidden)resetCaptcha();entryControls();}
   csrf=data.csrf;$('password').value='';
-  $('login-card').hidden=true;$('workspace').hidden=false;document.querySelector('[data-page="calendar"]').hidden=false;document.querySelector('[data-page="ranking"]').hidden=false;$('gateway-open').hidden=false;notify('');selectPage(preferences.page||'overview');
+  $('login-card').hidden=true;$('workspace').hidden=false;document.querySelector('[data-page="calendar"]').hidden=false;document.querySelector('[data-page="ranking"]').hidden=false;document.querySelector('[data-page="strategies"]').hidden=false;$('gateway-open').hidden=false;notify('');selectPage(preferences.page||'overview');
   await resumeWorkspace(data,true);
 });});
 document.querySelectorAll('[data-gateway-open]').forEach(button=>button.addEventListener('click',()=>{
@@ -826,8 +830,8 @@ $('chart').addEventListener('keydown',event=>{if(['ArrowLeft','ArrowRight'].incl
 $('benchmark').addEventListener('change',()=>{remember('benchmark',$('benchmark').value);renderChart();reveal($('chart'));});
 document.querySelectorAll('[data-range]').forEach(button=>button.addEventListener('click',()=>{currentRange=button.dataset.range;remember('range',currentRange);document.querySelectorAll('[data-range]').forEach(b=>b.classList.toggle('selected',b===button));renderChart();reveal($('chart'));}));
 
-addEventListener('offline',()=>{clearTimeout(poll);clearAccount('网络离线');notify('离线状态，未缓存账户数据');});
-addEventListener('online',()=>{if(csrf){if($('gateway-dialog').open)resumeBrokerDialog();else refresh();}});
+addEventListener('offline',()=>{clearTimeout(poll);clearAccount('网络离线');strategyOffline=true;renderStrategyStatus();notify('离线状态，未缓存账户数据');});
+addEventListener('online',()=>{strategyOffline=false;renderStrategyStatus();if(csrf){if($('gateway-dialog').open)resumeBrokerDialog();else{refresh();if(!document.querySelector('[data-view="strategies"]').hidden)void loadStrategies();}}});
 document.addEventListener('visibilitychange',()=>{
   clearTimeout(poll);stopBrokerTimers();
   if(document.hidden){
@@ -845,20 +849,324 @@ const pnlTone=n=>n>0?'pnl-positive':n<0?'pnl-negative':'pnl-neutral';
 const pnlMoney=(n,compact=false)=>n==null?'—':sign(n)+(compact?new Intl.NumberFormat('en-NZ',{notation:'compact',maximumFractionDigits:2}).format(Math.abs(n)):new Intl.NumberFormat('en-NZ',{minimumFractionDigits:2,maximumFractionDigits:2}).format(Math.abs(n)));
 const percentFormat=new Intl.NumberFormat('en-NZ',{minimumFractionDigits:2,maximumFractionDigits:2,useGrouping:false});
 const pnlPercent=n=>n==null?'—':sign(n)+percentFormat.format(Math.abs(n))+'%';
+function strategyMoney(value,currency){
+  if(value==null||!Number.isFinite(Number(value)))return'—';
+  return currency+' '+new Intl.NumberFormat('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}).format(Number(value));
+}
+const strategyStatusNames={DISABLED:'Disabled',ENABLED:'Enabled',PAUSED:'Paused',HALTED:'Halted',ARCHIVED:'Archived'};
+function strategyHistoryRow(label,value,extra=''){
+  const row=node('div','','strategy-history-row');row.append(node('span',label),node('strong',value));
+  if(extra)row.append(node('small',extra));return row;
+}
+async function showStrategyHistory(item,kind,card,actions){
+  const data=await api('/api/strategies/'+item.id+'/'+kind),panel=node('div','','strategy-history');
+  if(!data.history.length)panel.append(node('p','No '+kind+' recorded.','footnote'));
+  for(const entry of data.history){
+    if(kind==='orders')panel.append(strategyHistoryRow(
+      entry.trading_date+' · '+entry.action,
+      entry.status+' · '+entry.filled_quantity+'/'+entry.quantity
+    ));
+    else if(kind==='fills')panel.append(strategyHistoryRow(
+      entry.action+' '+entry.quantity+' '+entry.symbol,
+      strategyMoney(Number(entry.price)*Number(entry.quantity),entry.currency),
+      'Fee '+strategyMoney(entry.commission,entry.currency)+' · '+new Date(Number(entry.executed_at)*1000).toLocaleString()
+    ));
+    else panel.append(strategyHistoryRow(
+      entry.event.replaceAll('_',' '),
+      entry.details.action||entry.details.global_halt?'Updated':'Recorded',
+      JSON.stringify(entry.details)
+    ));
+  }
+  const previous=card.querySelector('.strategy-history');if(previous)previous.replaceWith(panel);else card.insertBefore(panel,actions);
+}
+async function showStrategyPerformance(item,card,actions){
+  const data=await api('/api/strategies/'+item.id+'/performance'),panel=node('div','','strategy-history');
+  const current=data.current;
+  for(const [label,value] of [
+    ['Strategy Equity',strategyMoney(current.equity,item.currency)],
+    ['Net P&L',strategyMoney(current.net_pnl,item.currency)],
+    ['Capital Return',current.capital_return===null?'N/A':pnlPercent(current.capital_return)],
+    ['Position Value',strategyMoney(current.position_market_value,item.currency)],
+    ['Valuation Source',data.verified_mark?'Fresh verified bid':'Cash ledger; flat position']
+  ])panel.append(strategyHistoryRow(label,value));
+  if(data.history.length){
+    const values=data.history.map(point=>Number(point.equity));
+    const low=Math.min(...values),high=Math.max(...values),span=high-low||1;
+    const points=values.map((value,index)=>`${20+560*index/Math.max(1,values.length-1)},${95-75*(value-low)/span}`);
+    const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+    svg.setAttribute('viewBox','0 0 600 110');svg.setAttribute('role','img');
+    svg.setAttribute('aria-label','Strategy equity snapshots over time');
+    const path=document.createElementNS(svg.namespaceURI,'polyline');
+    path.setAttribute('points',points.join(' '));path.setAttribute('fill','none');
+    path.setAttribute('stroke','currentColor');path.setAttribute('stroke-width','3');
+    svg.append(path);panel.append(svg);
+    panel.append(node('p',data.history[0].snapshot_date+' — '+data.history[data.history.length-1].snapshot_date+
+      ' · '+data.history.length+' daily snapshot(s)','footnote'));
+  }
+  const previous=card.querySelector('.strategy-history');if(previous)previous.replaceWith(panel);else card.insertBefore(panel,actions);
+}
+async function downloadStrategyCSV(item){
+  const response=await fetch('/api/strategies/'+item.id+'/export.csv',{
+    credentials:'same-origin',headers:{'X-CSRF-Token':csrf}
+  });
+  if(!response.ok){
+    let message='CSV export failed';
+    try{message=(await response.json()).error||message;}catch{}
+    throw new Error(message);
+  }
+  const url=URL.createObjectURL(await response.blob()),link=node('a','');
+  link.href=url;link.download=item.symbol.toLowerCase()+'-strategy.csv';
+  document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+function strategyLifecycle(item,actionName){
+  const labels={ENABLE:'Enable',PAUSE:'Pause',RESUME:'Resume',HALT:'Stop',DISABLE:'Disable'};
+  return action(async()=>{
+    if(!confirm(labels[actionName]+' '+item.name+'?'))return;
+    await api('/api/strategies/'+item.id+'/lifecycle',{action:actionName});
+    await loadStrategies();
+  });
+}
+function renderStrategyStatus(){
+  const el=$('strategy-status');if(!el)return;
+  $('strategy-list').setAttribute('aria-busy',strategyLoading?'true':'false');
+  const saved=strategyRows.filter(item=>item.status!=='ARCHIVED').length;
+  $('strategy-add').disabled=strategyLoading||strategyOffline||Boolean(strategyLoadError)||saved>=10;
+  const loadedAt=strategyUpdatedAt?strategyUpdatedAt.toLocaleTimeString('en-NZ'):'';
+  let message='';
+  if(strategyLoading)message=strategyLoaded?'Refreshing strategies…':'Loading strategies…';
+  else if(strategyOffline)message=strategyLoaded?
+    'Offline — showing strategies last loaded at '+loadedAt+'. They may be stale; changes are unavailable until you reconnect.':
+    'Offline — strategies cannot be loaded until you reconnect.';
+  else if(strategyLoadError)message=strategyLoaded?
+    "Couldn't refresh strategies ("+strategyLoadError+'). Showing data last loaded at '+loadedAt+'; it may be stale.':
+    "Couldn't load strategies: "+strategyLoadError;
+  else if(strategyLoaded)message='Last updated '+loadedAt+'.';
+  el.replaceChildren();el.hidden=!message;
+  el.classList.toggle('strategy-status-error',!strategyLoading&&Boolean(strategyOffline||strategyLoadError));
+  if(!message)return;
+  el.append(node('span',message));
+  if(!strategyLoading&&(strategyLoadError||strategyOffline)){
+    const retry=node('button','Retry','secondary');retry.type='button';retry.disabled=strategyOffline;
+    retry.addEventListener('click',()=>void loadStrategies());el.append(retry);
+  }
+}
+function renderStrategies(){
+  renderStrategyStatus();
+  const rows=strategyRows.filter(item=>item.status!=='ARCHIVED');
+  $('strategy-count').textContent=rows.length+' / 10 Strategies';
+  $('strategy-active-count').textContent=String(rows.filter(item=>['ENABLED','PAUSED','HALTED'].includes(item.status)).length);
+  const currencies=[...new Set(rows.map(item=>item.currency))];
+  const capital=currencies.length===1?rows.reduce((total,item)=>total+Number(item.net_allocated_capital??item.allocated_capital),0):null;
+  const allFlat=rows.every(item=>Number(item.position?.quantity||0)===0);
+  const equity=currencies.length===1&&allFlat?rows.reduce((total,item)=>total+Number(item.cash_balance||0),0):null;
+  const pnl=equity===null?null:equity-capital;
+  $('strategy-total-capital').textContent=currencies.length>1?'Multiple currencies':currencies.length===1?strategyMoney(capital,currencies[0]):'—';
+  $('strategy-total-equity').textContent=equity===null?'—':strategyMoney(equity,currencies[0]);
+  $('strategy-total-pnl').textContent=pnl===null?'—':strategyMoney(pnl,currencies[0]);
+  $('strategy-combined-return').textContent=equity===null||capital<=0?'N/A':pnlPercent(pnl/capital*100);
+  const safety=$('strategy-safety');safety.replaceChildren();
+  if(!strategyLoaded){
+    // Execution state is unknown until the first successful load; never
+    // present the default as a verified "not configured" fact.
+    safety.hidden=!strategyLoadError&&!strategyOffline;
+    if(!safety.hidden){
+      safety.append(node('strong','Strategy status unavailable.'));
+      safety.append(node('p','Paper execution state could not be verified. No strategy changes can be made until strategies load successfully.','footnote'));
+    }
+  }else if(!strategyExecutionEnabled){
+    safety.hidden=false;safety.append(node('strong','Paper execution is not configured.'));
+    safety.append(node('p','Strategy records stay disabled; no broker orders can be submitted.','footnote'));
+  }else if(strategyControl.global_halt){
+    safety.hidden=false;safety.append(node('strong','Global emergency stop is active.'));
+    safety.append(node('p','New entries are blocked; reconciled pending entries receive a cancellation request. Existing exits remain eligible.','footnote'));
+    const clear=node('button','Clear Global Stop','secondary');clear.type='button';
+    clear.addEventListener('click',()=>action(async()=>{
+      if(!confirm('Reconcile the Paper account and clear the global stop?'))return;
+      await api('/api/strategy-control',{halted:false,confirmation:'RESUME PAPER STRATEGIES'});
+      await loadStrategies();
+    }));
+    safety.append(clear);
+  }else{
+    safety.hidden=false;safety.append(node('strong','Paper strategy execution is armed.'));
+    const stop=node('button','Emergency Stop','danger');stop.type='button';
+    stop.addEventListener('click',()=>action(async()=>{
+      if(!confirm('Stop new Paper entries and request cancellation of reconciled pending entries?'))return;
+      await api('/api/strategy-control',{halted:true});
+      await loadStrategies();
+    }));
+    safety.append(stop);
+  }
+  const list=$('strategy-list');list.replaceChildren();
+  if(!rows.length){
+    const text=!strategyLoaded&&strategyLoading?'Loading strategies…':
+      !strategyLoaded&&(strategyLoadError||strategyOffline)?'Strategies are unavailable right now. Use Retry above once the connection is restored.':
+      'No strategies saved yet. Add one to configure a disabled Paper Trading strategy.';
+    list.append(node('p',text,'empty'));return;
+  }
+  for(const item of rows){
+    const card=node('article','','card strategy-card');
+    const heading=node('div','','strategy-heading');
+    const title=node('div');title.append(node('h2',item.name),node('p',item.type+' Strategy · '+item.exchange,'strategy-symbol'));
+    heading.append(title,node('span',strategyStatusNames[item.status]||item.status,'strategy-state'));
+    card.append(heading);
+    const ticker=node('p',item.symbol+' · '+item.currency,'strategy-symbol');card.append(ticker);
+    const returnLine=node('div','','strategy-return');
+    const itemFlat=Number(item.position?.quantity||0)===0;
+    const itemCapital=Number(item.net_allocated_capital??item.allocated_capital);
+    const itemReturn=itemFlat&&itemCapital>0?(Number(item.cash_balance)-itemCapital)/itemCapital*100:null;
+    returnLine.append(node('span','Capital Return'),node('strong',itemReturn===null?'N/A':pnlPercent(itemReturn)));
+    card.append(returnLine);
+    const details=node('dl');
+    for(const [label,value] of [
+      ['Net Allocated Capital',strategyMoney(item.net_allocated_capital??item.allocated_capital,item.currency)],
+      ['Strategy Cash',strategyMoney(item.cash_balance,item.currency)],
+      ['Current Position',Number(item.position?.quantity||0)>0?Number(item.position.quantity)+' shares · avg '+strategyMoney(item.position.average_cost,item.currency):'Flat'],
+      ['Realized P&L',strategyMoney(item.position?.realized_pnl,item.currency)],
+      ['Total Fees',strategyMoney(item.position?.total_fees,item.currency)]
+    ]){const row=node('div');row.append(node('dt',label),node('dd',value));details.append(row);}
+    card.append(details,node('p',strategyExecutionEnabled?'Paper fills are reconciled from IBKR; unrealized position value is unavailable until a verified mark is recorded.':'No broker orders are enabled. Strategy cash is an internal ledger only.','footnote'));
+    const actions=node('div','','strategy-actions');
+    const capitalButton=node('button','Capital','secondary');capitalButton.type='button';capitalButton.addEventListener('click',()=>openStrategyCapital(item));
+    capitalButton.disabled=item.status!=='DISABLED';
+    const historyButton=node('button','Capital History','secondary');historyButton.type='button';historyButton.addEventListener('click',()=>action(async()=>{
+      const data=await api('/api/strategies/'+item.id+'/capital-events');
+      const panel=node('div','','strategy-history');
+      if(!data.events.length)panel.append(node('p','No capital events recorded.','footnote'));
+      for(const entry of data.events){
+        const row=node('div','','strategy-history-row');
+        row.append(node('span',entry.type.replaceAll('_',' ')),node('strong',strategyMoney(entry.amount,item.currency)));
+        if(entry.transfer_id)row.append(node('small','Transfer '+entry.transfer_id));
+        panel.append(row);
+      }
+      const previous=card.querySelector('.strategy-history');if(previous)previous.replaceWith(panel);else card.insertBefore(panel,actions);
+    }));
+    const edit=node('button','Edit','secondary');edit.type='button';edit.addEventListener('click',()=>openStrategyEditor(item));
+    edit.disabled=item.status!=='DISABLED';
+    const archive=node('button','Archive','secondary');archive.type='button';archive.addEventListener('click',()=>action(async()=>{
+      if(!confirm('Archive '+item.name+'? Historical strategy records will be retained.'))return;
+      await api('/api/strategies/'+item.id+'/archive',{});
+      await loadStrategies();
+    }));
+    archive.disabled=item.status!=='DISABLED';
+    const orderHistory=node('button','Orders','secondary');orderHistory.type='button';orderHistory.addEventListener('click',()=>action(()=>showStrategyHistory(item,'orders',card,actions)));
+    const fills=node('button','Fills','secondary');fills.type='button';fills.addEventListener('click',()=>action(()=>showStrategyHistory(item,'fills',card,actions)));
+    const audit=node('button','Audit','secondary');audit.type='button';audit.addEventListener('click',()=>action(()=>showStrategyHistory(item,'audit',card,actions)));
+    const performance=node('button','Performance','secondary');performance.type='button';performance.addEventListener('click',()=>action(()=>showStrategyPerformance(item,card,actions)));
+    const exportButton=node('button','CSV Export','secondary');exportButton.type='button';exportButton.addEventListener('click',()=>action(()=>downloadStrategyCSV(item)));
+    actions.append(capitalButton,historyButton,orderHistory,fills,audit,performance,exportButton,edit,archive);
+    if(strategyExecutionEnabled&&!strategyControl.global_halt){
+      if(item.status==='DISABLED'){const enable=node('button','Enable','secondary');enable.type='button';enable.addEventListener('click',()=>strategyLifecycle(item,'ENABLE'));actions.append(enable);}
+      if(item.status==='ENABLED'){const pause=node('button','Pause','secondary');pause.type='button';pause.addEventListener('click',()=>strategyLifecycle(item,'PAUSE'));const halt=node('button','Stop','danger');halt.type='button';halt.addEventListener('click',()=>strategyLifecycle(item,'HALT'));actions.append(pause,halt);}
+      if(item.status==='PAUSED'||item.status==='HALTED'){
+        const resume=node('button','Resume','secondary');resume.type='button';resume.addEventListener('click',()=>strategyLifecycle(item,'RESUME'));
+        const disable=node('button','Disable','secondary');disable.type='button';disable.addEventListener('click',()=>strategyLifecycle(item,'DISABLE'));actions.append(resume,disable);
+      }
+    }
+    card.append(actions);list.append(card);
+  }
+}
+async function loadStrategies(){
+  if(!csrf)return;
+  if(strategyRequest){strategyReloadPending=true;return;}
+  strategyRequest=true;const epoch=strategyEpoch;
+  do{
+    strategyReloadPending=false;
+    strategyLoading=true;strategyLoadError='';
+    if(strategyLoaded)renderStrategyStatus();else renderStrategies();
+    try{
+      const data=await api('/api/strategies');
+      if(epoch!==strategyEpoch||!csrf)return;
+      if(!Array.isArray(data.strategies))throw new Error('服务器响应格式错误');
+      strategyRows=data.strategies;
+      strategyControl=data.control||{global_halt:true};
+      strategyExecutionEnabled=data.execution_enabled===true;
+      strategyLoaded=true;strategyUpdatedAt=new Date();strategyOffline=false;
+      strategyLoading=false;renderStrategies();
+    }catch(error){
+      if(epoch!==strategyEpoch||!csrf)return;
+      // Keep previously loaded rows visible, marked stale by the status
+      // line, instead of replacing them with a bare error.
+      strategyLoading=false;strategyLoadError=error.message;
+      renderStrategies();notify(error.message);
+    }
+  }while(strategyReloadPending&&csrf&&epoch===strategyEpoch);
+  if(epoch===strategyEpoch){strategyRequest=false;strategyLoading=false;renderStrategyStatus();}
+}
+function openStrategyEditor(item=null){
+  $('strategy-id').value=item?.id||'';
+  $('strategy-name').value=item?.name||'';
+  $('strategy-symbol').value=item?.symbol||'MU';
+  $('strategy-currency').value=item?.currency||'USD';
+  $('strategy-exchange').value=item?.exchange||'AUTO';
+  $('strategy-capital').value=item?.allocated_capital||'1000';
+  $('strategy-capital').disabled=Boolean(item);
+  $('strategy-dialog-title').textContent=item?'Edit Strategy':'Add Strategy';
+  $('strategy-save').textContent=item?'Save Changes':'Save Strategy';
+  $('strategy-dialog').showModal();
+  $('strategy-name').focus();
+}
+function openStrategyCapital(item){
+  $('strategy-capital-id').value=item.id;
+  $('strategy-capital-amount').value='';
+  const target=$('strategy-capital-target');
+  const peers=strategyRows.filter(row=>row.id!==item.id&&row.currency===item.currency&&row.status==='DISABLED');
+  target.replaceChildren(...peers
+    .map(row=>{const option=node('option',row.name+' · '+row.symbol);option.value=row.id;return option;}));
+  $('strategy-capital-type').querySelector('option[value="TRANSFER"]').disabled=!peers.length;
+  $('strategy-capital-type').value='ALLOCATION';
+  $('strategy-capital-target-row').hidden=true;
+  $('strategy-capital-dialog').showModal();
+  $('strategy-capital-amount').focus();
+}
+function strategyConfigFromForm(){
+  return {
+    name:$('strategy-name').value.trim(),
+    symbol:$('strategy-symbol').value.trim().toUpperCase(),
+    currency:$('strategy-currency').value.trim().toUpperCase(),
+    exchange:$('strategy-exchange').value.trim().toUpperCase(),
+    allocated_capital:$('strategy-capital').value,
+    type:'OVERNIGHT',entry_order:'MOC',exit_order:'MOO',
+    trading_days:['MONDAY','TUESDAY','WEDNESDAY','THURSDAY','FRIDAY'],
+    reinvest_profits:false,hold_over_weekend:true,allow_margin:false,
+    trading_mode:'PAPER',enabled:false
+  };
+}
 function selectPage(page){
   const previous=document.querySelector('[data-page][aria-current="page"]')?.dataset.page;
   document.querySelectorAll('[data-view]').forEach(el=>el.hidden=el.dataset.view!==page);
   document.querySelectorAll('[data-page]').forEach(el=>{if(el.dataset.page===page)el.setAttribute('aria-current','page');else el.removeAttribute('aria-current');});
-  $('page-label').textContent=page==='overview'?'OVERVIEW':'ANALYSIS';
-  $('page-title').textContent=page==='calendar'?'P&L Calendar':page==='ranking'?'P&L Ranking':'Portfolio';
+  $('page-label').textContent=page==='strategies'?'TRADING STRATEGIES':page==='overview'?'OVERVIEW':'ANALYSIS';
+  $('page-title').textContent=page==='calendar'?'P&L Calendar':page==='ranking'?'P&L Ranking':page==='strategies'?'Trading Strategies':'Portfolio';
   if(page==='calendar')renderCalendar();
   if(page==='ranking')renderRanking();
+  if(page==='strategies')void loadStrategies();
   if(previous!==page){
     const view=document.querySelector('[data-view="'+page+'"]');
     reveal($('page-title'));
     if(view)Array.from(view.querySelectorAll('.card')).slice(0,5).forEach((card,i)=>reveal(card,Math.min(i*55,220)));
   }
 }
+document.querySelector('#strategy-add').addEventListener('click',()=>openStrategyEditor());
+document.querySelector('#strategy-close').addEventListener('click',()=>$('strategy-dialog').close());
+$('strategy-dialog').addEventListener('click',event=>{if(event.target===$('strategy-dialog'))$('strategy-dialog').close();});
+$('strategy-form').addEventListener('submit',event=>{event.preventDefault();action(async()=>{
+  const id=$('strategy-id').value,config=strategyConfigFromForm();
+  await api(id?'/api/strategies/'+id:'/api/strategies',config);
+  $('strategy-dialog').close();notify('Strategy saved disabled. Paper execution is not armed.');
+  await loadStrategies();
+});});
+$('strategy-capital-type').addEventListener('change',()=>{
+  $('strategy-capital-target-row').hidden=$('strategy-capital-type').value!=='TRANSFER';
+});
+$('strategy-capital-close').addEventListener('click',()=>$('strategy-capital-dialog').close());
+$('strategy-capital-dialog').addEventListener('click',event=>{if(event.target===$('strategy-capital-dialog'))$('strategy-capital-dialog').close();});
+$('strategy-capital-form').addEventListener('submit',event=>{event.preventDefault();action(async()=>{
+  const type=$('strategy-capital-type').value,body={type,amount:$('strategy-capital-amount').value};
+  if(type==='TRANSFER')body.peer_strategy_id=$('strategy-capital-target').value;
+  await api('/api/strategies/'+$('strategy-capital-id').value+'/capital-events',body);
+  $('strategy-capital-dialog').close();notify('Capital ledger updated; no IBKR funds were moved.');
+  await loadStrategies();
+});});
 function calendarDefault(){
   const now=new Date(),latest=performancePoints().all.at(-1)?.date;
   return (latest||now.toISOString()).slice(0,7);
@@ -1003,7 +1311,7 @@ async function boot(){
       $('gateway-finish').hidden=true;
     }
     else{$('password-label').hidden=false;$('password').disabled=false;$('password').required=true;}
-    const s=await api('/api/session');csrf=s.csrf;$('login-card').hidden=true;$('workspace').hidden=false;document.querySelector('[data-page="calendar"]').hidden=false;document.querySelector('[data-page="ranking"]').hidden=false;$('gateway-open').hidden=brokerOnly;selectPage(preferences.page||'overview');
+    const s=await api('/api/session');csrf=s.csrf;$('login-card').hidden=true;$('workspace').hidden=false;document.querySelector('[data-page="calendar"]').hidden=false;document.querySelector('[data-page="ranking"]').hidden=false;document.querySelector('[data-page="strategies"]').hidden=false;$('gateway-open').hidden=brokerOnly;selectPage(preferences.page||'overview');
     entryReady=true;entryControls();finishStartup();
     await resumeWorkspace(s);
   }catch(error){

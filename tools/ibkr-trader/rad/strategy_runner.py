@@ -1,0 +1,360 @@
+"""Fail-closed Paper-only scheduler and reconciliation for overnight strategies."""
+import threading
+import time
+from contextlib import contextmanager
+from datetime import datetime
+
+from .risk import Rejected, number
+from .strategy_calendar import next_exit_day, strategy_days, window_state
+from .us_calendar import NY
+
+
+_ACTIVE_STATES = {"Submitted", "PreSubmitted", "PendingSubmit", "PendingCancel"}
+_CANCELLED_STATES = {"Cancelled", "Canceled", "ApiCancelled"}
+
+
+class StrategyRunner:
+    def __init__(self, store, broker, scope, clock=time.time, interval=15):
+        if (getattr(broker, "paper", False) is not True
+                or getattr(broker, "strategy_execution_enabled", False) is not True):
+            raise Rejected("策略调度器只允许明确启用的 Paper Web API 账户")
+        self.store, self.broker, self.scope = store, broker, scope
+        self.clock, self.interval = clock, interval
+        self._stop = threading.Event()
+        self._thread = None
+        self._reconciled = False
+        self._lock = threading.Lock()
+        self._strategy_contracts = {}
+
+    @contextmanager
+    def serialized(self):
+        with self._lock:
+            yield
+
+    def start(self):
+        if self._thread and self._thread.is_alive():
+            return
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._run, name="paper-strategy-runner", daemon=True)
+        self._thread.start()
+
+    def stop(self, timeout=15):
+        self._stop.set()
+        if self._thread:
+            self._thread.join(timeout)
+            if self._thread.is_alive():
+                raise Rejected("Paper 策略调度器未能及时停止")
+
+    def _run(self):
+        while not self._stop.is_set():
+            try:
+                self.run_once()
+            except Exception as error:
+                from .eventlog import event
+                event("strategy_runner", outcome="tick_failed", error_type=type(error).__name__)
+            self._stop.wait(self.interval)
+
+    def reconcile(self):
+        try:
+            return self._reconcile()
+        except Exception:
+            if not self.store.control_state(self.scope)["global_halt"]:
+                self.store.set_global_halt(self.scope, True)
+            raise
+
+    def _reconcile(self):
+        """Reconcile every local intent against broker orders and seven-day executions."""
+        self.broker.ready()
+        broker_orders = self.broker.orders()
+        local_orders = self.store.orders_for_scope(self.scope, unresolved_only=False)
+        for order in local_orders:
+            conid = order["conid"]
+            if (order["status"] not in {
+                    "INTENT", "SUBMISSION_UNKNOWN", "ACCEPTED", "PARTIALLY_FILLED",
+                    "CANCEL_PENDING",
+                } and order["created_at"] < self.clock() - 8 * 86400):
+                continue
+            if conid in self._strategy_contracts:
+                continue
+            contract = self.broker.strategy_contract(order["symbol"], order["currency"])
+            if (contract["conid"] != conid or contract["symbol"] != order["symbol"]
+                    or contract["currency"] != order["currency"]
+                    or contract["listing_exchange"] != order["listing_exchange"]):
+                raise Rejected("策略订单证券与当前已核实合约不匹配")
+            self._strategy_contracts[conid] = contract
+        trades = self.broker.strategy_trades()
+        local_by_ref = {row["order_ref"]: row for row in local_orders}
+        broker_by_ref = {}
+        for row in broker_orders:
+            ref = row.get("ref", "")
+            if isinstance(ref, str) and ref.startswith("rad-strat-"):
+                broker_by_ref.setdefault(ref, []).append(row)
+        fills_by_ref = {}
+        for fill in trades:
+            fills_by_ref.setdefault(fill["order_ref"], []).append(fill)
+        healthy = all(ref in local_by_ref for ref in fills_by_ref)
+        for ref, matches in broker_by_ref.items():
+            if ref not in local_by_ref or len(matches) != 1:
+                healthy = False
+        for local in local_orders:
+            ref = local["order_ref"]
+            if ref in fills_by_ref:
+                for fill in fills_by_ref[ref]:
+                    self.store.record_fill(
+                        self.scope, ref, fill["execution_id"], fill["conid"], fill["side"],
+                        fill["quantity"], fill["price"], fill["commission"], fill["currency"],
+                        fill["executed_at"],
+                    )
+                local = next(
+                    row for row in self.store.orders_for_scope(self.scope)
+                    if row["order_ref"] == ref
+                )
+            matches = broker_by_ref.get(ref, [])
+            if len(matches) > 1:
+                healthy = False
+                continue
+            if matches:
+                remote = matches[0]
+                if (str(remote.get("symbol", "")) != local["symbol"]
+                        or str(remote.get("side", "")).upper() != local["side"]
+                        or number(remote.get("quantity", 0)) != local["quantity"]):
+                    healthy = False
+                    continue
+                broker_id = str(remote.get("id", ""))
+                if not broker_id.isdigit():
+                    healthy = False
+                    continue
+                try:
+                    remote_filled = number(remote.get("filled", "0"))
+                except Rejected:
+                    healthy = False
+                    continue
+                if remote_filled != local["filled_quantity"]:
+                    healthy = False
+                    continue
+                status = str(remote.get("status", ""))
+                if status in _ACTIVE_STATES:
+                    if local["status"] in {"FILLED", "CANCELLED", "REJECTED"}:
+                        healthy = False
+                    elif local["status"] in {"INTENT", "SUBMISSION_UNKNOWN"}:
+                        self.store.update_order(self.scope, ref, "ACCEPTED", broker_id)
+                elif status in _CANCELLED_STATES:
+                    if local["status"] in {"FILLED", "REJECTED"}:
+                        healthy = False
+                    elif local["status"] in {"INTENT", "SUBMISSION_UNKNOWN", "ACCEPTED",
+                                            "PARTIALLY_FILLED", "CANCEL_PENDING"}:
+                        if local["status"] in {"INTENT", "SUBMISSION_UNKNOWN"}:
+                            self.store.update_order(self.scope, ref, "ACCEPTED", broker_id)
+                        self.store.update_order(self.scope, ref, "CANCELLED", broker_id)
+                elif status == "Filled":
+                    if remote_filled != local["quantity"] or local["status"] != "FILLED":
+                        healthy = False
+                else:
+                    healthy = False
+            elif local["status"] in {"INTENT", "SUBMISSION_UNKNOWN", "ACCEPTED",
+                                     "PARTIALLY_FILLED", "CANCEL_PENDING"}:
+                # An intent without broker evidence may already have reached IBKR.
+                if local["status"] == "INTENT":
+                    self.store.update_order(self.scope, ref, "SUBMISSION_UNKNOWN")
+                healthy = False
+        if not healthy and not self.store.control_state(self.scope)["global_halt"]:
+            self.store.set_global_halt(self.scope, True)
+        self._reconciled = healthy
+        return healthy
+
+    def _owned_quantity(self, conid):
+        return sum(
+            (number(item["quantity"]) for item in self.store.positions(self.scope)
+             if item["conid"] == conid),
+            number(0),
+        )
+
+    def _position_matches(self, snapshot, conid):
+        broker_quantity = number(snapshot["positions"].get(conid, "0"))
+        return broker_quantity == self._owned_quantity(conid)
+
+    def verify_strategy(self, strategy_id):
+        strategy = next(
+            (row for row in self.store.list(self.scope) if row["id"] == strategy_id), None
+        )
+        if strategy is None:
+            raise Rejected("找不到策略")
+        contract = self.broker.strategy_contract(strategy["symbol"], strategy["currency"])
+        snapshot = self.broker.snapshot()
+        if snapshot.get("open_orders") or not self._position_matches(snapshot, contract["conid"]):
+            self.store.set_global_halt(self.scope, True)
+            raise Rejected("账户订单或持仓尚未完成核对；已触发全局停止")
+        return True
+
+    def verify_all(self):
+        self.broker.ready()
+        snapshot = self.broker.snapshot()
+        if snapshot.get("open_orders"):
+            raise Rejected("账户存在未完成订单，不能清除全局停止")
+        for strategy in self.store.list(self.scope):
+            contract = self.broker.strategy_contract(strategy["symbol"], strategy["currency"])
+            if not self._position_matches(snapshot, contract["conid"]):
+                self.store.set_global_halt(self.scope, True)
+                raise Rejected("券商持仓与策略账本不一致；全局停止保持启用")
+        return True
+
+    def set_global_halt(self, halted, confirmation=None):
+        with self.serialized():
+            if not halted:
+                if not self.reconcile():
+                    raise Rejected("券商对账未完成，不能清除全局停止")
+                self.verify_all()
+            state = self.store.set_global_halt(self.scope, halted, confirmation)
+            if halted:
+                healthy = self.reconcile()
+                self.cancel_strategy_entries()
+                if not healthy:
+                    raise Rejected("全局停止已启用；券商订单仍待核对")
+            return state
+
+    def transition_strategy(self, strategy_id, action):
+        with self.serialized():
+            if action in {"ENABLE", "RESUME"}:
+                if not self.reconcile():
+                    raise Rejected("券商对账未完成，不能启动策略")
+                self.verify_strategy(strategy_id)
+            result = self.store.transition_strategy(self.scope, strategy_id, action)
+            if action in {"PAUSE", "HALT"}:
+                healthy = self.reconcile()
+                self.cancel_strategy_entries(strategy_id)
+                if not healthy:
+                    raise Rejected("策略已停止新入场；券商订单仍待核对")
+            return result
+
+    def cancel_strategy_entries(self, strategy_id=None):
+        orders = {str(row["id"]): row for row in self.broker.orders()}
+        for local in self.store.orders_for_scope(self.scope, unresolved_only=True):
+            if (local["action"] != "ENTRY"
+                    or (strategy_id is not None and local["strategy_id"] != strategy_id)
+                    or local["status"] not in {"ACCEPTED", "PARTIALLY_FILLED"}
+                    or not local["broker_order_id"]):
+                continue
+            remote = orders.get(local["broker_order_id"])
+            if remote is None or not remote.get("active"):
+                continue
+            self.store.update_order(
+                self.scope, local["order_ref"], "CANCEL_PENDING", local["broker_order_id"]
+            )
+            self.broker.cancel_strategy_order(local["broker_order_id"])
+
+    def _cancel_active_strategy_orders(self):
+        self.cancel_strategy_entries()
+
+    def run_once(self):
+        with self.serialized():
+            healthy = self.reconcile()
+            control = self.store.control_state(self.scope)
+            if control["global_halt"]:
+                self._cancel_active_strategy_orders()
+            else:
+                strategies = {
+                    item["id"]: item["status"] for item in self.store.list(self.scope)
+                }
+                for strategy_id, status in strategies.items():
+                    if status != "ENABLED":
+                        self.cancel_strategy_entries(strategy_id)
+            if not healthy or not self._reconciled:
+                return
+            now = float(self.clock())
+            current = datetime.fromtimestamp(now, NY).date()
+            for strategy in self.store.list(self.scope):
+                if any(
+                    row["strategy_id"] == strategy["id"]
+                    for row in self.store.orders_for_scope(self.scope, unresolved_only=True)
+                ):
+                    continue
+                position = self.store.position(self.scope, strategy["id"])
+                if number(position["quantity"]) > 0:
+                    target_day = next_exit_day(datetime.strptime(position["entry_date"], "%Y-%m-%d").date())
+                    while target_day < current:
+                        target_day = next_exit_day(target_day)
+                    if target_day == current and window_state("EXIT", current, now) == "READY":
+                        self._run_exit(strategy, position, current, now)
+                elif strategy["status"] == "ENABLED" and not control["global_halt"]:
+                    if current.strftime("%A").upper() in strategy_days(strategy):
+                        if window_state("ENTRY", current, now) == "READY":
+                            try:
+                                next_exit_day(current)
+                            except Rejected:
+                                continue
+                            self._run_entry(strategy, current, now)
+
+    def _preflight(self, strategy, action, conid):
+        snapshot = self.broker.snapshot()
+        if not self._position_matches(snapshot, conid):
+            self.store.set_global_halt(self.scope, True)
+            raise Rejected("券商持仓与策略账本不一致；已触发全局停止")
+        if snapshot.get("open_orders"):
+            raise Rejected("账户存在未完成订单，策略订单暂缓")
+        return snapshot
+
+    def _run_entry(self, strategy, day, now):
+        contract = self.broker.strategy_contract(strategy["symbol"], strategy["currency"])
+        self._strategy_contracts[contract["conid"]] = contract
+        conid = contract["conid"]
+        snapshot = self._preflight(strategy, "ENTRY", conid)
+        quote = self.broker.quote(conid)
+        currency_cash = snapshot["cash"].get(strategy["currency"])
+        if not isinstance(currency_cash, dict):
+            return
+        cash = number(currency_cash.get("settled", "0"))
+        strategy_cash = number(self.store.cash_balance(self.scope, strategy["id"]))
+        allocation = strategy_cash if strategy["reinvest_profits"] else min(
+            strategy_cash, number(strategy["allocated_capital"])
+        )
+        order_cap = number(snapshot["max_order_nzd"]) / number(currency_cash["fx_nzd"])
+        budget = min(cash, allocation, order_cap)
+        # A 5% gap reserve reduces, but cannot eliminate, market-on-close slippage risk.
+        quantity = int(budget / (number(quote["ask"]) * number("1.05")))
+        if quantity < 1:
+            return
+        self._submit(strategy, day, "ENTRY", contract, quantity)
+
+    def _run_exit(self, strategy, position, day, now):
+        contract = self.broker.strategy_contract(strategy["symbol"], strategy["currency"])
+        self._strategy_contracts[contract["conid"]] = contract
+        if contract["conid"] != position["conid"]:
+            self.store.set_global_halt(self.scope, True)
+            raise Rejected("策略持仓与当前证券合约不匹配；已触发全局停止")
+        self._preflight(strategy, "EXIT", contract["conid"])
+        self._submit(strategy, day, "EXIT", contract, int(number(position["quantity"])))
+
+    def _submit(self, strategy, day, action, contract, quantity):
+        intent = self.store.begin_order(
+            self.scope, strategy["id"], day.isoformat(), action, contract["conid"],
+            contract["listing_exchange"], quantity,
+        )
+        if not intent["created"]:
+            return
+        order = intent["order"]
+        request = {
+            "order_ref": order["order_ref"], "conid": order["conid"],
+            "symbol": order["symbol"], "currency": order["currency"],
+            "listing_exchange": order["listing_exchange"], "side": order["side"],
+            "order_type": order["order_type"], "tif": order["tif"],
+            "quantity": order["quantity"],
+        }
+        try:
+            response = self.broker.submit_strategy_order(request)
+            accepted = (
+                isinstance(response, list) and len(response) == 1
+                and isinstance(response[0], dict)
+                and str(response[0].get("order_id", "")).isdigit()
+                and response[0].get("order_status") in {"Submitted", "PreSubmitted"}
+                and not response[0].get("message") and not response[0].get("warn")
+            )
+            if not accepted:
+                raise Rejected("券商未确认策略订单；已停止自动重试")
+            self.store.update_order(
+                self.scope, order["order_ref"], "ACCEPTED", str(response[0]["order_id"])
+            )
+        except Exception:
+            self.store.update_order(self.scope, order["order_ref"], "SUBMISSION_UNKNOWN")
+            if not self.store.control_state(self.scope)["global_halt"]:
+                self.store.set_global_halt(self.scope, True)
+            raise

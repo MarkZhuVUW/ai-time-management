@@ -11,6 +11,7 @@ from rad.server import App, handler
 from rad.engine import Engine
 from rad.journal import Journal
 from rad.gateway_login import response as login_response
+from rad.strategy_store import StrategyStore
 from types import SimpleNamespace
 from unittest.mock import patch
 from fakes import FakeBroker, history_fixture
@@ -20,8 +21,9 @@ def run():
     release=['a'*40]
     with tempfile.TemporaryDirectory() as tmp, sync_playwright() as p, patch('rad.server.site_revision',side_effect=lambda:release[0]):
         history=Path(tmp)/'history.json';history.write_text(json.dumps(history_fixture()))
-        broker=FakeBroker();engine=Engine(broker,Journal(Path(tmp)/'state'),{'USD':'2'})
-        app=App(engine,'test-pass','http://127.0.0.1',str(history),gateway_login=SimpleNamespace(status=lambda:login_response('login_ready')))
+        broker=FakeBroker();broker.account='DU123';engine=Engine(broker,Journal(Path(tmp)/'state'),{'USD':'2'})
+        app=App(engine,'test-pass','http://127.0.0.1',str(history),gateway_login=SimpleNamespace(status=lambda:login_response('login_ready')),
+                strategy_store=StrategyStore(Path(tmp)/'strategies.sqlite3'))
         server=ThreadingHTTPServer(('127.0.0.1',0),handler(app));app.origin=f'http://127.0.0.1:{server.server_port}'
         thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
         try:
@@ -124,7 +126,7 @@ def run():
                 if os.environ.get('RAD_SCREENSHOTS'):
                     out=Path(os.environ['RAD_SCREENSHOTS']);out.mkdir(parents=True,exist_ok=True)
                     page.screenshot(path=str(out/f'{browser_name}-synthetic-overview.png'),full_page=True)
-                expect(page.locator('[data-page]')).to_have_count(3);expect(page.locator('[data-view]')).to_have_count(3)
+                expect(page.locator('[data-page]')).to_have_count(4);expect(page.locator('[data-view]')).to_have_count(4)
                 page.locator('[data-page="calendar"]').click()
                 expect(page.locator('[data-view="calendar"]')).to_be_visible()
                 for control in ('#pnl-prev','#pnl-next','[data-calendar-view="month"]'):
@@ -279,6 +281,97 @@ def run():
                 for width in (320,402,1440):
                     page.set_viewport_size({'width':width,'height':874})
                     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+                page.locator('[data-page="overview"]').click()
+                expect(page.locator('[data-view="overview"]')).to_be_visible()
+                # Strategy loading/empty/error states use synthetic route
+                # failures only; no broker or Paper account is involved.
+                strategy_fail=[True]
+                def strategy_route(route):
+                    if strategy_fail[0] and route.request.method=='GET':
+                        route.fulfill(status=503,json={'error':'Synthetic strategy failure'})
+                    else:route.continue_()
+                page.route('**/api/strategies',strategy_route)
+                page.locator('[data-page="strategies"]').click()
+                expect(page.locator('[data-view="strategies"]')).to_be_visible()
+                expect(page.locator('#strategy-status')).to_contain_text("Couldn't load strategies")
+                expect(page.locator('#strategy-safety')).to_contain_text('Strategy status unavailable')
+                expect(page.locator('#strategy-list')).to_contain_text('Strategies are unavailable')
+                expect(page.locator('#strategy-add')).to_be_disabled()
+                strategy_fail[0]=False
+                page.locator('#strategy-status').get_by_role('button',name='Retry').click()
+                expect(page.locator('#strategy-list')).to_contain_text('No strategies saved yet')
+                expect(page.locator('#strategy-status')).to_contain_text('Last updated')
+                expect(page.locator('#strategy-safety')).to_contain_text('Paper execution is not configured')
+                expect(page.locator('#strategy-add')).to_be_enabled()
+                # Hold the next refresh in flight to observe the loading state.
+                page.locator('[data-page="overview"]').click()
+                page.evaluate("""()=>{const orig=window.fetch;window.__strategyFetch=orig;
+                    window.fetch=(...args)=>String(args[0]).startsWith('/api/strategies')
+                        ?new Promise(resolve=>{window.__releaseStrategies=()=>resolve(orig(...args));})
+                        :orig(...args);}""")
+                page.locator('[data-page="strategies"]').click()
+                expect(page.locator('#strategy-status')).to_contain_text('Refreshing strategies')
+                expect(page.locator('#strategy-list')).to_have_attribute('aria-busy','true')
+                expect(page.locator('#strategy-add')).to_be_disabled()
+                page.evaluate("()=>{const release=window.__releaseStrategies;window.fetch=window.__strategyFetch;release();}")
+                expect(page.locator('#strategy-status')).to_contain_text('Last updated')
+                expect(page.locator('#strategy-list')).to_have_attribute('aria-busy','false')
+                expect(page.locator('#strategy-count')).to_have_text('0 / 10 Strategies')
+                page.locator('#strategy-add').click()
+                expect(page.locator('#strategy-dialog')).to_be_visible()
+                page.locator('#strategy-name').fill('Browser fixture')
+                page.locator('#strategy-currency').fill('ZZZ')
+                page.locator('#strategy-form button[type=submit]').click()
+                card=page.locator('.strategy-card')
+                expect(card).to_have_count(1)
+                expect(page.locator('#strategy-count')).to_have_text('1 / 10 Strategies')
+                expect(card).to_contain_text('MU')
+                expect(card).to_contain_text('Disabled')
+                expect(card).to_contain_text('ZZZ 1,000.00')
+                page.get_by_role('button',name='Capital',exact=True).click()
+                page.locator('#strategy-capital-amount').fill('250')
+                page.locator('#strategy-capital-form button[type=submit]').click()
+                expect(card).to_contain_text('1,250')
+                page.get_by_role('button',name='Capital History').click()
+                expect(card.locator('.strategy-history-row')).to_have_count(2)
+                page.get_by_role('button',name='Performance').click()
+                expect(card.locator('.strategy-history')).to_contain_text('Strategy Equity')
+                expect(card.locator('.strategy-history')).to_contain_text('ZZZ 1,250.00')
+                # A failed refresh keeps loaded rows, explicitly marked stale.
+                strategy_fail[0]=True
+                page.locator('[data-page="overview"]').click()
+                page.locator('[data-page="strategies"]').click()
+                expect(page.locator('#strategy-status')).to_contain_text("Couldn't refresh strategies")
+                expect(page.locator('#strategy-status')).to_contain_text('may be stale')
+                expect(card).to_have_count(1)
+                expect(page.locator('#strategy-add')).to_be_disabled()
+                strategy_fail[0]=False
+                page.locator('#strategy-status').get_by_role('button',name='Retry').click()
+                expect(page.locator('#strategy-status')).to_contain_text('Last updated')
+                expect(card).to_have_count(1)
+                expect(page.locator('#strategy-add')).to_be_enabled()
+                # Offline marks the loaded strategies disconnected/stale;
+                # reconnecting reloads them without a manual retry.
+                context.set_offline(True)
+                expect(page.locator('#strategy-status')).to_contain_text('Offline — showing strategies last loaded')
+                expect(page.locator('#strategy-add')).to_be_disabled()
+                expect(page.locator('#strategy-status').get_by_role('button',name='Retry')).to_be_disabled()
+                context.set_offline(False)
+                expect(page.locator('#strategy-status')).to_contain_text('Last updated')
+                expect(page.locator('#strategy-add')).to_be_enabled()
+                page.unroute('**/api/strategies',strategy_route)
+                with page.expect_download() as exported:
+                    page.get_by_role('button',name='CSV Export').click()
+                assert exported.value.suggested_filename=='mu-strategy.csv'
+                page.get_by_role('button',name='Edit').click()
+                expect(page.locator('#strategy-capital')).to_be_disabled()
+                page.locator('#strategy-symbol').fill('NVDA')
+                page.locator('#strategy-form button[type=submit]').click()
+                expect(card).to_contain_text('NVDA')
+                page.once('dialog',lambda dialog:dialog.accept())
+                page.get_by_role('button',name='Archive').click()
+                expect(page.locator('.strategy-card')).to_have_count(0)
+                expect(page.locator('#strategy-count')).to_have_text('0 / 10 Strategies')
                 page.locator('[data-page="overview"]').click()
                 expect(page.locator('[data-view="overview"]')).to_be_visible()
                 expect(page.locator('[data-range="ALL"]')).to_have_text('Since Inception')
