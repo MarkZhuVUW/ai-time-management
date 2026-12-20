@@ -1,7 +1,7 @@
 import {connectFx} from "./fx.mjs";
 import {routeDefs,simulateRetirement} from "./model.mjs";
 import {loadSettings,storeSettings,retirementFields,fieldChoices,validValue,normalizeViews,storageKey,calculationReadiness,monetaryInputs,refreshMoneyInput,parseInputValue,recordMoneyEdit,displayInputValue} from "./parameters.mjs";
-import {renderChart,moneyScale,analyticPlot,bindYearSlider,setYearSlider,updateContent} from "./view.mjs";
+import {renderChart,moneyScale,analyticPlot,retirementSuperTaxSeries,bindYearSlider,setYearSlider,updateContent} from "./view.mjs";
 const $=id=>document.getElementById(id);
 let state=loadSettings(),result=null,routeResults=[];
 const fmt=new Intl.NumberFormat("zh-CN",{maximumFractionDigits:1,minimumFractionDigits:1});
@@ -42,8 +42,8 @@ function draw(){
   {name:"IBKR 股息",color:"#3e8de5",values:months.map(m=>scale(m.dividendCash,m.year))},
   {name:"Super 养老金",color:"#d4a04b",values:months.map(m=>scale(m.superPension,m.year))},
   {name:"IBKR 投资税",color:"#be185d",values:months.map(m=>scale(m.ibkrTax,m.year))},
-  {name:"Super 投资税",color:"#a78bfa",values:months.map(m=>scale(m.superTax+m.div296,m.year))},
- ],monthLabels,selectedMonth).replace("</article>",'<p class="muted">Super 退休收入账户内收益免税；积累账户股息、已实现利得税及 Division 296 估算计入 Super 投资税。</p></article>');
+  {name:"Super 投资税",color:"#a78bfa",values:retirementSuperTaxSeries(months,scale)},
+ ],monthLabels,selectedMonth).replace("</article>",'<p class="muted">Super 退休收入账户内收益免税；Super 投资税含积累账户股息和已实现利得税。Division 296 年度税在图中按财年分摊显示，实际扣税月份不变。</p></article>');
  const labels=result.annual.map(r=>r.year),cursor=Math.max(0,Math.min(n,selected-result.workYears)),unit="万 "+cur+(real?" · 今天购买力":""),line=(name,color,fn)=>({name,color,values:labels.map((y)=>fn(y))});
  updateContent($("fiVisuals"),withdrawalChart+analyticPlot("退休资金缺口与可动用资产",unit,[line("可动用资产","#0f766e",y=>scale(result.annual[y].liquid,result.workYears+y,10000)),line("未融资缺口","#d97587",y=>scale(result.annual[y].short,result.workYears+y,10000))],labels,cursor));
  renderChart($("fiChart"),[{id:"净资产",color:"#2563eb",annual:result.annual},{id:"可动用资产",color:"#0f766e",annual:result.annual.map(r=>({...r,total:r.liquid}))}],{...p,years:n},chartOptions);

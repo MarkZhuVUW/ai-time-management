@@ -1298,3 +1298,22 @@ test("liquid wealth includes Super only when it is legally unlocked, without cha
  const house=simulateModel({...p,years:1,currentAge:65,home:800000,loan:300000},routeDefs[0]).annual[0];
  check(house,true);assert.equal(house.total-house.liquid,500000);
 });
+
+test("retirement chart allocates annual Division 296 across each fiscal year's displayed months only",async()=>{
+ const {retirementSuperTaxSeries}=await import("./site/view.mjs");
+ const months=Array.from({length:24},(_,i)=>({year:(i+1)/12,superTax:20,div296:i===5?600:i===17?1200:0}));
+ const original=structuredClone(months);
+ for(const scale of [v=>v,(v,y)=>v/1.02**y]){
+  const plotted=retirementSuperTaxSeries(months,scale);
+  for(const [from,to] of [[0,6],[6,18],[18,24]]){
+   const group=months.slice(from,to),actual=group.reduce((sum,r)=>sum+scale(r.superTax+r.div296,r.year),0);
+   const display=plotted.slice(from,to);
+   assert.ok(Math.abs(display.reduce((a,b)=>a+b,0)-actual)<1e-7);
+   const extras=display.map((v,i)=>v-scale(group[i].superTax,group[i].year));
+   assert.ok(Math.max(...extras)-Math.min(...extras)<1e-7);
+  }
+ }
+ assert.deepEqual(retirementSuperTaxSeries(months,v=>v),[...Array(18).fill(120),...Array(6).fill(20)]);
+ assert.deepEqual(months,original);
+ assert.deepEqual(retirementSuperTaxSeries([],v=>v),[]);
+});
