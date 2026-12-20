@@ -89,7 +89,7 @@ function showOwnerProof(recover=false){
   ensureCaptcha();entryControls();
 }
 let brokerOnly=false,ownerUnlock=false,ownerReauth=false,residentMode=false;
-let csrf='',account=null,history={portfolio:[],benchmarks:[]},currentRange=preferences.range||'ALL',plotted=[],poll=null,busy=false,selectedPoint=0;
+let csrf='',account=null,history={portfolio:[],benchmarks:[]},currentRange=preferences.range||'ALL',plotted=[],poll=null,busy=false,selectedPoint=0,selectedChartDate=null;
 let strategyRows=[],strategyControl={global_halt:true},strategyExecutionEnabled=false,strategyMode=null,strategyRequest=false,strategyReloadPending=false,strategyEpoch=0;
 let strategyLoading=false,strategyLoaded=false,strategyLoadError='',strategyUpdatedAt=null,strategyOffline=false;
 let valuation=accountValuation(null);
@@ -791,7 +791,7 @@ function performancePoints(){
   return {date,all:liveHistory(history.portfolio,nav,date,history.confirmed_through)};
 }
 function renderChart(keepSelection=false) {
-  const selectedDate=keepSelection&&!$('crosshair').hasAttribute('hidden')?plotted[selectedPoint]?.date:null;
+  const selectedDate=keepSelection?(selectedChartDate||(!$('crosshair').hasAttribute('hidden')?plotted[selectedPoint]?.date:null)):null;
   renderDailyPnl();renderCalendar();
   if(!document.querySelector('[data-view="ranking"]').hidden)renderRanking();
   const selector=$('benchmark');
@@ -861,10 +861,10 @@ function renderChart(keepSelection=false) {
   $('chart-dates').textContent=plotted.length?`${plotted[0].date} — ${plotted.at(-1).date}${benchmark&&!shared.length&&!indexOnly?' · Benchmark unavailable':shared.at(-1)?.provisional?' · Portfolio estimate (cash flows pending)':''}${benchmark?' · '+benchmark.source+' · '+(benchmark.method==='TOTAL_RETURN_NZD'||['dax','nzx50'].includes(benchmark.id)?'Published return index (includes dividends)':'Price index (excludes dividends)')+(benchmark.fx_source?' · FX: '+benchmark.fx_source:''):''}`:'';
   $('chart').setAttribute('tabindex','0');
 }
-function showPoint(fraction){const p=nearest(plotted,fraction);if(!p)return;selectedPoint=plotted.indexOf(p);$('chart-tooltip').textContent=`${p.date} · ${indexOnly?'Benchmark':'Portfolio'} ${p.value===undefined?'—':fmt.format(p.value)+'%'}${p.benchmark===undefined?'':` · Benchmark ${fmt.format(p.benchmark)}%`}`;const x=20+selectedPoint*860/Math.max(1,plotted.length-1);$('crosshair').setAttribute('x1',x);$('crosshair').setAttribute('x2',x);$('crosshair').removeAttribute('hidden');}
+function showPoint(fraction){const p=nearest(plotted,fraction);if(!p)return;selectedPoint=plotted.indexOf(p);selectedChartDate=p.date;$('chart-tooltip').textContent=`${p.date} · ${indexOnly?'Benchmark':'Portfolio'} ${p.value===undefined?'—':fmt.format(p.value)+'%'}${p.benchmark===undefined?'':` · Benchmark ${fmt.format(p.benchmark)}%`}`;const x=20+selectedPoint*860/Math.max(1,plotted.length-1);$('crosshair').setAttribute('x1',x);$('crosshair').setAttribute('x2',x);$('crosshair').removeAttribute('hidden');}
 $('chart').addEventListener('pointerdown',event=>{$('chart').setPointerCapture(event.pointerId);const r=$('chart').getBoundingClientRect();showPoint(((event.clientX-r.left)/r.width*900-20)/860);});
 $('chart').addEventListener('pointermove',event=>{if(event.pointerType==='mouse'||event.buttons){const r=$('chart').getBoundingClientRect();showPoint(((event.clientX-r.left)/r.width*900-20)/860);}});
-$('chart').addEventListener('keydown',event=>{if(['ArrowLeft','ArrowRight'].includes(event.key)){event.preventDefault();showPoint((selectedPoint+(event.key==='ArrowRight'?1:-1))/Math.max(1,plotted.length-1));}});
+$('chart').addEventListener('keydown',event=>{if(['ArrowLeft','ArrowRight'].includes(event.key)){event.preventDefault();const current=plotted.findIndex(p=>p.date===selectedChartDate);const base=current>=0?current:selectedPoint;showPoint((base+(event.key==='ArrowRight'?1:-1))/Math.max(1,plotted.length-1));}});
 $('benchmark').addEventListener('change',()=>{remember('benchmark',$('benchmark').value);renderChart();reveal($('chart'));});
 document.querySelectorAll('[data-range]').forEach(button=>button.addEventListener('click',()=>{currentRange=button.dataset.range;remember('range',currentRange);document.querySelectorAll('[data-range]').forEach(b=>b.classList.toggle('selected',b===button));renderChart();reveal($('chart'));}));
 
