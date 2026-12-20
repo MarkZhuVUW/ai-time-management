@@ -3,9 +3,9 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: Prepare key, perform one Paper native login, or verify read-only
+        description: Prepare key, single Paper login, read-only verify, or diagnose
         type: choice
-        options: [prepare, test, verify]
+        options: [prepare, test, verify, diagnose]
         required: true
       challenge:
         description: One-time public challenge ID (test only)
