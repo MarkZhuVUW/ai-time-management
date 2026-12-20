@@ -82,3 +82,5 @@ Financial-independence checkpoint table is removed; the remaining plots retain t
 The FI four-route net-wealth chart uses four continuous retirement simulations with common work and retirement duration, expenses and currency. Browser compares every plotted year with the model and checks chart placement and pointer/keyboard data.
 
 Liquid wealth includes unlocked AU Super from age 60 with retirement or age 65 unconditionally; unit tests reconcile locked/unlocked snapshots and net wealth, and browser verifies the updated FI liquid series and property allocation after removal of standalone charts.
+
+FI parameters now share the top FX-and-display panel; browser asserts all four inputs are in the panel and above the retirement charts.

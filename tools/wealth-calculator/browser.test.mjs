@@ -524,6 +524,8 @@ test("staged UI: refresh, cross-tab state, full JSON export/import, personal def
   await fi.locator('[data-key="fiWorkYears"]').fill("10");
   await fi.locator('[data-key="fiYears"]').fill("7");
   await fi.locator('[data-key="fiLife"]').fill("1500");
+  assert.equal(await fi.locator(".fx-panel #fiFields [data-key]").count(),4);
+  assert.ok(await fi.locator("#fiFields").evaluate(el=>el.getBoundingClientRect().bottom<=document.querySelector("#fiCompareChart").getBoundingClientRect().top));
   assert.equal(await fi.locator("#fiSnapshotYear").inputValue(),"5");assert.equal(await fi.locator("#fiCurrency").inputValue(),"USD");
   assert.match(await fi.locator("#fiSnapshot").innerText(),/第 5 年.*工作阶段/);
   const fiSlider=fi.getByRole("slider",{name:"对比年份"});
