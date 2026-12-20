@@ -236,6 +236,12 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
     cumDca = 0,
     moveDone = false,
     held = true;
+  // Australian Super is accessible from 65, or from 60 once retired.
+  // Balances remain gross of any unrealised tax; the withdrawal ledger deducts tax when realised.
+  const unlockedSuperAt=month=>{
+    const age=(p.currentAge??defaultCurrentAge)+Math.floor(month/12);
+    return age>=65||age>=60&&month>=stopWork?au:0;
+  };
   let init = {
     year: 0,
     stock,
@@ -248,7 +254,7 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
     auTaxable:0, auTaxBasisReset:0,
     auAccumulation:au,auPension:0,superPension:0,dividendCash:0,
     total: stock + ks + au + home + china - debt,
-    liquid:stock-short, housingCash:0, purchaseFundingGap:0, cumInvestmentTax:0, cumNcc:0,
+    liquid:stock+unlockedSuperAt(0)-short, housingCash:0, purchaseFundingGap:0, cumInvestmentTax:0, cumNcc:0,
     cumInterest: 0,
     cumPrincipal: 0,
     cumDca: 0,
@@ -568,7 +574,7 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
       auTaxable:auTaxable?1:0, auTaxBasisReset,
       cumulativeNetTaxSaved, kiwiToSuper, kiwiOverflow,
       nzPir, nzMethod:abroad?"—":nzMethod, ibkrTax, nzPensionTax, superTax, div296, ncc, nccRemaining:nccTracker.remaining(), nccBringForwardUntil:nccTracker.activeUntil??0, nccFiscalUsed:nccTracker.used, cumInvestmentTax, cumNcc,
-      liquid:stock+housingCash-short,
+      liquid:stock+housingCash+unlockedSuperAt(m+1)-short,
       housingCash, purchaseFundingGap,
       year: (m + 1) / 12,
       stock,

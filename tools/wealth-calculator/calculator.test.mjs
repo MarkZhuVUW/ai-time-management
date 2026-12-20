@@ -1277,3 +1277,22 @@ test("optional Super dividend yield follows IBKR, accepts zero, and changes only
   assert.equal(importSettings(serializeSettings(state),oldState).parameters.superDividendYield,value);
  }
 });
+
+test("liquid wealth includes Super only when it is legally unlocked, without changing net assets",async()=>{
+ const {simulateRetirement}=await import("./site/model.mjs");
+ const p={...defaults,fiRoute:2,fiWorkYears:0,fiYears:2,currentAge:59,move:0,sellAU:0,fx:1,stock:200000,ks:0,ausuper:500000,home:0,loan:0,base:0,bonus:0,gift:0,auRent:0,fiLife:1000,return:0,pensionReturn:0,dividendYield:0};
+ const run=simulateRetirement(p);
+ const check=(row,unlocked)=>{
+  const liquid=row.stock+row.housingCash-row.short+(unlocked?row.au:0);
+  assert.ok(Math.abs(row.liquid-liquid)<1e-7);
+  assert.ok(Math.abs(row.total-(row.stock+row.housingCash+row.au+row.ks+row.home+row.china-row.debt-row.short))<1e-7);
+ };
+ check(run.annual[0],false);
+ run.months.forEach((m,i)=>check(m,i>=11));
+ check(simulateRetirement({...p,currentAge:60}).annual[0],true);
+ const working=simulateModel({...p,years:2,currentAge:64},routeDefs[2]);
+ check(working.annual[0],false);
+ check(working.annual[1],true);
+ check(working.annual[2],true);
+ assert.ok(working.months.every(m=>m.superPension===0));
+});

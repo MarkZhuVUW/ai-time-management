@@ -619,6 +619,13 @@ test("staged UI: refresh, cross-tab state, full JSON export/import, personal def
     }
   }
   await compare.press("End");assert.match(await compare.getAttribute("aria-valuetext"),/第 2 年.*A.*B.*C.*D/);
+  const liquidPlot=copyFi.getByRole("slider",{name:"辞职后的净资产和可动用资产走势"});
+  const liquidPoints=await liquidPlot.locator("..").evaluate(el=>JSON.parse(el.dataset.scrub).points);
+  const selectedRun=simulateRetirement(p);
+  assert.equal(selectedRun.annual[0].liquid,selectedRun.annual[0].stock);
+  assert.ok(selectedRun.annual[1].liquid>selectedRun.annual[1].stock);
+  for(const [y,row] of selectedRun.annual.entries())assert.ok(Math.abs(Object.fromEntries(liquidPoints[y][2])["可动用资产"]-scale(row.liquid,y+selectedRun.workYears,10000))<1e-7);
+
   assert.equal(await copyFi.locator("#fiCompareChart").evaluate(el=>el.getBoundingClientRect().top<document.querySelector("#fiCards").getBoundingClientRect().top),true);
 
 
@@ -1015,8 +1022,8 @@ test("signed NZ house growth can be typed, rejects invalid drafts, and survives 
   if(await page.locator("#real").isChecked())await page.locator("#real").uncheck();
   await page.locator("#detailRoute").selectOption("0");
   await slideTo(page.locator("#snapshotYear"),1);
-  const house=page.locator('svg[aria-label="房产、房贷及资金缺口"] circle title').filter({hasText:"当地房产"});
-  assert.equal(Number((await house.textContent()).replace("当地房产 ","").replaceAll(",","")),Math.round(testParameters.home*.945/1000)/10);
+  const house=page.locator("#assetVisuals .allocation .analytics-legend span").filter({hasText:"当地房产"}).locator("b");
+  assert.equal(Number((await house.textContent()).split(" · ")[0].replaceAll(",","")),Math.round(testParameters.home*.945/1000)/10);
   await selectView(page,"compare");
   await page.reload();await ready(page);
   assert.equal(await field.inputValue(),"-5.5");
