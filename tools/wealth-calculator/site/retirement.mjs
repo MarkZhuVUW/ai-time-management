@@ -1,7 +1,7 @@
 import {connectFx} from "./fx.mjs";
 import {routeDefs,simulateRetirement} from "./model.mjs";
 import {loadSettings,storeSettings,retirementFields,fieldChoices,validValue,normalizeViews,storageKey,calculationReadiness,monetaryInputs,refreshMoneyInput,parseInputValue,recordMoneyEdit,displayInputValue} from "./parameters.mjs";
-import {renderChart,checkpoints,moneyScale,analyticPlot,bindYearSlider,setYearSlider,updateContent} from "./view.mjs";
+import {renderChart,moneyScale,analyticPlot,bindYearSlider,setYearSlider,updateContent} from "./view.mjs";
 const $=id=>document.getElementById(id);
 let state=loadSettings(),result=null;
 const fmt=new Intl.NumberFormat("zh-CN",{maximumFractionDigits:1,minimumFractionDigits:1});
@@ -15,7 +15,6 @@ function draw(){
  const scale=moneyScale(p,cur,real);
  const value=(v,y)=>fmt.format(scale(v,result.workYears+y,10000));
  const first=result.annual[0],last=result.annual.at(-1),n=result.retirementYears;
- const pension=r=>r.ks+r.au;
  const selected=state.views.snapshotYear??p.years;
  const point=result.fullAnnual[selected];
  const at=(v,y)=>fmt.format(scale(v,y,10000));
@@ -43,14 +42,12 @@ function draw(){
  ],monthLabels,selectedMonth).replace("</article>",'<p class="muted">Super 退休收入账户内收益免税；积累账户股息、已实现利得税及 Division 296 估算计入 Super 投资税。</p></article>');
  const labels=result.annual.map(r=>r.year),cursor=Math.max(0,Math.min(n,selected-result.workYears)),unit="万 "+cur+(real?" · 今天购买力":""),line=(name,color,fn)=>({name,color,values:labels.map((y)=>fn(y))});
  updateContent($("fiVisuals"),withdrawalChart+analyticPlot("退休资金缺口与可动用资产",unit,[line("可动用资产","#0f766e",y=>scale(result.annual[y].liquid,result.workYears+y,10000)),line("未融资缺口","#d97587",y=>scale(result.annual[y].short,result.workYears+y,10000))],labels,cursor));
- const rows=checkpoints(n).map(y=>{const r=result.annual[y];return `<tr><td>${y===0?"辞职时（第0年）":`第${y}年`} · ${r.calendarYear}年底</td>${[r.total,r.liquid,pension(r),r.home-r.debt,r.china??0,r.short].map(x=>`<td>${value(x,y)}</td>`).join("")}</tr>`}).join("");
- updateContent($("fiTable"),`<table><thead><tr><th>辞职后年份 · 万 ${cur}</th><th>净资产</th><th>可动用资产</th><th>退休金</th><th>纽澳房产净权益</th><th>中国未售资产</th><th>资金缺口</th></tr></thead><tbody>${rows}</tbody></table>`);
  renderChart($("fiChart"),[{id:"净资产",color:"#2563eb",annual:result.annual},{id:"可动用资产",color:"#0f766e",annual:result.annual.map(r=>({...r,total:r.liquid}))}],{...p,years:n},{metric:"total",currency:cur,real,yearOffset:result.workYears,snapshotYear:selected>=result.workYears&&selected<=result.workYears+n?selected-result.workYears:null});
 }
 let lastKey=null;function recalc(){
  const ready=calculationReadiness(state.parameters,{retirement:true});
  setYearSlider(yearSlider,state.parameters,state.views.snapshotYear,ready.ready);
- if(!ready.ready){result=null;lastKey=null;$("fiPeriod").textContent="请先填写基础及本页退休参数（尚缺 "+ready.missing.length+" 项）。";for(const id of ["fiCards","fiChart","fiVisuals","fiTable","fiStatus","fiSnapshot","fiChartUnit"])$(id).replaceChildren();return;}
+ if(!ready.ready){result=null;lastKey=null;$("fiPeriod").textContent="请先填写基础及本页退休参数（尚缺 "+ready.missing.length+" 项）。";for(const id of ["fiCards","fiChart","fiVisuals","fiStatus","fiSnapshot","fiChartUnit"])$(id).replaceChildren();return;}
  const key=JSON.stringify(ready.parameters);
  if(key!==lastKey){result=simulateRetirement(ready.parameters);lastKey=key;}
  draw();

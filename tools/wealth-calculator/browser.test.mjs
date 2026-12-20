@@ -541,7 +541,7 @@ test("staged UI: refresh, cross-tab state, full JSON export/import, personal def
   await page.waitForFunction(()=>document.querySelector("#currency").value==="RMB");await overview.waitForFunction(()=>document.querySelector("#currency").value==="RMB");
   assert.equal(await fi.locator("#fiReal").isChecked(),false);
   assert.match(await fi.locator("#fiChartUnit").innerText(),/万 RMB/);assert.equal(await fi.locator("#fiVisuals svg").count(),2);assert.deepEqual(await fi.locator("#fiVisuals .analytic-card h3").allTextContents(),["退休每月收入、售股与投资税","退休资金缺口与可动用资产"]);assert.match(await fi.locator("#fiPeriod").innerText(),/辞职首月：卖出股票.*股息.*Super 养老金/);assert.doesNotMatch(await fi.locator("#fiVisuals").innerHTML(),/NaN|Infinity|undefined/);
-  assert.match(await fi.locator("#fiTable thead").innerText(),/万 RMB/);
+  assert.equal(await fi.locator("#fiTable,table").count(),0);assert.match(await fi.locator("#fiVisuals").innerText(),/RMB\/月/);
   assert.match(await page.locator("#mortgage thead").innerText(),/RMB/);
    await fi.locator("#fiReal").check();await waitSaved(fi,"real",true);
    await overview.waitForFunction(()=>document.querySelector("#real").checked);

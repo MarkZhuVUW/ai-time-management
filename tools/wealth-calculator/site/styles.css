@@ -525,7 +525,7 @@ td.best {
 
 .parameter-groups .field[hidden]{display:none}
 
-.fi-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin-block:14px}.fi-cards article{padding:14px;border:1px solid var(--line);border-radius:12px;min-width:0}.fi-cards strong{display:block;font-size:1.35rem;overflow-wrap:anywhere}.fi-cards small{color:var(--muted)}.fi-table td:first-child,.fi-table th:first-child{text-align:left}.fi-chart{height:300px}.fi-controls{margin-block:14px}.fi-controls .field{min-width:0}.fi-result-status{margin-block:10px}.fi-nav [aria-current=page]{background:#dcecff;color:#133252}
+.fi-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin-block:14px}.fi-cards article{padding:14px;border:1px solid var(--line);border-radius:12px;min-width:0}.fi-cards strong{display:block;font-size:1.35rem;overflow-wrap:anywhere}.fi-cards small{color:var(--muted)}.fi-chart{height:300px}.fi-controls{margin-block:14px}.fi-controls .field{min-width:0}.fi-result-status{margin-block:10px}.fi-nav [aria-current=page]{background:#dcecff;color:#133252}
 
 /* PIP terminal visual system; day mode retains contrast rather than emulating a dark screen. */
 :root{--canvas:#e6ecd9;--surface:#f2f5e6;--ink:#203b20;--muted:#526849;--line:#a5b796;--accent:#386824;--soft-blue:#e1e9d1;--navy:#17291a;--radius:8px;font-family:ui-monospace,SFMono-Regular,Consolas,"PingFang SC","Noto Sans CJK SC",monospace}

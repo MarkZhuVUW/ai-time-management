@@ -76,3 +76,5 @@ Annual assets retain three charts; standalone pension balance, debt/shortfall, n
 FI chart displays IBKR tax and Super investment tax (including Division 296 estimate) separately; browser points reconcile to the monthly ledger before and after age-60 pension commencement.
 
 FI removes annual housing/living expense and delayed-resignation comparison charts; their unused UI scenario simulations are no longer run. Browser expects the exact two remaining FI analytics charts.
+
+Financial-independence checkpoint table is removed; the remaining plots retain the data and cross-page currency behavior.
