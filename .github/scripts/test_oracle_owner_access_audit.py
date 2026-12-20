@@ -1,0 +1,33 @@
+import base64
+import hashlib
+import unittest
+
+from oracle_owner_access_audit import REMOTE
+
+
+class OwnerAuditTests(unittest.TestCase):
+    def setUp(self):
+        self.ns={"__name__":"remote_test"}
+        exec(compile(REMOTE,"audit","exec"),self.ns)
+        self.expected={"operator":"owner","ci":"machine","arm":"10.0.0.2"}
+
+    def test_never_treats_machine_key_as_human_shell_key(self):
+        p=self.ns["permitted"]
+        self.assertTrue(p("ubuntu","owner","",self.expected))
+        self.assertFalse(p("ubuntu","machine","",self.expected))
+        self.assertFalse(p("root","owner","",self.expected))
+        self.assertFalse(p("unexpected","owner","",self.expected))
+
+    def test_machine_keys_must_remain_restricted(self):
+        p=self.ns["permitted"]
+        self.assertTrue(p("rad-deploy","machine","restrict,command=sudo -n /usr/local/sbin/rad-trader-deploy",self.expected))
+        self.assertFalse(p("rad-deploy","machine","restrict,port-forwarding,command=sudo -n /usr/local/sbin/rad-trader-deploy",self.expected))
+        self.assertFalse(p("rad-jump","machine","restrict,port-forwarding",self.expected))
+        self.assertFalse(p("rad-jump","machine","restrict,port-forwarding,permitopen=10.0.0.2:22",self.expected,"/bin/bash"))
+        self.assertTrue(p("rad-jump","machine","restrict,port-forwarding,permitopen=10.0.0.2:22",self.expected,"/usr/sbin/nologin"))
+        self.assertFalse(p("rad-jump","machine","restrict,port-forwarding,permitopen=10.0.0.2:22,permitopen=*:22",self.expected,"/usr/sbin/nologin"))
+
+    def test_key_fingerprint_parsing_does_not_return_key_material(self):
+        fake=base64.b64encode(b"fixture").decode()
+        rows=list(self.ns["keys"]('restrict,command="/bin/example arg" ssh-ed25519 '+fake+' test'))
+        self.assertEqual(rows,[(hashlib.sha256(b"fixture").hexdigest(),"restrict,command=/bin/example arg")])
