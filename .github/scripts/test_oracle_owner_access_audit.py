@@ -31,6 +31,17 @@ class OwnerAuditTests(unittest.TestCase):
         self.assertTrue(p("rad-jump","machine","restrict,port-forwarding,permitopen=10.0.0.2:22",self.expected,"/usr/sbin/nologin"))
         self.assertFalse(p("rad-jump","machine","restrict,port-forwarding,permitopen=10.0.0.2:22,permitopen=*:22",self.expected,"/usr/sbin/nologin"))
 
+    def test_https_checker_only_exact_authorized_key_and_guarded_relay(self):
+        p=self.ns["permitted"]
+        opts="restrict,command=/usr/bin/python3 -I /usr/local/libexec/rad-trader-https-relay.py"
+        enabled={**self.expected,"allow_check":True}
+        self.assertTrue(p("rad-check","machine",opts,enabled,check_guarded=True))
+        self.assertFalse(p("rad-check","machine",opts,self.expected,check_guarded=True))
+        self.assertFalse(p("rad-check","machine",opts,enabled,check_guarded=False))
+        self.assertFalse(p("rad-check","other",opts,enabled,check_guarded=True))
+        self.assertFalse(p("rad-check","machine",opts+",port-forwarding",enabled,check_guarded=True))
+        self.assertFalse(p("rad-check","machine","restrict,command=/bin/sh",enabled,check_guarded=True))
+
     def test_key_fingerprint_parsing_does_not_return_key_material(self):
         fake=base64.b64encode(b"fixture").decode()
         rows=list(self.ns["keys"]('restrict,command="/bin/example arg" ssh-ed25519 '+fake+' test'))

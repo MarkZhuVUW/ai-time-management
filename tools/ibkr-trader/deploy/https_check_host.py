@@ -40,30 +40,30 @@ def hostname(address):
     return "rad-trader." + str(ip).replace(".", "-") + ".sslip.io"
 
 
-def site_block(host):
-    # Same broker-only reverse proxy fence as the owner-facing vhost.
-    return f"""{START}
-https://{host}:{PORT} {{
-  bind 127.0.0.1
-  handle /api/login {{
-    respond 405
-  }}
-  handle /gateway/* {{
-    respond 403
-  }}
-  handle {{
-    reverse_proxy 127.0.0.1:8787 {{
-      header_up -Tailscale-User-Login
-      header_up -Tailscale-User-Name
-    }}
-  }}
-}}
-{END}
-"""
+def site_block(original, host):
+    # Copy the actual host's broker-only routes, including the existing
+    # private backend destination. The TLS ingress may be a separate host.
+    lines=original.splitlines()
+    header=re.compile(r"^\s*(?:https://)?"+re.escape(host)+r"\s*\{\s*$")
+    starts=[i for i,line in enumerate(lines) if header.fullmatch(line)]
+    if len(starts)!=1:
+        raise ValueError("Expected one existing Rad Trader vhost")
+    depth=1;body=[]
+    for line in lines[starts[0]+1:]:
+        next_depth=depth+line.count("{")-line.count("}")
+        if next_depth==0:
+            if line.strip()!="}":raise ValueError("Unexpected vhost boundary")
+            return (START+"\nhttps://"+host+":"+str(PORT)+" {\n"
+                    +"  bind 127.0.0.1\n"+"\n".join(body)+"\n}\n"+END+"\n")
+        if next_depth<1:raise ValueError("Invalid vhost nesting")
+        if not (depth==1 and re.match(r"^\s*bind(?:\s|$)",line)):
+            body.append(line)
+        depth=next_depth
+    raise ValueError("Unclosed Rad Trader vhost")
 
 
 def candidate_config(original, host):
-    block = site_block(host)
+    block = site_block(original,host)
     if START in original or END in original:
         if original.count(START) != 1 or original.count(END) != 1 or block.strip() not in original:
             raise ValueError("Existing CI listener differs; refuse overwrite")
@@ -143,35 +143,33 @@ def atomic(path, content, mode, owner=None):
         Path(temp).unlink(missing_ok=True)
 
 
-def request(host, port, path, *, sni=None, http_host=None):
-    address = "127.0.0.1" if port == PORT else "10.250.251.1"
+def request(host, port, path, *, address="127.0.0.1", http_host=None):
     with socket.create_connection((address, port), timeout=8) as raw:
-        with ssl.create_default_context().wrap_socket(raw, server_hostname=sni or host) as channel:
+        with ssl.create_default_context().wrap_socket(raw, server_hostname=host) as channel:
             channel.sendall(f"GET {path} HTTP/1.1\r\nHost: {http_host or host}\r\nConnection: close\r\n\r\n".encode("ascii"))
             response = http.client.HTTPResponse(channel)
             response.begin()
-            return response.status, response.read(4096)
+            return response.status, response.read(4096), response.getheader("X-Rad-Release")
 
 
-def verify_live(host):
-    for port in (443, PORT):
-        status, body = request(host, port, "/health")
-        data = json.loads(body)
-        if status != 200 or data.get("service") != "rad-trader" or data.get("login_mode") != "broker":
-            raise ValueError("Actual Rad Trader HTTPS route unavailable")
-        for path in ("/api/dashboard", "/api/history", "/api/session"):
-            if request(host, port, path)[0] != 401:
+def verify_live(host, original_address, revision):
+    for address,port in ((original_address,443),("127.0.0.1",PORT)):
+        status,body,release=request(host,port,"/health",address=address)
+        data=json.loads(body)
+        if status!=200 or data.get("service")!="rad-trader" or data.get("login_mode")!="broker" or release!=revision:
+            raise ValueError("Expected tested Rad Trader HTTPS release")
+        for path in ("/api/dashboard","/api/history","/api/session"):
+            if request(host,port,path,address=address)[0]!=401:
                 raise ValueError("Anonymous brokerage endpoint not denied")
-        if request(host, port, "/gateway/vnc.html")[0] != 403:
+        if request(host,port,"/gateway/vnc.html",address=address)[0]!=403:
             raise ValueError("Protected native Gateway route not denied")
-    # No other hostname on the dedicated listener, even over the same SNI.
-    ferry = "ferry-" + host.removeprefix("rad-trader.")
-    wrong_status, wrong_body = request(host, PORT, "/", http_host=ferry)
-    if wrong_status not in (400, 404, 421) and (wrong_status != 200 or wrong_body):
+    ferry="ferry-"+host.removeprefix("rad-trader.")
+    wrong_status,wrong_body,_=request(host,PORT,"/",http_host=ferry)
+    if wrong_status not in (400,404,421) and (wrong_status!=200 or wrong_body):
         raise ValueError("CI listener reaches another vhost")
 
 
-def configure_caddy(host):
+def configure_caddy(host,address,revision):
     if not CADDY.is_file() or CADDY.is_symlink():
         raise ValueError("Expected existing Caddy configuration")
     raw = CADDY.read_bytes()
@@ -185,12 +183,12 @@ def configure_caddy(host):
         run(CADDY_BIN, "validate", "--adapter", "caddyfile", "--config", str(trial))
     finally:trial.unlink(missing_ok=True)
     if updated == raw:
-        verify_live(host)
+        verify_live(host,address,revision)
         return None
     atomic(CADDY, updated, stat.S_IMODE(info.st_mode), (info.st_uid, info.st_gid))
     try:
         run("/usr/bin/systemctl", "reload", "caddy", timeout=60)
-        verify_live(host)
+        verify_live(host,address,revision)
     except Exception:
         atomic(CADDY, raw, stat.S_IMODE(info.st_mode), (info.st_uid, info.st_gid))
         run("/usr/bin/systemctl", "reload", "caddy", timeout=60)
@@ -245,17 +243,28 @@ def install_account(key, relay_bytes):
     atomic(destination, key_line(key).encode(), 0o644, (0, 0))
 
 
-def install(revision, public_host, key, relay):
-    if os.geteuid() != 0 or not re.fullmatch(r"[0-9a-f]{40}", revision) or json.loads(CURRENT.read_text())["revision"] != revision:
+def install(revision, public_host, key, relay, target, edge):
+    if os.geteuid()!=0 or not re.fullmatch(r"[0-9a-f]{40}",revision) or type(edge) is not bool:
         raise ValueError("Requires tested deployed release and approved maintenance")
-    normalized = existing_key(key, DEPLOY_KEYS.read_text())
+    if edge:
+        peer=ipaddress.IPv4Address(target)
+        if not any(peer in ipaddress.IPv4Network(n) for n in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16")):
+            raise ValueError("Expected the existing private backend")
+        route=json.loads(run("/usr/sbin/ip","-j","-4","route","get",str(peer)))
+        address=str(ipaddress.IPv4Address(route[0]["prefsrc"]))
+        if address==str(peer):raise ValueError("Unexpected ingress source")
+        keys_path=Path(pwd.getpwnam("rad-jump").pw_dir)/".ssh/authorized_keys"
+    else:
+        if json.loads(CURRENT.read_text())["revision"]!=revision:raise ValueError("Deployed revision changed")
+        address="10.250.251.1";keys_path=DEPLOY_KEYS
+    normalized=existing_key(key,keys_path.read_text())
     raw = base64.b64decode(relay, validate=True)
     if len(raw) > 16000:
         raise ValueError("Unexpected relay payload")
     with open("/run/lock/rad-trader-deploy.lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         try:
-            rollback = configure_caddy(hostname(public_host))
+            rollback = configure_caddy(hostname(public_host),address,revision)
         except Exception:
             raise SetupFailure(31) from None
         try:

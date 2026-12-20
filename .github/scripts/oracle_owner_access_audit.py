@@ -28,9 +28,12 @@ def keys(text):
         else:
             raise ValueError("Unrecognized authorized key")
 
-def permitted(role,digest,opts,expected,shell="",jump_guarded=False):
+def permitted(role,digest,opts,expected,shell="",jump_guarded=False,check_guarded=False):
     if role=="ubuntu":
         return digest==expected["operator"]
+    if role=="rad-check":
+        return (expected.get("allow_check") is True and check_guarded and digest==expected["ci"]
+                and set(opts.split(","))=={"restrict","command=/usr/bin/python3 -I /usr/local/libexec/rad-trader-https-relay.py"})
     if role not in ("rad-deploy","rad-jump") or digest!=expected["ci"]:
         return False
     flags=set(opts.split(","))
@@ -100,6 +103,20 @@ def harden_jump(expected):
         raise
     return 110
 
+def https_check_guarded(account,target,expected):
+    if expected.get("allow_check") is not True or account.pw_name!="rad-check" or account.pw_dir!="/var/lib/rad-check" or account.pw_shell!="/bin/sh":
+        return False
+    relay=pathlib.Path("/usr/local/libexec/rad-trader-https-relay.py")
+    home=pathlib.Path(account.pw_dir)
+    if target!=home/".ssh/authorized_keys":return False
+    for path in (home,home/".ssh",target,relay,relay.parent):
+        if not path.exists() or path.is_symlink() or path.stat().st_uid!=0 or path.stat().st_mode&0o022:
+            return False
+    groups={grp.getgrgid(g).gr_name for g in os.getgrouplist(account.pw_name,account.pw_gid)}
+    if groups!={"rad-check"}:return False
+    shadow=[line.split(":")[1] for line in pathlib.Path("/etc/shadow").read_text().splitlines() if line.startswith("rad-check:")]
+    return shadow==["*"] and hashlib.sha256(relay.read_bytes()).hexdigest()==expected.get("relay_sha")
+
 def audit(expected):
     results=subprocess.check_output(["/usr/sbin/sshd","-T"],timeout=8,text=True)
     ssh=dict(line.split(maxsplit=1) for line in results.splitlines() if " " in line)
@@ -124,7 +141,8 @@ def audit(expected):
                 continue
             for digest,opts in keys(target.read_text()):
                 if permitted(account.pw_name,digest,opts,expected,account.pw_shell,
-                             account.pw_name=="rad-jump" and jump_guarded(expected)):
+                             account.pw_name=="rad-jump" and jump_guarded(expected),
+                             account.pw_name=="rad-check" and https_check_guarded(account,target,expected)):
                     seen_operator |= account.pw_name=="ubuntu"
                 else:
                     issues.add({"ubuntu":101,"root":102,"rad-deploy":103,
@@ -168,7 +186,8 @@ def main():
             path.write_text(os.environ[env].rstrip()+"\n")
         opts=proxy_options(root,arm,edge,key,known,os.environ["RAD_DEPLOY_SSH_KEY"])
         data={"arm":arm,"operator":fingerprint(key),"ci":fingerprint(ci)}
-        probe=REMOTE.replace("__DATA__",repr(json.dumps(data)))
+        relay=Path(__file__).resolve().parents[2]/"tools/ibkr-trader/deploy/https_check_relay.py"
+        data["relay_sha"]=hashlib.sha256(relay.read_bytes()).hexdigest()
         base=["-i",str(key),"-o","BatchMode=yes","-o","IdentitiesOnly=yes",
               "-o","StrictHostKeyChecking=yes","-o","UserKnownHostsFile="+str(known),"-o","ConnectTimeout=12"]
         def peer(host, options, payload):
@@ -196,6 +215,7 @@ def main():
 
         result=0
         for index,(host,options) in enumerate(((edge,[]),(arm,opts))):
+            probe=REMOTE.replace("__DATA__",repr(json.dumps({**data,"allow_check":index==0})))
             status=peer(host,options,probe)
             if status and not result:
                 result=(status if status in (*range(81,86),*range(101,108)) else 85)+index*10

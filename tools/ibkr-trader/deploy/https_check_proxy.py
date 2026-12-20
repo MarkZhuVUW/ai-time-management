@@ -11,7 +11,7 @@ import threading
 
 # Invoke with Python -I and import only the reviewed adjacent helper.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from ssh_transport import private_target, proxy_options
+from ssh_transport import private_target
 
 
 def ssh_command(root, payload):
@@ -19,12 +19,12 @@ def ssh_command(root, payload):
     key, known = root/"deploy", root/"known_hosts"
     for path, value in ((key,payload["key"]),(known,payload["known"])):
         path.write_text(value.rstrip()+"\n");path.chmod(0o600)
-    options = proxy_options(root,host,jump,key,known,payload["key"])
-    return ["/usr/bin/ssh",*options,"-T","-i",str(key),
+    ingress=jump or host
+    return ["/usr/bin/ssh","-T","-i",str(key),
             "-o","BatchMode=yes","-o","IdentitiesOnly=yes",
             "-o","StrictHostKeyChecking=yes","-o","UserKnownHostsFile="+str(known),
             "-o","ConnectTimeout=15","-o","ServerAliveInterval=15","-o","ServerAliveCountMax=2",
-            "rad-check@"+host,"rad-https-check"]
+            "rad-check@"+ingress,"rad-https-check"]
 
 
 class Proxy(socketserver.ThreadingTCPServer):

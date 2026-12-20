@@ -21,8 +21,9 @@ For routine checks, the owner authorized the dedicated Rad Trader-only
 HTTPS CI route. Dispatch master with only `setup_https_check` selected
 and review the protected maintenance job. It compares the Caddy adapter
 output to ensure the existing HTTPS servers (including Ferry) do not change,
-adds one loopback-only TLS listener with the identical Rad Trader route
-and certificate name, validates rollback and anonymous/wrong-host denial,
+adds one loopback-only TLS listener on the existing TLS ingress (the edge
+host when the application uses the private ARM jump) with the identical
+Rad Trader route, private upstream and certificate name, validates rollback and anonymous/wrong-host denial,
 then installs a root-owned forced-command relay account using the existing
 deploy public key. The key forbids shell, arbitrary commands, PTY and all
 SSH forwarding. On routine master CI, the disposable runner uses that

@@ -17,6 +17,8 @@ import https_check_relay as relay
 import private_acceptance
 
 NAME="rad-trader.8-8-8-8.sslip.io"
+REV="a"*40
+ADDRESS="10.0.0.1"
 
 
 def config(port, *, group="group1", ferry=False):
@@ -55,19 +57,19 @@ class HttpsCheckTests(unittest.TestCase):
 
     def test_wrong_vhost_and_anonymous_access_fail_closed(self):
         def response(name, port, path, **kw):
-            if kw:return (404,b"")
-            if path=="/health":return (200,b'{"service":"rad-trader","login_mode":"broker"}')
-            if path.startswith("/gateway/"):return (403,b"")
-            return (401,b"")
+            if kw.get("http_host"):return (404,b"",REV)
+            if path=="/health":return (200,b'{"service":"rad-trader","login_mode":"broker"}',REV)
+            if path.startswith("/gateway/"):return (403,b"",REV)
+            return (401,b"",REV)
         with patch.object(host,"request",side_effect=response) as check:
-            host.verify_live(NAME)
+            host.verify_live(NAME,ADDRESS,REV)
             self.assertEqual(check.call_args.kwargs["http_host"],"ferry-8-8-8-8.sslip.io")
         def wrong(name,port,path,**kw):
-            return (200,b"ferry content") if kw else response(name,port,path)
+            return (200,b"ferry content",REV) if kw.get("http_host") else response(name,port,path,**kw)
         with patch.object(host,"request",side_effect=wrong),self.assertRaises(ValueError):
-            host.verify_live(NAME)
-        with patch.object(host,"request",side_effect=lambda *a,**k:(200,b"{}")),self.assertRaises(ValueError):
-            host.verify_live(NAME)
+            host.verify_live(NAME,ADDRESS,REV)
+        with patch.object(host,"request",side_effect=lambda *a,**k:(200,b"{}",REV)),self.assertRaises(ValueError):
+            host.verify_live(NAME,ADDRESS,REV)
 
     def test_key_reuses_exact_current_deploy_identity_and_disallows_shell(self):
         existing='restrict,command="synthetic" ssh-ed25519 AAAA test'
@@ -106,7 +108,7 @@ class HttpsCheckTests(unittest.TestCase):
     def test_runner_connects_only_forced_check_identity_and_private_target(self):
         with tempfile.TemporaryDirectory() as folder:
             cmd=proxy.ssh_command(Path(folder),{"host":"10.0.0.1","jump":"100.77.0.1","key":"synthetic","known":"synthetic"})
-            self.assertEqual(cmd[-2:],["rad-check@10.0.0.1","rad-https-check"])
+            self.assertEqual(cmd[-2:],["rad-check@100.77.0.1","rad-https-check"])
             self.assertIn("StrictHostKeyChecking=yes",cmd)
             self.assertNotIn("-L",cmd)
             self.assertNotIn("ubuntu@",str(cmd))
@@ -136,7 +138,7 @@ class HttpsCheckTests(unittest.TestCase):
             path.write_text(old)
             with patch.object(host,"CADDY",path),patch.object(host,"adapted"),patch.object(host,"verify_adaptation"), \
                  patch.object(host,"run") as commands,patch.object(host,"verify_live",side_effect=ValueError("wrong host")):
-                with self.assertRaises(ValueError):host.configure_caddy(NAME)
+                with self.assertRaises(ValueError):host.configure_caddy(NAME,ADDRESS,REV)
             self.assertEqual(path.read_text(),old)
             self.assertEqual(sum(call.args[:3]==("/usr/bin/systemctl","reload","caddy") for call in commands.call_args_list),2)
 

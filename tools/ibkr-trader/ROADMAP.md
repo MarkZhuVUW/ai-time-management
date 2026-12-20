@@ -84,7 +84,12 @@ default-off behind separate private-config opt-ins plus the global halt.
   checks, real local binary relay and rollback tests raised the deployment
   suite to 97 passing. Verified actual Caddy adapter parity for private
   and shared listeners. One-time protected `setup_https_check` dispatch
-  and production proof are still pending.
+  and production proof are still pending. The actual TLS ingress is
+  the existing edge host when the deployment uses a private ARM jump;
+  the restricted check account stays on that ingress and the existing
+  owner-access audit now verifies its exact forced command, sole CI key,
+  locked password, dedicated group and root-owned relay digest. No
+  general SSH access to the ARM backend is added.
 
 ## Product
 
