@@ -160,6 +160,9 @@ class StrategyStore:
             columns = {row["name"] for row in connection.execute("PRAGMA table_info(capital_events)")}
             if "transfer_id" not in columns:
                 connection.execute("ALTER TABLE capital_events ADD COLUMN transfer_id TEXT")
+            control_columns = {row["name"] for row in connection.execute("PRAGMA table_info(strategy_controls)")}
+            if "alert" not in control_columns:
+                connection.execute("ALTER TABLE strategy_controls ADD COLUMN alert TEXT")
 
     @contextmanager
     def _connection(self):
@@ -312,12 +315,13 @@ class StrategyStore:
         scope_hash = self._scope(scope)
         with self._connection() as connection:
             row = connection.execute(
-                "SELECT global_halt, updated_at FROM strategy_controls WHERE scope_hash = ?",
+                "SELECT global_halt, updated_at, alert FROM strategy_controls WHERE scope_hash = ?",
                 (scope_hash,),
             ).fetchone()
         return {
             "global_halt": True if row is None else bool(row["global_halt"]),
             "updated_at": None if row is None else row["updated_at"],
+            "alert": None if row is None else row["alert"],
         }
 
     def set_global_halt(self, scope, halted, confirmation=None, mode="PAPER"):
@@ -331,9 +335,9 @@ class StrategyStore:
         with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             connection.execute(
-                "INSERT INTO strategy_controls(scope_hash, global_halt, updated_at) VALUES(?, ?, ?) "
+                "INSERT INTO strategy_controls(scope_hash, global_halt, updated_at, alert) VALUES(?, ?, ?, NULL) "
                 "ON CONFLICT(scope_hash) DO UPDATE SET global_halt=excluded.global_halt, "
-                "updated_at=excluded.updated_at",
+                "updated_at=excluded.updated_at, alert=CASE WHEN excluded.global_halt=0 THEN NULL ELSE strategy_controls.alert END",
                 (scope_hash, int(halted), now),
             )
             if halted:
@@ -346,6 +350,36 @@ class StrategyStore:
                 "INSERT INTO strategy_audit(scope_hash, event, details, created_at) VALUES(?, ?, ?, ?)",
                 (scope_hash, "GLOBAL_HALT" if halted else "GLOBAL_RESUME",
                  json.dumps({"global_halt": halted}, separators=(",", ":")), now),
+            )
+            connection.commit()
+        return self.control_state(scope)
+
+    def terminate_all(self, scope, mode="PAPER", reason="leverage_limit"):
+        """Cash-limit breach: halt, disable every strategy, persist alert.
+
+        Never auto-resumes: clearing requires the mode's explicit resume
+        confirmation, and strategies stay DISABLED until re-enabled."""
+        scope_hash = self._scope(scope)
+        mode = self._mode(mode)
+        now = float(self.clock())
+        alert = ("Strategy order would exceed available cash / allocated capital; "
+                 "all strategies terminated. No margin or leverage is permitted.")
+        with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute(
+                "INSERT INTO strategy_controls(scope_hash, global_halt, updated_at, alert) VALUES(?, 1, ?, ?) "
+                "ON CONFLICT(scope_hash) DO UPDATE SET global_halt=1, updated_at=excluded.updated_at, alert=excluded.alert",
+                (scope_hash, now, alert),
+            )
+            connection.execute(
+                "UPDATE strategies SET status='DISABLED', updated_at=? "
+                "WHERE scope_hash=? AND status!='ARCHIVED'",
+                (now, scope_hash),
+            )
+            connection.execute(
+                "INSERT INTO strategy_audit(scope_hash, event, details, created_at) VALUES(?, ?, ?, ?)",
+                (scope_hash, "LEVERAGE_LIMIT_TERMINATED",
+                 json.dumps({"reason": reason, "mode": mode}, separators=(",", ":")), now),
             )
             connection.commit()
         return self.control_state(scope)

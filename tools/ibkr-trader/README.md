@@ -27,6 +27,11 @@ token/query (Paper's are created in the Paper Client Portal; the live token
 cannot read the Paper account), and the query must include the Trades
 section at Execution level for the full trade-history backfill; a missing
 Trades section is surfaced in the UI instead of showing an empty history.
+No strategy order may use margin: a pre-trade cash guard requires the full
+estimated cost (including commission reserve and pending orders) to fit
+available settled cash and allocated capital, fails closed on stale or
+missing data, and terminates all strategies with a UI alert if the cash
+limit would be exceeded.
 
 ## Data correctness and recovery
 

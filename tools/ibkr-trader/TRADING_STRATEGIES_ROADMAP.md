@@ -110,6 +110,18 @@ remain unchanged; negative authorization tests pass.
   for holidays, early-close MOC entries, DST changes, and missed windows.
 - [x] Never sell holdings outside the strategy-specific position ledger; halt
   automation when broker and ledger state disagree.
+- [x] Pre-trade leverage/cash guard (owner safety rule, 2026-12-21): before
+  ANY strategy order in either mode, estimated full cost (quantity x price
+  estimate with gap reserve + commission reserve + pending strategy orders'
+  reserved cost) must fit within min(available settled cash, allocated
+  strategy capital, order cap). Buying power/margin is never consulted;
+  stale/missing/unverifiable cash, FX or price data blocks submission
+  (fail closed); sells exceeding the owned position are blocked. Exceeding
+  the cash limit immediately terminates ALL strategies in the scope:
+  global halt, every strategy DISABLED, cancellation requested for open
+  strategy orders, audit event and a persistent UI alert. Resuming requires
+  the explicit mode confirmation phrase and manual re-enable; never
+  auto-resumes.
 
 **Exit gate:** deterministic fake-broker tests pass. Owner Paper/Live
 integration checks still require the account owner, verified market-data

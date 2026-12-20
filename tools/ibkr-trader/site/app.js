@@ -1016,6 +1016,7 @@ function renderStrategies(){
     safety.append(node('p','Strategy records stay disabled; no broker orders can be submitted.','footnote'));
   }else if(strategyControl.global_halt){
     safety.hidden=false;safety.append(node('strong','Global emergency stop is active.'));
+    if(strategyControl.alert)safety.append(node('p','⚠ '+strategyControl.alert+' All strategies are disabled; manual resume confirmation is required.','footnote'));
     safety.append(node('p','New entries are blocked; reconciled pending entries receive a cancellation request. Existing exits remain eligible.','footnote'));
     const clear=node('button','Clear Global Stop','secondary');clear.type='button';
     clear.addEventListener('click',()=>action(async()=>{

@@ -22,7 +22,7 @@ class PaperBroker:
         self.contracts = {}
         self.positions = {}
         self.fail_submission = False
-        self.cash = {"USD": {"settled": "1000", "fx_nzd": "1.5"}}
+        self.cash = {"USD": {"settled": "1000", "balance": "1000", "fx_nzd": "1.5"}}
         self.max_order_nzd = "1500"
         self.ask = "10"
         self.submit_response = None
@@ -42,6 +42,7 @@ class PaperBroker:
 
     def snapshot(self):
         return {
+            "timestamp": str(self.clock()),
             "positions": dict(self.positions),
             "open_orders": [row for row in self.rows if row["active"]],
             "cash": self.cash,
@@ -57,7 +58,7 @@ class PaperBroker:
         return dict(contract)
 
     def quote(self, conid):
-        return {"ask": self.ask}
+        return {"ask": self.ask, "bid": self.ask, "timestamp": str(self.clock())}
 
     def submit_strategy_order(self, order):
         if self.fail_submission:
@@ -364,10 +365,12 @@ class StrategyRunnerTests(unittest.TestCase):
         self.assertEqual(exits[0]["status"], "ACCEPTED")
 
     def test_entry_skips_without_settled_cash_or_affordable_quantity(self):
+        # Fail closed: missing cash data blocks submission loudly.
         self.broker.cash = {}
-        self.runner.run_once()
+        with self.assertRaises(Rejected):
+            self.runner.run_once()
         self.assertEqual(self.broker.rows, [])
-        self.broker.cash = {"USD": {"settled": "1000", "fx_nzd": "1.5"}}
+        self.broker.cash = {"USD": {"settled": "1000", "balance": "1000", "fx_nzd": "1.5"}}
         self.broker.ask = "100000"
         self.runner.run_once()
         self.assertEqual(self.broker.rows, [])
@@ -409,7 +412,7 @@ class StrategyRunnerTests(unittest.TestCase):
             self.scope, self.strategy["id"], "ALLOCATION", "500")
         self.store.transition_strategy(self.scope, self.strategy["id"], "ENABLE")
         strategy = dict(self.store.list(self.scope)[0], reinvest_profits=True)
-        self.broker.cash = {"USD": {"settled": "100000", "fx_nzd": "1"}}
+        self.broker.cash = {"USD": {"settled": "100000", "balance": "100000", "fx_nzd": "1"}}
         self.broker.max_order_nzd = "100000"
         from datetime import date
         self.runner._run_entry(strategy, date(2026, 3, 2), self.now)

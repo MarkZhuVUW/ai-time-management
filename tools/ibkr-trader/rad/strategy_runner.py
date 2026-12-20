@@ -267,6 +267,106 @@ class StrategyRunner:
     def _cancel_active_strategy_orders(self):
         self.cancel_strategy_entries()
 
+    # --- Pre-trade leverage/cash guard (mandatory, fail closed) ---
+    # No strategy order may use margin under any circumstance. Estimated
+    # full cost (quantity x price estimate with gap reserve + commission
+    # reserve + pending strategy orders' reserved cost) must fit within
+    # min(available settled cash, allocated strategy capital, order cap).
+    # Buying power is never consulted. Stale/missing data blocks submission;
+    # exceeding the cash limit terminates ALL strategies in this scope.
+    _MAX_DATA_AGE = 15
+
+    def _terminate_all(self, reason="leverage_limit"):
+        self.store.terminate_all(self.scope, mode=self.mode, reason=reason)
+        try:
+            orders = {str(row["id"]): row for row in self.broker.orders()}
+            for local in self.store.orders_for_scope(self.scope, unresolved_only=True):
+                if local["status"] not in {"ACCEPTED", "PARTIALLY_FILLED"} or not local["broker_order_id"]:
+                    continue
+                remote = orders.get(local["broker_order_id"])
+                if remote is None or not remote.get("active"):
+                    continue
+                self.store.update_order(self.scope, local["order_ref"],
+                                        "CANCEL_PENDING", local["broker_order_id"])
+                self.broker.cancel_strategy_order(local["broker_order_id"])
+        except Exception:
+            pass  # halt + disable already persisted; cancellation is best-effort
+        raise Rejected("策略订单将超过可用现金/分配资本，已终止全部策略；禁止使用杠杆")
+
+    def _fresh(self, stamp, label):
+        try:
+            age = self.clock() - float(number(stamp))
+        except Exception:
+            raise Rejected(f"{label}数据无法核实，策略订单已阻止") from None
+        if not 0 <= age <= self._MAX_DATA_AGE:
+            raise Rejected(f"{label}数据已过期，策略订单已阻止")
+
+    @staticmethod
+    def _commission_reserve(quantity):
+        return number(1) + number(quantity) * number("0.01")
+
+    def _pre_trade_check(self, strategy, action, contract, quantity):
+        quantity = int(quantity)
+        if quantity < 1:
+            raise Rejected("策略订单数量无效")
+        snapshot = self._snapshot()
+        self._fresh(snapshot.get("timestamp"), "账户现金")
+        if action == "EXIT":
+            owned = number(self.store.position(self.scope, strategy["id"])["quantity"])
+            broker_qty = number(snapshot.get("positions", {}).get(contract["conid"], "0"))
+            if number(quantity) > owned or number(quantity) > broker_qty:
+                self._terminate_all("short_sale_attempt")
+            return
+        if action != "ENTRY":
+            raise Rejected("策略订单类型无效")
+        quote = self.broker.quote(contract["conid"])
+        self._fresh(quote.get("timestamp"), "行情")
+        try:
+            ask = number(quote["ask"])
+        except Exception:
+            raise Rejected("行情价格无法核实，策略订单已阻止") from None
+        if ask <= 0:
+            raise Rejected("行情价格无法核实，策略订单已阻止")
+        currency = strategy["currency"]
+        cash_row = snapshot.get("cash", {}).get(currency)
+        if not isinstance(cash_row, dict):
+            raise Rejected("可用现金数据缺失，策略订单已阻止")
+        try:
+            settled = number(cash_row["settled"])
+            balance = number(cash_row["balance"])
+            fx = number(cash_row["fx_nzd"])
+            order_cap = number(snapshot["max_order_nzd"]) / fx
+        except Exception:
+            raise Rejected("可用现金数据无法核实，策略订单已阻止") from None
+        if fx <= 0:
+            raise Rejected("汇率数据无法核实，策略订单已阻止")
+        # Available cash only: settled and balance, never buying power/margin.
+        available = min(settled, balance)
+        strategy_cash = number(self.store.cash_balance(self.scope, strategy["id"]))
+        allocation = strategy_cash if strategy["reinvest_profits"] else min(
+            strategy_cash, number(strategy["allocated_capital"]))
+        limit = min(available, allocation, order_cap)
+        # Reserve cost of every other pending strategy buy in this scope.
+        reserved = number(0)
+        for local in self.store.orders_for_scope(self.scope, unresolved_only=True):
+            if local["action"] != "ENTRY" or local["status"] not in {
+                    "INTENT", "SUBMISSION_UNKNOWN", "ACCEPTED", "PARTIALLY_FILLED", "CANCEL_PENDING"}:
+                continue
+            pending_qty = number(local["quantity"]) - number(local["filled_quantity"])
+            if pending_qty <= 0:
+                continue
+            if local["currency"] != currency:
+                other = snapshot.get("cash", {}).get(local["currency"])
+                if not isinstance(other, dict) or other.get("fx_nzd") is None:
+                    raise Rejected("待处理订单币种汇率无法核实，策略订单已阻止")
+                reserved += (pending_qty * ask * number("1.05")
+                             + self._commission_reserve(pending_qty)) * number(other["fx_nzd"]) / fx
+            else:
+                reserved += pending_qty * ask * number("1.05") + self._commission_reserve(pending_qty)
+        estimated = quantity * ask * number("1.05") + self._commission_reserve(quantity) + reserved
+        if estimated > limit:
+            self._terminate_all("cash_limit_exceeded")
+
     def run_once(self):
         with self.serialized():
             healthy = self.reconcile()
@@ -323,8 +423,8 @@ class StrategyRunner:
         quote = self.broker.quote(conid)
         currency_cash = snapshot["cash"].get(strategy["currency"])
         if not isinstance(currency_cash, dict):
-            return
-        cash = number(currency_cash.get("settled", "0"))
+            raise Rejected("可用现金数据缺失，策略订单已阻止")
+        cash = min(number(currency_cash["settled"]), number(currency_cash["balance"]))
         strategy_cash = number(self.store.cash_balance(self.scope, strategy["id"]))
         allocation = strategy_cash if strategy["reinvest_profits"] else min(
             strategy_cash, number(strategy["allocated_capital"])
@@ -332,7 +432,7 @@ class StrategyRunner:
         order_cap = number(snapshot["max_order_nzd"]) / number(currency_cash["fx_nzd"])
         budget = min(cash, allocation, order_cap)
         # A 5% gap reserve reduces, but cannot eliminate, market-on-close slippage risk.
-        quantity = int(budget / (number(quote["ask"]) * number("1.05")))
+        quantity = int((budget - number(1)) / (number(quote["ask"]) * number("1.05") + number("0.01")))
         if quantity < 1:
             return
         self._submit(strategy, day, "ENTRY", contract, quantity)
@@ -347,6 +447,7 @@ class StrategyRunner:
         self._submit(strategy, day, "EXIT", contract, int(number(position["quantity"])))
 
     def _submit(self, strategy, day, action, contract, quantity):
+        self._pre_trade_check(strategy, action, contract, quantity)
         intent = self.store.begin_order(
             self.scope, strategy["id"], day.isoformat(), action, contract["conid"],
             contract["listing_exchange"], quantity, mode=self.mode,
