@@ -29,18 +29,19 @@ def main():
             rows=json.loads(result.stdout)
             if not isinstance(rows,dict) or not isinstance(rows.get("stage"),str):raise ValueError()
             # A deliberately fixed output schema; no account values or raw messages.
-            allowed={"stage","challenge","public_key","initial","submit","final","paper_listener","sdk_handshake","paper_identity","nav_read","sdk_errors","error_type","sdk_socket","window_categories","log_categories"}
+            allowed={"stage","challenge","public_key","initial","submit","final","paper_listener","sdk_handshake","paper_identity","nav_read","sdk_errors","error_type","sdk_socket","window_categories","log_categories","sdk_server_version","sdk_account_callback","sdk_closed"}
             if set(rows)-allowed:raise ValueError()
             stages={"prepared","execution_not_verified_off","invalid_challenge","challenge_expired","invalid_ciphertext","invalid_credentials_payload","live_listener_present_no_action","native_test","existing_attempt_or_form_unavailable","paper_verified","sdk_unverified","invalid_operation","diagnostic_error"}
             states={"login_ready","awaiting_confirmation","login_rejected","unsupported_layout","window_starting","rate_limited","invalid_request","unavailable","uncertain","not_sent"}
             if rows["stage"] not in stages:raise ValueError()
             for field in ("initial","submit","final"):
                 if field in rows and rows[field] not in states:raise ValueError()
-            for field in ("paper_listener","sdk_handshake","paper_identity","nav_read","sdk_socket"):
+            for field in ("paper_listener","sdk_handshake","paper_identity","nav_read","sdk_socket","sdk_account_callback","sdk_closed"):
                 if field in rows and type(rows[field]) is not bool:raise ValueError()
+            if "sdk_server_version" in rows and (type(rows["sdk_server_version"]) is not int or not 0<=rows["sdk_server_version"]<=99999):raise ValueError()
             if "sdk_errors" in rows and (not isinstance(rows["sdk_errors"],list) or len(rows["sdk_errors"])>8 or any(type(v) is not int or not 0<=v<=99999 for v in rows["sdk_errors"])):raise ValueError()
             for field in ("window_categories","log_categories"):
-                if field in rows and (not isinstance(rows[field],list) or any(not isinstance(v,str) or not re.fullmatch(r"[a-z_]{1,40}",v) for v in rows[field])):raise ValueError()
+                if field in rows and (not isinstance(rows[field],list) or any(not isinstance(v,str) or not re.fullmatch(r"[a-z0-9_]{1,40}",v) for v in rows[field])):raise ValueError()
             if "challenge" in rows and not re.fullmatch(r"[a-f0-9]{32}",rows["challenge"]):raise ValueError()
             if "public_key" in rows and not re.fullmatch(r"[A-Za-z0-9+/=]{300,2000}",rows["public_key"]):raise ValueError()
             if "error_type" in rows and not re.fullmatch(r"[A-Za-z]{1,60}",rows["error_type"]):raise ValueError()
