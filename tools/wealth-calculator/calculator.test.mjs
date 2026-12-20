@@ -1042,8 +1042,9 @@ test("fresh four-route comparison needs only independent decisions; optional zer
  assert.equal(p.cash+p.bonus+p.gift+p.other+p.ausuper,0);
  for(const route of routeDefs)assert.ok(Number.isFinite(simulateModel(p,route).annual.at(-1).total));
  const changed=calculationReadiness({...draft,move:7,return:4,sellNZ:0,pensionReturn:0,auEmployer:15,bonus:1});
- assert.deepEqual([changed.parameters.sellNZ,changed.parameters.sellAU,changed.parameters.pensionReturn,changed.parameters.auEmployer,changed.parameters.nzBonusBasis],[0,7,0,15,100]);
- assert.equal(calculationReadiness({...draft,start:2020}).missing.includes("auEmployer"),true);
+ assert.deepEqual([changed.parameters.sellNZ,changed.parameters.sellAU,changed.parameters.pensionReturn,changed.parameters.auEmployer,changed.parameters.nzBonusBasis],[0,7,0,12,100]);
+ assert.equal(calculationReadiness({...draft,start:2020}).parameters.auEmployer,12);
+ assert.equal(mergeParameters({...draft,auEmployer:20},draft).auEmployer,12);
  const paidOff=calculationReadiness({...draft,loan:0,rate:null,pay:null,freq:null});
  assert.equal(paidOff.ready,true);
  assert.deepEqual([paidOff.parameters.rate,paidOff.parameters.pay,paidOff.parameters.freq],[0,0,12]);
