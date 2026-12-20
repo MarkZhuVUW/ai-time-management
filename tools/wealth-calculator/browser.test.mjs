@@ -643,6 +643,7 @@ test("staged UI: refresh, cross-tab state, full JSON export/import, personal def
   await upload(imported,{...testParameters,fiRoute:0,fiWorkYears:0,fiYears:2,fiLife:710,currentAge:64,
     home:0,loan:0,ks:29000,stock:1200,ausuper:0,base:0,bonus:0,gift:0,other:0,
     rentIn:0,holdingCost:0,return:0,pensionReturn:0,dividendYield:0,superDividendYield:0});
+  await imported.waitForFunction(k=>{const p=JSON.parse(localStorage.getItem(k))?.parameters;return p?.fiRoute===0&&p.currentAge===64&&p.ks===29000;},key);
   await copyFi.reload();await dismissBoot(copyFi);
   await graph.waitFor();
   const kiwiPoints=await graph.locator("..").evaluate(el=>JSON.parse(el.dataset.scrub).points);

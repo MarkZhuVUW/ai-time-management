@@ -77,6 +77,7 @@ function showView(){
     if(link.dataset.view===active)link.setAttribute("aria-current","page");
     else link.removeAttribute("aria-current");
   }
+  if(active==="annual"&&results.length)renderChart(elements.summaryChart,results,calculated,renderOptions());
   renderAB();renderSensitivity();
 }
 let sensitivityKey=null,sensitivityData=null;
