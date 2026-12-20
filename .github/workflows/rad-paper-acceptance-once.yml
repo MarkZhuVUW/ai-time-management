@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - '.github/workflows/rad-paper-acceptance-once.yml'
+      - '.github/scripts/rad_paper_acceptance_once.py'
 permissions:
   contents: read
 jobs:
