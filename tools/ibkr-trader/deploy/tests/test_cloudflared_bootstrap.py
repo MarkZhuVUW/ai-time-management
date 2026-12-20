@@ -59,6 +59,22 @@ class CloudflaredBootstrapTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, '^Private connector setup failed$'):
                 module.main()
 
+    def test_remote_stage_status_is_preserved_without_diagnostic_text(self):
+        for remote_code, public_code in [(255, 24), *[(n, n) for n in range(30, 40)]]:
+            with self.subTest(remote_code=remote_code), patch.dict(os.environ, settings(), clear=True), patch.object(module.subprocess, 'run') as run:
+                run.return_value = subprocess.CompletedProcess([], remote_code, b'private stdout', b'private stderr')
+                with self.assertRaises(SystemExit) as error:
+                    module.main()
+                self.assertEqual(error.exception.code, public_code)
+
+    def test_remote_preflight_failure_emits_only_a_stage_code(self):
+        from unittest.mock import patch as mock_patch
+        script = module.REMOTE.replace('__DATA__', repr(json.dumps({'revision': 'a'*40, 'token': 'private-test-token'})))
+        with mock_patch('os.geteuid', return_value=1000):
+            with self.assertRaises(SystemExit) as error:
+                exec(compile(script, 'remote-connector', 'exec'), {})
+        self.assertEqual(error.exception.code, 30)
+
 
 if __name__ == '__main__':
     unittest.main()
