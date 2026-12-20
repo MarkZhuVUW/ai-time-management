@@ -694,7 +694,7 @@ test("offline: first online visit caches every tab, offline reload and fresh nav
     };
   });
   let page=await context.newPage();const errors=[];
-  page.on("pageerror",e=>errors.push(e.message));
+  page.on("pageerror",e=>errors.push(e.stack??e.message));
   await page.goto(base);await ready(page);
   await page.locator('#fxStatus[data-fx-state="live"]').waitFor({state:"attached"});
   assert.equal(await page.locator("#fxHeading").innerText(),"最新汇率");
@@ -731,7 +731,7 @@ test("offline: first online visit caches every tab, offline reload and fresh nav
   assert.equal(await stock.inputValue(),oldStock);
   // Only genuinely closing the page and opening a new top-level context refreshes.
   await page.close();
-  page=await context.newPage();page.on("pageerror",e=>errors.push(e.message));
+  page=await context.newPage();page.on("pageerror",e=>errors.push(e.stack??e.message));
   // Locators from the old Page must be recreated.
   await page.goto(base);await ready(page);
   await page.locator('#fxStatus[data-fx-state="live"]').waitFor({state:"attached"});
@@ -855,6 +855,8 @@ test("offline: first online visit caches every tab, offline reload and fresh nav
   await page.goForward();await ready(page);
   assert.equal(await page.locator(".pip-startup").getAttribute("data-replays"),"0","History forward must not replay");
   await selectView(page,"cash");await slideTo(page.locator("#cashYear"),2);await selectDisplayCurrency(page,"RMB");assert.match(await page.locator("#cashflow thead").innerText(),/RMB/);await selectView(page,"annual");assert.match(await page.locator("#assetVisuals small").first().innerText(),/RMB/);await selectView(page,"sensitivity");await page.locator("#sensitivityResults .heat-cell").first().waitFor();assert.match(await page.locator("#sensitivityResults").innerText(),/RMB/);await page.goBack();await page.locator("#annual").waitFor();await page.goBack();await page.locator("#cash").waitFor();await page.goForward();await page.locator("#annual").waitFor();await page.goForward();await page.locator("#sensitivity").waitFor();await page.reload();await ready(page);assert.equal(await page.locator("#sensitivity").isVisible(),true);await page.locator("#sensitivityResults .heat-cell").first().waitFor();assert.equal(await page.locator("#currency").inputValue(),"RMB");
+  // Trigger discovery and immediately close the document; no abandoned page promises.
+  await page.evaluate(()=>window.dispatchEvent(new Event("online")));
   await page.close();
   const reopened=await context.newPage();
   await reopened.goto(base+"overview.html?v=offline&refresh=123");await reopened.locator("#kpis .kpi").first().waitFor();assert.equal(await reopened.locator('nav a[href="./overview.html"]').count(),0);

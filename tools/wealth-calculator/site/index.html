@@ -27,7 +27,7 @@
         const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
         const snoozeKey="wealth-calculator:update-later:"+new URL(scope).pathname;
         const noticeKey="wealth-calculator:pending-release:"+new URL(scope).pathname;
-        let dismissed=null,known=null;
+        let dismissed=null,known=null,pageActive=true,cancelRelease=null;
         function normalizeManifest(value){
           if(!valid(value?.version))return null;
           return {version:value.version,worker:value.worker==="sw-"+value.version+".js"?value.worker:"sw.js"};
@@ -39,7 +39,7 @@
           try{if(known)localStorage.setItem(noticeKey,JSON.stringify(known));else localStorage.removeItem(noticeKey);}catch{}
         }
         function retryDiscovery(){
-          if(retryTimer||retryCount>=3||reloading||!navigator.onLine)return;
+          if(!pageActive||retryTimer||retryCount>=3||reloading||!navigator.onLine)return;
           const delay=[1200,2500,5000][retryCount++];
           retryTimer=setTimeout(()=>{retryTimer=null;lastCheck=0;if(!document.hidden)check();},delay);
         }
@@ -78,6 +78,7 @@
           if(!reloading)await check(true);
         });
         function status(){
+          if(!pageActive)return;
           const disconnected=!navigator.onLine||networkFailed;
           offline.textContent=readyVersion===current
             ? disconnected?"离线模式 · 本地计算可用":"离线缓存已就绪"
@@ -100,11 +101,13 @@
           location.replace(url.href);
         }
         async function inspect({allowPeer=false}={}){
-          if(!supported||reloading)return false;
+          if(!pageActive||!supported||reloading)return false;
           const controllerVersion=versionOf(sw.controller);
           readyVersion=await complete(controllerVersion)?controllerVersion:null;
+          if(!pageActive)return false;
           status();
           registration=await sw.getRegistration(scope)??registration;
+          if(!pageActive)return false;
           const active=registration?.active;
           const activeVersion=active?.state==="activated"?versionOf(active):null;
           const desired=target??(allowPeer?activeVersion:null);
@@ -120,20 +123,22 @@
           // WebKit cannot surface a rejected page fetch during navigation.
           if(versionOf(active)===current) return new Promise((resolve,reject)=>{
             const channel=new MessageChannel();
-            const finish=value=>{clearTimeout(timer);channel.port1.close();resolve(value);};
+            const finish=value=>{clearTimeout(timer);channel.port1.close();cancelRelease=null;resolve(value);};
             const timer=setTimeout(()=>finish(null),6000);
+            cancelRelease=()=>finish(null);
             channel.port1.onmessage=event=>finish(event.data);
             try{active.postMessage("wealth-online-release",[channel.port2]);}
-            catch(error){clearTimeout(timer);channel.port1.close();reject(error);}
+            catch(error){clearTimeout(timer);channel.port1.close();cancelRelease=null;reject(error);}
           });
           const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),6000);
+          cancelRelease=()=>abort.abort();
           try{
             const response=await fetch("./release.json?t="+Date.now(),{cache:"no-store",mode:"same-origin",signal:abort.signal});
             return response.ok?await response.json():null;
-          }finally{clearTimeout(timer);}
+          }finally{clearTimeout(timer);cancelRelease=null;}
         }
         async function check(install=false){
-          if(current==="dev"||reloading||pending)return;
+          if(!pageActive||current==="dev"||reloading||pending)return;
           if(!navigator.onLine){networkFailed=true;status();if(install){message.textContent="当前离线，恢复网络后可重试。";now.disabled=false;later.disabled=false;approved=null;}return;}
           if(!install&&Date.now()-lastCheck<30000)return;
           lastCheck=Date.now();pending=true;
@@ -141,6 +146,7 @@
             let manifest;
             try{
               manifest=normalizeManifest(await loadRelease());
+              if(!pageActive)return;
               if(!manifest)throw Error("Invalid release");
               remember(manifest);
               retryCount=0;clearTimeout(retryTimer);retryTimer=null;
@@ -165,7 +171,7 @@
               else if(install)dialog.close();
               return;
             }
-            if(await inspect())return;
+            if(await inspect()||!pageActive)return;
             const candidate=registration?.installing??registration?.waiting??registration?.active;
             if(versionOf(candidate)!==version||(!registration?.installing&&!registration?.waiting&&!await complete(version))){
               const path=manifest.worker==="sw-"+version+".js"?manifest.worker:"sw.js";
@@ -180,9 +186,10 @@
               if(worker?.state==="redundant")throw Error("Worker installation failed");
               if(version!==current)message.textContent="正在安装新版…";
               await sleep(350);
-            }while(Date.now()<deadline&&!reloading);
+            }while(pageActive&&Date.now()<deadline&&!reloading);
             if(!reloading&&install)message.textContent="更新尚未完成，请重试。";
           }catch{
+            if(!pageActive)return;
             networkFailed=true;status();
             if(install)message.textContent="更新未完成，当前版本仍可使用，请重试。";
             else retryDiscovery();
@@ -197,10 +204,10 @@
         if(supported){
           const peer=()=>inspect({allowPeer:true}).catch(()=>{});
           sw.addEventListener("controllerchange",peer);
-          sw.ready.then(()=>inspect({allowPeer:true})).catch(()=>{});
           inspect({allowPeer:true}).catch(()=>{});
         }
-        window.addEventListener("pageshow",()=>{if(supported)inspect({allowPeer:true}).catch(()=>{});check();});
+        window.addEventListener("pagehide",()=>{pageActive=false;cancelRelease?.();clearTimeout(retryTimer);retryTimer=null;});
+        window.addEventListener("pageshow",()=>{pageActive=true;if(supported)inspect({allowPeer:true}).catch(()=>{});check();});
         window.addEventListener("offline",()=>{networkFailed=true;status();});
         window.addEventListener("online",()=>{networkFailed=false;lastCheck=0;retryCount=0;status();if(known)offer(known.version);check();});
         document.addEventListener("visibilitychange",()=>{if(!document.hidden){offer(offered);if(supported)inspect({allowPeer:true}).catch(()=>{});check();}});
