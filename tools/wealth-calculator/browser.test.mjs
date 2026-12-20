@@ -544,8 +544,8 @@ test("staged UI: refresh, cross-tab state, full JSON export/import, personal def
   await fi.locator("#fiCurrency").selectOption("RMB");
   await page.waitForFunction(()=>document.querySelector("#currency").value==="RMB");await overview.waitForFunction(()=>document.querySelector("#currency").value==="RMB");
   assert.equal(await fi.locator("#fiReal").isChecked(),false);
-  assert.match(await fi.locator("#fiChartUnit").innerText(),/万 RMB/);assert.equal(await fi.locator("#fiVisuals svg").count(),2);assert.deepEqual(await fi.locator("#fiVisuals .analytic-card h3").allTextContents(),["退休每月收入、售股与投资税","退休资金缺口与可动用资产"]);assert.match(await fi.locator("#fiPeriod").innerText(),/辞职首月：卖出股票.*股息.*Super 养老金/);assert.doesNotMatch(await fi.locator("#fiVisuals").innerHTML(),/NaN|Infinity|undefined/);
-  assert.equal(await fi.locator("#fiTable,section:has(#fiVisuals) table").count(),0);assert.match(await fi.locator("#fiVisuals").innerText(),/RMB\/月/);
+  assert.match(await fi.locator("#fiChartUnit").innerText(),/万 RMB/);assert.equal(await fi.locator("#fiVisuals svg").count(),1);assert.deepEqual(await fi.locator("#fiVisuals .analytic-card h3").allTextContents(),["退休资金缺口与可动用资产"]);assert.match(await fi.locator("#fiPeriod").innerText(),/辞职首月：卖出股票.*股息.*Super 养老金/);assert.doesNotMatch(await fi.locator("#fiVisuals").innerHTML(),/NaN|Infinity|undefined/);
+  assert.equal(await fi.locator("#fiTable,section:has(#fiVisuals) table").count(),0);assert.match(await fi.locator("#fiVisuals").innerText(),/万 RMB/);
   assert.match(await page.locator("#mortgage thead").innerText(),/RMB/);
    await fi.locator("#fiReal").check();await waitSaved(fi,"real",true);
    await overview.waitForFunction(()=>document.querySelector("#real").checked);
@@ -593,7 +593,7 @@ test("staged UI: refresh, cross-tab state, full JSON export/import, personal def
     move:0,sellAU:0,home:0,loan:0,ks:0,stock:100000,ausuper:3000000,base:0,bonus:0,gift:0,
     auRent:0,fx:1,return:4,pensionReturn:4,dividendYield:2,superDividendYield:4});
   await copyFi.reload();await dismissBoot(copyFi);
-  const graph=copyFi.getByRole("slider",{name:"退休每月收入、售股与投资税"});
+  const graph=copyFi.getByRole("slider",{name:"退休资金缺口与可动用资产"});
   await graph.waitFor();
   const state=await saved(copyFi);
   const {calculationReadiness}=await import("./site/parameters.mjs");
@@ -602,26 +602,16 @@ test("staged UI: refresh, cross-tab state, full JSON export/import, personal def
   const p=calculationReadiness(state.parameters,{retirement:true}).parameters;
   const ledger=simulateRetirement(p).months;
   const scale=moneyScale(state.parameters,state.views.currency,state.views.real);
-  const points=await graph.locator("..").evaluate(el=>JSON.parse(el.dataset.scrub).points);
-  assert.equal(points.length,24);
+  assert.equal(ledger.length,24);
   assert.ok(ledger[0].superTax>0&&ledger[12].superTax>0&&ledger[12].superTax<ledger[0].superTax);
   assert.equal(ledger[0].superPension,0);assert.ok(ledger[12].superPension>0);
-  const fiscalGroups=new Map();
-  for(const [i,m] of ledger.entries()){
-    const entries=Object.fromEntries(points[i][2]);
-    const fy=Math.floor((Math.round(m.year*12)+5)/12),g=fiscalGroups.get(fy)??{actual:0,display:0,extras:[]};
-    g.actual+=scale(m.superTax+m.div296,m.year);
-    g.display+=entries["Super 投资税"];
-    g.extras.push(entries["Super 投资税"]-scale(m.superTax,m.year));
-    fiscalGroups.set(fy,g);
-    assert.ok(Math.abs(entries["IBKR 投资税"]-scale(m.ibkrTax,m.year))<1e-7);
-  }
   assert.ok(ledger.some(m=>m.div296>0),"fixture must exercise an annual Division 296 charge");
-  for(const g of fiscalGroups.values()){
-    assert.ok(Math.abs(g.actual-g.display)<1e-7);
-    assert.ok(Math.max(...g.extras)-Math.min(...g.extras)<1e-7);
-  }
-  await graph.press("Home");assert.match(await graph.getAttribute("aria-valuetext"),/Super 投资税/);
+  const first=ledger[0],round=new Intl.NumberFormat("zh-CN",{minimumFractionDigits:1,maximumFractionDigits:1});
+  const fmtMonth=v=>round.format(scale(v,first.year));
+  assert.ok((await copyFi.locator("#fiPeriod").innerText()).includes("Super 实际投资税 "+fmtMonth(first.superTax+first.div296)));
+  assert.ok((await copyFi.locator("#fiPeriod").innerText()).includes("IBKR 投资税 "+fmtMonth(first.ibkrTax)));
+  assert.equal(await copyFi.getByRole("slider",{name:"退休每月收入、售股与投资税"}).count(),0);
+  await graph.press("Home");assert.match(await graph.getAttribute("aria-valuetext"),/未融资缺口/);
   const compare=copyFi.getByRole("slider",{name:"财务自由四条路线长期净资产"});
   assert.equal(await compare.locator("polyline").count(),4);
   const comparison=await compare.locator("..").evaluate(el=>JSON.parse(el.dataset.scrub).points);
@@ -648,11 +638,13 @@ test("staged UI: refresh, cross-tab state, full JSON export/import, personal def
   await imported.waitForFunction(k=>{const p=JSON.parse(localStorage.getItem(k))?.parameters;return p?.fiRoute===0&&p.currentAge===64&&p.ks===29000;},key);
   await copyFi.reload();await dismissBoot(copyFi);
   await graph.waitFor();
-  const kiwiPoints=await graph.locator("..").evaluate(el=>JSON.parse(el.dataset.scrub).points);
-  assert.equal(kiwiPoints.length,24);
-  assert.equal(Object.fromEntries(kiwiPoints[11][2])["KiwiSaver 提款"],0);
-  assert.ok(Object.fromEntries(kiwiPoints[12][2])["KiwiSaver 提款"]>0);
-  assert.equal(Object.fromEntries(kiwiPoints[12][2])["实际卖出"],0);
+  const kiwiState=await saved(copyFi);
+  const kiwiRun=simulateRetirement(calculationReadiness(kiwiState.parameters,{retirement:true}).parameters);
+  assert.equal(kiwiRun.months.length,24);
+  assert.equal(kiwiRun.months[11].kiwiPension,0);
+  assert.ok(kiwiRun.months[12].kiwiPension>0);
+  assert.equal(kiwiRun.months[12].withdrawal,0);
+  assert.equal(await copyFi.getByRole("slider",{name:"退休每月收入、售股与投资税"}).count(),0);
   const kiwiWealth=await liquidPlot.locator("..").evaluate(el=>JSON.parse(el.dataset.scrub).points);
   assert.ok(Object.fromEntries(kiwiWealth[1][2])["可动用资产"]>Object.fromEntries(kiwiWealth[0][2])["可动用资产"]);
 
@@ -1098,8 +1090,11 @@ test("editable CPI and current-plan decision table through real controls",{timeo
   await p.locator("#real").uncheck();
   await p.locator('nav a[href="./retirement.html"]').click();
   await p.waitForURL(u=>u.pathname.endsWith("retirement.html"));await dismissBoot(p);
-  const series=await p.locator('#fiVisuals svg[aria-label="退休每月收入、售股与投资税"]').locator("..").evaluate(el=>JSON.parse(el.dataset.scrub));
-  assert.equal(Object.fromEntries(series.points[0][2])["月生活及住房支出"],525);
+  assert.equal(await p.locator('#fiVisuals svg[aria-label="退休每月收入、售股与投资税"]').count(),0);
+  const {simulateRetirement}=await import("./site/model.mjs");
+  const {calculationReadiness}=await import("./site/parameters.mjs");
+  const retirement=simulateRetirement(calculationReadiness((await saved(p)).parameters,{retirement:true}).parameters);
+  assert.equal(retirement.months[0].life+retirement.months[0].ownRent+retirement.months[0].propertyCost+retirement.months[0].mortgage,525);
   const decision=p.locator("#decision-analysis");
   await decision.locator("summary").click();await decision.getByRole("button",{name:"计算当前计划"}).click();
   await decision.getByText("已计算当前方案。").waitFor();

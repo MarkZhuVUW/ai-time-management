@@ -146,22 +146,20 @@ test("each independent mock profile through rendered UI: all route cards, asset/
    for(const [i,r] of retired.entries())for(const [y,row] of r.annual.entries())close(point(four,y)[routeDefs[i].id],sc(row.total,y+r.workYears),name+" retirement compare");
    const selected=retired[p.fiRoute],now=selected.annual[0],last=selected.annual.at(-1),kpis=await page.locator("#fiCards article strong").allTextContents();
    for(const [j,value] of [now.total,now.liquid,last.total,last.liquid].entries())close(fmt(kpis[j].split(" 万 ")[0]),sc(value,j<2?p.fiWorkYears:p.fiWorkYears+p.fiYears),name+" retirement card",.0500001);
-   const retirement=await chart(page,"#fiChart","辞职后的净资产和可动用资产走势"),cash=await chart(page,"#fiVisuals","退休每月收入、售股与投资税"),gap=await chart(page,"#fiVisuals","退休资金缺口与可动用资产");
+   const retirement=await chart(page,"#fiChart","辞职后的净资产和可动用资产走势"),gap=await chart(page,"#fiVisuals","退休资金缺口与可动用资产");
    for(const [y,row] of selected.annual.entries()){
     close(point(retirement,y)["净资产"],sc(row.total,y+p.fiWorkYears),name+" retirement net");
     const age=p.currentAge+p.fiWorkYears+y,unlocked=age>=65?row.au+row.ks:age>=60?row.au-row.auLockedNZ:0;
     close(point(retirement,y)["可动用资产"],sc(row.stock+row.housingCash-row.short+unlocked,y+p.fiWorkYears),name+" retirement liquid");
     close(point(gap,y)["未融资缺口"],sc(row.short,y+p.fiWorkYears),name+" retirement gap");
    }
-   const fiscal=new Map();
-   for(const [i,row] of selected.months.entries()){
-    const v=point(cash,i),scale=(key)=>sc(row[key],row.year,1);
-    for(const [label,k] of [["实际卖出","withdrawal"],["IBKR 股息","dividendCash"],["Super 养老金","superPension"],["IBKR 投资税","ibkrTax"]])close(v[label],scale(k),name+" monthly "+label);
-    if("KiwiSaver 提款" in v)close(v["KiwiSaver 提款"],scale("kiwiPension"),name+" Kiwi withdrawal");
-    if("KiwiSaver 投资税" in v)close(v["KiwiSaver 投资税"],scale("nzPensionTax"),name+" Kiwi tax");
-    const fy=Math.floor((Math.round(row.year*12)+5)/12),g=fiscal.get(fy)??{actual:0,shown:0};g.actual+=scale("superTax")+scale("div296");g.shown+=v["Super 投资税"];fiscal.set(fy,g);
+   assert.equal(await page.locator("#fiVisuals .analytic-card").count(),1);
+   assert.equal(await page.getByRole("slider",{name:"退休每月收入、售股与投资税"}).count(),0);
+   for(const [y,row] of selected.annual.entries())close(point(gap,y)["可动用资产"],sc(row.liquid,y+p.fiWorkYears),name+" gap chart liquid");
+   const first=selected.months[0],period=await page.locator("#fiPeriod").innerText(),fmtCash=new Intl.NumberFormat("zh-CN",{minimumFractionDigits:1,maximumFractionDigits:1});
+   for(const [label,amount] of [["卖出股票",first.withdrawal],["股息",first.dividendCash],["Super 养老金",first.superPension],["KiwiSaver 提款",first.kiwiPension],["IBKR 投资税",first.ibkrTax],["Super 实际投资税",first.superTax+first.div296]]){
+    assert.ok(period.includes(label+" "+fmtCash.format(sc(amount,first.year,1))),name+" first month "+label);
    }
-   for(const g of fiscal.values())close(g.shown,g.actual,name+" combined fiscal Super tax");
    assert.equal(await page.locator("#fiStatus").isVisible(),true);
    if(capture)await page.locator("section:has(#fiVisuals)").screenshot({path:resolve(capture,String(index).padStart(2,"0")+"-retirement.png"),animations:"disabled"});
    assert.deepEqual(errors,[]);

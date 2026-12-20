@@ -15,16 +15,6 @@ const metricValue = (year, key) => {
   return year[key] ?? 0;
 };
 
-// Display the annual surcharge as a monthly equivalent, not a second charge.
-export function retirementSuperTaxSeries(months,scale){
- const fiscal=m=>Math.floor((Math.round(m.year*12)+5)/12),groups=new Map();
- for(const m of months){
-   const key=fiscal(m),g=groups.get(key)??{tax:0,count:0};
-   g.tax+=scale(m.div296??0,m.year);g.count++;groups.set(key,g);
- }
- return months.map(m=>{const g=groups.get(fiscal(m));return scale(m.superTax??0,m.year)+g.tax/g.count;});
-}
-
 export const checkpoints = (years) =>
   Array.from({ length: years + 1 }, (_, year) => year).filter(
     (year) => year % 5 === 0 || year === years,

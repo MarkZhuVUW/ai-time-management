@@ -1323,21 +1323,24 @@ test("Super accumulation investment tax is separate from annual Division 296 and
  assert.ok(run.months.every((m,i)=>i%12===5||m.div296===0));
 });
 
-test("retirement chart allocates annual Division 296 across each fiscal year's displayed months only",async()=>{
- const {retirementSuperTaxSeries}=await import("./site/view.mjs");
- const months=Array.from({length:24},(_,i)=>({year:(i+1)/12,superTax:20,div296:i===5?600:i===17?1200:0}));
- const original=structuredClone(months);
- for(const scale of [v=>v,(v,y)=>v/1.02**y]){
-  const plotted=retirementSuperTaxSeries(months,scale);
-  for(const [from,to] of [[0,6],[6,18],[18,24]]){
-   const group=months.slice(from,to),actual=group.reduce((sum,r)=>sum+scale(r.superTax+r.div296,r.year),0);
-   const display=plotted.slice(from,to);
-   assert.ok(Math.abs(display.reduce((a,b)=>a+b,0)-actual)<1e-7);
-   const extras=display.map((v,i)=>v-scale(group[i].superTax,group[i].year));
-   assert.ok(Math.max(...extras)-Math.min(...extras)<1e-7);
+test("retirement fiscal tax is charged in June and reconciles nominal and real investment taxes",async()=>{
+ const {simulateRetirement}=await import("./site/model.mjs");
+ const {moneyScale}=await import("./site/view.mjs");
+ const p={...defaults,fiRoute:2,fiWorkYears:0,fiYears:2,currentAge:59,move:0,sellAU:0,fx:1,
+ stock:100000,ks:0,ausuper:6000000,home:0,loan:0,base:0,bonus:0,gift:0,auRent:0,fiLife:1000,
+ return:4,pensionReturn:4,dividendYield:2,superDividendYield:4};
+ const {months}=simulateRetirement(p);
+ assert.equal(months.length,24);
+ assert.ok(months[5].div296>0&&months[17].div296>0);
+ assert.ok(months.every((m,i)=>i%12===5||m.div296===0));
+ for(const real of [false,true]){
+  const scale=moneyScale(p,"NZD",real);
+  let prior=0,actual=0,expected=0;
+  for(const m of months){
+   actual+=scale(m.cumInvestmentTax-prior,m.year);
+   expected+=scale(m.superTax+m.div296+m.ibkrTax+m.nzPensionTax,m.year);
+   prior=m.cumInvestmentTax;
+   assert.ok(Math.abs(actual-expected)<1e-6);
   }
  }
- assert.deepEqual(retirementSuperTaxSeries(months,v=>v),[...Array(18).fill(120),...Array(6).fill(20)]);
- assert.deepEqual(months,original);
- assert.deepEqual(retirementSuperTaxSeries([],v=>v),[]);
 });

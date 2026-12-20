@@ -166,19 +166,14 @@ test("P2 financial projections with independent synthetic UI oracles",{timeout:1
       await page.locator("#fiCards article").last().waitFor();
       await inView(page);
       assert.match(await page.locator("#fiInflationLabel").innerText(),new RegExp(`${p.inflation}%`));
-      const retirement=await scrub(page,"退休每月收入、售股与投资税");
-      const spending=Object.fromEntries(retirement.points[0][2])["月生活及住房支出"];
-      const tickLabels=await page.locator('#fiVisuals svg[aria-label="退休每月收入、售股与投资税"] text')
-        .evaluateAll(labels=>labels.filter(label=>/^第\d+月$/.test(label.textContent)).map(label=>{
-          const bounds=label.getBoundingClientRect();
-          return {label:label.textContent,left:bounds.left,right:bounds.right};
-        }));
-      assert.equal(tickLabels[0]?.label,"第1月");
-      assert.equal(tickLabels.at(-1)?.label,`第${12*p.fiYears}月`);
-      assert.ok(tickLabels.every((tick,i)=>i===0||tick.left>=tickLabels[i-1].right),JSON.stringify(tickLabels));
-      assert.notEqual(spending,undefined,"spending is discoverable from the actual chart");
-      assert.equal(retirement.points.length,fi.months.length);
-      for(const [k,m] of fi.months.entries())near(Object.fromEntries(retirement.points[k][2])["月生活及住房支出"],scale(m.life+m.ownRent+m.propertyCost+m.mortgage,m.year,1),1e-6);
+      assert.equal(await page.getByRole("slider",{name:"退休每月收入、售股与投资税"}).count(),0);
+      assert.equal(await page.locator("#fiVisuals .analytic-card").count(),1);
+      const retirement=await scrub(page,"退休资金缺口与可动用资产");
+      assert.equal(retirement.points.length,fi.annual.length);
+      for(const [k,row] of fi.annual.entries()){
+        near(Object.fromEntries(retirement.points[k][2])["可动用资产"],scale(row.liquid,k+p.fiWorkYears),1e-6);
+        near(Object.fromEntries(retirement.points[k][2])["未融资缺口"],scale(row.short,k+p.fiWorkYears),1e-6);
+      }
       const start=fi.annual[0],end=fi.annual.at(-1);
       const cards=await page.locator("#fiCards article strong").allTextContents();
       [scale(start.total,p.fiWorkYears),scale(start.liquid,p.fiWorkYears),
@@ -224,14 +219,15 @@ test("P2 financial projections with independent synthetic UI oracles",{timeout:1
       if(i===3){
         // Nonhousing budget with 20% CPI plus NZ rent indexed separately at 1%.
         const expectedNominal=100*1.2+120*52/12*1.01;
-        near(number(String(spending)),expectedNominal/1.2**(13/12));
+        const first=fi.months[0];
+        near(first.life+first.ownRent+first.propertyCost+first.mortgage,expectedNominal,1e-6);
         await page.locator("#fiReal").uncheck();
-        const nominal=await scrub(page,"退休每月收入、售股与投资税");
-        near(number(String(Object.fromEntries(nominal.points[0][2])["月生活及住房支出"])),expectedNominal);
+        const nominal=await scrub(page,"退休资金缺口与可动用资产");
+        near(Object.fromEntries(nominal.points.at(-1)[2])["可动用资产"],fi.annual.at(-1).liquid/10000,1e-6);
         await page.reload();await page.locator("#fiCards article").last().waitFor();
         assert.equal(await page.locator("#fiReal").isChecked(),false);
         assert.match(await page.locator("#fiInflationLabel").innerText(),/20%/);
-        await save(page.locator("#fiVisuals .analytic-card").first(),"spending");
+        await save(page.locator("#fiVisuals .analytic-card").first(),"remaining-retirement-plot");
       }
       if(i===4){
         assert.match(await page.locator("#fiStatus").innerText(),/第 1 年、第 1 个月/);

@@ -2,7 +2,7 @@ import {mountDecision} from "./decision.mjs";
 import {connectFx} from "./fx.mjs";
 import {routeDefs,simulateRetirement} from "./model.mjs";
 import {loadSettings,storeSettings,retirementFields,fieldChoices,validValue,normalizeViews,storageKey,calculationReadiness,monetaryInputs,refreshMoneyInput,parseInputValue,recordMoneyEdit,displayInputValue} from "./parameters.mjs";
-import {renderChart,moneyScale,analyticPlot,retirementSuperTaxSeries,bindYearSlider,setYearSlider,updateContent} from "./view.mjs";
+import {renderChart,moneyScale,analyticPlot,bindYearSlider,setYearSlider,updateContent} from "./view.mjs";
 const $=id=>document.getElementById(id);
 let state=loadSettings(),result=null,routeResults=[];
 const fmt=new Intl.NumberFormat("zh-CN",{maximumFractionDigits:1,minimumFractionDigits:1});
@@ -39,21 +39,8 @@ function draw(){
   $("fiPeriod").textContent+=" "+message;
  }
  $("fiStatus").textContent=short===null?"模拟期内未出现退休资金缺口（并非保证财务自由）。":`首次资金缺口：辞职后第 ${Math.floor(short/12)+1} 年、第 ${short%12+1} 个月；${last.short<=1e-7?"期末缺口已弥补。":fmt.format(scale(last.short,result.workYears+n,10000))==="0.0"?`期末累计缺口 ${fmt.format(scale(last.short,result.workYears+n))} ${cur}。`:`期末累计缺口 ${value(last.short,n)} 万 ${cur}。`}`;
- const months=result.months;
- const monthLabels=months.map((_,i)=>"第"+(i+1)+"月");
- const selectedMonth=Math.max(0,Math.min(months.length-1,(selected-result.workYears)*12-1));
- const withdrawalChart=analyticPlot("退休每月收入、售股与投资税",cur+"/月"+(real?" · 今天购买力":""),[
-  {name:"实际卖出",color:"#0f766e",values:months.map(m=>scale(m.withdrawal,m.year))},
-  {name:"IBKR 股息",color:"#3e8de5",values:months.map(m=>scale(m.dividendCash,m.year))},
-  {name:"Super 养老金",color:"#d4a04b",values:months.map(m=>scale(m.superPension,m.year))},
-  ...(months.some(m=>m.kiwiPension>0)?[{name:"KiwiSaver 提款",color:"#19a889",values:months.map(m=>scale(m.kiwiPension,m.year))}]:[]),
-  {name:"月生活及住房支出",color:"#849bb3",values:months.map(m=>scale(m.life+m.ownRent+m.propertyCost+m.mortgage,m.year))},
-  {name:"IBKR 投资税",color:"#be185d",values:months.map(m=>scale(m.ibkrTax,m.year))},
-  {name:"Super 投资税",color:"#a78bfa",values:retirementSuperTaxSeries(months,scale)},
-  ...(months.some(m=>m.nzPensionTax>0)?[{name:"KiwiSaver 投资税",color:"#7899ad",values:months.map(m=>scale(m.nzPensionTax,m.year))}]:[]),
- ],monthLabels,selectedMonth).replace("</article>",'<p class="muted">Super 投资税合计股息税、CGT 和 Division 296；退休收入账户收益免税。年度附加税按财年均摊展示，模型仍在实际扣税月份扣除。</p></article>');
  const labels=result.annual.map(r=>r.year),cursor=Math.max(0,Math.min(n,selected-result.workYears)),unit="万 "+cur+(real?" · 今天购买力":""),line=(name,color,fn)=>({name,color,values:labels.map((y)=>fn(y))});
- updateContent($("fiVisuals"),withdrawalChart+analyticPlot("退休资金缺口与可动用资产",unit,[line("可动用资产","#0f766e",y=>scale(result.annual[y].liquid,result.workYears+y,10000)),line("未融资缺口","#d97587",y=>scale(result.annual[y].short,result.workYears+y,10000))],labels,cursor));
+ updateContent($("fiVisuals"),analyticPlot("退休资金缺口与可动用资产",unit,[line("可动用资产","#0f766e",y=>scale(result.annual[y].liquid,result.workYears+y,10000)),line("未融资缺口","#d97587",y=>scale(result.annual[y].short,result.workYears+y,10000))],labels,cursor));
  renderChart($("fiChart"),[{id:"净资产",color:"#2563eb",annual:result.annual},{id:"可动用资产",color:"#0f766e",annual:result.annual.map(r=>({...r,total:r.liquid}))}],{...p,years:n},chartOptions);
 }
 let lastKey=null;function recalc(){
