@@ -332,7 +332,7 @@ class App:
         if getattr(self.engine.broker,"snapshot_observer",None) is None:
             self.observe_pnl(self.history_account(),source)
         allowed = {"authenticated", "timestamp", "cash", "holdings", "nav_nzd", "leverage",
-                   "source", "quote_status", "quotes_partial", "cash_total_nzd", "nav_timestamp", "estimated_nav_nzd", "market_session", "positions_value_nzd", "live_mark_count", "delayed_mark_count", "last_mark_count", "market_data_down", "quote_timestamp", "mark_timestamp", "pnl_mark_count"}
+                   "source", "quote_status", "quotes_partial", "cash_total_nzd", "nav_timestamp", "estimated_nav_nzd", "market_session", "positions_value_nzd", "live_mark_count", "delayed_mark_count", "last_mark_count", "market_data_down", "quote_timestamp", "mark_timestamp", "pnl_mark_count", "daily_pnl_nzd", "daily_pnl_timestamp"}
         return {**{k: v for k, v in source.items() if k in allowed},
                 "paper": self.engine.broker.paper, "read_only": True}
 

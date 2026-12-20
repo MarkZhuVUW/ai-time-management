@@ -139,11 +139,11 @@ class BoundBroker:
             if identity and self.submitted:
                 if self.account and identity!=self.account:
                     raise TenantError("broker_identity_changed","账户身份发生变化，请退出并重新登录")
-                # If identity just came back, let an authenticated read win
-                # the race. A continuously cached identity needs a fresh read.
-                if not self.identity_at_loss:
-                    self.identity_at_loss=True
-                    return self._session_check()
+                # A cached identity can survive displacement. Prove the
+                # session with one authenticated read; if it fails, reset
+                # in this same call so the credentials the owner just
+                # entered are submitted once, not consumed by a bounce
+                # back to a session check that clears the form.
                 try:
                     self.snapshot()
                 except Rejected as exc:

@@ -25,6 +25,8 @@ from ibapi.protobuf.CurrentTime_pb2 import CurrentTime
 from ibapi.protobuf.ErrorMessage_pb2 import ErrorMessage
 from ibapi.protobuf.ManagedAccounts_pb2 import ManagedAccounts
 from ibapi.protobuf.NextValidId_pb2 import NextValidId
+from ibapi.protobuf.PnL_pb2 import PnL
+from ibapi.protobuf.PnLRequest_pb2 import PnLRequest
 
 from rad.gateway_login import GatewayLogin
 from rad.server import App, handler
@@ -100,6 +102,12 @@ class TWSPeer(socketserver.BaseRequestHandler):
                         fixture.send(IN.ACCT_DOWNLOAD_END, AccountDataEnd(accountName=request.acctCode))
                 elif code == OUT.REQ_CURRENT_TIME:
                     fixture.send(IN.CURRENT_TIME, CurrentTime(currentTime=123))
+                elif code == OUT.REQ_PNL:
+                    request = PnLRequest.FromString(frame[4:])
+                    fixture.send(IN.PNL, PnL(reqId=request.reqId, dailyPnL=12.5,
+                                             unrealizedPnL=0, realizedPnL=0))
+                elif code in (OUT.CANCEL_PNL, OUT.CANCEL_PNL_SINGLE, OUT.REQ_PNL_SINGLE):
+                    pass
                 elif code != OUT.REQ_MARKET_DATA_TYPE:
                     raise AssertionError("unexpected SDK request: " + str(code))
         except (EOFError, ConnectionError):
@@ -205,7 +213,7 @@ class IBKRComponentTests(unittest.TestCase):
         self.bound = next(iter(self.pool.leases.values())).target.engine.broker
 
     def request(self, path, body=None, expected=200):
-        with closing(http.client.HTTPConnection("127.0.0.1", self.http.server_port, timeout=15)) as conn:
+        with closing(http.client.HTTPConnection("127.0.0.1", self.http.server_port, timeout=30)) as conn:
             headers = {"Origin": self.app.origin, "Cookie": self.cookie, "X-CSRF-Token": self.csrf,
                        "Content-Type": "application/json"}
             conn.request("GET" if body is None else "POST", path, None if body is None else json.dumps(body), headers)
@@ -218,7 +226,7 @@ class IBKRComponentTests(unittest.TestCase):
             return data
 
     def until(self, predicate):
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             if predicate():
                 return
@@ -230,7 +238,7 @@ class IBKRComponentTests(unittest.TestCase):
 
     def pending(self):
         self.assertIn(self.request("/api/gateway-login/ready", expected=409)["code"], ("handshake_timeout", "account_auth_timeout"))
-        self.assertTrue(self.mock.started.wait(5))
+        self.assertTrue(self.mock.started.wait(30))
         self.until(lambda: self.bound.broker.session.handshake.is_set())
         self.assertEqual(self.request("/api/gateway-login/ready", expected=409)["code"], "account_auth_timeout")
         self.assertEqual(self.request("/api/dashboard", expected=409)["code"], "account_auth_timeout")

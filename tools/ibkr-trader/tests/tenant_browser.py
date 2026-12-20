@@ -118,7 +118,7 @@ def run():
                                     extended_source="IBKR mark" if quote["fallback"] else "Last trade" if phase=="Closed" else "Streaming")
                             if quote.get("valuation"):
                                 mark=float(quote["valuation"])/10
-                                pos.update(cost_basis_local="900",marked_value_local=quote["valuation"],marked_value_nzd=str(mark*20),
+                                pos.update(cost_basis_local="900",marked_value_local=quote["valuation"],marked_value_nzd=str(mark*20),value_nzd=str(mark*20),
                                     return_source="IBKR P&L",market_price=str(mark),change_percent=str(mark-100),
                                     regular_price=str(mark),regular_reference="100",regular_change_percent=str(mark-100),regular_source="IBKR mark")
                             route.fulfill(response=result,json=data)
@@ -127,8 +127,8 @@ def run():
                     try:
                         for nav,market in (("2223","2101"),("2224","2102"),("2225","2103")):
                             quote.update(nav=nav,market=market)
-                            expect(page.locator("#nav")).to_have_text(f"{int(nav):,}")
-                            expect(page.locator("#position-market-value-100")).to_have_text(f"NZ$ {int(market):,}")
+                            expect(page.locator("#nav")).to_have_text(f"{int(nav):,}.00")
+                            expect(page.locator("#position-market-value-100")).to_have_text(f"NZ$ {int(market):,}.00")
                             expect(page.locator("#holdings .position-change")).to_have_text("+1.25%")
                             expect(page.locator("#holdings .position-last")).to_have_text("USD 104")
                             expect(page.locator("#holdings .position-extended-price")).to_have_text(f"USD {int(market)/20:g}")
@@ -143,21 +143,22 @@ def run():
                         # Do not force the user back to an old scroll coordinate.
                         page.evaluate("window.scrollTo(0,0)")
                         quote.update(nav="2226",market="2104")
-                        expect(page.locator("#nav")).to_have_text("2,226")
+                        expect(page.locator("#nav")).to_have_text("2,226.00")
                         assert page.evaluate("window.scrollY")==0
                         quote.update(nav="2227",market="2106",fallback=True)
-                        expect(page.locator("#nav")).to_have_text("2,227")
-                        expect(page.locator("#position-market-value-100")).to_have_text("NZ$ 2,106")
+                        expect(page.locator("#nav")).to_have_text("2,227.00")
+                        expect(page.locator("#position-market-value-100")).to_have_text("NZ$ 2,106.00")
                         expect(page.locator("#holdings .position-last")).to_have_text("USD 104")
                         expect(page.locator("#holdings .position-extended-price")).to_have_text("USD 105.3")
                         expect(page.locator("#holdings .position-extended-change")).to_have_text("—")
                         expect(page.locator("#holdings .position-trend")).to_have_count(0)
                         quote.update(nav="2227",market="2110",estimate="2232",fallback=False)
-                        expect(page.locator("#nav")).to_have_text("2,232")
+                        # IBKR Net Liq verbatim: the local estimate never replaces it.
+                        expect(page.locator("#nav")).to_have_text("2,227.00")
                         expect(page.locator("#account-mode")).to_contain_text("IBKR Paper")
-                        expect(page.locator("#account-mode")).to_contain_text("Est. Net Liq")
+                        expect(page.locator("#account-mode")).to_contain_text("IBKR Net Liq")
                         expect(page.locator("#account-mode")).to_contain_text("Overnight")
-                        expect(page.locator("#holdings .position-weight")).to_have_text(f"{2110/2232*100:.2f}%")
+                        expect(page.locator("#holdings .position-weight")).to_have_text(f"{2110/2227*100:.2f}%")
                         quote.update(phase="Regular")
                         expect(page.locator("#holdings .position-last")).to_have_text("USD 105.5")
                         expect(page.locator("#holdings .position-change")).to_have_text("+2.00%")
@@ -168,7 +169,7 @@ def run():
                         expect(page.locator(".position-return")).to_have_text("+20.00%")
                         expect(page.locator(".position-change")).to_have_text("+8.00%")
                         expect(page.locator(".position-last")).to_have_text("USD 108")
-                        expect(page.locator("#position-market-value-100")).to_have_text("NZ$ 2,160")
+                        expect(page.locator("#position-market-value-100")).to_have_text("NZ$ 2,160.00")
                         expect(page.locator(".position-quote")).to_have_text("IBKR mark")
                         expect(page.locator(".position-sources")).to_have_count(0)
                         page.set_viewport_size({"width":320,"height":874})

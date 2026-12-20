@@ -47,8 +47,8 @@ class LiveFixture(FakeBroker):
                 "estimated_nav_nzd":self.estimate,"quote_timestamp":str(self.clock()+10),
                 "positions_value_nzd":self.mark,"live_mark_count":1,
                 "holdings":[
-                    {**result["holdings"][0],"marked_value_nzd":self.mark,"quote_status":"实时行情","last_price":"100"},
-                    {"conid":"101","symbol":"LARGER","currency":"USD","quantity":"1","marked_value_nzd":"205","value_nzd":"100"},
+                    {**result["holdings"][0],"marked_value_nzd":self.mark,"value_nzd":self.mark,"quote_status":"实时行情","last_price":"100"},
+                    {"conid":"101","symbol":"LARGER","currency":"USD","quantity":"1","marked_value_nzd":"205","value_nzd":"205"},
                     {"conid":"102","symbol":"UNKNOWN","currency":"USD","quantity":"1","value_nzd":None}
                 ]}
 
@@ -126,7 +126,7 @@ def run():
                     page.locator("#benchmark").select_option("sp500")
                     expect(page.locator("#benchmark-path")).to_have_attribute("d",re.compile("^M"))
                     expect(page.locator("#portfolio-path")).to_have_attribute("d","")
-                    expect(page.locator("#benchmark-return")).to_have_text("+10%")
+                    expect(page.locator("#benchmark-return")).to_have_text("+10.00%")
                     expect(page.locator("#matched-portfolio-metric")).to_be_hidden()
                     expect(page.locator("#benchmark-summary-period")).to_contain_text("Index only")
                     page.locator("#benchmark").select_option("")
@@ -149,36 +149,37 @@ def run():
                     while {"fd":"20260101","td":"20260103"} not in gap_calls and time.monotonic()<deadline:time.sleep(.05)
                     assert {"fd":"20260101","td":"20260103"} in gap_calls,gap_calls
                     # Real scheduled worker, not a manual run_once call. The UI discovers it.
-                    expect(page.locator("#profit")).to_have_text("NZ$ 50",timeout=30000)
-                    expect(page.locator("#profit-return")).to_have_text("+25%")
+                    expect(page.locator("#profit")).to_have_text("NZ$ 50.00",timeout=30000)
+                    expect(page.locator("#profit-return")).to_have_text("+25.00%")
                     expect(page.locator("#profit-return")).to_have_class("profit-return positive")
                     expect(page.locator("#profit-detail")).to_contain_text("Intraday (cash flows pending)")
                     # Only the indicative quote moves. No new statement, account
                     # callback, manual refresh, navigation or history reload.
-                    broker.estimate="260"
-                    expect(page.locator("#nav")).to_have_text("260",timeout=10000)
-                    expect(page.locator("#valuation-stamp")).to_contain_text("IBKR NAV NZ$ 250")
-                    expect(page.locator("#valuation-stamp")).to_contain_text("2026-01-04 11:00:10 ET")
-                    expect(page.locator("#profit")).to_have_text("NZ$ 60")
-                    expect(page.locator("#profit-return")).to_have_text("+30%")
+                    broker.estimate="260.00"
+                    page.wait_for_timeout(1500)
+                    expect(page.locator("#nav")).to_have_text("250.00")
+                    expect(page.locator("#valuation-stamp")).to_contain_text("IBKR NAV")
+                    broker.nav="260.00"
+                    expect(page.locator("#profit")).to_have_text("NZ$ 60.00")
+                    expect(page.locator("#profit-return")).to_have_text("+30.00%")
                     expect(page.locator("#daily-pnl-amount")).to_have_text("NZ$ +40.00")
                     expect(page.locator("#daily-pnl-return")).to_have_text("+18.18%")
                     page.locator("#chart").press("ArrowRight")
                     page.locator("#chart").press("ArrowRight")
-                    expect(page.locator("#chart-tooltip")).to_contain_text("2026-01-04 · Portfolio 30%")
-                    broker.estimate="270"
-                    expect(page.locator("#profit-return")).to_have_text("+35%",timeout=10000)
-                    expect(page.locator("#chart-tooltip")).to_contain_text("2026-01-04 · Portfolio 35%")
+                    expect(page.locator("#chart-tooltip")).to_contain_text("2026-01-04 · Portfolio 30.00%")
+                    broker.nav="270"
+                    expect(page.locator("#profit-return")).to_have_text("+35.00%",timeout=10000)
+                    expect(page.locator("#chart-tooltip")).to_contain_text("2026-01-04 · Portfolio 35.00%")
                     page.locator('[data-page="calendar"]').click()
                     expect(page.locator('[data-date="2026-01-04"] .pnl-cell-return')).to_have_text("+22.73%")
-                    broker.estimate="242"
+                    broker.nav="242"
                     expect(page.locator('[data-date="2026-01-04"] .pnl-cell-return')).to_have_text("+10.00%",timeout=10000)
                     page.locator('[data-page="overview"]').click()
                     expect(page.locator("#daily-pnl-return")).to_have_text("+10.00%")
-                    expect(page.locator("#profit-return")).to_have_text("+21%")
-                    broker.estimate=None
-                    expect(page.locator("#nav")).to_have_text("250",timeout=10000)
-                    expect(page.locator("#profit-return")).to_have_text("+25%")
+                    expect(page.locator("#profit-return")).to_have_text("+21.00%")
+                    broker.estimate=None;broker.nav="250"
+                    expect(page.locator("#nav")).to_have_text("250.00",timeout=10000)
+                    expect(page.locator("#profit-return")).to_have_text("+25.00%")
                     expect(page.locator("#valuation-stamp")).to_contain_text("2026-01-04 11:00:00 ET")
                     page.locator('[data-range="YTD"]').click()
                     expected_profit=page.locator("#profit").inner_text()
@@ -199,10 +200,10 @@ def run():
                     expect(page.locator("#flex-token")).to_have_value("")
                     expect(page.locator("#portfolio-path")).to_have_attribute("d",re.compile("^M.*L"))
                     expect(page.locator("#live-position-value")).to_have_count(0)
-                    expect(page.locator("#position-market-value-100")).to_have_text("NZ$ 200")
+                    expect(page.locator("#position-market-value-100")).to_have_text("NZ$ 200.00")
                     expect(page.locator("#holdings .position > div:first-child > strong")).to_have_text(["LARGER","TEST","UNKNOWN"])
                     expect(page.get_by_role("columnheader",name="Net Liq %",exact=True)).to_be_visible()
-                    expect(page.locator(".position-weight")).to_have_text(["82%","80%","—"])
+                    expect(page.locator(".position-weight")).to_have_text(["82.00%","80.00%","—"])
                     assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
                     # Changes from broker are reflected by polling, without clicks.
                     expect(page.locator("#updated")).to_have_count(0)
@@ -210,9 +211,9 @@ def run():
                     page.evaluate("""() => { window.quoteAnimations=[]; window.quoteFrames=[]; const original=Element.prototype.animate; Element.prototype.animate=function(...args){window.quoteAnimations.push(this.id); if(this.id==='nav')window.quoteFrames.push({frames:args[0],duration:args[1].duration});return original.apply(this,args)} }""")
                     requests=[]
                     page.on("request",lambda r:requests.append(time.monotonic()) if r.url.endswith("/api/dashboard") else None)
-                    broker.nav="260";broker.mark="210"
-                    expect(page.locator("#nav")).to_have_text("260",timeout=15000)
-                    expect(page.locator("#position-market-value-100")).to_have_text("NZ$ 210")
+                    broker.nav="260.00";broker.mark="210"
+                    expect(page.locator("#nav")).to_have_text("260.00",timeout=15000)
+                    expect(page.locator("#position-market-value-100")).to_have_text("NZ$ 210.00")
                     expect(page.locator("#holdings .position > div:first-child > strong")).to_have_text(["TEST","LARGER","UNKNOWN"])
                     expect(page.locator(".position-weight")).to_have_text(["80.77%","78.85%","—"])
                     assert {"nav","profit","profit-return","position-market-value-100"}.issubset(set(page.evaluate("window.quoteAnimations")))
@@ -223,21 +224,21 @@ def run():
                     page.evaluate("window.quoteAnimations=[]")
                     # NAV-only movement must update allocations, not flash unchanged holdings.
                     broker.nav="250"
-                    expect(page.locator(".position-weight")).to_have_text(["84%","82%","—"],timeout=10000)
+                    expect(page.locator(".position-weight")).to_have_text(["84.00%","82.00%","—"],timeout=10000)
                     assert set(page.evaluate("window.quoteAnimations"))=={"nav","profit","profit-return"}
-                    broker.nav="260"
+                    broker.nav="260.00"
                     expect(page.locator(".position-weight")).to_have_text(["80.77%","78.85%","—"],timeout=10000)
-                    expect(page.locator("#profit")).to_have_text("NZ$ 60")
-                    expect(page.locator("#profit-return")).to_have_text("+30%")
+                    expect(page.locator("#profit")).to_have_text("NZ$ 60.00")
+                    expect(page.locator("#profit-return")).to_have_text("+30.00%")
                     broker.nav="190"
-                    expect(page.locator("#profit-return")).to_have_text("-5%",timeout=15000)
+                    expect(page.locator("#profit-return")).to_have_text("-5.00%",timeout=15000)
                     expect(page.locator("#profit-return")).to_have_class("profit-return negative")
-                    broker.nav="260"
-                    expect(page.locator("#profit-return")).to_have_text("+30%",timeout=15000)
+                    broker.nav="260.00"
+                    expect(page.locator("#profit-return")).to_have_text("+30.00%",timeout=15000)
                     page.locator("#benchmark").select_option("nasdaq100")
                     expect(page.locator("#benchmark-path")).to_have_attribute("d",re.compile("^M.*L"))
-                    expect(page.locator("#benchmark-return")).to_have_text("+10%")
-                    expect(page.locator("#matched-portfolio-return")).to_have_text("+10%")
+                    expect(page.locator("#benchmark-return")).to_have_text("+10.00%")
+                    expect(page.locator("#matched-portfolio-return")).to_have_text("+10.00%")
                     expect(page.locator("#matched-portfolio-metric")).to_be_visible()
                     expect(page.locator("#benchmark-summary-name")).to_have_text("Nasdaq 100")
                     expect(page.locator("#benchmark-summary-period")).to_contain_text("2026-01-01 — 2026-01-03")
@@ -262,13 +263,13 @@ def run():
                     expect(page.locator('[data-range="YTD"]')).to_have_class('selected')
                     page.locator('[data-range="ALL"]').click()
                     page.evaluate("window.testIndexOption=document.querySelector('#benchmark option[value=nasdaq100]')")
-                    broker.nav="261"
-                    expect(page.locator("#nav")).to_have_text("261",timeout=15000)
-                    expect(page.locator("#profit")).to_have_text("NZ$ 61")
+                    broker.nav="261.00"
+                    expect(page.locator("#nav")).to_have_text("261.00",timeout=15000)
+                    expect(page.locator("#profit")).to_have_text("NZ$ 61.00")
                     assert page.evaluate("window.testIndexOption===document.querySelector('#benchmark option[value=nasdaq100]')")
                     expect(page.locator("#benchmark")).to_have_value("nasdaq100")
-                    broker.nav="260"
-                    expect(page.locator("#profit")).to_have_text("NZ$ 60",timeout=15000)
+                    broker.nav="260.00"
+                    expect(page.locator("#profit")).to_have_text("NZ$ 60.00",timeout=15000)
                     page.locator("#chart").scroll_into_view_if_needed()
                     box=page.locator("#chart").bounding_box()
                     page.touchscreen.tap(box["x"]+box["width"]*.95,box["y"]+box["height"]*.4)
@@ -279,7 +280,7 @@ def run():
                     assert calls==["SendRequest","GetStatement"]*2
                     page.reload()
                     expect(page.locator("#flex-status")).to_contain_text("flex_1012",timeout=15000)
-                    expect(page.locator("#profit")).to_have_text("NZ$ 60")
+                    expect(page.locator("#profit")).to_have_text("NZ$ 60.00")
                     # A successful retry clears the error; disabling removes credentials only.
                     reports.append(NEXT_XML);now[0]+=21601
                     wait_worker(sync,"ready")
@@ -287,11 +288,11 @@ def run():
                     page.reload()
                     expect(page.locator("#flex-status")).to_contain_text("自动同步正常")
                     expect(page.locator("#trades")).to_have_count(0)
-                    expect(page.locator("#profit")).to_have_text("NZ$ 35")
+                    expect(page.locator("#profit")).to_have_text("NZ$ 35.00")
                     expect(page.locator("#daily-pnl-amount")).to_have_text("NZ$ +15.00")
                     expect(page.locator("#daily-pnl-return")).to_have_text("+6.00%")
                     expect(page.locator("#daily-pnl-detail")).to_contain_text("Confirmed 2026-01-04")
-                    expect(page.locator("#profit-detail")).to_contain_text("Net Deposits & Withdrawals NZ$ 230")
+                    expect(page.locator("#profit-detail")).to_contain_text("Net Deposits & Withdrawals NZ$ 230.00")
                     expect(page.locator("#profit-detail")).not_to_contain_text("Intraday (cash flows pending)")
                     assert store.read("U123")["portfolio"][-1]["deposits"]=="230"
                     with page.expect_response(lambda r:r.url.endswith("/api/history/sync")) as disabled:

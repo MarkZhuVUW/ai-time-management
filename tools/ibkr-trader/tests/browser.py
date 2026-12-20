@@ -76,12 +76,12 @@ def run():
                 assert page.locator('#gateway-frame').get_attribute('src') in (None,'about:blank')
                 assert not gateway_requests
                 page.locator('#password').fill('test-pass');page.get_by_role('button',name='进入终端').click()
-                expect(page.locator('#nav')).to_have_text('4,000');expect(page.locator('#leverage')).to_have_text('0.5×')
+                expect(page.locator('#nav')).to_have_text('4,000.00');expect(page.locator('#leverage')).to_have_text('0.50×')
                 # Simulate a hot static release while the mobile app stays open.
                 # Its next normal read reloads the page, preserving authentication.
                 with page.expect_navigation(timeout=15000):
                     release[0]='b'*40
-                expect(page.locator('#nav')).to_have_text('4,000')
+                expect(page.locator('#nav')).to_have_text('4,000.00')
                 expect(page.locator('#login-card')).to_be_hidden()
 
                 # A steady NAV must still show a polling indicator, not a fake price move.
@@ -383,11 +383,11 @@ def run():
                 expect(page.locator('[data-range="ALL"]')).to_have_text('Since Inception')
                 expect(page.locator('#performance-title')).to_have_text('Investment P&L — Available History')
                 expect(page.locator('#profit-detail')).to_contain_text('Lifetime net deposits unverified')
-                expect(page.locator('#profit')).to_have_text('NZ$ 1,000')
+                expect(page.locator('#profit')).to_have_text('NZ$ 1,000.00')
                 page.locator('#benchmark').select_option('sp500');expect(page.locator('#benchmark-path')).to_have_attribute('d',__import__('re').compile('M'))
                 page.locator('#chart').scroll_into_view_if_needed();box=page.locator('#chart').bounding_box();page.touchscreen.tap(box['x']+box['width']*.8,box['y']+80)
                 expect(page.locator('#chart-tooltip')).to_contain_text('2026-03-01')
-                page.locator('[data-range="30"]').click();expect(page.locator('#profit')).to_have_text('NZ$ 500')
+                page.locator('[data-range="30"]').click();expect(page.locator('#profit')).to_have_text('NZ$ 500.00')
                 page.locator('[data-range="ALL"]').click()
                 # Regression: a full withdrawal after an index loss must not
                 # permanently cut off any benchmark, even after years without capital.
@@ -402,11 +402,11 @@ def run():
                 page.set_viewport_size({'width':402,'height':874})
                 with page.expect_response(lambda resp:resp.url.endswith('/api/history') and resp.status==200):
                     page.locator('#refresh').click()
-                expect(page.locator('#profit-return')).to_have_text('+20%')
+                expect(page.locator('#profit-return')).to_have_text('+20.00%')
                 for key in ids:
                     page.locator('#benchmark').select_option(key)
-                    expect(page.locator('#matched-portfolio-return')).to_have_text('+20%')
-                    expect(page.locator('#benchmark-return')).to_have_text('+120%')
+                    expect(page.locator('#matched-portfolio-return')).to_have_text('+20.00%')
+                    expect(page.locator('#benchmark-return')).to_have_text('+120.00%')
                     expect(page.locator('#benchmark-summary-period')).to_contain_text('2023-01-04 — 2025-01-03')
                     expect(page.locator('#benchmark-summary-period')).to_contain_text('NZD time-weighted return (TWR)')
                     path=page.locator('#benchmark-path').get_attribute('d')
@@ -423,15 +423,15 @@ def run():
                     page.locator('#refresh').click()
                 for key in ids:
                     page.locator('#benchmark').select_option(key)
-                    expect(page.locator('#matched-portfolio-return')).to_have_text('+20%')
-                    expect(page.locator('#benchmark-return')).to_have_text('+120%')
+                    expect(page.locator('#matched-portfolio-return')).to_have_text('+20.00%')
+                    expect(page.locator('#benchmark-return')).to_have_text('+120.00%')
                     expect(page.locator('#portfolio-label')).to_have_text('Portfolio · TWR')
                     path=page.locator('#benchmark-path').get_attribute('d')
                     assert path.count('M')==1 and 'L880.00,' in path,path
                 history.write_text(json.dumps(history_fixture()))
                 with page.expect_response(lambda resp:resp.url.endswith('/api/history') and resp.status==200):
                     page.locator('#refresh').click()
-                expect(page.locator('#profit')).to_have_text('NZ$ 1,000')
+                expect(page.locator('#profit')).to_have_text('NZ$ 1,000.00')
                 page.locator('#benchmark').select_option('sp500')
                 expect(page.locator('#order-form')).to_have_count(0)
                 expect(page.locator('#submit-order')).to_have_count(0)
@@ -441,7 +441,7 @@ def run():
                     broker.cash={}
                     page.locator('#refresh').click()
                     expect(page.locator('#cash')).to_have_text('Cash unavailable')
-                    expect(page.locator('#nav')).to_have_text('4,000')
+                    expect(page.locator('#nav')).to_have_text('4,000.00')
                     expect(page.locator('#connection')).to_have_text('只读已连接')
                 finally:
                     broker.cash=saved_cash

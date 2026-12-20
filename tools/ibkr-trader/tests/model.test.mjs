@@ -43,14 +43,14 @@ test('only fresh confirmed flow history receives a provisional live point',()=>{
 
 test('positions sort by displayed NZD market value descending, unknown last',()=>{
  const a=[{symbol:'A',value_nzd:'900',marked_value_nzd:'100'},{symbol:'B',value_nzd:'200'},{symbol:'C',value_nzd:null},{symbol:'D',value_nzd:'-50'},{symbol:'E',value_nzd:'0'},{symbol:'F',value_nzd:'200'}];
- assert.deepEqual(sortPositions(a).map(x=>x.symbol),['B','F','A','E','D','C']);
+ assert.deepEqual(sortPositions(a).map(x=>x.symbol),['A','B','F','E','D','C']);
  assert.equal(a[0].symbol,'A');
  a[0].marked_value_nzd='300';
  assert.equal(sortPositions(a)[0].symbol,'A');
 });
 
 test('net liq allocation uses displayed market value and actual NAV',()=>{
- assert.equal(netLiqPercent({marked_value_nzd:'210',value_nzd:'200'},'250'),84);
+ assert.equal(netLiqPercent({marked_value_nzd:'210',value_nzd:'200'},'250'),80);
  assert.equal(netLiqPercent({value_nzd:'200'},'400'),50);
  assert.equal(netLiqPercent({value_nzd:'-50'},'200'),-25);
  assert.equal(netLiqPercent({value_nzd:'300'},'200'),150);

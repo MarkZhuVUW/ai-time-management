@@ -237,3 +237,12 @@ nav button[aria-current="page"]{background:#263d2b;color:var(--accent);border-co
 
 .pnl-cell-mover{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:clamp(8px,1.4vw,11px);font-weight:600;letter-spacing:.1px;opacity:.92}
 @media(max-width:650px){.pnl-cell-mover{font-size:8px}.pnl-year-grid .pnl-cell-mover{font-size:10px}}
+
+/* Progressive disclosure: key figure first, small print one tap away. */
+.inline-details{margin:6px 0}
+.inline-details>summary,.strategy-more>summary{cursor:pointer;list-style:none;display:inline-flex;align-items:center;min-height:44px;padding:4px 12px;border:1px solid var(--line,#2a2f3a);border-radius:999px;font-size:.85em;opacity:.9}
+.inline-details>summary::-webkit-details-marker,.strategy-more>summary::-webkit-details-marker{display:none}
+.inline-details[open]>summary,.strategy-more[open]>summary{margin-bottom:8px}
+.strategy-more{margin:8px 0}
+.periods button,.pnl-switch button{min-height:44px}
+button,select,input{min-height:44px}

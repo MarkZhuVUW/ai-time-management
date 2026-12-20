@@ -1,16 +1,23 @@
 export const benchmarkNames = {sp500:'S&P 500',nasdaq100:'Nasdaq 100',dax:'DAX',csi300:'CSI 300',hsi:'Hang Seng',nikkei225:'Nikkei 225',kospi:'KOSPI',asx200:'ASX 200',nzx50:'NZX 50'};
+// Authoritative-source rule (owner): display the same figures IBKR
+// displays. The IBKR portfolio value is verbatim; a locally marked
+// estimate is only a fallback when IBKR's value is unavailable, and the
+// two never alternate for the same figure.
+export function positionValue(position) {
+  for(const raw of [position?.value_nzd,position?.marked_value_nzd]){
+    if(raw!=null&&raw!==''&&Number.isFinite(Number(raw)))return {value:Number(raw),estimated:raw===position.marked_value_nzd&&position.value_nzd==null};
+  }
+  return {value:null,estimated:false};
+}
 export function sortPositions(positions) {
   // Same NZD amount as displayed; unavailable values last. Do not mutate broker data.
-  const value=p=>{
-    const n=p.marked_value_nzd??p.value_nzd;
-    return n==null||n===''||!Number.isFinite(Number(n))?-Infinity:Number(n);
-  };
+  const value=p=>positionValue(p).value??-Infinity;
   return [...positions].sort((a,b)=>value(b)-value(a)||String(a.symbol).localeCompare(String(b.symbol))||String(a.conid).localeCompare(String(b.conid)));
 }
 export function netLiqPercent(position,nav) {
-  const raw=position.marked_value_nzd??position.value_nzd;
-  if(raw==null||raw===''||nav==null||nav==='')return null;
-  const value=Number(raw),denominator=Number(nav);
+  const {value}=positionValue(position);
+  if(value===null||nav==null||nav==='')return null;
+  const denominator=Number(nav);
   if(!Number.isFinite(value)||!Number.isFinite(denominator)||denominator<=0)return null;
   const percent=value/denominator*100;
   return Number.isFinite(percent)?percent:null;
@@ -26,9 +33,13 @@ const valuationClock = new Intl.DateTimeFormat('en-CA',{
 // One valuation per dashboard response. Use only timestamps of inputs to
 // that valuation. A later cash callback or HTTP poll is not a newer mark.
 export function accountValuation(account) {
+  // IBKR NetLiquidation verbatim whenever present; the local estimate is
+  // a marked fallback only, never alternating with the IBKR figure.
+  const official=account?.nav_nzd;
+  const hasOfficial=official!=null&&official!==''&&Number.isFinite(Number(official))&&Number(official)>0;
   const estimate=account?.estimated_nav_nzd;
-  const estimated=Number.isFinite(Number(estimate))&&Number(estimate)>0;
-  const nav=estimated?estimate:account?.nav_nzd;
+  const estimated=!hasOfficial&&Number.isFinite(Number(estimate))&&Number(estimate)>0;
+  const nav=hasOfficial?official:estimated?estimate:official;
   const seconds=value=>{
     const n=Number(value);
     return n>0&&Number.isFinite(new Date(n*1000).getTime())?n:0;
@@ -71,6 +82,70 @@ export function gain(points, inception=false) {
   const amount = finite(last.value)-(inception?0:finite(first.value))-deposits;
   const capital = (inception?0:finite(first.value))+deposits;
   return {amount,percent: capital>0 ? amount/capital*100 : null,deposits,start:first.date,end:last.date};
+}
+/** IBKR PortfolioAnalyst TWR: geometrically linked daily factors
+ * ending NAV / (opening NAV + net external cash flow). Verified against
+ * IBKR's white-paper example (BMV 4,629,129.14, EMV 4,197,829.64,
+ * CF -225,000 -> -4.68%). Inception: the first funded close is measured
+ * against its own net deposits, so a flat unfunded lead-in adds nothing.
+ * Multi-day statement gaps form one factor (flows inside the gap are
+ * treated as opening flows, a labelled approximation). Invalid capital
+ * restarts the chain instead of manufacturing a return. A provisional
+ * intraday endpoint is included but flagged, with the confirmed-only
+ * figure reported alongside so the two are never conflated. */
+export function twr(points,inception=false){
+  if(!points||points.length<1)return null;
+  let growth=1,started=null,restarted=false,intervals=0,funded=false,confirmedGrowth=null,confirmedEnd=null;
+  const factor=(capital,nav)=>{
+    if(capital>0&&nav>=0)return nav/capital;
+    if(capital===0&&nav===0)return 1;
+    return null;
+  };
+  for(let i=0;i<points.length;i++){
+    const p=points[i],nav=finite(p.value);
+    let f=null;
+    if(i===0){
+      if(inception)f=factor(finite(p.deposits),nav);
+      else if(nav>0){started=p.date;continue;}
+      else continue;
+    }else{
+      const prior=points[i-1];
+      if(started===null&&!inception){if(nav>0)started=p.date;continue;}
+      f=factor(finite(prior.value)+finite(p.deposits)-finite(prior.deposits),nav);
+    }
+    if(f===null||!Number.isFinite(f)){
+      growth=1;intervals=0;funded=false;restarted=true;started=nav>0?p.date:null;continue;
+    }
+    if(nav>0)funded=true;
+    if(started===null)started=inception?points[0].date:p.date;
+    growth*=f;intervals++;
+    if(!p.provisional){confirmedGrowth=growth;confirmedEnd=p.date;}
+  }
+  if(started===null||!intervals||!funded)return null;
+  const last=points.at(-1);
+  return {percent:(growth-1)*100,start:started,end:last.date,restarted,intervals,
+    provisional:last.provisional===true,
+    confirmedPercent:confirmedGrowth===null?null:(confirmedGrowth-1)*100,confirmedEnd};
+}
+/** Cumulative TWR curve for the portfolio line (same factors as twr()). */
+export function twrCurve(points,inception=false){
+  const out=[];let growth=1,started=false;
+  for(let i=0;i<points.length;i++){
+    const p=points[i],nav=finite(p.value);
+    if(i===0&&!inception){if(nav>0){started=true;out.push({date:p.date,value:0});}continue;}
+    const capital=i===0?finite(p.deposits)
+      :finite(points[i-1].value)+finite(p.deposits)-finite(points[i-1].deposits);
+    if(capital>0&&nav>=0){growth*=nav/capital;started=true;}
+    else if(capital===0&&nav===0){/* unfunded, no return */}
+    else{growth=1;started=nav>0;if(started)out.push({date:p.date,value:0,restarted:true});continue;}
+    if(started)out.push({date:p.date,value:(growth-1)*100,...(p.provisional?{provisional:true}:{})});
+  }
+  return out;
+}
+/** Monotonic snapshot gate: an older or duplicate response never
+ * overwrites a newer applied snapshot. */
+export function shouldApplySnapshot(appliedSeq,incomingSeq){
+  return Number.isFinite(incomingSeq)&&incomingSeq>(appliedSeq??0);
 }
 export function portfolioCurve(points,inception=false) {
   if (points.length < 2) return [];
@@ -324,6 +399,23 @@ export function accountDailyPnl(points, nav, day, confirmedThrough) {
   }catch{return null;}
 }
 
+/** Daily P&L figure with one authoritative source: IBKR's account
+ * Daily P&L verbatim when reported; the NAV-difference estimate only as
+ * a labelled fallback. Once IBKR has reported, a stale IBKR value is
+ * shown marked stale rather than alternating back to the estimate. */
+export function dailyPnlFigure(account,points,confirmedThrough,now=Date.now()/1000){
+  const raw=account?.daily_pnl_nzd;
+  if(raw!=null&&raw!==''&&Number.isFinite(Number(raw))){
+    const amount=Number(raw),nav=Number(account?.nav_nzd);
+    const prior=Number.isFinite(nav)?nav-amount:null;
+    const stamp=Number(account?.daily_pnl_timestamp);
+    return {amount,percent:prior>0?amount/prior*100:null,source:'IBKR',
+      stale:!(Number.isFinite(stamp)&&stamp>0&&now-stamp<=180),provisional:false};
+  }
+  const valuation=accountValuation(account);
+  const estimate=accountDailyPnl(points,valuation.nav,valuation.date,confirmedThrough);
+  return estimate?{...estimate,source:'estimate',stale:false}:null;
+}
 /** Open-position price return in its trading currency, excluding historical FX,
  * dividends and realized trades. Current FX is not a historical cost basis. */
 export function positionCostReturn(position){

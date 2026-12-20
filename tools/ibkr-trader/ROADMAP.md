@@ -49,6 +49,23 @@ default-off behind separate private-config opt-ins plus the global halt.
    Paper-toggle releases with execution default-off. Owner-verified
    Paper/Live acceptance, the one-time bridge-jar refresh dispatch, and
    Paper Flex configuration remain.
+7. **Review shipment — Live (master 79a3cf8, 2026-12-21).** Full-project
+   review fixes (money path, security/concurrency, UI, deploy), Trade
+   History removal per owner correction, calendar top mover/loser.
+   CI verify/privacy/connection-diagnostics/Oracle deploy green; only the
+   known stale production-acceptance probe red (private-route area,
+   untouched).
+8. **Pass-2 review + owner bug fixes — Implemented 2026-12-21.**
+   Headline return is now IBKR-methodology TWR (was simple return, the
+   cause of the Since-Inception mismatch vs IBKR); displayed Net Liq,
+   Daily P&L (account reqPnL), cash and position values are IBKR-reported
+   verbatim with local estimates only as marked fallback, never
+   alternating (jumping-numbers fix, plus monotonic snapshot sequencing
+   and consistent decimals); displaced-session re-login restores data
+   with one credential entry; every screen simplified with key figures
+   first and small print behind expandable 详情/Details; flaky-test
+   hardening (real-HTTP component polling deadlines). Execution remains
+   default-off both modes.
 
 Detailed progress and acceptance gates are in
 [TRADING_STRATEGIES_ROADMAP.md](TRADING_STRATEGIES_ROADMAP.md). No actual

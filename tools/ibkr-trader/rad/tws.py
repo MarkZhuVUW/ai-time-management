@@ -220,7 +220,7 @@ def account_leverage(summary, values, nav):
 
 CALLBACKS = ("nextValidId", "managedAccounts", "connectionClosed", "error", "accountSummary",
              "accountSummaryEnd", "updateAccountValue", "updatePortfolio", "accountDownloadEnd",
-             "marketDataType", "tickPrice", "tickString", "currentTime", "pnlSingle", "historicalData", "historicalDataEnd",
+             "marketDataType", "tickPrice", "tickString", "currentTime", "pnlSingle", "pnl", "historicalData", "historicalDataEnd",
              "openOrder", "openOrderEnd", "orderStatus", "completedOrder", "completedOrdersEnd",
              "execDetails", "execDetailsEnd", "commissionAndFeesReport",
              "contractDetails", "contractDetailsEnd")
@@ -261,6 +261,7 @@ class Session:
         self.summary_id = 73101
         self.quote_sequence = 73200
         self.pnl_requests = {}
+        self.account_pnl = None  # IBKR account Daily P&L, verbatim
         self.history_requests = {}
         self.history_cache = {}
         self.history_attempts = {}
@@ -323,6 +324,9 @@ class Session:
 
             if req_id in self.quotes:
                 self.quotes[req_id]["error"] = int(code)
+            if self.account_pnl and self.account_pnl.get("req_id") == req_id:
+                self.account_pnl.pop("amount", None)
+                self.account_pnl.pop("received", None)
             if req_id in self.pnl_requests:
                 self.pnl_requests[req_id].pop("amount", None)
                 self.pnl_requests[req_id].pop("valuation", None)
@@ -423,6 +427,47 @@ class Session:
             except Rejected:row.pop("amount",None)
             try:row["valuation"]=(number(pos),positive(value),number(unrealizedPnL))
             except Rejected:row.pop("valuation",None)
+
+    def pnl(self, req_id, dailyPnL, unrealizedPnL, realizedPnL):
+        # IBKR account-level Daily P&L in base currency, displayed verbatim.
+        with self.mutex:
+            if not self.account_pnl or self.account_pnl.get("req_id") != req_id:
+                return
+            try:
+                self.account_pnl = {**self.account_pnl,
+                                    "amount": str(number(dailyPnL)),
+                                    "received": self.clock()}
+            except Rejected:
+                self.account_pnl.pop("amount", None)
+
+    def subscribe_account_pnl(self, account):
+        if not callable(getattr(self.client, "reqPnL", None)):
+            return
+        with self.mutex:
+            current = self.account_pnl
+            if current and current.get("account") == account:
+                return
+            if current:
+                try:self.client.cancelPnL(current["req_id"])
+                except Exception:pass
+            req_id = self.quote_sequence; self.quote_sequence += 1
+            self.account_pnl = {"req_id": req_id, "account": account, "requested": self.clock()}
+            try:
+                self.client.reqPnL(req_id, account, "")
+            except Exception as exc:
+                event("sdk_error", stage="account_pnl_subscribe", error_type=type(exc).__name__)
+
+    def account_daily_pnl(self, account):
+        # Keep the last IBKR-reported value (with its timestamp) instead of
+        # dropping to a local estimate between callbacks; the UI marks it
+        # stale. A value from a previous account/session is never reused.
+        with self.mutex:
+            row = self.account_pnl
+            if not row or row.get("account") != account or "amount" not in row:
+                return None, None
+            if self.clock() - row["received"] > 4 * 86400:
+                return None, None
+            return row["amount"], row["received"]
 
     def cancel_daily_pnl(self, req_id):
         self.pnl_requests.pop(req_id, None)
@@ -1094,6 +1139,8 @@ class TWSReader:
                 event("cash_missing",code="cash_missing")
             self.session.subscribe(positions)
             self.session.subscribe_daily_pnl(self.account, positions)
+            self.session.subscribe_account_pnl(self.account)
+            account_daily, account_daily_at = self.session.account_daily_pnl(self.account)
             self.session.request_quote_history(positions)
             daily_pnl=self.session.daily_pnl_values(self.account)
             quote_history=self.session.quote_history_values()
@@ -1259,6 +1306,7 @@ class TWSReader:
                     "cash_total_nzd": cash_total_nzd, "holdings": holdings, "nav_nzd": str(nav), "leverage": account_leverage(summary,values,nav),
                     "estimated_nav_nzd":estimated_nav,"market_session":us_market_session(now),
                     "pnl_mark_count":pnl_count,"mark_timestamp":mark_time,
+                    "daily_pnl_nzd":account_daily,"daily_pnl_timestamp":account_daily_at,
                     "nav_timestamp": str(nav_time) if nav_time is not None else None,
                     "positions_value_nzd": str(marked_total) if marked_complete else None, "live_mark_count":live_count,
                     "delayed_mark_count":delayed_count,"last_mark_count":last_count,"market_data_down":self.session.market_data_down,"quote_timestamp":str(quote_time) if quote_time is not None else None,

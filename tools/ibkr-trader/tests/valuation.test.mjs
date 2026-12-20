@@ -14,9 +14,12 @@ const through=history.at(-1).date;
 
 test('a quote crosses NY midnight without re-dating the official NAV',()=>{
   assert.deepEqual(accountValuation(data),{nav:'250',estimated:false,date:'2026-01-03',time:'23:59:50'});
+  // IBKR Net Liq is verbatim; a local estimate never replaces or re-dates it.
   assert.deepEqual(accountValuation({...data,estimated_nav_nzd:'260'}),
-    {nav:'260',estimated:true,date:'2026-01-04',time:'00:00:01'});
+    {nav:'250',estimated:false,date:'2026-01-03',time:'23:59:50'});
   assert.equal(accountValuation({...data,estimated_nav_nzd:'260',nav_timestamp:today,quote_timestamp:yesterday}).date,'2026-01-04');
+  assert.deepEqual(accountValuation({estimated_nav_nzd:'260',quote_timestamp:today,timestamp:today}),
+    {nav:'260',estimated:true,date:'2026-01-04',time:'00:00:01'});
   assert.equal(accountValuation({timestamp:seconds('2026-06-01T04:01:02Z')}).time,'00:01:02');
   assert.equal(accountValuation(null).date,'');
   assert.equal(accountValuation({nav_timestamp:'bad',timestamp:1e25}).date,'');
@@ -25,9 +28,9 @@ test('a quote crosses NY midnight without re-dating the official NAV',()=>{
   }
 });
 
-test('estimate-only changes move the daily, YTD, inception and chart endpoints together',()=>{
+test('IBKR NAV changes move the daily, YTD, inception and chart endpoints together',()=>{
   for(const estimate of [250,260,270,198]){
-    const {nav,date}=accountValuation({...data,estimated_nav_nzd:String(estimate)});
+    const {nav,date}=accountValuation({...data,nav_nzd:String(estimate),nav_timestamp:today,estimated_nav_nzd:'999'});
     const points=liveHistory(history,nav,date,through);
     const daily=accountDailyPnl(history,nav,date,through);
     const calendar=calendarPeriods(points,true);

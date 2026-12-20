@@ -1,6 +1,6 @@
 # Trading Strategies — Roadmap and Progress
 
-Last reviewed: 2026-12-21
+Last reviewed: 2026-12-21 (pass-2 review shipment)
 
 ## Status
 
@@ -29,7 +29,11 @@ Paper mode cannot be proven, and the reader uses the Paper API port (4002
 by default) with identity-prefix verification. The bridge jar is refreshed
 only by the setup_readonly workflow dispatch.
 
-The existing portfolio and account API retain their read-only behavior:
+Review shipment live on master 79a3cf8 (2026-12-21); pass-2 (TWR
+headline, IBKR-verbatim figures, displaced-session one-entry re-login,
+UX simplification, flaky-test hardening) implemented 2026-12-21 with
+execution default-off. The existing portfolio and account API retain
+their read-only behavior:
 [current Rad Trader roadmap](ROADMAP.md) and [project instructions](AGENTS.md).
 
 ## Progress

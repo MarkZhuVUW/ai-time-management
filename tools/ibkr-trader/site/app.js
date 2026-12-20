@@ -1,4 +1,4 @@
-import {releaseChange,accountValuation,positionSessions,benchmarkNames,finite,range,gain,portfolioCurve,comparison,benchmarkNzd,indexCurve,benchmarkSummary,liveHistory,nearest,path,sortPositions,netLiqPercent,accountDailyPnl,positionCostReturn,calendarPeriods,calendarTotal,calendarMonth,calendarSelection,topMover,rankLatestPnl,rankOpenPositions,reconcilePnl} from './model.js';
+import {releaseChange,accountValuation,positionSessions,benchmarkNames,finite,range,gain,twr,twrCurve,comparison,benchmarkNzd,indexCurve,benchmarkSummary,liveHistory,nearest,path,sortPositions,netLiqPercent,positionValue,dailyPnlFigure,shouldApplySnapshot,positionCostReturn,calendarPeriods,calendarTotal,calendarMonth,calendarSelection,topMover,rankLatestPnl,rankOpenPositions,reconcilePnl} from './model.js';
 const $=id=>document.getElementById(id);
 // Persist only explicitly chosen UI preferences, never credentials, account data,
 // broker identity, session tokens, or automatically inferred account history.
@@ -17,7 +17,7 @@ function remember(key,value){
   try{localStorage.setItem(preferenceKey,JSON.stringify(preferences));}catch{}
 }
 function debugEvent(route,status,code,id){console.info('[Rad Trader]',{route,status,code,requestId:id});}
-const fmt=new Intl.NumberFormat('en-NZ',{maximumFractionDigits:2});
+const fmt=new Intl.NumberFormat('en-NZ',{minimumFractionDigits:2,maximumFractionDigits:2});
 const quoteFmt=new Intl.NumberFormat('en-NZ',{maximumFractionDigits:3});
 const money=v=>v===null||v===undefined?'—':'NZ$ '+fmt.format(finite(v));
 let captchaSitekey=null,captchaWidget=null,captchaToken='',captchaLoading=false,captchaGeneration=0,entrySubmitting=false,entryReady=false,captchaScript=null,captchaTimer=null;
@@ -95,6 +95,7 @@ let strategyLoading=false,strategyLoaded=false,strategyLoadError='',strategyUpda
 let valuation=accountValuation(null);
 let loadedRelease=null,releaseUpdatePending=false;
 let refreshRunning=false,lastHistoryRead=0,holdingsSignature='',indexOnly=false,lastChartNav='',historyRunning=false,manualHistoryPending=false;
+let dashboardSeq=0,appliedDashboardSeq=0;const lastIbkrPositionValues=new Map();
 const activeReads=new Set();let pageLeaving=false;
 function cancelReads(){for(const controller of activeReads)controller.abort();activeReads.clear();}
 addEventListener('pagehide',()=>{pageLeaving=true;clearTimeout(poll);clearTimeout(recoveryTimer);stopBrokerTimers();clearBrokerFields();cancelReads();});
@@ -248,7 +249,7 @@ function gatewayButtons(connected,checking=false){
 }
 function clearAccount(message='账户未连接',checking=false){
   valuation=accountValuation(null);$('valuation-stamp').textContent='';$('account-mode').removeAttribute('title');
-  account=null;$('holding-count').hidden=true;if(!document.querySelector('[data-view="ranking"]').hidden)renderRanking();previousValues.clear();holdingsSignature='';lastChartNav='';for(const id of ['nav','cash','leverage'])$(id).textContent='—';
+  account=null;lastIbkrPositionValues.clear();$('holding-count').hidden=true;if(!document.querySelector('[data-view="ranking"]').hidden)renderRanking();previousValues.clear();holdingsSignature='';lastChartNav='';for(const id of ['nav','cash','leverage'])$(id).textContent='—';
   $('auto-refresh-status').hidden=true;$('account-mode').textContent=message;$('connection').textContent='未连接';$('connection').classList.remove('connected');
   $('holdings').replaceChildren(node('p',message,'empty'));renderDailyPnl();
   $('gateway-help').hidden=brokerOnly;
@@ -290,9 +291,8 @@ async function api(url,body,timeout=30000){
   finally{clearTimeout(timer);activeReads.delete(controller);}
 }
 function renderDailyPnl(){
-  const daily=accountDailyPnl(history.portfolio,valuation.nav,valuation.date,history.confirmed_through);
+  const daily=dailyPnlFigure(account,history.portfolio,history.confirmed_through);
   const amount=$('daily-pnl-amount'),percent=$('daily-pnl-return'),detail=$('daily-pnl-detail');
-  // Do not describe a gap containing unreported weekdays as one day's gain.
   const dailyLabel=daily?.multiDay?'Period P&L':'Daily P&L';
   const heading=document.querySelector('.daily-pnl-label');
   if(heading.textContent!==dailyLabel)heading.textContent=dailyLabel;
@@ -300,7 +300,9 @@ function renderDailyPnl(){
   amount.className=tone(daily?.amount);percent.className=tone(daily?.percent);
   const a=daily?'NZ$ '+pnlMoney(daily.amount):'—',p=pnlPercent(daily?.percent);
   if(amount.textContent!==a)amount.textContent=a;if(percent.textContent!==p)percent.textContent=p;
-  const label=daily?'Since '+daily.start+' close (ET) · FX included'+(daily.cashFlowsPending?' · Est., cash flows pending':' · Confirmed '+daily.end):account?'Recent confirmed closing NAV unavailable':'Waiting for account data';
+  const label=!daily?(account?'Daily P&L unavailable':'Waiting for account data')
+    :daily.source==='IBKR'?'IBKR Daily P&L'+(daily.stale?' · Last reported':'')
+    :'Estimate · Since '+daily.start+' close (ET)'+(daily.cashFlowsPending?' · Cash flows pending':' · Confirmed '+daily.end);
   if(detail.textContent!==label)detail.textContent=label;
 }
 function renderAccount(data){
@@ -321,8 +323,8 @@ function renderAccount(data){
   if(!wasConnected)reveal($('connection'));
   $('gateway-open').textContent='IBKR 登录 / 验证';
   updateValue('nav',displayedNav,fmt.format(finite(displayedNav)));
-  const received=date?'Last input '+date+' '+time+' ET':'Update time unavailable';
-  const stamp=received+(estimated?' · IBKR NAV '+money(data.nav_nzd):'');
+  const received=date?'IBKR NAV · '+date+' '+time+' ET':'Update time unavailable';
+  const stamp=estimated?'Estimate only · IBKR NAV unavailable':received;
   if($('valuation-stamp').textContent!==stamp)$('valuation-stamp').textContent=stamp;
   const balances=Object.values(data.cash);
   const complete=balances.length>0&&balances.every(c=>c.balance!==null&&c.fx_nzd!==null);
@@ -331,8 +333,8 @@ function renderAccount(data){
   $('leverage').textContent=data.leverage===null?'Unavailable':fmt.format(finite(data.leverage))+'×';
   const feed=data.delayed_mark_count?'Delayed':data.pnl_mark_count===data.holdings.length?'IBKR P&L':data.live_mark_count===data.holdings.length?'Streaming':'Mixed marks';
   $('auto-refresh-status').hidden=false;
-  $('account-mode').textContent=(data.paper?'IBKR Paper Trading':'IBKR Live')+' · '+(estimated?'Est. Net Liq · '+feed:'Read Only')+(data.market_session?' · '+data.market_session:'');
-  $('account-mode').title=estimated?'Indicative net liquidation using current position marks. Official IBKR NAV: '+money(data.nav_nzd):'Official IBKR net liquidation';
+  $('account-mode').textContent=(data.paper?'IBKR Paper':'IBKR Live')+' · '+(estimated?'Est. Net Liq (fallback)':'IBKR Net Liq')+(data.market_session?' · '+data.market_session:'');
+  $('account-mode').title=estimated?'IBKR NetLiquidation unavailable; showing a local estimate':'IBKR NetLiquidation, as reported by IBKR · '+feed;
   $('connection').textContent='只读已连接';$('connection').classList.add('connected');
   $('gateway-help').hidden=true;gatewayButtons(true);
   const performanceKey=String(displayedNav)+'|'+date;
@@ -369,7 +371,9 @@ function renderAccount(data){
   let cursor=table.firstElementChild.nextElementSibling;
   const setText=(element,value)=>{if(element.textContent!==value)element.textContent=value;};
   for(const p of positions){
-    const key=String(p.conid),raw=p.marked_value_nzd??p.value_nzd;
+    const key=String(p.conid);
+    if(p.value_nzd!=null)lastIbkrPositionValues.set(key,p.value_nzd);
+    const raw=p.value_nzd??lastIbkrPositionValues.get(key)??p.marked_value_nzd;
     let row=rows.get(key);
     if(!row){
       row=node('div','','position');row.dataset.conid=key;row.setAttribute('role','row');
@@ -417,7 +421,7 @@ function renderAccount(data){
       for(const el of [extendedPrice,sessionLabel,extendedChange])setText(el,'');
       extendedChange.removeAttribute('aria-label');
     }
-    value.title='NZD position valuation · latest available broker mark or trade';
+    value.title=p.value_nzd!=null?'IBKR position value (NZD), as reported by IBKR':lastIbkrPositionValues.has(key)?'Last IBKR position value (NZD)':'Estimated position value (NZD); IBKR value unavailable';
     setText(amount,'Qty '+fmt.format(finite(p.quantity)));
     const percent=netLiqPercent(p,displayedNav);setText(weight,percent===null?'—':fmt.format(percent)+'%');
     const costReturn=positionCostReturn(p);setText(returnLabel,p.currency+' return');setText(positionReturn,pnlPercent(costReturn));positionReturn.className='position-return '+(costReturn==null?'pnl-neutral':pnlTone(costReturn));positionReturn.title='Unrealized price return vs average cost in '+p.currency+'; excludes FX, dividends and realized P&L · '+(p.return_source||'Source unavailable');
@@ -474,9 +478,11 @@ async function refresh(withHistory=true){
   const started=performance.now();
   try{
     const current=()=>csrf===session&&generation===brokerGeneration&&!document.hidden&&!$('gateway-dialog').open&&navigator.onLine;
+    const seq=++dashboardSeq;
     try{
       const data=await api('/api/dashboard',undefined,account?4000:30000);
-      if(current()){
+      if(current()&&shouldApplySnapshot(appliedDashboardSeq,seq)){
+        appliedDashboardSeq=seq;
         if(releaseUpdatePending&&!busy&&!entrySubmitting&&!brokerBusy()&&!$('flex-token').value&&!$('flex-query').matches(':focus')){
           // Reload at a safe read-only boundary, never replay a login or a write.
           pageLeaving=true;cancelReads();location.reload();return;
@@ -812,21 +818,22 @@ function renderChart(keepSelection=false) {
   $('flex-guide').textContent=history.mode==='PAPER'?
     'Paper 账户需要自己的 Flex Token 与 Query ID：在 Paper Client Portal 的 Performance & Reports → Flex Queries 创建 Activity Flex Query（包含 Change in NAV 全部字段及其余历史 section），再生成 Token 填在这里。实盘的 Token 不能用于 Paper。P&L Calendar 与 Ranking 按全部历史计算并每日自动更新。':
     '设置只需填写一次。Activity Flex Query 需包含 Change in NAV 全部字段，P&L Calendar 与 Ranking 才能按全部历史对账。历史每日自动更新，失败时可立即重试；关闭同步会删除授权。';
-  const {all}=performancePoints(),points=range(all,currentRange),inception=currentRange==='ALL'&&history.inception===true,profit=gain(points,inception);
+  const {all}=performancePoints(),points=range(all,currentRange),inception=currentRange==='ALL'&&history.inception===true,profit=gain(points,inception),twrResult=twr(points,inception);
   const provisional=points.at(-1)?.provisional===true;
   const statementOnly=Boolean(history.portfolio.length&&!provisional);
   const partialAll=currentRange==='ALL'&&!inception&&points.length>0;
   $('performance-title').textContent=inception?'Investment P&L — Since Inception':partialAll?'Investment P&L — Available History':'Investment P&L';
   updateValue('profit',profit?.amount,profit?money(profit.amount):'—');$('profit').className='profit'+(profit?profit.amount>=0?' positive':' negative':'');
-  const percent=profit?.percent;
-  updateValue('profit-return',percent,percent==null?'—':(percent>0?'+':'')+fmt.format(percent)+'%');
+  const percent=twrResult?.percent??null;
+  updateValue('profit-return',percent,pnlPercent(percent));
   $('profit-return').className='profit-return'+(percent==null?'':percent>=0?' positive':' negative');
-  $('profit-detail').textContent=profit?`${partialAll?'Observed net cash flows (not lifetime net deposits)':'Net Deposits & Withdrawals'} ${money(profit.deposits)} · ${profit.start} — ${profit.end}${provisional?' · Intraday (cash flows pending)':''}${partialAll?' · Lifetime net deposits unverified':''}${statementOnly?' · Last confirmed statement':''} · Simple return`:'No performance data';
+  $('profit-summary').textContent=twrResult?`TWR · ${twrResult.start} — ${twrResult.end}${twrResult.provisional?' · Intraday estimate':''} · 详情`:'No performance data';
+  $('profit-detail').textContent=profit?`${partialAll?'Observed net cash flows (not lifetime net deposits)':'Net Deposits & Withdrawals'} ${money(profit.deposits)} · ${profit.start} — ${profit.end}${provisional?' · Intraday (cash flows pending)':''}${partialAll?' · Lifetime net deposits unverified':''}${statementOnly?' · Last confirmed statement':''} · Return is IBKR-methodology TWR (daily factors ending NAV / (opening NAV + net external cash flow), geometrically linked)${twrResult?.confirmedPercent!=null&&twrResult.provisional?' · Confirmed through '+twrResult.confirmedEnd+': '+pnlPercent(twrResult.confirmedPercent):''}${twrResult?.restarted?' · Restarted after invalid capital':''}`:'No performance data';
   const benchmark=history.benchmarks.find(b=>b.id===selected),levels=benchmark?benchmarkNzd(benchmark):[],shared=benchmark?comparison(points,levels):[];
   indexOnly=Boolean(benchmark&&points.length<2);
-  plotted=indexOnly?indexCurve(range(levels,currentRange)):shared.length?shared:portfolioCurve(points,inception);selectedPoint=0;
+  plotted=indexOnly?indexCurve(range(levels,currentRange)):shared.length?shared:twrCurve(points,inception);selectedPoint=0;
   const comparisonReturn=benchmark?benchmarkSummary(indexOnly?plotted:shared,indexOnly,provisional?points.at(-1).date:null):null;
-  const signedPercent=n=>n==null?'—':(n>0?'+':'')+fmt.format(n)+'%';
+  const signedPercent=n=>pnlPercent(n);
   $('benchmark-summary').hidden=!benchmark;
   $('benchmark-summary-name').textContent=benchmark?benchmarkNames[selected]:'Benchmark';
   $('benchmark-return').textContent=signedPercent(comparisonReturn?.benchmark);
@@ -835,7 +842,7 @@ function renderChart(keepSelection=false) {
   $('benchmark-summary-period').textContent=comparisonReturn
     ?`${comparisonReturn.start} — ${comparisonReturn.end} · ${indexOnly?'Index only · no portfolio history':'Matched dates · NZD time-weighted return (TWR)'}${comparisonReturn.restarted?' · Restarted after invalid capital':''}`
     :(levels.length?'Insufficient matched data':'NZD benchmark data unavailable');
-  $('portfolio-label').textContent=shared.length?'Portfolio · TWR':'Portfolio · Simple return';
+  $('portfolio-label').textContent='Portfolio · TWR';
   $('benchmark-label').textContent=benchmark?'Benchmark · NZD TWR':'Benchmark';
   const values=plotted.flatMap(p=>[p.value,p.benchmark]).filter(Number.isFinite),bounds=[Math.min(0,...values),Math.max(0,...values)];
   $('portfolio-path').setAttribute('d',indexOnly?'':path(plotted,'value',900,300,bounds));
@@ -1002,11 +1009,11 @@ function renderStrategies(){
   }else if(!strategyExecutionEnabled){
     safety.hidden=false;safety.append(node('strong',(strategyMode==='LIVE'?'LIVE':'PAPER')+' execution is not configured.'));
     if(strategyControl.alert)safety.append(node('p','⚠ '+strategyControl.alert+' Strategies are halted; manual resume confirmation is required.','footnote'));
-    safety.append(node('p','No broker orders can be submitted while execution is not configured.','footnote'));
+    safety.append(node('p','No orders can be submitted.','footnote'));
   }else if(strategyControl.global_halt){
     safety.hidden=false;safety.append(node('strong','Global emergency stop is active.'));
     if(strategyControl.alert)safety.append(node('p','⚠ '+strategyControl.alert+' Strategies are halted (exits remain eligible); manual resume confirmation is required.','footnote'));
-    safety.append(node('p','New entries are blocked; reconciled pending entries receive a cancellation request. Existing exits remain eligible.','footnote'));
+    safety.append(node('p','New entries blocked; exits remain eligible.','footnote'));
     const clear=node('button','Clear Global Stop','secondary');clear.type='button';
     clear.addEventListener('click',()=>action(async()=>{
       if(!confirm('Reconcile the '+(strategyMode==='LIVE'?'LIVE':'PAPER')+' account and clear the global stop?'))return;
@@ -1052,7 +1059,9 @@ function renderStrategies(){
       ['Realized P&L',strategyMoney(item.position?.realized_pnl,item.currency)],
       ['Total Fees',strategyMoney(item.position?.total_fees,item.currency)]
     ]){const row=node('div');row.append(node('dt',label),node('dd',value));details.append(row);}
-    card.append(details,node('p',strategyExecutionEnabled?'Fills are reconciled from IBKR; unrealized position value is unavailable until a verified mark is recorded.':'No broker orders are enabled. Strategy cash is an internal ledger only.','footnote'));
+    const more=node('details','','strategy-more');
+    more.append(node('summary','详情 · More'),details,node('p',strategyExecutionEnabled?'Fills are reconciled from IBKR; unrealized position value is unavailable until a verified mark is recorded.':'No broker orders are enabled. Strategy cash is an internal ledger only.','footnote'));
+    card.append(more);
     const actions=node('div','','strategy-actions');
     const capitalButton=node('button','Capital','secondary');capitalButton.type='button';capitalButton.addEventListener('click',()=>openStrategyCapital(item));
     capitalButton.disabled=item.status!=='DISABLED';
@@ -1081,7 +1090,9 @@ function renderStrategies(){
     const audit=node('button','Audit','secondary');audit.type='button';audit.addEventListener('click',()=>action(()=>showStrategyHistory(item,'audit',card,actions)));
     const performance=node('button','Performance','secondary');performance.type='button';performance.addEventListener('click',()=>action(()=>showStrategyPerformance(item,card,actions)));
     const exportButton=node('button','CSV Export','secondary');exportButton.type='button';exportButton.addEventListener('click',()=>action(()=>downloadStrategyCSV(item)));
-    actions.append(capitalButton,historyButton,orderHistory,fills,audit,performance,exportButton,edit,archive);
+    const secondary=node('div','','strategy-actions');
+    secondary.append(capitalButton,historyButton,orderHistory,fills,audit,performance,exportButton,edit,archive);
+    more.append(secondary);
     const armed=strategyExecutionEnabled&&!strategyControl.global_halt;
     if(armed&&item.status==='DISABLED'){const enable=node('button','Enable','secondary');enable.type='button';enable.addEventListener('click',()=>strategyLifecycle(item,'ENABLE'));actions.append(enable);}
     if(item.status==='ENABLED'){const pause=node('button','Pause','secondary');pause.type='button';pause.addEventListener('click',()=>strategyLifecycle(item,'PAUSE'));const halt=node('button','Stop','danger');halt.type='button';halt.addEventListener('click',()=>strategyLifecycle(item,'HALT'));actions.append(pause,halt);}
@@ -1209,16 +1220,23 @@ function calendarDetail(label,data){
     const row=node('div','','pnl-detail-row');row.append(node('span',name,'muted'),node('strong',val,tone));el.append(row);
   }
 }
-function reconciliationText(key){
+function renderReconciliation(el,key){
   const periods=calendarPeriods(performancePoints().all,true);
   const total=key==='ALL'?calendarTotal(periods):calendarSelection(periods,key).total;
-  if(!total)return '';
+  const summary=el.querySelector('summary'),rows=el.querySelector('.recon-rows');
+  if(!total){el.hidden=true;return;}
+  el.hidden=false;
   const ranking=rankLatestPnl(history.ranking_days||[],account?.holdings||[],key,Date.now()/1000,history.ranking_estimates||[]);
-  if(!ranking.days.length)return 'Calendar P&L NZ$ '+pnlMoney(total.amount)+' · Ranking unavailable for this period (missing report data, not zero).';
+  if(!ranking.days.length){
+    summary.textContent='对账 · Calendar NZ$ '+pnlMoney(total.amount)+' · Ranking unavailable · 详情';
+    rows.textContent='Ranking unavailable for this period (missing report data, not zero).';
+    return;
+  }
   const rec=reconcilePnl(total.amount,ranking.profit+ranking.loss,history.pnl_bridge||[],key);
+  summary.textContent='对账 · Calendar NZ$ '+pnlMoney(rec.calendar)+' · Ranking NZ$ '+pnlMoney(rec.ranking)+' · 差额 NZ$ '+pnlMoney(rec.calendar-rec.ranking)+' · 详情';
   const parts=['Calendar NZ$ '+pnlMoney(rec.calendar),'Ranking net NZ$ '+pnlMoney(rec.ranking)];
   for(const row of rec.rows)parts.push((row.label||'Unattributed (bridge data missing; add Change in NAV fields to Flex query)')+' NZ$ '+pnlMoney(row.amount));
-  return 'Reconciliation · '+parts.join(' · ')+(rec.available?'':' · Bridge unavailable until Flex sync captures Change in NAV components');
+  rows.textContent='Reconciliation · '+parts.join(' · ')+(rec.available?'':' · Bridge unavailable until Flex sync captures Change in NAV components');
 }
 function renderCalendar(){
   if(!calendarDate)calendarDate=calendarDefault();
@@ -1268,8 +1286,9 @@ function renderCalendar(){
   const intervalCount=selected.filter(p=>p.days>1).length;
   const confirmedCount=selected.filter(p=>!p.provisional).length;
   const coverage=total?'Confirmed through '+(history.confirmed_through||points.at(-1)?.date||total.end)+' · '+confirmedCount+' statement intervals'+(intervalCount?' · '+intervalCount+' multi-day intervals*':'')+' · Coverage '+total.start+' → '+total.end+(total.provisional?' · † Intraday estimate (cash flows pending)':''):'No confirmed statement P&L for this period.';
+  $('pnl-coverage-summary').textContent=total?('已确认至 '+(history.confirmed_through||total.end)+(total.provisional?' · 盘中估算':'')+(selection.excluded?' · 部分覆盖':'')+' · 详情'):'暂无已确认数据 · 详情';
   $('pnl-coverage').textContent=coverage+(selection.excluded?' · Partial coverage: '+selection.excluded+' cross-period interval(s) excluded; exact period P&L unavailable.':'')+(points.length&&!history.inception?' · Available history only; inception incomplete.':'');
-  $('calendar-reconciliation').textContent=reconciliationText(prefix);
+  renderReconciliation($('calendar-reconciliation'),prefix);
   calendarDetail(pickedLabel,picked);
   if(periodChanged)reveal(grid);
   if(picked&&periodChanged)reveal($('pnl-detail'));
@@ -1312,7 +1331,8 @@ function renderRanking(){
     has?'Through '+result.ranges.at(-1).end+(result.provisional?' · '+estimateLabel:result.ranges.at(-1).end<latest?' · Latest confirmed':'')+(result.provisional&&result.liveMissing?' · '+result.liveMissing+' positions unavailable':'')+(missingCount?' · '+missingCount+' report days missing':'')+retry+(key==='ALL'&&!history.inception?' · Inception unverified':''):
     historyRunning||!lastHistoryRead?'Loading reports…':'No verified P&L for this period';
   if($('ranking-coverage').textContent!==coverage)$('ranking-coverage').textContent=coverage;
-  $('pnl-reconciliation').textContent=open?'':reconciliationText(key);
+  $('ranking-coverage-summary').textContent=(has?'Through '+result.ranges.at(-1).end+(result.provisional?' · Estimate':'')+(missingCount?' · '+missingCount+' days missing':''):open?'Current holdings':'No verified P&L')+' · 详情';
+  if(open)$('pnl-reconciliation').hidden=true;else renderReconciliation($('pnl-reconciliation'),key);
   const list=$('ranking-list');
   for(const b of document.querySelectorAll('[data-ranking-mode]'))b.setAttribute('aria-pressed',String(b.dataset.rankingMode===rankingMode));
   const rows=result[rankingMode];

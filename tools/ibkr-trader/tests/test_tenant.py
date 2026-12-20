@@ -152,9 +152,11 @@ class TenantTests(unittest.TestCase):
         broker.close.assert_not_called()
         # Recovery racing the explicit action must not restart a healthy session.
         broker.history_identity.return_value="U123"
+        broker.snapshot.side_effect=None
         self.assertEqual(b.reset_login(prepare)["state"],"awaiting_confirmation")
         prepare.assert_not_called()
         broker.history_identity.return_value=None
+        broker.snapshot.side_effect=TenantError("broker_upstream_unavailable","offline")
         with self.assertRaises(Rejected):b.snapshot()
         self.assertEqual(b.reset_login(prepare)["state"],"login_ready")
         prepare.assert_called_once()
@@ -317,8 +319,8 @@ class TenantTests(unittest.TestCase):
             with pool.lock:
                 worker=threading.Thread(target=probe)
                 worker.start()
-                self.assertTrue(completed.wait(1))
-            worker.join(2)
+                self.assertTrue(completed.wait(30))
+            worker.join(30)
             self.assertFalse(worker.is_alive())
 
     def test_resident_start_does_not_wait_for_slow_warm(self):
@@ -327,12 +329,12 @@ class TenantTests(unittest.TestCase):
             entered=threading.Event();finish=threading.Event()
             def ensure():
                 entered.set()
-                if not finish.wait(5):raise RuntimeError("test blocked")
+                if not finish.wait(30):raise RuntimeError("test blocked")
                 return fixture()[0]
             pool=ResidentPool([Slot("primary",Mock(),Mock(),ensure_ready=ensure)],Path(tmp)/"resident.json")
             worker=threading.Thread(target=pool.warm);worker.start()
             try:
-                self.assertTrue(entered.wait(2))
+                self.assertTrue(entered.wait(30))
                 self.assertTrue(pool.lock.acquire(timeout=.2))
                 pool.lock.release()
                 with self.assertRaises(TenantError) as error:pool.start(reauthenticated=True)

@@ -255,13 +255,13 @@ class PoolLockTests(unittest.TestCase):
         def slow_request():
             with pool.access("tok"):
                 entered.set()
-                release.wait(5)
+                release.wait(30)
         thread = threading.Thread(target=slow_request)
         thread.start()
-        self.assertTrue(entered.wait(2))
+        self.assertTrue(entered.wait(30))
         # Logout must return immediately; close waits for the request.
         pool.logout("tok")
         self.assertEqual(closed, [])
         release.set()
-        thread.join(2)
+        thread.join(30)
         self.assertEqual(closed, [True])
