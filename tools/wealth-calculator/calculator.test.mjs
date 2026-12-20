@@ -1261,12 +1261,16 @@ test("optional Super dividend yield follows IBKR, accepts zero, and changes only
   const follow=simulateModel(p,route).months[0];
   const zero=simulateModel({...p,superDividendYield:0},route).months[0];
   const high=simulateModel({...p,superDividendYield:4},route).months[0];
-  assert.ok(Math.abs(follow.superTax-25)<1e-7);
+  // Dividend tax is funded by a proportional Super disposal, including
+  // the realized gain on that disposal at this model's long-term fund rate.
+  const grown=100000*1.08**(1/12);
+  const grossTax=dy=>100000*dy/100/12*.15/(1-.10*Math.max(0,(grown-100000-100000*dy/100/12)/grown));
+  assert.ok(Math.abs(follow.superTax-grossTax(2))<1e-7);
   assert.equal(zero.superTax,0);
-  assert.ok(Math.abs(high.superTax-50)<1e-7);
+  assert.ok(Math.abs(high.superTax-grossTax(4))<1e-7);
   assert.equal(zero.ibkrTax,follow.ibkrTax);
   assert.equal(high.ibkrTax,follow.ibkrTax);
-  assert.ok(Math.abs(zero.au-high.au-50)<1e-7);
+  assert.ok(Math.abs(zero.au-high.au-grossTax(4))<1e-7);
  }
  for(const route of routeDefs.slice(0,2)){
   // No Australian Super in a NZ-only route fixture.

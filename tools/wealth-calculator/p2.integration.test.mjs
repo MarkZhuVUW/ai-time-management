@@ -106,15 +106,24 @@ for(const cpi of [-5,0,5,20])test("CGT CPI index after actual 48-month AU reside
 test("AU accumulation/pension gross return excludes payouts and dividends are not double counted",()=>{
  const p=ready({stock:100000,ausuper:50000,return:12,pensionReturn:12,dividendYield:2.4,superDividendYield:2.4,fx:1,inflation:20,years:1,currentAge:60});
  const r=simulate(p,routeDefs[2]),g=1.12**(1/12),fundTax=.024*.15/12;
- let stock=100000,superBalance=50000,gross=0,tax=0,realGross=0,realTax=0;
+ let stock=100000,superBalance=50000,basis=50000,gross=0,tax=0,realGross=0,realTax=0;
  for(const [i,row] of r.months.entries()){
-  const gain=(stock+superBalance)*(g-1),charge=superBalance*fundTax;
+  const gain=(stock+superBalance)*(g-1);
+  // Independent cost-pool recurrence: dividends add cost, then the
+  // minimum gross sale pays the dividend tax and its own realized CGT.
+  const grown=superBalance*g, nextBasis=basis+superBalance*.024/12;
+  const ratio=Math.max(0,(grown-nextBasis)/grown);
+  const charge=superBalance*fundTax/(1-.10*ratio);
   gross+=gain;tax+=charge;realGross+=gain/1.2**((i+1)/12);realTax+=charge/1.2**((i+1)/12);
-  stock*=g;superBalance*=g-fundTax;
+  stock*=g;superBalance=grown-charge;basis=nextBasis*(superBalance/grown);
+  approx(row.superTaxSale,charge,"fund sale incl CGT");approx(row.au,superBalance,"fund balance");
   approx(row.cumGrossReturn,gross,"gross");approx(row.cumInvestmentTax,tax,"tax");
  }
- approx(gross,17990.002436,"nominal gross",1e-5);approx(tax,189.381383,"nominal tax",1e-5);
- approx(realGross,16293.107572,"real gross",1e-5);approx(realTax,171.524268,"real tax",1e-5);
+ const data=taxComparisonData([r],p,{currency:"NZD",real:false,snapshotYear:1})[0];
+ approx(data.investment[1]*10000,tax,"nominal investment tax",1e-5);
+ const realData=taxComparisonData([r],p,{currency:"NZD",real:true,snapshotYear:1})[0];
+ approx(realData.investment[1]*10000,realTax,"real investment tax",1e-5);
+ assert.ok(gross>0&&realGross>0);
  const retired=simulateRetirement({...p,fiRoute:2,fiWorkYears:0,fiYears:1,fiLife:0}).months[0];
  approx(retired.cumGrossReturn,150000*(g-1),"no double count of draw or dividends");
  approx(retired.superPension,50000*.04/12,"minimum pension draw");
@@ -172,5 +181,59 @@ test("mixed route funding gaps remain exact despite removing the aggregate banne
   approx(row.stock,12000,"stock remains invested");
   approx(row.short,i<2?0:12000,"route specific gap");
   approx(row.total,i<2?12000:0,"route net worth");
+ }
+});
+
+// Fictional salary of 80,000. Independent 2025 tax arithmetic: 16% on
+// 26,800, 30% on 35,000, 2% Medicare; the next dollar faces 32%.
+// A 50% CGT discount gives a 16% effective marginal rate on the gain share.
+for(const life of [5100,5301,5500])test("AU work tax funding only, monthly living "+life,()=>{
+ const p={...simple,start:2025,stock:100000,base:80000,auuplift:0,auSacrifice:0,auNcc:0,auTemporary:0,
+  fx:1,return:12,dividendYield:2,years:1,pensionReturn:0,superDividendYield:0,auLife:life};
+ const net=(80000-26800*.16-35000*.30-80000*.02)/12;
+ const available=net-life,dividend=100000*.02/12,dividendTax=dividend*.32,grown=100000*1.12**(1/12);
+ const gainRatio=(grown-100000-dividend)/grown;
+ const sale=Math.max(0,(dividendTax-Math.max(0,available))/(1-.16*gainRatio));
+ for(const route of routeDefs.slice(2)){
+  const m=simulate(p,route).months[0];
+  approx(m.net,net,"after wage tax");
+  approx(m.preInvestmentTaxCash,available,"living costs before investment");
+  approx(m.withdrawal,sale,"tax-only sale grossed up");
+  approx(m.ibkrTax,dividendTax+sale*gainRatio*.16,"dividend and sale CGT");
+  approx(m.short,Math.max(0,-available),"only unfunded non-tax costs remain");
+  const invested=Math.max(0,available-m.ibkrTax);
+  approx(m.stock,grown+invested-sale,"stock after funding");
+  approx(m.dca,invested-sale,"net portfolio flow");
+ }
+});
+
+test("AU temporary exemption, taxable rebase and long-run tax-only disposals",()=>{
+ const p=ready({start:2025,stock:4000000,base:85000,auuplift:0,fx:1,return:9,dividendYield:3,
+  pensionReturn:0,superDividendYield:0,years:50,auLife:500,basegrowth:0});
+ for(const route of routeDefs.slice(2)){
+  const r=simulate(p,route);
+  assert.ok(r.months.slice(0,48).every(m=>m.ibkrTax===0&&m.withdrawal===0));
+  assert.ok(r.months[48].auTaxBasisReset>0);
+  assert.ok(r.months.slice(48).some(m=>m.withdrawal>0&&m.ibkrTax>0));
+  for(const m of r.months){
+   const due=Math.max(0,m.ibkrTax-Math.max(0,m.preInvestmentTaxCash));
+   approx(m.withdrawal,due,"fund tax from stock only if necessary",1e-5);
+   approx(m.short,0,"available stock prevents tax-only deficit",1e-5);
+  }
+ }
+});
+
+test("loss-making Super sells only the dividend tax; no CGT on a loss",()=>{
+ const p=ready({ausuper:100000,stock:0,fx:1,pensionReturn:-10,superDividendYield:4,
+  return:0,years:1,fiLife:0});
+ const r=simulate(p,routeDefs[2]),factor=.9**(1/12);
+ let balance=100000;
+ for(const row of r.months){
+  const due=balance*.04/12*.15;
+  approx(row.superTaxSale,due,"fund pays dividend tax itself");
+  approx(row.superTax,due,"no realized gain");
+  balance=balance*factor-due;
+  approx(row.au,balance,"fund balance after tax-only sale");
+  approx(row.short,0,"household untouched");
  }
 });

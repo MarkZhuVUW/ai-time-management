@@ -80,3 +80,6 @@ The monthly retirement income, share-sale and investment-tax chart was removed a
 
 ### Simplified dashboard
 The requested decision and break-even module has been removed, including its obsolete crossing search and release asset. Independent financial model tests are retained. Tax comparison moved directly after the four-route net-wealth chart and before the asset composition controls. The generic partial-route gap banner was removed; exact per-route amounts and other distinct funding warnings remain.
+
+### Tax-only sales during employment
+Fictional A$80,000 salary (2025 thresholds, 16% and 30% income brackets plus 2% Medicare) yields A$5,301 monthly. With A$100,000 equities, 12% total return and 2% dividends, monthly dividend tax is A$53.33. A$5,100 expenses leave A$201, so contribute A$147.67 with zero disposal. A$5,301 expenses leave zero cash: sell about A$53.40 including the modeled realized-gain tax, resulting in no deficit. A$5,500 expenses create A$199 non-tax deficit; no shares sold for living expenses. A separate 50-year high-asset profile verifies no tax-only deficit after the 48-month residency rebase, while Super positive/loss cases independently reconcile fund tax gross-up and balance without using household cash.

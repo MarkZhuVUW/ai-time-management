@@ -39,7 +39,7 @@ function checkLedger(p,r,workYears=Infinity){
   liquidLedger+=m.stockGrowth+m.surplus-m.purchaseEquity+m.chinaTransfer+(r.sale?.month===i?r.sale.proceeds:0);
   close(m.stock+m.housingCash-m.short,liquidLedger,label+" cash ledger");
   close(m.mortgage,m.principal+m.interest,label+" mortgage");
-  if(i<stop&&r.au)assert.equal(m.withdrawal,0,label+" working AU no share sales");
+  if(i<stop&&r.au)assert.ok(m.withdrawal<=Math.max(0,m.ibkrTax-Math.max(0,m.preInvestmentTaxCash))+1e-6,label+" working AU tax-only shares sold");
   if(i>=stop){
    for(const k of ["gross","net","employer","employee","ncc"])close(m[k],0,label+" retired "+k);
   }

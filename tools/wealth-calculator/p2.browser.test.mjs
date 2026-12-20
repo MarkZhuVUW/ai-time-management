@@ -23,6 +23,9 @@ const cases=[
   ["small stock portfolio, income tax on dividends", {inflation:0,stock:20000,return:4,dividendYield:4}],
   ["negative gains, ratio is intentionally undefined", {inflation:0,stock:20000,return:-25}],
   ["positive dividends and 5% CPI", {inflation:5,stock:18000,return:6,dividendYield:2}],
+  ["tax-only disposals after Australian residency rebase", {inflation:2,stock:4000000,base:85000,auuplift:0,fx:1,return:9,dividendYield:3,
+    move:0,sellAU:0,sellNZ:0,years:6,fiWorkYears:5,fiYears:2,fiRoute:2,auLife:500,pensionReturn:0,superDividendYield:0}],
+
 ];
 const number=s=>Number(s.trim().replaceAll(",","").split(/[%\s]/)[0]);
 const near=(actual,expected,tolerance=.051)=>assert.ok(Number.isFinite(actual)&&Math.abs(actual-expected)<=tolerance,`${actual} differs from ${expected}`);
@@ -118,6 +121,21 @@ test("P2 financial projections with independent synthetic UI oracles",{timeout:1
         assert.equal(await row.locator("th").innerText(),routeDefs[j].id);
         moneyNear(number(grossText),gross);moneyNear(number(costText),cost);
         if(gross>0)near(number(ratioText),100*cost/gross);else assert.equal(ratioText,"—");
+      }
+      if(i===8){
+        for(const [j,projection] of overall.entries()){
+          if(j<2)continue;
+          assert.ok(projection.months.slice(0,48).every(m=>m.ibkrTax===0&&m.withdrawal===0));
+          assert.ok(projection.months.slice(48).some(m=>m.withdrawal>0));
+          assert.ok(projection.months.every(m=>Math.abs(m.withdrawal-Math.max(0,m.ibkrTax-Math.max(0,m.preInvestmentTaxCash)))<1e-5&&m.short===0));
+          assert.equal(await page.locator("#kpis .kpi").nth(j).getByText("资金缺口",{exact:true}).count(),0);
+        }
+        const trend=await scrub(page,"累计投资税走势");
+        for(const [j,projection] of overall.entries()){
+          const sum=projection.months.reduce((v,m)=>v+scale(m.ibkrTax+m.superTax+m.nzPensionTax+m.div296,m.year),0);
+          near(Object.fromEntries(trend.points.at(-1)[2])[routeDefs[j].id],sum,1e-6);
+        }
+        assert.doesNotMatch(await page.locator("#modelStatus").textContent(),/部分路线出现未融资缺口/);
       }
       await save(page.locator("#kpis"),i+"-annual-cards");
       await save(tax.locator(".."),i+"-tax-ratio");

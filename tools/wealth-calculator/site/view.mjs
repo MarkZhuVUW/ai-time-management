@@ -502,7 +502,7 @@ export function renderCash(elements, results, year, years, parameters, {currency
 export function monthlyCsv(results, parameters, currency="NZD") {
   const keys = [
     "year",
-    "retired", "withdrawal", "dividendCash", "superPension", "kiwiPension",
+    "retired", "withdrawal", "preInvestmentTaxCash", "superTaxSale", "dividendCash", "superPension", "kiwiPension",
     "gross",
     "net",
     "gift",
