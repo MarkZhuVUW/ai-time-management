@@ -170,6 +170,7 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
   }
   assert.equal(completed.length,20);
   assert.ok(!completed.includes("auEmployer")&&!completed.includes("sellAU"));
+  assert.equal(await page.locator('[data-key="auEmployer"]').count(),0);
   assert.equal(await page.locator('[data-key="pensionReturn"]').getAttribute("placeholder"),"10");
   assert.equal(await page.locator('[data-key="sellAU"]').getAttribute("placeholder"),String(testParameters.move));
   for(const k of ["rates","insurance","repair"])assert.equal(await page.locator('[data-key="'+k+'"]').count(),0);
