@@ -48,7 +48,7 @@ function render(){
  $('directionLabel').textContent=direction==='city'?'→ Downtown':'→ West Auckland';
  const next=liveUpcoming(data,now,direction,rt);$('next').replaceChildren(...(next.length?next.map(r=>trip(r,true)):[el('div','empty','No known departures. Check AT.')]));
  const full=byDay(data,selectedDate,direction);const status=data&&full.official?'AT GTFS schedule · '+(data.transportSource==='AT mirror'?'mirror downloaded ':data.directFetchedAt?'downloaded ':'snapshot ')+new Date(data.directFetchedAt||data.generated).toLocaleString('en-NZ',{timeZone:'Pacific/Auckland',dateStyle:'short',timeStyle:'short'}):'PDF fallback · regular pattern only, not date-verified';
- $('dataStatus').textContent=status+' · '+refreshState+' · '+(fresh(rt,now)?'Live trip feed available; unreported trips unknown':rt?'Live feed stale · status unknown':rtMessage);
+ $('dataStatus').textContent=status+' · '+refreshState+' · '+(!navigator.onLine?'Live status unavailable offline':fresh(rt,now)?'Live trip feed available; unreported trips unknown':rt?'Live feed stale · status unknown':rtMessage);
  $('alerts').replaceChildren(...alertsFor(data,rtAlerts,now).map(a=>{const x=el('div','notice servicealert');x.append(el('strong','',a.title),el('p','',a.description));return x}));
  $('table').replaceChildren();for(const route of Object.keys(routes)){const entries=full.rows.filter(r=>r.route===route);$('table').append(el('div','routehead',routes[route]+' · '+entries.length+' sailings'));if(entries.length){for(const r of entries)$('table').append(trip({...r,official:full.official}))}else $('table').append(el('div','empty','No scheduled departures in available data.'))}
 }
@@ -85,8 +85,9 @@ async function load(force=false){
 async function loadRealtime(){
  if(!endpoint||rtBusy||document.hidden||!navigator.onLine)return;
  rtBusy=true;const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),25000);
- try{const response=await fetch(endpoint,{cache:'no-store',signal:controller.signal});if(!response.ok)throw Error('HTTP '+response.status);const payload=await response.json();rt=payload.trips;rtAlerts=payload.alerts;rtMessage=fresh(rt)?'Live feed received':'Live feed stale or unavailable';}catch{rt=null;rtAlerts=null;rtMessage='Live status unavailable · check AT';}finally{clearTimeout(timer);rtBusy=false;render()}
+ try{const response=await fetch(endpoint,{cache:'no-store',signal:controller.signal});if(!response.ok)throw Error('HTTP '+response.status);const payload=await response.json();if(!navigator.onLine)return;rt=payload.trips;rtAlerts=payload.alerts;rtMessage=fresh(rt)?'Live feed received':'Live feed stale or unavailable';}catch{rt=null;rtAlerts=null;rtMessage='Live status unavailable · check AT';}finally{clearTimeout(timer);rtBusy=false;render()}
 }
 $('refresh').onclick=()=>{load(true);loadRealtime()};
 loadRealtime();setInterval(loadRealtime,30000);window.addEventListener('online',loadRealtime);document.addEventListener('visibilitychange',()=>{if(!document.hidden)loadRealtime()});
-render();load();setInterval(()=>{const today=localParts().date;if(minDate!==today){if(selectedDate<=minDate||selectedDate<today){selectedDate=today;calendarMonth=today.slice(0,7)}minDate=today;maxDate=addDate(today,35)}render()},15000);window.addEventListener('online',()=>load());document.addEventListener('visibilitychange',()=>{if(!document.hidden){load();render()}});if('serviceWorker'in navigator)navigator.serviceWorker.register('./sw.js').catch(()=>{});
+render();load();setInterval(()=>{const today=localParts().date;if(minDate!==today){if(selectedDate<=minDate||selectedDate<today){selectedDate=today;calendarMonth=today.slice(0,7)}minDate=today;maxDate=addDate(today,35)}render()},15000);window.addEventListener('online',()=>load());document.addEventListener('visibilitychange',()=>{if(!document.hidden){load();render()}});window.addEventListener('offline',()=>{rt=null;rtAlerts=null;rtMessage='Live status unavailable offline';refreshState='Offline · cached data';render()});
+import('./pwa.mjs').then(({setupPwa})=>setupPwa()).catch(console.warn);

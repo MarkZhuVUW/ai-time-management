@@ -122,6 +122,7 @@ def run(engine, live=False):
                     expect(page.locator("#table")).to_contain_text("08:15")
                     expect(button).to_be_enabled()
                     context.set_offline(True)
+                    expect(status).to_contain_text("Live status unavailable offline")
                     button.click()
                     expect(status).to_contain_text("Offline · cached data", timeout=15000)
                     expect(page.locator("#table")).to_contain_text("08:15")
