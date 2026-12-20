@@ -138,9 +138,11 @@ def run():
                     expect(page.locator("#flex-token")).to_have_value("")
                     wait_worker(sync,"ready")
                     assert calls==["SendRequest","GetStatement"]
-                    deadline=time.monotonic()+5
-                    while not gap_calls and time.monotonic()<deadline:time.sleep(.05)
-                    assert gap_calls and gap_calls[0]=={"fd":"20260101","td":"20260103"}
+                    # Trades backfill also uses fd/td windows and runs first;
+                    # wait for the NAV gap-scan call specifically.
+                    deadline=time.monotonic()+10
+                    while {"fd":"20260101","td":"20260103"} not in gap_calls and time.monotonic()<deadline:time.sleep(.05)
+                    assert {"fd":"20260101","td":"20260103"} in gap_calls,gap_calls
                     # Real scheduled worker, not a manual run_once call. The UI discovers it.
                     expect(page.locator("#profit")).to_have_text("NZ$ 50",timeout=30000)
                     expect(page.locator("#profit-return")).to_have_text("+25%")
