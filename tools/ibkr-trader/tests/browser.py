@@ -298,15 +298,28 @@ def run():
                 for key in ids:
                     page.locator('#benchmark').select_option(key)
                     expect(page.locator('#matched-portfolio-return')).to_have_text('+20%')
-                    expect(page.locator('#benchmark-return')).to_have_text('+4.5%')
-                    expect(page.locator('#benchmark-summary-period')).to_contain_text('2023-01-03 — 2025-01-03')
-                    expect(page.locator('#benchmark-summary-period')).to_contain_text('Withdrawal shortfall')
+                    expect(page.locator('#benchmark-return')).to_have_text('+120%')
+                    expect(page.locator('#benchmark-summary-period')).to_contain_text('2023-01-04 — 2025-01-03')
+                    expect(page.locator('#benchmark-summary-period')).to_contain_text('NZD time-weighted return (TWR)')
                     path=page.locator('#benchmark-path').get_attribute('d')
                     assert path.count('M')==2 and 'L880.00,' in path,path
                     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
                 page.locator('#chart').scroll_into_view_if_needed();box=page.locator('#chart').bounding_box()
-                page.touchscreen.tap(box['x']+box['width']*.66,box['y']+80)
+                page.touchscreen.tap(box['x']+box['width']*.60,box['y']+80)
                 expect(page.locator('#chart-tooltip')).to_have_text('2024-06-03 · Portfolio —')
+                recovery['portfolio']=[
+                    dict(date=d,value=str(v),deposits=str(c)) for d,v,c in zip(
+                        dates,[0,1000,1000,5,5,2005,2406],[0,1000,1000,5,5,2005,2005])]
+                history.write_text(json.dumps(recovery))
+                with page.expect_response(lambda resp:resp.url.endswith('/api/history') and resp.status==200):
+                    page.locator('#refresh').click()
+                for key in ids:
+                    page.locator('#benchmark').select_option(key)
+                    expect(page.locator('#matched-portfolio-return')).to_have_text('+20%')
+                    expect(page.locator('#benchmark-return')).to_have_text('+120%')
+                    expect(page.locator('#portfolio-label')).to_have_text('Portfolio · TWR')
+                    path=page.locator('#benchmark-path').get_attribute('d')
+                    assert path.count('M')==1 and 'L880.00,' in path,path
                 history.write_text(json.dumps(history_fixture()))
                 with page.expect_response(lambda resp:resp.url.endswith('/api/history') and resp.status==200):
                     page.locator('#refresh').click()

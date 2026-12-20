@@ -591,7 +591,7 @@ async function pollBrokerLogin(){
     }
     if(status.state==='login_rejected'){
       if(brokerPhase==='approval')nextBrokerGeneration();
-      brokerStep('form','IBKR 未接受登录，请检查账号密码后重试。');return;
+      brokerStep('form','IBKR 未完成本次登录。请重新输入账号密码后重试；若仍失败，请稍后再试。');return;
     }
     if(status.broker_pending){
       waitForApproval(status);
@@ -671,7 +671,7 @@ $('ibkr-login-form').addEventListener('submit',async event=>{
     if(result.submitted!==false&&['awaiting_confirmation','uncertain'].includes(result.state)){
       waitForApproval(result);
     }else if(result.state==='login_rejected'||result.state==='rate_limited'){
-      brokerStep('form',result.state==='login_rejected'?'账号或密码有误，请重试。':'登录过于频繁，请稍后重试。');
+      brokerStep('form',result.state==='login_rejected'?'IBKR 未完成本次登录。请重新输入账号密码后重试。':'登录过于频繁，请稍后重试。');
     }else{
       beginBrokerCheck();loginStatus('窗口尚未就绪，未提交登录。正在检查。',true);
     }
@@ -785,7 +785,7 @@ function renderChart(keepSelection=false) {
   updateValue('profit-return',percent,percent==null?'—':(percent>0?'+':'')+fmt.format(percent)+'%');
   $('profit-return').className='profit-return'+(percent==null?'':percent>=0?' positive':' negative');
   $('profit-detail').textContent=profit?`${partialAll?'Observed net cash flows (not lifetime net deposits)':'Net Deposits & Withdrawals'} ${money(profit.deposits)} · ${profit.start} — ${profit.end}${provisional?' · Intraday (cash flows pending)':''}${partialAll?' · Lifetime net deposits unverified':''}${statementOnly?' · Last confirmed statement':''} · Simple return`:'No performance data';
-  const benchmark=history.benchmarks.find(b=>b.id===selected),levels=benchmark?benchmarkNzd(benchmark):[],shared=benchmark?comparison(points,levels,inception):[];
+  const benchmark=history.benchmarks.find(b=>b.id===selected),levels=benchmark?benchmarkNzd(benchmark):[],shared=benchmark?comparison(points,levels):[];
   indexOnly=Boolean(benchmark&&points.length<2);
   plotted=indexOnly?indexCurve(range(levels,currentRange)):shared.length?shared:portfolioCurve(points,inception);selectedPoint=0;
   const comparisonReturn=benchmark?benchmarkSummary(indexOnly?plotted:shared,indexOnly,provisional?points.at(-1).date:null):null;
@@ -796,9 +796,10 @@ function renderChart(keepSelection=false) {
   $('matched-portfolio-return').textContent=signedPercent(comparisonReturn?.portfolio);
   $('matched-portfolio-metric').hidden=indexOnly;
   $('benchmark-summary-period').textContent=comparisonReturn
-    ?`${comparisonReturn.start} — ${comparisonReturn.end} · ${indexOnly?'Index only · no portfolio history':'Matched dates · NZD simple return · Same cash flows'}${comparisonReturn.cashShortfall?' · Withdrawal shortfall carried at 0% interest':''}${comparisonReturn.deferredFlows?' · Unpriced flows wait for next observed close':''}`
+    ?`${comparisonReturn.start} — ${comparisonReturn.end} · ${indexOnly?'Index only · no portfolio history':'Matched dates · NZD time-weighted return (TWR)'}${comparisonReturn.restarted?' · Restarted after invalid capital':''}`
     :(levels.length?'Insufficient matched data':'NZD benchmark data unavailable');
-  $('benchmark-label').textContent=benchmark?'Benchmark · NZD':'Benchmark';
+  $('portfolio-label').textContent=shared.length?'Portfolio · TWR':'Portfolio · Simple return';
+  $('benchmark-label').textContent=benchmark?'Benchmark · NZD TWR':'Benchmark';
   const values=plotted.flatMap(p=>[p.value,p.benchmark]).filter(Number.isFinite),bounds=[Math.min(0,...values),Math.max(0,...values)];
   $('portfolio-path').setAttribute('d',indexOnly?'':path(plotted,'value',900,300,bounds));
   $('benchmark-path').setAttribute('d',indexOnly?path(plotted,'value',900,300,bounds):shared.length?path(plotted,'benchmark',900,300,bounds):'');
@@ -806,7 +807,7 @@ function renderChart(keepSelection=false) {
   const cursor=selectedDate?plotted.findIndex(p=>p.date===selectedDate):-1;
   if(cursor>=0)showPoint(cursor/Math.max(1,plotted.length-1));
   else $('chart-tooltip').textContent='Touch chart to view returns';
-  $('chart-dates').textContent=plotted.length?`${plotted[0].date} — ${plotted.at(-1).date}${benchmark&&!shared.length&&!indexOnly?' · Benchmark unavailable':''}${benchmark?' · '+benchmark.source+' · '+(benchmark.method==='TOTAL_RETURN_NZD'||['dax','nzx50'].includes(benchmark.id)?'Published return index (includes dividends)':'Price index (excludes dividends)')+(benchmark.fx_source?' · FX: '+benchmark.fx_source:''):''}`:'';
+  $('chart-dates').textContent=plotted.length?`${plotted[0].date} — ${plotted.at(-1).date}${benchmark&&!shared.length&&!indexOnly?' · Benchmark unavailable':shared.at(-1)?.provisional?' · Portfolio estimate (cash flows pending)':''}${benchmark?' · '+benchmark.source+' · '+(benchmark.method==='TOTAL_RETURN_NZD'||['dax','nzx50'].includes(benchmark.id)?'Published return index (includes dividends)':'Price index (excludes dividends)')+(benchmark.fx_source?' · FX: '+benchmark.fx_source:''):''}`:'';
   $('chart').setAttribute('tabindex','0');
 }
 function showPoint(fraction){const p=nearest(plotted,fraction);if(!p)return;selectedPoint=plotted.indexOf(p);$('chart-tooltip').textContent=`${p.date} · ${indexOnly?'Benchmark':'Portfolio'} ${p.value===undefined?'—':fmt.format(p.value)+'%'}${p.benchmark===undefined?'':` · Benchmark ${fmt.format(p.benchmark)}%`}`;const x=20+selectedPoint*860/Math.max(1,plotted.length-1);$('crosshair').setAttribute('x1',x);$('crosshair').setAttribute('x2',x);$('crosshair').removeAttribute('hidden');}

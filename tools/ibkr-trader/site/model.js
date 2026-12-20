@@ -105,45 +105,40 @@ function convertBenchmarkNzd(series) {
   });
 }
 
-/** Invest available cash, or sell only units actually held. If a withdrawal
- * exceeds the benchmark wealth, retain the shortfall as a signed, zero-interest
- * cash adjustment. This is a counterfactual ledger, not borrowing or shorting.
- * Later deposits first offset this adjustment before buying more units. */
-function settleBenchmarkCash(units,cash,price) {
-  if(cash>=0)return {units:units+cash/price,cash:0};
-  const available=units*price;
-  if(-cash<=available)return {units:Math.max(0,units+cash/price),cash:0};
-  return {units:0,cash:Math.min(0,cash+available)};
-}
-
-/** Same simple cash-flow-adjusted return as gain(). The shadow ledger books
- * the same external flows and prices them only at observed NZD levels.
- * Without a usable price, cash waits for the next observation; no invented
- * price, no permanent invalidation, and no invisible negative index position. */
-export function comparison(portfolio, benchmark, inception=false) {
-  const firstIndex=portfolio.findIndex(p=>!p.provisional&&levelAt(benchmark,p.date)!==null);
-  if(firstIndex<0)return [];
-  const first=portfolio[firstIndex],fullInception=inception&&firstIndex===0;
-  const initial=fullInception?finite(first.deposits):finite(first.value);
-  let units=0,cash=initial,cashShortfall=false,deferredFlows=false;
-  const result=[];
-  for(let i=firstIndex;i<portfolio.length;i++){
-    const p=portfolio[i],price=p.provisional?null:levelAt(benchmark,p.date);
-    const flow=i===firstIndex?0:finite(p.deposits)-finite(portfolio[i-1].deposits);
-    cash+=flow;
-    if(price!==null){
-      ({units,cash}=settleBenchmarkCash(units,cash,price));
-      if(cash< -1e-8)cashShortfall=true;
-    }else if(flow!==0)deferredFlows=true;
-    const capital=initial+finite(p.deposits)-finite(first.deposits);
-    const percent=i===firstIndex?(fullInception&&initial>0?(finite(first.value)-initial)/initial*100:0):gain([first,p],fullInception).percent;
-    // Preserve an explicit chart gap when the simple-return denominator
-    // is undefined rather than drawing a line through an unfunded period.
-    const matched=percent!==null&&price!==null&&(capital>0||i===firstIndex&&initial===0);
-    result.push({date:p.date,...(percent!==null?{value:percent}:{}),
-      ...(matched?{benchmark:capital>0?(units*price+cash-capital)/capital*100:0,
-        ...(cashShortfall?{cashShortfall:true}:{}),...(deferredFlows?{deferredFlows:true}:{})}:{}),
-      ...(p.provisional?{provisional:true}:{})});
+/** Compare geometrically linked NZD time-weighted returns (IBKR's daily
+ * account formula: ending NAV / (opening NAV + external cash flow)).
+ * Anchor both series to the same funded closing observation. The index is
+ * a market return, not a hypothetical account forced to mirror withdrawals.
+ * Unfunded intervals have no portfolio return; invalid capital breaks the
+ * chain rather than manufacturing a return or a leveraged index position. */
+export function comparison(portfolio, benchmark) {
+  let result=[],base=null,growth=1,restarted=false;
+  for(let i=0;i<portfolio.length;i++){
+    const p=portfolio[i],nav=finite(p.value);
+    const price=p.provisional?null:levelAt(benchmark,p.date);
+    if(base!==null){
+      const prior=portfolio[i-1];
+      const capital=finite(prior.value)+finite(p.deposits)-finite(prior.deposits);
+      if(capital>0&&nav>=0){
+        growth*=nav/capital;
+        if(!Number.isFinite(growth)){base=null;result=[];restarted=true;}
+        else {
+          result.push({date:p.date,value:(growth-1)*100,
+            ...(price!==null?{benchmark:(price/base-1)*100}:{}),
+            ...(p.provisional?{provisional:true}:{})});
+          continue;
+        }
+      }else if(capital===0&&nav===0){
+        result.push({date:p.date});
+        continue;
+      }else{
+        base=null;result=[];restarted=true;
+      }
+    }
+    if(nav>0&&price!==null){
+      base=price;growth=1;
+      result.push({date:p.date,value:0,benchmark:0,...(restarted?{restarted:true}:{})});
+    }
   }
   return result.filter(p=>p.benchmark!==undefined).length>=2?result:[];
 }
@@ -155,11 +150,11 @@ export function indexCurve(points) {
 // Report the chart's actual common confirmed interval, not its provisional
 // trailing NAV or an unmatched benchmark observation.
 export function benchmarkSummary(curve,indexOnly=false,provisionalDate=null) {
-  const matched=indexOnly?curve:curve.filter(p=>p.date!==provisionalDate&&p.benchmark!==undefined);
+  const matched=indexOnly?curve:curve.filter(p=>!p.provisional&&p.date!==provisionalDate&&p.benchmark!==undefined);
   if(matched.length<2)return null;
   const first=matched[0],last=matched.at(-1);
   return {start:first.date,end:last.date,benchmark:indexOnly?last.value:last.benchmark,portfolio:indexOnly?null:last.value,
-    ...(last.cashShortfall?{cashShortfall:true}:{}),...(last.deferredFlows?{deferredFlows:true}:{})};
+    ...(first.restarted?{restarted:true}:{})};
 }
 export function nearest(points, fraction) {
   if (!points.length) return null;

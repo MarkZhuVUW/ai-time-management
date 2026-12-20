@@ -228,7 +228,7 @@ def run():
                     expect(page.locator("#profit-return")).to_have_text("+30%",timeout=15000)
                     page.locator("#benchmark").select_option("nasdaq100")
                     expect(page.locator("#benchmark-path")).to_have_attribute("d",re.compile("^M.*L"))
-                    expect(page.locator("#benchmark-return")).to_have_text("+5%")
+                    expect(page.locator("#benchmark-return")).to_have_text("+10%")
                     expect(page.locator("#matched-portfolio-return")).to_have_text("+10%")
                     expect(page.locator("#matched-portfolio-metric")).to_be_visible()
                     expect(page.locator("#benchmark-summary-name")).to_have_text("Nasdaq 100")

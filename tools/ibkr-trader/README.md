@@ -30,14 +30,13 @@ CI additionally covers both browser engines, Java gateway bridge, OCI guards, pa
   until a covering report arrives. Do not infer closed-position P&L or missing
   cash flows. Recent statements have priority; NAV and security MTM backfill
   alternate and preserve [Flex request pacing](https://www.interactivebrokers.com/docs/web-api/flex-web-service/using-flex-web-service/generate-the-report).
-- Compare the portfolio and published indices using identical observable cash
-  flows, simple return, and the same NZD valuation dates. Daily ECB reference
-  rates are approximations, not executed FX. Do not silently substitute a
-  price index for a total-return index; indicate when dividends are excluded.
-
-- Benchmark simulation keeps a non-short index holding and a separate signed
-  cash ledger. A withdrawal exceeding hypothetical assets becomes an explicit
-  zero-interest accounting shortfall, repaid by subsequent deposits. Unpriced
-  flows remain cash until the next verified observation. Undefined returns
-  during nonpositive net capital are gaps, not zeroes. These assumptions are
-  identified on the comparison; they are not actual borrowing or execution.
+- The headline remains the actual NZD investment P&L and simple return.
+  For comparisons use [IBKR's daily time-weighted return (TWR) formula](https://www.interactivebrokers.com/support/faq/content/time-weighted-rate-return-different-28219741):
+  geometrically link daily ending NAV / (opening NAV + external flows).
+  Compare with published index levels converted to NZD, both anchored to the
+  same funded closing observation. The comparison ends on the latest common
+  confirmed date; provisional portfolio data is separate. Unfunded intervals
+  are gaps and invalid capital restarts the comparison. No simulated borrowing
+  or division by lifetime net deposits. Daily ECB reference rates and the
+  daily cash-flow timing convention are approximations; identify price indices
+  that exclude dividends.
