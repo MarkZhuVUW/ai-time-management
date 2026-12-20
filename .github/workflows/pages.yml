@@ -7,25 +7,21 @@ on:
       - ".github/workflows/pages.yml"
       - "tools/wealth-calculator/**"
       - "tools/portfolio/**"
-      - "tools/ferry-dashboard/**"
       - ".github/scripts/pages_plan.py"
       - "!tools/wealth-calculator/README.md"
       - "!tools/wealth-calculator/AGENTS.md"
       - "!tools/portfolio/README.md"
       - "!tools/portfolio/AGENTS.md"
-      - "!tools/ferry-dashboard/README.md"
   pull_request:
     paths:
       - ".github/workflows/pages.yml"
       - "tools/wealth-calculator/**"
       - "tools/portfolio/**"
-      - "tools/ferry-dashboard/**"
       - ".github/scripts/pages_plan.py"
       - "!tools/wealth-calculator/README.md"
       - "!tools/wealth-calculator/AGENTS.md"
       - "!tools/portfolio/README.md"
       - "!tools/portfolio/AGENTS.md"
-      - "!tools/ferry-dashboard/README.md"
   schedule:
     - cron: '23 19 * * 0'
   workflow_dispatch:
@@ -49,7 +45,6 @@ jobs:
     outputs:
       wealth: ${{ steps.select.outputs.wealth }}
       portfolio: ${{ steps.select.outputs.portfolio }}
-      ferry: ${{ steps.select.outputs.ferry }}
       needed: ${{ steps.select.outputs.needed }}
       revision: ${{ steps.select.outputs.revision }}
       baseline_run: ${{ steps.select.outputs.baseline_run }}
@@ -103,7 +98,7 @@ jobs:
           if [[ ! "$baseline" =~ ^[0-9a-f]{40}$ ]] || ! git fetch --no-tags --depth=1 origin "$baseline"; then
             echo "Baseline unavailable; running both suites."
             python3 "$selector" --force </dev/null
-          elif git diff --name-only -z --no-renames "$baseline" HEAD -- tools/wealth-calculator tools/portfolio tools/ferry-dashboard .github/workflows/pages.yml .github/scripts/pages_plan.py > "$RUNNER_TEMP/pages-changes"; then
+          elif git diff --name-only -z --no-renames "$baseline" HEAD -- tools/wealth-calculator tools/portfolio .github/workflows/pages.yml .github/scripts/pages_plan.py > "$RUNNER_TEMP/pages-changes"; then
             python3 "$selector" < "$RUNNER_TEMP/pages-changes"
           else
             echo "Diff unavailable; running both suites."
@@ -146,7 +141,6 @@ jobs:
             .github/scripts
             tools/wealth-calculator
             tools/portfolio
-            tools/ferry-dashboard
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24
@@ -155,13 +149,12 @@ jobs:
         env:
           NEED_WEALTH: ${{ needs.plan.outputs.wealth }}
           NEED_PORTFOLIO: ${{ needs.plan.outputs.portfolio }}
-          NEED_FERRY: ${{ needs.plan.outputs.ferry }}
         run: |
           set -euo pipefail
           if [[ "$NEED_WEALTH" == true ]]; then
             npm install --prefix tools/wealth-calculator --no-save --no-package-lock --no-audit --no-fund --ignore-scripts playwright@1.58.0
           fi
-          if [[ "$NEED_PORTFOLIO" == true || "$NEED_FERRY" == true ]]; then
+          if [[ "$NEED_PORTFOLIO" == true ]]; then
             python -m pip install --disable-pip-version-check playwright==1.58.0
           fi
       # Update public tax tables only when Wealth is selected without granting the CI bot
@@ -195,18 +188,6 @@ jobs:
       - name: Stage portfolio and generate PDF
         if: needs.plan.outputs.portfolio == 'true'
         run: python tools/portfolio/scripts/stage.py dist/portfolio
-      - name: Ferry — schedule regressions
-        if: needs.plan.outputs.ferry == 'true'
-        run: node --test tools/ferry-dashboard/*.test.mjs
-      - name: Ferry — Chromium and mobile WebKit refresh E2E
-        if: needs.plan.outputs.ferry == 'true'
-        run: python tools/ferry-dashboard/tests/browser.py
-      - name: Ferry — real AT or mirror browser fetch
-        if: needs.plan.outputs.ferry == 'true'
-        run: python tools/ferry-dashboard/tests/browser.py --live
-      - name: Ferry — staged offline release contract
-        if: needs.plan.outputs.ferry == 'true'
-        run: python3 tools/ferry-dashboard/tests/test_stage.py
       - name: Wealth L1 — unit and model regressions
         if: needs.plan.outputs.wealth == 'true'
         run: node --test tools/wealth-calculator/calculator.test.mjs tools/wealth-calculator/sensitivity.unit.test.mjs
@@ -238,7 +219,6 @@ jobs:
         env:
           NEED_WEALTH: ${{ needs.plan.outputs.wealth }}
           NEED_PORTFOLIO: ${{ needs.plan.outputs.portfolio }}
-          NEED_FERRY: ${{ needs.plan.outputs.ferry }}
           BASELINE_RUN: ${{ needs.plan.outputs.baseline_run }}
         run: |
           set -euo pipefail
