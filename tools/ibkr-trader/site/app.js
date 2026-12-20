@@ -90,7 +90,7 @@ function showOwnerProof(recover=false){
 }
 let brokerOnly=false,ownerUnlock=false,ownerReauth=false,residentMode=false;
 let csrf='',account=null,history={portfolio:[],benchmarks:[]},currentRange=preferences.range||'ALL',plotted=[],poll=null,busy=false,selectedPoint=0;
-let strategyRows=[],strategyControl={global_halt:true},strategyExecutionEnabled=false,strategyRequest=false,strategyReloadPending=false,strategyEpoch=0;
+let strategyRows=[],strategyControl={global_halt:true},strategyExecutionEnabled=false,strategyMode=null,strategyRequest=false,strategyReloadPending=false,strategyEpoch=0;
 let strategyLoading=false,strategyLoaded=false,strategyLoadError='',strategyUpdatedAt=null,strategyOffline=false;
 let valuation=accountValuation(null);
 let loadedRelease=null,releaseUpdatePending=false;
@@ -255,7 +255,7 @@ function clearAccount(message='账户未连接',checking=false){
 }
 function clearPrivate(){
   selectPage('overview');$('pnl-detail').hidden=true;document.querySelector('[data-page="calendar"]').hidden=true;document.querySelector('[data-page="ranking"]').hidden=true;rankingMode=preferences.rankingMode||'gains';$('ranking-period').value=preferences.rankingPeriod||'ALL';calendarDate=preferences.calendarDate||'';calendarSelected=preferences.calendarSelected||'';
-  document.querySelector('[data-page="strategies"]').hidden=true;strategyEpoch++;strategyRequest=false;strategyReloadPending=false;strategyRows=[];strategyControl={global_halt:true};strategyExecutionEnabled=false;strategyLoading=false;strategyLoaded=false;strategyLoadError='';strategyUpdatedAt=null;strategyOffline=false;renderStrategies();
+  document.querySelector('[data-page="strategies"]').hidden=true;strategyEpoch++;strategyRequest=false;strategyReloadPending=false;strategyRows=[];strategyControl={global_halt:true};strategyExecutionEnabled=false;strategyMode=null;strategyLoading=false;strategyLoaded=false;strategyLoadError='';strategyUpdatedAt=null;strategyOffline=false;renderStrategies();
   resetRecovery();csrf='';clearTimeout(poll);cancelReads();manualHistoryPending=false;clearAccount();lastHistoryRead=0;history={portfolio:[],benchmarks:[]};renderChart();renderRanking();
   $('flex-token').value='';$('flex-query').value='';$('flex-status').textContent='';$('history-source').textContent='';$('diagnostics-output').textContent='尚未检查';
   $('workspace').hidden=true;$('login-card').hidden=false;
@@ -315,7 +315,7 @@ function renderAccount(data){
   $('leverage').textContent=data.leverage===null?'Unavailable':fmt.format(finite(data.leverage))+'×';
   const feed=data.delayed_mark_count?'Delayed':data.pnl_mark_count===data.holdings.length?'IBKR P&L':data.live_mark_count===data.holdings.length?'Streaming':'Mixed marks';
   $('auto-refresh-status').hidden=false;
-  $('account-mode').textContent=(data.paper?'IBKR Paper':'IBKR')+' · '+(estimated?'Est. Net Liq · '+feed:'Read Only')+(data.market_session?' · '+data.market_session:'');
+  $('account-mode').textContent=(data.paper?'IBKR Paper Trading':'IBKR Live')+' · '+(estimated?'Est. Net Liq · '+feed:'Read Only')+(data.market_session?' · '+data.market_session:'');
   $('account-mode').title=estimated?'Indicative net liquidation using current position marks. Official IBKR NAV: '+money(data.nav_nzd):'Official IBKR net liquidation';
   $('connection').textContent='只读已连接';$('connection').classList.add('connected');
   $('gateway-help').hidden=true;gatewayButtons(true);
@@ -662,6 +662,11 @@ async function resetBrokerLogin(){
     beginBrokerCheck();void pollBrokerLogin();
   }
 }
+$('ibkr-paper').addEventListener('change',()=>{
+  $('ibkr-intro').textContent=$('ibkr-paper').checked?
+    'Paper Trading 模拟账户：看板与策略均显示模拟账户，Rad Trader 不保存券商密码。':
+    '只读访问资产与行情，Rad Trader 不保存券商密码。';
+});
 $('ibkr-reset').addEventListener('click',resetBrokerLogin);
 $('ibkr-retry').addEventListener('click',()=>{
   if(brokerPhase==='manual'){
@@ -676,7 +681,7 @@ $('ibkr-login-form').addEventListener('submit',async event=>{
   if(brokerPhase==='manual'){void resetBrokerLogin();return;}
   if(brokerPhase!=='form'||!csrf||!$('gateway-dialog').open||document.hidden)return;
   const session=csrf,generation=nextBrokerGeneration();
-  const body={attempt_id:crypto.randomUUID(),username:$('ibkr-username').value,password:$('ibkr-password').value};
+  const body={attempt_id:crypto.randomUUID(),username:$('ibkr-username').value,password:$('ibkr-password').value,paper:$('ibkr-paper').checked};
   clearBrokerFields();brokerStep('submitting','正在向 IBKR 提交本次登录…',true);
   try{
     const result=await api('/api/gateway-login',body);
@@ -971,26 +976,26 @@ function renderStrategies(){
     safety.hidden=!strategyLoadError&&!strategyOffline;
     if(!safety.hidden){
       safety.append(node('strong','Strategy status unavailable.'));
-      safety.append(node('p','Paper execution state could not be verified. No strategy changes can be made until strategies load successfully.','footnote'));
+      safety.append(node('p','Execution state could not be verified. No strategy changes can be made until strategies load successfully.','footnote'));
     }
   }else if(!strategyExecutionEnabled){
-    safety.hidden=false;safety.append(node('strong','Paper execution is not configured.'));
+    safety.hidden=false;safety.append(node('strong',(strategyMode==='LIVE'?'LIVE':'PAPER')+' execution is not configured.'));
     safety.append(node('p','Strategy records stay disabled; no broker orders can be submitted.','footnote'));
   }else if(strategyControl.global_halt){
     safety.hidden=false;safety.append(node('strong','Global emergency stop is active.'));
     safety.append(node('p','New entries are blocked; reconciled pending entries receive a cancellation request. Existing exits remain eligible.','footnote'));
     const clear=node('button','Clear Global Stop','secondary');clear.type='button';
     clear.addEventListener('click',()=>action(async()=>{
-      if(!confirm('Reconcile the Paper account and clear the global stop?'))return;
-      await api('/api/strategy-control',{halted:false,confirmation:'RESUME PAPER STRATEGIES'});
+      if(!confirm('Reconcile the '+(strategyMode==='LIVE'?'LIVE':'PAPER')+' account and clear the global stop?'))return;
+      await api('/api/strategy-control',{halted:false,confirmation:strategyMode==='LIVE'?'RESUME LIVE STRATEGIES':'RESUME PAPER STRATEGIES'});
       await loadStrategies();
     }));
     safety.append(clear);
   }else{
-    safety.hidden=false;safety.append(node('strong','Paper strategy execution is armed.'));
+    safety.hidden=false;safety.append(node('strong',(strategyMode==='LIVE'?'LIVE':'PAPER')+' strategy execution is armed.'));
     const stop=node('button','Emergency Stop','danger');stop.type='button';
     stop.addEventListener('click',()=>action(async()=>{
-      if(!confirm('Stop new Paper entries and request cancellation of reconciled pending entries?'))return;
+      if(!confirm('Stop new entries and request cancellation of reconciled pending entries?'))return;
       await api('/api/strategy-control',{halted:true});
       await loadStrategies();
     }));
@@ -1000,7 +1005,7 @@ function renderStrategies(){
   if(!rows.length){
     const text=!strategyLoaded&&strategyLoading?'Loading strategies…':
       !strategyLoaded&&(strategyLoadError||strategyOffline)?'Strategies are unavailable right now. Use Retry above once the connection is restored.':
-      'No strategies saved yet. Add one to configure a disabled Paper Trading strategy.';
+      'No strategies saved yet. Add one to configure a disabled '+(strategyMode==='LIVE'?'LIVE':'PAPER')+' strategy.';
     list.append(node('p',text,'empty'));return;
   }
   for(const item of rows){
@@ -1024,7 +1029,7 @@ function renderStrategies(){
       ['Realized P&L',strategyMoney(item.position?.realized_pnl,item.currency)],
       ['Total Fees',strategyMoney(item.position?.total_fees,item.currency)]
     ]){const row=node('div');row.append(node('dt',label),node('dd',value));details.append(row);}
-    card.append(details,node('p',strategyExecutionEnabled?'Paper fills are reconciled from IBKR; unrealized position value is unavailable until a verified mark is recorded.':'No broker orders are enabled. Strategy cash is an internal ledger only.','footnote'));
+    card.append(details,node('p',strategyExecutionEnabled?'Fills are reconciled from IBKR; unrealized position value is unavailable until a verified mark is recorded.':'No broker orders are enabled. Strategy cash is an internal ledger only.','footnote'));
     const actions=node('div','','strategy-actions');
     const capitalButton=node('button','Capital','secondary');capitalButton.type='button';capitalButton.addEventListener('click',()=>openStrategyCapital(item));
     capitalButton.disabled=item.status!=='DISABLED';
@@ -1079,7 +1084,7 @@ async function loadStrategies(){
       if(!Array.isArray(data.strategies))throw new Error('服务器响应格式错误');
       strategyRows=data.strategies;
       strategyControl=data.control||{global_halt:true};
-      strategyExecutionEnabled=data.execution_enabled===true;
+      strategyExecutionEnabled=data.execution_enabled===true;strategyMode=data.mode==='LIVE'?'LIVE':'PAPER';
       strategyLoaded=true;strategyUpdatedAt=new Date();strategyOffline=false;
       strategyLoading=false;renderStrategies();
     }catch(error){
@@ -1101,6 +1106,7 @@ function openStrategyEditor(item=null){
   $('strategy-capital').value=item?.allocated_capital||'1000';
   $('strategy-capital').disabled=Boolean(item);
   $('strategy-dialog-title').textContent=item?'Edit Strategy':'Add Strategy';
+  $('strategy-dialog-eyebrow').textContent=(strategyMode==='LIVE'?'LIVE TRADING':'PAPER TRADING')+' · DISABLED BY DEFAULT';
   $('strategy-save').textContent=item?'Save Changes':'Save Strategy';
   $('strategy-dialog').showModal();
   $('strategy-name').focus();
@@ -1128,7 +1134,7 @@ function strategyConfigFromForm(){
     type:'OVERNIGHT',entry_order:'MOC',exit_order:'MOO',
     trading_days:['MONDAY','TUESDAY','WEDNESDAY','THURSDAY','FRIDAY'],
     reinvest_profits:false,hold_over_weekend:true,allow_margin:false,
-    trading_mode:'PAPER',enabled:false
+    trading_mode:strategyMode||'PAPER',enabled:false
   };
 }
 function selectPage(page){
@@ -1152,7 +1158,7 @@ $('strategy-dialog').addEventListener('click',event=>{if(event.target===$('strat
 $('strategy-form').addEventListener('submit',event=>{event.preventDefault();action(async()=>{
   const id=$('strategy-id').value,config=strategyConfigFromForm();
   await api(id?'/api/strategies/'+id:'/api/strategies',config);
-  $('strategy-dialog').close();notify('Strategy saved disabled. Paper execution is not armed.');
+  $('strategy-dialog').close();notify('Strategy saved disabled. Execution is not armed.');
   await loadStrategies();
 });});
 $('strategy-capital-type').addEventListener('change',()=>{

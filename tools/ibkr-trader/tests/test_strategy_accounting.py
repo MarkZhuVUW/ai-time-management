@@ -24,10 +24,16 @@ class StrategyAccountingTests(unittest.TestCase):
         self.assertEqual(config["entry_order"], "MOC")
         self.assertEqual(config["exit_order"], "MOO")
 
+    def test_config_accepts_live_mode_but_rejects_unknown_mode(self):
+        config = validate_strategy_config(
+            {"name": "test", "symbol": "MU", "trading_mode": "LIVE"})
+        self.assertEqual(config["trading_mode"], "LIVE")
+        self.assertFalse(config["enabled"])
+
     def test_config_rejects_bad_symbols_orders_margin_and_live_mode(self):
         for changes in (
             {"symbol": "mu"}, {"symbol": "MU;DROP"}, {"entry_order": "LMT"},
-            {"exit_order": "MOC"}, {"allow_margin": True}, {"trading_mode": "LIVE"},
+            {"exit_order": "MOC"}, {"allow_margin": True}, {"trading_mode": "DEMO"},
             {"enabled": 1}, {"enabled": True}, {"unknown": "value"}, {"allocated_capital": "1.001"},
             {"trading_days": [["MONDAY"]]},
         ):

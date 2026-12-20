@@ -14,7 +14,11 @@ CI additionally covers both browser engines, Java gateway bridge, OCI guards, pa
 
 The Trading Strategies feature and its current implementation status are
 tracked in [TRADING_STRATEGIES_ROADMAP.md](TRADING_STRATEGIES_ROADMAP.md).
-Existing portfolio operations remain read-only; Live Trading is not enabled.
+Existing portfolio operations remain read-only. The login form has a
+Paper Trading toggle: ticked logs into the Paper account (dashboard and
+strategies then show that account), unticked logs into the live account.
+Strategy execution for both Paper and Live exists behind separate
+private-config opt-ins and is disabled by default; see the roadmap.
 
 ## Data correctness and recovery
 

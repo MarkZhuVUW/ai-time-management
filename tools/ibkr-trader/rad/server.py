@@ -1,4 +1,8 @@
-"""Authenticated, same-origin HTTP application for read-only portfolio access."""
+"""Authenticated, same-origin HTTP application.
+
+Portfolio reads are read-only. Strategy orders exist only behind separate
+private-config Paper/Live opt-ins (default off) plus the global halt.
+"""
 import hashlib
 import hmac
 import csv
@@ -78,6 +82,7 @@ class App:
         self.tenant_pool=tenant_pool
         self.strategy_store=strategy_store
         self.strategy_runner=strategy_runner
+        self._strategy_runner_lock=threading.Lock()
         self.owner_key=None
         self.captcha=None
 
@@ -175,9 +180,51 @@ class App:
             raise Rejected("策略服务尚未配置")
         broker=target.engine.broker
         account=getattr(broker,"account",None)
-        if not isinstance(account,str) or not re.fullmatch(r"DU[0-9]+",account) or getattr(broker,"paper",None) is not True:
-            raise Rejected("策略仅允许绑定已配置的 Paper Trading 账户")
+        if not isinstance(account,str) or not re.fullmatch(r"(?:DU|U)[0-9]+",account):
+            raise Rejected("策略需要先登录 IBKR 账户")
+        if getattr(broker,"paper",None) is not account.startswith("DU"):
+            raise Rejected("策略账户模式无法核实")
         return account
+
+    def strategy_mode(self, target):
+        return "PAPER" if self.strategy_scope(target).startswith("DU") else "LIVE"
+
+    def ensure_strategy_runner(self):
+        """Start the scheduler only for a verified, opted-in account.
+
+        Execution is default-off: without the private per-mode opt-in no
+        runner exists and ENABLE/RESUME/halt-clear are rejected.
+        """
+        if self.strategy_store is None:
+            return None
+        broker=self.engine.broker
+        account=getattr(broker,"account",None)
+        if not isinstance(account,str) or not re.fullmatch(r"(?:DU|U)[0-9]+",account):
+            return None
+        mode="PAPER" if account.startswith("DU") else "LIVE"
+        with self._strategy_runner_lock:
+            runner=self.strategy_runner
+            if runner is not None and runner.scope==account and runner.mode==mode:
+                return runner
+            if runner is not None:
+                try:runner.stop()
+                except Exception:pass
+                self.strategy_runner=None
+            enabled=getattr(broker,"execution_enabled",None)
+            if not callable(enabled) or enabled(mode) is not True:
+                return None
+            runner=StrategyRunner(self.strategy_store,broker,account,mode=mode)
+            runner.start()
+            self.strategy_runner=runner
+            event("strategy_runner",outcome="started",mode=mode)
+            return runner
+
+    def stop_strategy_runner(self):
+        with self._strategy_runner_lock:
+            runner,self.strategy_runner=self.strategy_runner,None
+        if runner is not None:
+            try:runner.stop()
+            except Exception:pass
 
     def strategy_performance_snapshot(self, target, scope, strategy_id):
         if target.strategy_runner is None:
@@ -196,7 +243,7 @@ class App:
         as_of=time.time()
         if quantity>0:
             if target.strategy_runner is None:
-                raise Rejected("持仓估值不可用；未连接已启用的 Paper 行情")
+                raise Rejected("持仓估值不可用；未连接已启用的策略行情")
             contract=target.engine.broker.strategy_contract(strategy["symbol"],strategy["currency"])
             if contract["conid"]!=position["conid"]:
                 raise Rejected("策略持仓与已核实证券合约不匹配")
@@ -454,6 +501,7 @@ def handler(app):
                         return self.output(200, target.history())
                     if path == "/api/strategies":
                         scope=target.strategy_scope(target)
+                        target.ensure_strategy_runner()
                         rows=target.strategy_store.list(scope)
                         expanded=[]
                         for item in rows:
@@ -468,10 +516,13 @@ def handler(app):
                         rows=expanded
                         return self.output(200,{"strategies":rows,"limit":10,"count":len(rows),
                                                 "control":target.strategy_store.control_state(scope),
+                                                "mode":target.strategy_mode(target),
                                                 "execution_enabled":target.strategy_runner is not None})
                     if path == "/api/strategy-control":
                         scope=target.strategy_scope(target)
+                        target.ensure_strategy_runner()
                         return self.output(200,{"control":target.strategy_store.control_state(scope),
+                                                "mode":target.strategy_mode(target),
                                                 "execution_enabled":target.strategy_runner is not None})
                     history_match=re.fullmatch(
                         r"/api/strategies/([A-Za-z0-9_-]+)/(orders|fills|audit|performance|export[.]csv)",path
@@ -603,21 +654,23 @@ def handler(app):
                         return self.output(202, target.gateway_login.login(body))
                     if self.path == "/api/strategies":
                         scope=target.strategy_scope(target)
-                        return self.output(201,target.strategy_store.create(scope,body))
+                        return self.output(201,target.strategy_store.create(
+                            scope,body,mode=target.strategy_mode(target)))
                     if self.path == "/api/strategy-control":
                         if set(body)-{"halted","confirmation"} or type(body.get("halted")) is not bool:
                             return self.output(400,{"error":"请求格式无效"})
                         scope=target.strategy_scope(target)
+                        mode=target.strategy_mode(target)
                         halted=body["halted"]
-                        if target.strategy_runner is not None:
-                            state=target.strategy_runner.set_global_halt(
-                                halted,body.get("confirmation"))
+                        runner=target.ensure_strategy_runner()
+                        if runner is not None:
+                            state=runner.set_global_halt(halted,body.get("confirmation"))
                         elif halted:
                             state=target.strategy_store.set_global_halt(
-                                scope,True,body.get("confirmation"))
+                                scope,True,body.get("confirmation"),mode=mode)
                         else:
-                            raise Rejected("Paper 策略执行尚未启用")
-                        return self.output(200,{"control":state})
+                            raise Rejected("策略执行尚未在私有配置中启用")
+                        return self.output(200,{"control":state,"mode":mode})
                     capital_match=re.fullmatch(r"/api/strategies/([A-Za-z0-9_-]+)/capital-events",urlsplit(self.path).path)
                     if capital_match:
                         if set(body)-{"type","amount","peer_strategy_id"} or not {"type","amount"}<=set(body):
@@ -632,7 +685,8 @@ def handler(app):
                             scope=target.strategy_scope(target)
                             return self.output(200,target.strategy_store.archive(scope,strategy_match[1]))
                         scope=target.strategy_scope(target)
-                        return self.output(200,target.strategy_store.update(scope,strategy_match[1],body))
+                        return self.output(200,target.strategy_store.update(
+                            scope,strategy_match[1],body,mode=target.strategy_mode(target)))
                     lifecycle_match=re.fullmatch(
                         r"/api/strategies/([A-Za-z0-9_-]+)/lifecycle",urlsplit(self.path).path
                     )
@@ -641,14 +695,14 @@ def handler(app):
                             return self.output(400,{"error":"请求格式无效"})
                         scope=target.strategy_scope(target)
                         action=body["action"]
-                        runner=target.strategy_runner
+                        runner=target.ensure_strategy_runner()
                         if runner is not None:
                             result=runner.transition_strategy(lifecycle_match[1],action)
                         elif action not in {"ENABLE","RESUME"}:
                             result=target.strategy_store.transition_strategy(
                                 scope,lifecycle_match[1],action)
                         else:
-                            raise Rejected("Paper 策略执行尚未启用")
+                            raise Rejected("策略执行尚未在私有配置中启用")
                         return self.output(200,result)
                     return self.output(405, {"error": "此版本仅供查看；券商写入接口已移除"})
             except PermissionError:
@@ -681,25 +735,35 @@ class BoundedHTTPServer(ThreadingHTTPServer):
         try:super().process_request_thread(request,client_address)
         finally:self.slots.release()
 
+def execution_flags(config):
+    paper = config.get("strategy_execution_enabled", False)
+    live = config.get("live_strategy_execution_enabled", False)
+    if type(paper) is not bool or type(live) is not bool:
+        raise Rejected("策略执行开关无效")
+    return paper, live
+
+
 def configured_broker(config):
     if config.get("live_enabled") is True:
-        raise Rejected("只读版本不能启用交易")
-    strategy_execution_enabled = config.get("strategy_execution_enabled", False)
-    if type(strategy_execution_enabled) is not bool:
-        raise Rejected("策略执行开关无效")
+        raise Rejected("旧版手动交易开关已停用")
+    strategy_execution_enabled, live_execution_enabled = execution_flags(config)
     if config.get("broker_kind") == "tws":
-        if strategy_execution_enabled:
-            raise Rejected("TWS 只读连接不支持策略订单")
         from .tws import TWSReader
-        return TWSReader(config.get("account"), config.get("gateway_port", 4001))
+        return TWSReader(config.get("account"), config.get("gateway_port", 4001),
+                         paper_port=config.get("paper_gateway_port"),
+                         paper_execution_enabled=strategy_execution_enabled,
+                         live_execution_enabled=live_execution_enabled,
+                         max_order_nzd=config.get("max_order_nzd", "10000"))
     if config.get("account") is None:
         if strategy_execution_enabled:
             raise Rejected("Paper 策略执行需要明确配置 Paper 账户")
         return UnconfiguredBroker()
+    if live_execution_enabled:
+        raise Rejected("实盘策略执行仅支持 Gateway 登录路径")
     if strategy_execution_enabled and not (
         isinstance(config["account"], str) and re.fullmatch(r"DU[0-9]+", config["account"])
     ):
-        raise Rejected("策略执行仅允许 Paper Trading 账户")
+        raise Rejected("Web API 策略执行仅允许 Paper Trading 账户")
 
     class ReadTransport(Transport):
         def __call__(self, method, path, body=None):
@@ -755,15 +819,16 @@ def main():
     from types import SimpleNamespace
     config = json.loads(Path(os.environ["RAD_CONFIG"]).read_text())
     broker=configured_broker(config)
-    if config.get("strategy_execution_enabled") is True and (
-        config.get("tenant_slots") is not None or config.get("resident_gateway") is True
-    ):
-        raise Rejected("Paper 策略执行目前只允许单一私有账户运行")
+    paper_execution_enabled, live_execution_enabled = execution_flags(config)
     reader = SimpleNamespace(broker=broker, lock=threading.RLock())
     private=Path(os.environ["RAD_CONFIG"]).parent
     strategy_store=StrategyStore(private/"strategies.sqlite3")
-    strategy_runner=(StrategyRunner(strategy_store,broker,broker.account)
-                     if getattr(broker,"strategy_execution_enabled",False) else None)
+    strategy_runner=None
+    if getattr(broker,"account",None):
+        _mode="PAPER" if broker.account.startswith("DU") else "LIVE"
+        _enabled=getattr(broker,"execution_enabled",None)
+        if callable(_enabled) and _enabled(_mode) is True and config.get("tenant_slots") is None:
+            strategy_runner=StrategyRunner(strategy_store,broker,broker.account,mode=_mode)
     history_store=PrivateHistory(private/"history")
     flex_sync=FlexSync(private/"flex-sync.json",history_store)
     app = App(reader, os.environ["RAD_PASSWORD"], config["origin"], config.get("history_file"), config.get("tailnet_user"), GatewayLogin(),
@@ -784,18 +849,27 @@ def main():
                        config["origin"],gateway_login=bound,history_store=history_store,
                        benchmark_cache=benchmarks,flex_sync=account_flex,strategy_store=strategy_store)
             bound.snapshot_observer=target.observe_pnl
+            bound.on_verified=target.ensure_strategy_runner
+            bound.on_close=target.stop_strategy_runner
             return target
         ports=set();paths=set();prepared=[]
         for slot in slots:
             name,port,path=slot["name"],slot["port"],slot["bridge"]
+            paper_port=slot.get("paper_port", 4002 if port==4001 else port+1 if type(port) is int else None)
             if not isinstance(name,str) or not re.fullmatch(r"[a-z0-9]{1,16}",name):
                 raise Rejected("独立 Gateway 名称无效")
-            if type(port) is not int or port not in range(4001,4200) or port in ports:
+            if (type(port) is not int or port not in range(4001,4200) or port in ports
+                    or type(paper_port) is not int or paper_port not in range(4001,4200)
+                    or paper_port in ports or paper_port==port):
                 raise Rejected("独立 Gateway 端口冲突")
             if not isinstance(path,str) or not re.fullmatch(r"/run/rad-(?:gateway-login|tenant-[a-z0-9]{1,16})/control[.]sock",path) or path in paths:
                 raise Rejected("独立 Gateway 控制路径冲突")
-            ports.add(port);paths.add(path)
-            prepared.append(provision_slot(name,port,path,reset,make_target))
+            ports.add(port);ports.add(paper_port);paths.add(path)
+            prepared.append(provision_slot(
+                name,port,path,reset,make_target,paper_port=paper_port,
+                paper_execution_enabled=paper_execution_enabled,
+                live_execution_enabled=live_execution_enabled,
+                max_order_nzd=config.get("max_order_nzd","10000")))
         app.tenant_pool=ResidentPool(prepared,private/"resident-session.json") if config.get("resident_gateway") is True else TenantPool(prepared)
         if isinstance(app.tenant_pool,ResidentPool):
             # Separate random signing key, not derived from user password.

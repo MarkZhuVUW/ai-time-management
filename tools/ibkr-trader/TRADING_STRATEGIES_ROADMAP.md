@@ -5,14 +5,29 @@ Last reviewed: 2026-12-21
 ## Status
 
 **Implemented, acceptance pending.** The separate Trading Strategies feature
-now includes authenticated configuration, Paper-only order scheduling,
-reconciliation, lifecycle controls, emergency stops, fills, valuation
-snapshots, history, charts, and CSV export. Execution is disabled unless a
-private runtime explicitly enables it; new strategies and the global stop
-default to disabled/stopped. No broker account was connected and no orders
-were sent during development. Live Trading is not implemented or authorized.
+includes authenticated configuration, order scheduling, reconciliation,
+lifecycle controls, emergency stops, fills, valuation snapshots, history,
+charts, and CSV export. Per the owner's 2026-12-21 scope, the IBKR login
+form has a Paper Trading toggle (ticked = Paper account, unticked = live
+account; existing functionality shows the logged-in account), and strategy
+scope/mode follow the logged-in account (DU = PAPER, U = LIVE) through the
+attended Gateway (TWS) order path, with the Paper Web API runtime retained.
+Execution is disabled by default for both modes and can only be opened by
+separate private-config opt-ins (`strategy_execution_enabled` /
+`live_strategy_execution_enabled`, never set by CI or deployment) plus
+clearing the global halt with the mode's confirmation phrase and enabling a
+strategy. New strategies and the global stop default to disabled/stopped.
+No broker account was connected and no orders were sent during development.
 The existing portfolio remains read-only and its behavior must remain
 unchanged.
+
+Paper-login bug fixed in the same change: the native login bridge always
+selected the Gateway's Live Trading mode and never accepted the
+"Paper Log In" submit, so Paper credentials were submitted in live mode and
+rejected; the bridge now selects the requested mode and fails closed when
+Paper mode cannot be proven, and the reader uses the Paper API port (4002
+by default) with identity-prefix verification. The bridge jar is refreshed
+only by the setup_readonly workflow dispatch.
 
 The existing portfolio and account API retain their read-only behavior:
 [current Rad Trader roadmap](ROADMAP.md) and [project instructions](AGENTS.md).
@@ -26,7 +41,7 @@ The existing portfolio and account API retain their read-only behavior:
 | Resolve product-scope conflict | Done | Owner authorized a separate feature; existing portfolio stays read-only |
 | Deterministic config and capital calculations | Done | Pure functions and focused regression tests added |
 | Persist strategies, enforce concurrent limit, and add APIs | Done | Private SQLite store, account-scoped CRUD, lifecycle, audit, order/fill/position ledgers, and snapshots |
-| Paper order integration and market scheduler | Implemented | Opt-in Paper Web API runner, MOC/MOO constraints, idempotent intents, reconciliation, and fail-closed calendar windows |
+| Paper/Live order integration and market scheduler | Implemented | Opt-in per-mode runner (Gateway TWS path for both modes, Paper Web API retained), MOC/MOO constraints, idempotent intents, reconciliation, and fail-closed calendar windows |
 | Strategy management UI | Done | Responsive configuration, lifecycle and emergency-stop controls, history, valuation chart, and CSV export |
 | Acceptance and integration | Pending | Local Python/JS/deploy/infra/network/Java/publication suites pass (see section 5); GitHub CI browser engines and broker-owner Paper acceptance remain |
 
@@ -43,8 +58,8 @@ acceptance until the pending checks are complete.
   capability while the existing portfolio remains read-only.
 - [x] Implement the broker account, strategy ownership, and authorization
   boundary without weakening existing authentication or read-only routes.
-- [x] Confirm Paper Trading is the only initial execution mode; keep Live
-  Trading disabled unless separately approved.
+- [x] Confirm execution modes: Paper-only initially; Live added 2026-12-21
+  under explicit owner review, still default-off behind its own opt-in.
 - [x] Implement emergency-stop behavior and an audit trail.
 
 **Exit gate:** reviewed server-side authorization design before adding order
@@ -83,20 +98,23 @@ being replaced with estimates.
 **Exit gate:** existing read-only behavior and historical portfolio results
 remain unchanged; negative authorization tests pass.
 
-### 3. Paper execution and market scheduling — Implemented; integration pending
+### 3. Paper/Live execution and market scheduling — Implemented; integration pending
 
 - [x] Verify the IBKR Web API MOC and MOO/OPG payload formats.
 - [x] Verify Nasdaq NMS listing eligibility and MOC/MOO order-shape constraints.
-- [x] Implement a Paper-only adapter, idempotent order intents, reconciliation,
+- [x] Implement mode-bound adapters (Paper Web API; Gateway TWS for Paper
+  and Live), idempotent order intents, reconciliation,
   partial-fill handling, and cash-bounded position sizing.
 - [x] Use the published exchange calendar and `America/New_York`; fail closed
   for holidays, early-close MOC entries, DST changes, and missed windows.
 - [x] Never sell holdings outside the strategy-specific position ledger; halt
   automation when broker and ledger state disagree.
 
-**Exit gate:** deterministic fake-broker tests pass. A live Paper integration
-check still requires the account owner, verified market-data permissions, and
-explicit review. Unknown orders are never blindly retried.
+**Exit gate:** deterministic fake-broker tests pass. Owner Paper/Live
+integration checks still require the account owner, verified market-data
+permissions, the private opt-in, and (for the Gateway path) Read-Only API
+turned off in Gateway settings. TWS executions are current-day only, so
+reconciliation must run daily. Unknown orders are never blindly retried.
 
 IBKR's Web API documentation specifies MOC with `orderType: "MOC"` and
 `tif: "DAY"`; MOO uses `orderType: "MKT"` and `tif: "OPG"`:
@@ -134,7 +152,7 @@ and a 5% gap reserve; the reserve cannot eliminate market-order slippage risk.
 **Exit gate:** accessible desktop/mobile browser tests exercise actual user
 controls and reject unauthorized actions.
 
-### 5. History, recovery, and acceptance — Pending final CI and Paper review
+### 5. History, recovery, and acceptance — Pending final CI and owner review
 
 - [x] Persist capital events without fabricating missing history or
   backtesting.
@@ -161,9 +179,9 @@ controls and reject unauthorized actions.
 - [ ] Run GitHub CI, including the Chromium/WebKit browser suites that
   could not run in the local VM, before any merge to master.
 
-**Exit gate:** all required checks pass. No production deployment or Live
-Trading enablement is implied by roadmap completion; both require separate
-authorization and acceptance.
+**Exit gate:** all required checks pass. Deployment ships execution
+default-off; opening Paper or Live execution remains the owner's separate
+private-config and UI action.
 
 ## Out of scope
 

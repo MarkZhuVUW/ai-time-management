@@ -66,8 +66,8 @@ def validate_strategy_config(value):
         raise Rejected("保存策略不会启动执行；策略目前必须保持关闭")
     if config["allow_margin"]:
         raise Rejected("当前策略版本不支持保证金")
-    if config["trading_mode"] != "PAPER":
-        raise Rejected("当前策略版本仅支持 Paper Trading")
+    if config["trading_mode"] not in ("PAPER", "LIVE"):
+        raise Rejected("策略交易模式无效")
     return {
         **config,
         "name": name.strip(),

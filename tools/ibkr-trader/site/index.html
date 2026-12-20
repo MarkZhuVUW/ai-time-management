@@ -44,27 +44,27 @@
       <div><span>Total Net P&amp;L</span><strong id="strategy-total-pnl">—</strong></div>
       <div><span>Active Strategies</span><strong id="strategy-active-count">0</strong></div>
     </div>
-    <p class="footnote">Returns use strategy net profit divided by net allocated capital. Strategy funds never enter account-level portfolio returns. Performance remains unavailable until verified Paper Trading executions are connected.</p>
+    <p class="footnote">Returns use strategy net profit divided by net allocated capital. Strategy funds never enter account-level portfolio returns. Performance remains unavailable until verified strategy executions are connected.</p>
   </div>
   <div class="section-heading strategy-list-heading"><div><h2>Strategies</h2><p class="muted">最多保存 10 个隔夜策略；新策略默认关闭。</p></div><button id="strategy-add" class="primary">Add Strategy</button></div>
   <p id="strategy-status" class="strategy-status footnote" role="status" aria-live="polite" hidden></p>
   <div id="strategy-list" class="strategy-grid" aria-live="polite" aria-busy="false"><p class="empty">Loading strategies…</p></div>
 </section>
-</div><footer>RAD TRADER <span>READ ONLY PORTFOLIO · PAPER STRATEGIES</span></footer>
+</div><footer>RAD TRADER <span>READ ONLY PORTFOLIO · STRATEGIES DEFAULT OFF</span></footer>
 <dialog id="strategy-dialog" class="strategy-dialog" aria-labelledby="strategy-dialog-title">
   <form id="strategy-form">
-    <div class="strategy-heading"><div><p class="eyebrow">PAPER TRADING · DISABLED BY DEFAULT</p><h2 id="strategy-dialog-title">Add Strategy</h2></div><button id="strategy-close" class="icon-button" type="button" aria-label="Close">×</button></div>
+    <div class="strategy-heading"><div><p class="eyebrow" id="strategy-dialog-eyebrow">TRADING STRATEGY · DISABLED BY DEFAULT</p><h2 id="strategy-dialog-title">Add Strategy</h2></div><button id="strategy-close" class="icon-button" type="button" aria-label="Close">×</button></div>
     <input id="strategy-id" type="hidden">
     <label>Strategy Name<input id="strategy-name" maxlength="64" required autocomplete="off"></label>
     <div class="form-row"><label>Stock Symbol<input id="strategy-symbol" maxlength="15" value="MU" required autocomplete="off" autocapitalize="characters"></label><label>Currency<input id="strategy-currency" value="USD" maxlength="3" required autocomplete="off" autocapitalize="characters"></label></div>
     <div class="form-row"><label>Exchange<input id="strategy-exchange" value="AUTO" maxlength="16" required autocomplete="off"></label><label>Allocated Capital<input id="strategy-capital" type="number" min="0.01" step="0.01" value="1000" required></label></div>
-    <p class="footnote">Overnight strategy · MOC entry / MOO exit · Paper Trading only. Strategy is saved disabled; execution is not armed by saving.</p>
+    <p class="footnote">Overnight strategy · MOC entry / MOO exit · mode follows the logged-in account (Paper or Live). Strategy is saved disabled; execution is not armed by saving.</p>
     <button id="strategy-save" class="primary" type="submit">Save Strategy</button>
   </form>
 </dialog>
 <dialog id="strategy-capital-dialog" class="strategy-dialog" aria-labelledby="strategy-capital-title">
   <form id="strategy-capital-form">
-    <div class="strategy-heading"><div><p class="eyebrow">PAPER STRATEGY LEDGER</p><h2 id="strategy-capital-title">Record Capital Event</h2></div><button id="strategy-capital-close" class="icon-button" type="button" aria-label="Close">×</button></div>
+    <div class="strategy-heading"><div><p class="eyebrow">STRATEGY LEDGER</p><h2 id="strategy-capital-title">Record Capital Event</h2></div><button id="strategy-capital-close" class="icon-button" type="button" aria-label="Close">×</button></div>
     <input id="strategy-capital-id" type="hidden">
     <label>Event Type<select id="strategy-capital-type"><option value="ALLOCATION">Allocate capital</option><option value="WITHDRAWAL">Withdraw capital</option><option value="TRANSFER">Transfer between strategies</option></select></label>
     <label id="strategy-capital-target-row" hidden>Target Strategy<select id="strategy-capital-target"></select></label>
@@ -77,7 +77,7 @@
 <div class="gateway-dialog-heading"><div><h2 id="gateway-title">IBKR Login</h2><p id="gateway-instructions">使用 IBKR 账号登录</p></div><button id="gateway-close" class="icon-button" aria-label="关闭 IBKR 登录窗口" autofocus>×</button></div>
 <section id="gateway-auth" class="gateway-auth">
 <h3 id="ibkr-step" tabindex="-1">连接 IBKR</h3><p id="ibkr-intro" class="login-intro">只读访问资产与行情，Rad Trader 不保存券商密码。</p>
-<form id="ibkr-login-form" autocomplete="on" method="post" action="/api/gateway-login"><div class="broker-fields"><label for="ibkr-username">IBKR 用户名<input id="ibkr-username" name="username" type="text" maxlength="256" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" required></label><label for="ibkr-password">IBKR 密码<input id="ibkr-password" name="password" type="password" maxlength="256" autocomplete="current-password" autocapitalize="off" required></label></div><details class="password-help"><summary>自动填充与密码保存</summary><p class="footnote">iOS 主屏幕 App 支持系统自动填充，但保存提示由 iOS 决定。若未弹出提示，在「密码」App 新建登录信息，网站填写 <span id="password-site"></span>。仍需手机授权；Rad Trader 不保存券商密码。 <button id="copy-password-site" type="button" class="secondary">复制网站地址</button></p></details><button id="ibkr-connect" class="primary" type="submit" disabled>连接 IBKR</button><button id="ibkr-reset" class="primary" type="button" hidden>重新登录 IBKR</button></form>
+<form id="ibkr-login-form" autocomplete="on" method="post" action="/api/gateway-login"><div class="broker-fields"><label for="ibkr-username">IBKR 用户名<input id="ibkr-username" name="username" type="text" maxlength="256" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" required></label><label for="ibkr-password">IBKR 密码<input id="ibkr-password" name="password" type="password" maxlength="256" autocomplete="current-password" autocapitalize="off" required></label></div><details class="password-help"><summary>自动填充与密码保存</summary><p class="footnote">iOS 主屏幕 App 支持系统自动填充，但保存提示由 iOS 决定。若未弹出提示，在「密码」App 新建登录信息，网站填写 <span id="password-site"></span>。仍需手机授权；Rad Trader 不保存券商密码。 <button id="copy-password-site" type="button" class="secondary">复制网站地址</button></p></details><label class="paper-toggle" for="ibkr-paper"><span class="paper-toggle-text"><strong>Paper Trading</strong><small>开启后使用模拟账户登录；关闭为实盘账户</small></span><input id="ibkr-paper" type="checkbox" role="switch" aria-label="Paper Trading"><span class="paper-switch" aria-hidden="true"></span></label><button id="ibkr-connect" class="primary" type="submit" disabled>连接 IBKR</button><button id="ibkr-reset" class="primary" type="button" hidden>重新登录 IBKR</button></form>
 <div id="ibkr-login-progress" class="broker-progress" hidden aria-hidden="true"><span></span></div><div class="broker-login-state"><span id="ibkr-login-spinner" class="login-spinner" aria-hidden="true" hidden></span><p id="ibkr-login-status" role="status" aria-live="polite"></p></div>
 <div id="ibkr-wait" hidden>
   <p id="ibkr-time" role="timer" aria-live="off"></p>

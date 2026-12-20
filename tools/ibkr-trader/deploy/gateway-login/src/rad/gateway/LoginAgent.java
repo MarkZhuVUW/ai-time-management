@@ -22,6 +22,10 @@ public final class LoginAgent {
     static long lastSubmit = 0;
     static final ArrayDeque<Long> attempts = new ArrayDeque<>();
     static final Set<String> loginLabels = Set.of("Login", "Log In");
+    // Paper forms label the submit "Paper Log In" on current Gateway builds;
+    // older builds keep "Log In" after the Paper Trading toggle is selected
+    // (the toggle state is verified above before any credential is filled).
+    static final Set<String> paperLoginLabels = Set.of("Paper Log In", "Login", "Log In");
 
     public static void premain(String path, Instrumentation unused) {
         if (!"/run/rad-gateway-login/control.sock".equals(path)) return;
@@ -69,10 +73,11 @@ public final class LoginAgent {
         String command = field(channel, deadline);
         String result;
         if (command.equals("STATUS")) result = onUi(() -> state());
-        else if (command.equals("LOGIN")) {
+        else if (command.equals("LOGIN") || command.equals("LOGIN_PAPER")) {
             String id = field(channel, deadline), user = field(channel, deadline), password = field(channel, deadline);
+            boolean paper = command.equals("LOGIN_PAPER");
             if (!id.matches("[0-9a-f-]{36}") || !valid(user) || !valid(password)) result = "invalid_request";
-            else result = onUi(() -> login(id, user, password));
+            else result = onUi(() -> login(id, user, password, paper));
         } else result = "invalid_request";
         byte[] bytes = result.getBytes(StandardCharsets.UTF_8);
         ByteBuffer response = ByteBuffer.allocate(4 + bytes.length).putInt(bytes.length).put(bytes); response.flip();
@@ -153,7 +158,7 @@ public final class LoginAgent {
         return lastSubmit > 0 && System.currentTimeMillis() - lastSubmit < 180000 ? "awaiting_confirmation" : "window_starting";
     }
 
-    static String login(String id, String user, String password) {
+    static String login(String id, String user, String password, boolean paper) {
         if (id.equals(lastId)) return "awaiting_confirmation";
         long now = System.currentTimeMillis();
         while (!attempts.isEmpty() && now - attempts.peekFirst() > 300000) attempts.removeFirst();
@@ -170,14 +175,29 @@ public final class LoginAgent {
         AbstractButton mode = button(components, Set.of("IB API", "TWS/API"));
         if (mode instanceof JToggleButton && !mode.isSelected()) mode.doClick(0);
         components = visibleComponents(window);
-        AbstractButton live = button(components, Set.of("Live Trading"));
-        if (live instanceof JToggleButton && !live.isSelected()) live.doClick(0);
+        // Select the requested trading mode explicitly. Submitting paper
+        // credentials in live mode (or the reverse) is rejected by IBKR.
+        // Paper must be provable (toggle selected, or a "Paper Log In"
+        // submit); a form with no mode controls is the legacy live form.
+        AbstractButton modeToggle = button(components,
+            Set.of(paper ? "Paper Trading" : "Live Trading"));
+        AbstractButton otherToggle = button(components,
+            Set.of(paper ? "Live Trading" : "Paper Trading"));
+        boolean paperSubmit = button(components, Set.of("Paper Log In")) != null;
+        if (paper && modeToggle == null && !paperSubmit) return "unsupported_layout";
+        if (!paper && modeToggle == null && (otherToggle != null || paperSubmit))
+            return "unsupported_layout";
+        if (modeToggle instanceof JToggleButton toggle && !toggle.isSelected()) toggle.doClick(0);
         components = visibleComponents(window);
+        AbstractButton selected = button(components,
+            Set.of(paper ? "Paper Trading" : "Live Trading"));
+        if (selected instanceof JToggleButton toggle && !toggle.isSelected())
+            return "unsupported_layout";
         List<JTextField> users = components.stream().filter(c -> c instanceof JTextField && !(c instanceof JPasswordField))
             .map(c -> (JTextField)c).filter(c -> c.isEnabled() && c.isEditable()).toList();
         List<JPasswordField> passwords = components.stream().filter(c -> c instanceof JPasswordField)
             .map(c -> (JPasswordField)c).filter(c -> c.isEnabled() && c.isEditable()).toList();
-        AbstractButton submit = button(components, loginLabels);
+        AbstractButton submit = button(components, paper ? paperLoginLabels : loginLabels);
         if (users.size() != 1 || passwords.size() != 1 || submit == null) return "unsupported_layout";
         users.get(0).setText(user);
         passwords.get(0).setText(password);

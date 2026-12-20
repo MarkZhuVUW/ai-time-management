@@ -306,8 +306,15 @@ class HTTPTests(unittest.TestCase):
                   'broker_url':'https://localhost:5000/v1/api','strategy_execution_enabled':True}
         with self.assertRaises(Rejected):
             configured_broker({**settings,'account':'U123'})
+        # TWS/Gateway path carries the per-mode opt-ins; Web API live is rejected.
+        tws_broker=configured_broker({**settings,'broker_kind':'tws'})
+        self.assertTrue(tws_broker.paper_execution_enabled)
+        self.assertFalse(tws_broker.live_execution_enabled)
+        self.assertEqual((tws_broker.live_port,tws_broker.paper_port),(4001,4002))
         with self.assertRaises(Rejected):
-            configured_broker({**settings,'broker_kind':'tws'})
+            configured_broker({**settings,'live_strategy_execution_enabled':True})
+        with self.assertRaises(Rejected):
+            configured_broker({**settings,'live_strategy_execution_enabled':'true'})
         with self.assertRaises(Rejected):
             configured_broker({**settings,'account':None})
         with self.assertRaises(Rejected):
@@ -402,9 +409,14 @@ class HTTPTests(unittest.TestCase):
         ):
             with self.subTest(path=path,body=body):
                 self.assertIn(self.request(path,body)[0],(400,409))
-        # Non-Paper scope and unconfigured store fail closed.
-        self.b.account='U123'
-        self.assertEqual(self.request('/api/strategies')[0],409)
+        # Live scope is a separate strategy space; mode mismatch fails closed.
+        self.b.account='U123';self.b.paper=False
+        live=self.request('/api/strategies')
+        self.assertEqual(live[0],200)
+        self.assertEqual(live[2]['mode'],'LIVE')
+        self.assertEqual(live[2]['strategies'],[])
+        self.assertEqual(self.request('/api/strategies',
+            {'name':'Paper','symbol':'TEST','trading_mode':'PAPER'})[0],409)
         self.b.account='DU123';self.b.paper=False
         self.assertEqual(self.request('/api/strategies')[0],409)
         del self.b.paper
@@ -422,6 +434,7 @@ class HTTPTests(unittest.TestCase):
             yield
         calls=[]
         self.app.strategy_runner=SimpleNamespace(
+            scope='DU123',mode='PAPER',
             serialized=serialized,
             set_global_halt=lambda halted,confirmation=None:(calls.append(('halt',halted)) or {'global_halt':halted}),
             transition_strategy=lambda strategy_id,action:(calls.append(('transition',action)) or {'id':strategy_id,'status':'PAUSED'}),

@@ -1,0 +1,408 @@
+"""Paper/Live login mode and restricted TWS strategy order path tests.
+
+Synthetic fakes only: no Gateway, account or order ever leaves the process.
+"""
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from rad.gateway_login import GatewayLogin, response
+from rad.risk import Rejected
+from rad.strategy_runner import StrategyRunner
+from rad.strategy_store import StrategyStore
+from rad.tenant import BoundBroker
+from rad.tws import Session, TWSReader
+
+REF = "rad-strat-" + "a" * 40
+ORDER = {
+    "order_ref": REF, "conid": "100", "symbol": "TEST", "currency": "USD",
+    "listing_exchange": "NASDAQ.NMS", "side": "BUY", "order_type": "MOC",
+    "tif": "DAY", "quantity": 2,
+}
+
+
+def contract(con_id=100, symbol="TEST", primary="NASDAQ", currency="USD"):
+    return SimpleNamespace(conId=con_id, symbol=symbol, localSymbol=symbol,
+                           secType="STK", currency=currency, exchange="SMART",
+                           primaryExchange=primary)
+
+
+class FakeClient:
+    def __init__(self, session, account):
+        self.session, self.account = session, account
+        self.placed = []
+        self.cancelled = []
+        self.primary = "NASDAQ"
+        self.commission = True
+
+    def isConnected(self):
+        return True
+
+    def disconnect(self):
+        pass
+
+    def reqCurrentTime(self):
+        self.session.currentTime(0)
+
+    def reqContractDetails(self, req_id, requested):
+        details = SimpleNamespace(contract=contract(primary=self.primary))
+        self.session.contractDetails(req_id, details)
+        self.session.contractDetailsEnd(req_id)
+
+    def reqMktData(self, req_id, requested, *args):
+        attrs = SimpleNamespace()
+        self.session.tickPrice(req_id, 1, 99.0, attrs)
+        self.session.tickPrice(req_id, 2, 101.0, attrs)
+
+    def cancelMktData(self, req_id):
+        pass
+
+    def reqAllOpenOrders(self):
+        order = SimpleNamespace(orderId=501, orderRef=REF, action="BUY",
+                                totalQuantity=2, account=self.account)
+        self.session.openOrder(501, contract(), order, SimpleNamespace(status="Submitted"))
+        self.session.orderStatus(501, "Submitted", 0, 2, 0, 1, 0, 0, 73, "", 0)
+        self.session.openOrderEnd()
+
+    def reqCompletedOrders(self, api_only):
+        order = SimpleNamespace(orderId=502, orderRef="rad-strat-" + "b" * 40,
+                                action="SELL", totalQuantity=2, account=self.account)
+        self.session.completedOrder(contract(), order, SimpleNamespace(status="Filled"))
+        self.session.orderStatus(502, "Filled", 2, 0, 10, 2, 0, 10, 73, "", 0)
+        self.session.completedOrdersEnd()
+
+    def reqExecutions(self, req_id, exec_filter):
+        execution = SimpleNamespace(
+            execId="exec-1", orderRef=REF, acctNumber=self.account, side="BOT",
+            shares=2, price=10.0, time="20260302  15:59:00")
+        self.session.execDetails(req_id, contract(), execution)
+        if self.commission:
+            self.session.commissionAndFeesReport(SimpleNamespace(
+                execId="exec-1", commissionAndFees=1.0, currency="USD"))
+        self.session.execDetailsEnd(req_id)
+
+    def placeOrder(self, order_id, requested_contract, order):
+        self.placed.append((order_id, requested_contract, order))
+        self.session.orderStatus(order_id, "Submitted", 0, order.totalQuantity,
+                                 0, 3, 0, 0, 73, "", 0)
+
+    def cancelOrder(self, order_id, cancel):
+        self.cancelled.append(order_id)
+
+
+def make_reader(account="DU123", **flags):
+    session = Session()
+    client = FakeClient(session, account)
+    session.client = client
+    session.handshake.set()
+    session.managed.set()
+    session.accounts = [account]
+    session.next_order_id = 900
+    session.subscribed_account = account
+    session.values = {
+        ("NetLiquidation", "NZD"): "10000",
+        ("CashBalance", "USD"): "5000",
+        ("SettledCash", "USD"): "5000",
+        ("ExchangeRate", "USD"): "2",
+        ("CashBalance", "NZD"): "1000",
+        ("SettledCash", "NZD"): "1000",
+    }
+    reader = TWSReader(account=account, factory=lambda port, clock: session, **flags)
+    reader.session = session
+    return reader, session, client
+
+
+class TwsStrategyPathTests(unittest.TestCase):
+    def test_execution_default_off_for_both_modes(self):
+        for account in ("DU123", "U123"):
+            reader, _, client = make_reader(account)
+            with self.subTest(account=account):
+                self.assertFalse(reader.execution_enabled("PAPER"))
+                self.assertFalse(reader.execution_enabled("LIVE"))
+                for call in (lambda: reader.strategy_contract("TEST", "USD"),
+                             lambda: reader.orders(),
+                             lambda: reader.strategy_trades(),
+                             lambda: reader.submit_strategy_order(ORDER),
+                             lambda: reader.cancel_strategy_order("501")):
+                    with self.assertRaises(Rejected):
+                        call()
+                self.assertEqual(client.placed, [])
+                self.assertEqual(client.cancelled, [])
+
+    def test_opt_in_is_per_mode_and_account_bound(self):
+        paper_reader, _, _ = make_reader("DU123", paper_execution_enabled=True)
+        self.assertTrue(paper_reader.execution_enabled("PAPER"))
+        self.assertFalse(paper_reader.execution_enabled("LIVE"))
+        live_reader, _, client = make_reader("U123", paper_execution_enabled=True)
+        self.assertFalse(live_reader.execution_enabled("LIVE"))
+        with self.assertRaises(Rejected):
+            live_reader.submit_strategy_order(ORDER)
+        self.assertEqual(client.placed, [])
+        live_reader2, _, _ = make_reader("U123", live_execution_enabled=True)
+        self.assertTrue(live_reader2.execution_enabled("LIVE"))
+        self.assertFalse(live_reader2.execution_enabled("PAPER"))
+        paper_reader2, _, client2 = make_reader("DU123", live_execution_enabled=True)
+        self.assertFalse(paper_reader2.execution_enabled("PAPER"))
+        with self.assertRaises(Rejected):
+            paper_reader2.submit_strategy_order(ORDER)
+        self.assertEqual(client2.placed, [])
+
+    def test_contract_quote_orders_trades_submit_cancel(self):
+        reader, _, client = make_reader("U123", live_execution_enabled=True)
+        resolved = reader.strategy_contract("TEST", "USD")
+        self.assertEqual(resolved["listing_exchange"], "NASDAQ.NMS")
+        self.assertEqual(reader.quote("100")["ask"], "101.0")
+        orders = {row["id"]: row for row in reader.orders()}
+        self.assertTrue(orders["501"]["active"])
+        self.assertEqual(orders["502"]["status"], "Filled")
+        self.assertEqual(orders["502"]["filled"], "2")
+        trades = reader.strategy_trades()
+        self.assertEqual(trades[0]["side"], "BUY")
+        self.assertEqual(trades[0]["commission"], "1.0")
+        result = reader.submit_strategy_order(ORDER)
+        self.assertEqual(result, [{"order_id": "900", "order_status": "Submitted"}])
+        order_id, placed_contract, ticket = client.placed[0]
+        self.assertEqual(order_id, 900)
+        self.assertEqual((ticket.action, ticket.orderType, ticket.tif), ("BUY", "MOC", "DAY"))
+        self.assertEqual(ticket.orderRef, REF)
+        self.assertEqual(ticket.account, "U123")
+        self.assertFalse(ticket.outsideRth)
+        self.assertEqual(placed_contract.primaryExchange, "NASDAQ")
+        exit_order = {**ORDER, "side": "SELL", "order_type": "MKT", "tif": "OPG"}
+        reader.submit_strategy_order(exit_order)
+        self.assertEqual(client.placed[1][0], 901)
+        reader.cancel_strategy_order("501")
+        self.assertEqual(client.cancelled, [501])
+        snapshot = reader.strategy_snapshot()
+        self.assertEqual(snapshot["cash"]["USD"]["settled"], "5000")
+        self.assertEqual(snapshot["max_order_nzd"], "10000")
+
+    def test_order_shape_and_contract_negatives(self):
+        reader, _, client = make_reader("DU123", paper_execution_enabled=True)
+        client.primary = "NYSE"
+        with self.assertRaises(Rejected):
+            reader.strategy_contract("TEST", "USD")
+        client.primary = "NASDAQ"
+        reader.strategy_contract("TEST", "USD")
+        for bad in ({**ORDER, "order_type": "LMT"}, {**ORDER, "side": "SELL"},
+                    {**ORDER, "quantity": 0}, {**ORDER, "order_ref": "x"},
+                    {**ORDER, "conid": "999"}, {**ORDER, "listing_exchange": "NYSE"}):
+            with self.subTest(bad=bad), self.assertRaises(Rejected):
+                reader.submit_strategy_order(bad)
+        self.assertEqual(client.placed, [])
+        with self.assertRaises(Rejected):
+            reader.cancel_strategy_order("abc")
+
+    def test_missing_commission_fails_closed(self):
+        reader, _, client = make_reader("DU123", paper_execution_enabled=True)
+        client.commission = False
+        with patch("rad.tws.time.sleep", return_value=None), \
+                patch("rad.tws.time.monotonic", side_effect=[0, 0, 100]):
+            with self.assertRaises(Rejected):
+                reader.strategy_trades()
+
+    def test_login_mode_selects_port_and_identity_must_match(self):
+        reader, session, _ = make_reader(None)
+        reader.account = None
+        session.accounts = ["DU123"]
+        reader.set_login_mode(True)
+        self.assertEqual(reader.port, 4002)
+        reader.ready()
+        self.assertEqual(reader.account, "DU123")
+        self.assertTrue(reader.paper)
+
+        reader2, session2, _ = make_reader(None)
+        reader2.account = None
+        session2.accounts = ["U123"]
+        reader2.set_login_mode(True)
+        with self.assertRaises(Rejected):
+            reader2.ready()
+        reader3, session3, _ = make_reader(None)
+        reader3.account = None
+        session3.accounts = ["DU123"]
+        reader3.set_login_mode(False)
+        self.assertEqual(reader3.port, 4001)
+        with self.assertRaises(Rejected):
+            reader3.ready()
+        with self.assertRaises(Rejected):
+            reader3.set_login_mode("paper")
+
+
+class LoginModeRoutingTests(unittest.TestCase):
+    BODY = {"attempt_id": "a" * 36, "username": "synthetic-user", "password": "synthetic-pass"}
+
+    def test_gateway_login_paper_command_and_validation(self):
+        login = GatewayLogin(clock=lambda: 1000)
+        with patch.object(login, "exchange",
+                          side_effect=[response("login_ready"), response("awaiting_confirmation")]) as call:
+            login.login({**self.BODY, "paper": True})
+        self.assertEqual(call.call_args.args[0], "LOGIN_PAPER")
+        login2 = GatewayLogin(clock=lambda: 1000)
+        with patch.object(login2, "exchange",
+                          side_effect=[response("login_ready"), response("awaiting_confirmation")]) as call:
+            login2.login({**self.BODY, "paper": False})
+        self.assertEqual(call.call_args.args[0], "LOGIN")
+        with patch.object(login2, "exchange") as call:
+            with self.assertRaises(Rejected):
+                login2.login({**self.BODY, "paper": "yes"})
+            call.assert_not_called()
+
+    def test_bound_broker_paper_login_and_identity_mismatch(self):
+        reader, session, _ = make_reader(None, paper_execution_enabled=True)
+        reader.account = None
+        session.accounts = ["DU123"]
+        bridge = Mock()
+        bridge.status.return_value = response("login_ready")
+        bridge.login.return_value = response("awaiting_confirmation")
+        bound = BoundBroker(reader, bridge)
+        bound.login({**self.BODY, "paper": True})
+        self.assertEqual(reader.port, 4002)
+        self.assertEqual(bound.verify_login(), {"identity_verified": True})
+        self.assertEqual(bound.mode, "PAPER")
+        self.assertTrue(bound.execution_enabled("PAPER"))
+        self.assertFalse(bound.execution_enabled("LIVE"))
+        self.assertEqual(bound.strategy_contract("TEST", "USD")["conid"], "100")
+
+        reader2, session2, _ = make_reader(None)
+        reader2.account = None
+        session2.accounts = ["U123"]
+        bound2 = BoundBroker(reader2, bridge)
+        bound2.login({**self.BODY, "paper": True})
+        with self.assertRaises(Rejected):
+            bound2.verify_login()
+
+
+class ModeStoreRunnerTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = StrategyStore(Path(self.tmp.name) / "strategies.sqlite3")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_live_store_scope_phrase_and_order_mode(self):
+        strategy = self.store.create(
+            "U123", {"name": "Live", "symbol": "TEST", "trading_mode": "LIVE"}, mode="LIVE")
+        self.assertEqual(strategy["trading_mode"], "LIVE")
+        self.assertEqual(strategy["status"], "DISABLED")
+        with self.assertRaises(Rejected):
+            self.store.create("U123", {"name": "Paper", "symbol": "TEST",
+                                       "trading_mode": "PAPER"}, mode="LIVE")
+        with self.assertRaises(Rejected):
+            self.store.create("DU123", {"name": "Live", "symbol": "TEST",
+                                        "trading_mode": "LIVE"}, mode="PAPER")
+        self.assertTrue(self.store.control_state("U123")["global_halt"])
+        with self.assertRaises(Rejected):
+            self.store.set_global_halt("U123", False, "RESUME PAPER STRATEGIES", mode="LIVE")
+        self.store.set_global_halt("U123", False, "RESUME LIVE STRATEGIES", mode="LIVE")
+        self.store.transition_strategy("U123", strategy["id"], "ENABLE")
+        with self.assertRaises(Rejected):
+            self.store.begin_order("U123", strategy["id"], "2026-03-02", "ENTRY",
+                                   "100", "NASDAQ.NMS", 2, mode="PAPER")
+        intent = self.store.begin_order("U123", strategy["id"], "2026-03-02", "ENTRY",
+                                        "100", "NASDAQ.NMS", 2, mode="LIVE")
+        self.assertTrue(intent["created"])
+
+    def test_runner_mode_binding_and_halt(self):
+        broker = SimpleNamespace(
+            account="U123", paper=False,
+            execution_enabled=lambda mode: mode == "LIVE",
+            ready=lambda: None, orders=lambda: [], strategy_trades=lambda: [],
+            strategy_snapshot=lambda: {"positions": {}, "open_orders": [], "cash": {}},
+            strategy_contract=lambda symbol, currency: {
+                "conid": "100", "symbol": symbol, "currency": currency,
+                "listing_exchange": "NASDAQ.NMS"},
+        )
+        with self.assertRaises(Rejected):
+            StrategyRunner(self.store, broker, "U123", mode="PAPER")
+        runner = StrategyRunner(self.store, broker, "U123", mode="LIVE")
+        self.assertTrue(self.store.control_state("U123")["global_halt"])
+        with self.assertRaises(Rejected):
+            runner.set_global_halt(False, "RESUME PAPER STRATEGIES")
+        state = runner.set_global_halt(False, "RESUME LIVE STRATEGIES")
+        self.assertFalse(state["global_halt"])
+        state = runner.set_global_halt(True)
+        self.assertTrue(state["global_halt"])
+        broker_off = SimpleNamespace(
+            account="U123", paper=False, execution_enabled=lambda mode: False)
+        with self.assertRaises(Rejected):
+            StrategyRunner(self.store, broker_off, "U123", mode="LIVE")
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class EnsureRunnerTests(unittest.TestCase):
+    def test_ensure_runner_default_off_and_opt_in(self):
+        from types import SimpleNamespace as NS
+        from rad.server import App, execution_flags
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        store = StrategyStore(Path(tmp.name) / "s.sqlite3")
+        broker = NS(account="U123", paper=False,
+                    execution_enabled=lambda mode: False)
+        app = App(NS(broker=broker), "password", "https://private.example",
+                  strategy_store=store)
+        self.assertIsNone(app.ensure_strategy_runner())
+        self.assertIsNone(app.strategy_runner)
+        broker.execution_enabled = lambda mode: mode == "LIVE"
+        broker.ready = lambda: None
+        broker.orders = lambda: []
+        broker.strategy_trades = lambda: []
+        broker.strategy_snapshot = lambda: {"positions": {}, "open_orders": [], "cash": {}}
+        runner = app.ensure_strategy_runner()
+        self.assertIsNotNone(runner)
+        self.assertEqual((runner.scope, runner.mode), ("U123", "LIVE"))
+        self.assertIs(app.ensure_strategy_runner(), runner)
+        runner.stop()
+        broker.account = "DU123"
+        broker.paper = True
+        broker.execution_enabled = lambda mode: mode == "PAPER"
+        runner2 = app.ensure_strategy_runner()
+        self.assertEqual((runner2.scope, runner2.mode), ("DU123", "PAPER"))
+        runner2.stop()
+        self.assertEqual(execution_flags({}), (False, False))
+        self.assertEqual(execution_flags({"strategy_execution_enabled": True,
+                                          "live_strategy_execution_enabled": True}),
+                         (True, True))
+        with self.assertRaises(Rejected):
+            execution_flags({"live_strategy_execution_enabled": "yes"})
+
+    def test_bound_broker_delegation_requires_verified_session(self):
+        reader, session, _ = make_reader("DU123", paper_execution_enabled=True)
+        bridge = Mock()
+        bound = BoundBroker(reader, bridge)
+        self.assertFalse(bound.execution_enabled("PAPER"))
+        for call in (bound.ready, bound.orders, bound.strategy_trades,
+                     bound.strategy_snapshot,
+                     lambda: bound.strategy_contract("TEST", "USD"),
+                     lambda: bound.quote("100"),
+                     lambda: bound.submit_strategy_order(ORDER),
+                     lambda: bound.cancel_strategy_order("501")):
+            with self.assertRaises(Rejected):
+                call()
+        bound.account = "DU123"
+        bound.verified_session = True
+        bound.submitted = True
+        self.assertTrue(bound.execution_enabled("PAPER"))
+        self.assertEqual(bound.orders()[0]["id"], "501")
+        bound.account = "DU999"
+        with self.assertRaises(Rejected):
+            bound.orders()
+
+    def test_submit_rejected_status_and_quote_timeout(self):
+        reader, session, client = make_reader("DU123", paper_execution_enabled=True)
+        reader.strategy_contract("TEST", "USD")
+        client.placeOrder = lambda order_id, contract, order: session.orderStatus(
+            order_id, "Inactive", 0, 2, 0, 1, 0, 0, 73, "", 0)
+        with self.assertRaises(Rejected):
+            reader.submit_strategy_order(ORDER)
+        client.reqMktData = lambda *args: None
+        with patch("rad.tws.time.monotonic", side_effect=[0, 0, 100]):
+            with self.assertRaises(Rejected):
+                reader.quote("100")
+        with self.assertRaises(Rejected):
+            reader.quote("999")

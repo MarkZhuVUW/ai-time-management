@@ -66,6 +66,9 @@ class UnconfiguredBroker:
     strategy_execution_enabled = False
     contracts = {}
 
+    def execution_enabled(self, mode):
+        return False
+
     def unavailable(self, *args, **kwargs):
         raise Rejected("尚未配置券商账户；账户数据和交易不可用")
 
@@ -90,6 +93,12 @@ class Broker:
     @property
     def paper(self):
         return self.account.startswith("DU")
+
+    def execution_enabled(self, mode):
+        # The Web API runtime remains Paper-only; live execution is only
+        # available through the attended Gateway (TWS) path with its own
+        # private opt-in.
+        return mode == "PAPER" and self.paper and self.strategy_execution_enabled is True
 
     def ready(self):
         status = self.request("GET", "/iserver/auth/status")

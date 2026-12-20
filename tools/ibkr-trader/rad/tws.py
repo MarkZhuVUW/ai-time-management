@@ -1,7 +1,10 @@
-"""Read-only IB Gateway client. No order, cancellation or account-write calls.
+"""IB Gateway client: read-only portfolio plus a restricted strategy path.
 
-The official SDK is installed separately; credentials stay in the Gateway GUI.
-Account and quote values are held in memory only, never treated as a ledger.
+Portfolio/account reads never write. The only order calls are the strategy
+MOC-entry / MOO-exit tickets, and they stay disabled unless the matching
+Paper or Live private-config opt-in was explicitly enabled for the logged-in
+account. The official SDK is installed separately; credentials stay in the
+Gateway GUI. Account and quote values are held in memory only.
 """
 import copy
 import logging
@@ -217,7 +220,10 @@ def account_leverage(summary, values, nav):
 
 CALLBACKS = ("nextValidId", "managedAccounts", "connectionClosed", "error", "accountSummary",
              "accountSummaryEnd", "updateAccountValue", "updatePortfolio", "accountDownloadEnd",
-             "marketDataType", "tickPrice", "tickString", "currentTime", "pnlSingle", "historicalData", "historicalDataEnd")
+             "marketDataType", "tickPrice", "tickString", "currentTime", "pnlSingle", "historicalData", "historicalDataEnd",
+             "openOrder", "openOrderEnd", "orderStatus", "completedOrder", "completedOrdersEnd",
+             "execDetails", "execDetailsEnd", "commissionAndFeesReport",
+             "contractDetails", "contractDetailsEnd")
 
 
 class Session:
@@ -252,8 +258,19 @@ class Session:
         # Only the latest timestamped after-hours trade per held security.
         # Survives feed-mode changes, not account/session changes.
         self.after_hours_trades = {}
+        # Restricted strategy order path state (in memory only).
+        self.next_order_id = None
+        self.order_state = {}
+        self.open_orders_end = threading.Event()
+        self.completed_orders_end = threading.Event()
+        self.contract_requests = {}
+        self.execution_requests = {}
+        self.commissions = {}
 
-    def nextValidId(self, unused):
+    def nextValidId(self, order_id):
+        with self.mutex:
+            if isinstance(order_id, int) and order_id > 0:
+                self.next_order_id = max(self.next_order_id or 0, order_id)
         self.handshake.set()
         event('sdk_connected',stage='next_valid_id')
 
@@ -303,6 +320,10 @@ class Session:
                 self.pnl_requests[req_id].pop("received", None)
             if req_id in self.history_requests and code in (162,165,166,200,354,366,420,10167,10168,10197):
                 self.history_requests.pop(req_id, None)
+            for requests in (self.contract_requests, self.execution_requests):
+                if req_id in requests:
+                    requests[req_id]["error"] = int(code)
+                    requests[req_id]["event"].set()
 
     def accountSummary(self, req_id, account, tag, value, currency):
         if req_id == self.summary_id and account == self.selected:
@@ -427,6 +448,76 @@ class Session:
             return {row["conid"]:copy.deepcopy(row) for row in self.pnl_requests.values()
                     if row["account"] == account and ("amount" in row or "valuation" in row)
                     and 0 <= now-row["received"] <= 60}
+
+    def _record_order(self, order_id, contract, order, state):
+        with self.mutex:
+            row = self.order_state.setdefault(int(order_id), {})
+            row.update({
+                "id": str(int(order_id)),
+                "ref": getattr(order, "orderRef", "") or "",
+                "symbol": getattr(contract, "symbol", "") or "",
+                "conid": str(getattr(contract, "conId", "") or ""),
+                "side": getattr(order, "action", "") or "",
+                "quantity": str(getattr(order, "totalQuantity", "") or ""),
+                "account": getattr(order, "account", "") or "",
+                "status": getattr(state, "status", "") or row.get("status", ""),
+            })
+            row.setdefault("filled", "0")
+
+    def openOrder(self, order_id, contract, order, state):
+        self._record_order(order_id, contract, order, state)
+
+    def openOrderEnd(self):
+        self.open_orders_end.set()
+
+    def completedOrder(self, contract, order, state):
+        self._record_order(getattr(order, "orderId", 0), contract, order, state)
+
+    def completedOrdersEnd(self):
+        self.completed_orders_end.set()
+
+    def orderStatus(self, order_id, status, filled, remaining, avg_fill_price, perm_id,
+                    parent_id, last_fill_price, client_id, why_held, mkt_cap_price):
+        with self.mutex:
+            row = self.order_state.setdefault(int(order_id), {"id": str(int(order_id))})
+            row["status"] = status
+            try:
+                row["filled"] = str(number(filled))
+            except Rejected:
+                row["filled"] = "0"
+
+    def execDetails(self, req_id, contract, execution):
+        with self.mutex:
+            request = self.execution_requests.get(req_id)
+            if request is not None:
+                request["rows"].append((contract, execution))
+
+    def execDetailsEnd(self, req_id):
+        with self.mutex:
+            request = self.execution_requests.get(req_id)
+            if request is not None:
+                request["event"].set()
+
+    def commissionAndFeesReport(self, report):
+        with self.mutex:
+            exec_id = getattr(report, "execId", "")
+            if exec_id:
+                self.commissions[exec_id] = {
+                    "commission": getattr(report, "commissionAndFees", None),
+                    "currency": getattr(report, "currency", ""),
+                }
+
+    def contractDetails(self, req_id, details):
+        with self.mutex:
+            request = self.contract_requests.get(req_id)
+            if request is not None:
+                request["rows"].append(getattr(details, "contract", details))
+
+    def contractDetailsEnd(self, req_id):
+        with self.mutex:
+            request = self.contract_requests.get(req_id)
+            if request is not None:
+                request["event"].set()
 
     def historicalData(self, req_id, bar):
         with self.mutex:
@@ -714,12 +805,29 @@ class TWSReader:
     configured = True
     contracts = {}
 
-    def __init__(self, account=None, port=4001, factory=sdk_session, clock=time.time, tenant=False):
+    def __init__(self, account=None, port=4001, factory=sdk_session, clock=time.time, tenant=False,
+                 paper_port=None, paper_execution_enabled=False, live_execution_enabled=False,
+                 max_order_nzd="10000"):
         if account is not None and (not isinstance(account, str) or not re.fullmatch(r"(?:DU|U)[0-9]+", account)):
             raise Rejected("读取账户配置无效")
         if type(port) is not int or (port not in range(4001,4200) if tenant else port not in (4001,4002)):
             raise Rejected("仅允许本机 IB Gateway 标准端口")
-        self.account, self.port, self.factory, self.clock = account, port, factory, clock
+        if paper_port is None:
+            # IB Gateway defaults: live API 4001, paper API 4002.
+            paper_port = 4002 if port == 4001 else port + 1
+        if type(paper_port) is not int or paper_port not in range(4001, 4200) or paper_port == port:
+            raise Rejected("Paper Gateway 端口无效")
+        if type(paper_execution_enabled) is not bool or type(live_execution_enabled) is not bool:
+            raise Rejected("策略执行开关无效")
+        self.account, self.factory, self.clock = account, factory, clock
+        self.live_port, self.paper_port = port, paper_port
+        self.login_paper = None
+        self.port = paper_port if account and account.startswith("DU") else port
+        self.paper_execution_enabled = paper_execution_enabled
+        self.live_execution_enabled = live_execution_enabled
+        self.max_order = str(positive(max_order_nzd))
+        self._strategy_contracts = {}
+        self._orders_cache = (0.0, None)
         self.session = None
         self.handshake_started = None
         self.retry_at = 0
@@ -729,6 +837,46 @@ class TWSReader:
     @property
     def paper(self):
         return bool(self.account and self.account.startswith("DU"))
+
+    def set_login_mode(self, paper):
+        """Select the Gateway API port for the attended login mode.
+
+        Only before a session/account exists; the verified account prefix
+        must later match this choice or login verification fails closed.
+        """
+        if type(paper) is not bool:
+            raise Rejected("登录模式无效")
+        with self.lock:
+            if self.account is not None:
+                raise Rejected("已连接账户不能切换登录模式")
+            if self.session is not None:
+                # A pre-login probe may hold a socket on the other mode's
+                # port; drop it so the next connect uses the chosen mode.
+                try:
+                    self.session.client.disconnect()
+                except Exception:
+                    pass
+                self.session = None
+                self.handshake_started = None
+                self.retry_at = 0
+                self.retry_code = None
+            self.login_paper = paper
+            self.port = self.paper_port if paper else self.live_port
+
+    def execution_enabled(self, mode):
+        if not self.account:
+            return False
+        if mode == "PAPER":
+            return self.paper and self.paper_execution_enabled is True
+        if mode == "LIVE":
+            return not self.paper and self.live_execution_enabled is True
+        return False
+
+    def _require_execution(self):
+        mode = "PAPER" if self.paper else "LIVE"
+        if not self.execution_enabled(mode):
+            raise Rejected("策略执行尚未在私有配置中启用")
+        return mode
 
     def ready(self, attended=False):
         # The first attended authentication must not inherit the long outage
@@ -797,6 +945,9 @@ class TWSReader:
         if self.account not in accounts:
             event("account_selection_failed",code="account_not_authorized")
             raise failure("account_not_authorized","网关当前未授权目标账户")
+        if self.login_paper is not None and self.paper is not self.login_paper:
+            event("account_selection_failed",code="account_mode_mismatch")
+            raise failure("account_mode_mismatch","登录账户与所选 Paper/Live 模式不匹配")
 
     def close(self):
         with self.lock:
@@ -805,6 +956,10 @@ class TWSReader:
             self.handshake_started=None
             self.retry_at=0;self.retry_code=None
             self.account=None
+            self.login_paper=None
+            self.port=self.live_port
+            self._strategy_contracts={}
+            self._orders_cache=(0.0,None)
 
     def history_identity(self):
         with self.lock:
@@ -1025,6 +1180,344 @@ class TWSReader:
                     "delayed_mark_count":delayed_count,"last_mark_count":last_count,"market_data_down":self.session.market_data_down,"quote_timestamp":str(quote_time) if quote_time is not None else None,
                     "source": "IBKR Gateway 只读推送；净值以券商为准，股票市值优先使用券商持仓估值，再使用可用成交价及券商汇率",
                     "quotes_partial": len(quotes) < len(holdings)}
+
+    # --- Restricted strategy order path (default-off, per-mode opt-in) ---
+
+    @staticmethod
+    def _sdk_object(module, name):
+        try:
+            import importlib
+            return getattr(importlib.import_module(module), name)()
+        except Exception:
+            from types import SimpleNamespace
+            return SimpleNamespace()
+
+    def _wait_event(self, event, timeout=10):
+        deadline = time.monotonic() + timeout
+        while not event.is_set():
+            if self.session is None or not self.session.connected():
+                raise failure("broker_disconnected", "IBKR 已断开连接，请重新登录")
+            if time.monotonic() >= deadline:
+                raise Rejected("券商请求超时，未确认结果")
+            event.wait(0.05)
+
+    def strategy_contract(self, symbol, currency):
+        with self.lock:
+            self._require_execution()
+            if not isinstance(symbol, str) or not re.fullmatch(r"[A-Z][A-Z0-9.-]{0,14}", symbol):
+                raise Rejected("策略证券代码无效")
+            if not isinstance(currency, str) or not re.fullmatch(r"[A-Z]{3}", currency):
+                raise Rejected("策略币种无效")
+            cached = self._strategy_contracts.get((symbol, currency))
+            if cached is not None:
+                return dict(cached)
+            self.ready()
+            contract = self._sdk_object("ibapi.contract", "Contract")
+            contract.symbol, contract.secType = symbol, "STK"
+            contract.currency, contract.exchange = currency, "SMART"
+            req_id = self.session.quote_sequence
+            self.session.quote_sequence += 1
+            request = {"event": threading.Event(), "rows": [], "error": None}
+            self.session.contract_requests[req_id] = request
+            try:
+                self.session.client.reqContractDetails(req_id, contract)
+                self._wait_event(request["event"])
+            finally:
+                self.session.contract_requests.pop(req_id, None)
+            matches = []
+            for row in request["rows"]:
+                if (getattr(row, "secType", None) == "STK"
+                        and getattr(row, "currency", None) == currency
+                        and symbol in (getattr(row, "symbol", None), getattr(row, "localSymbol", None))
+                        and getattr(row, "primaryExchange", None) == "NASDAQ"
+                        and isinstance(getattr(row, "conId", None), int) and row.conId > 0):
+                    matches.append(row)
+            if len(matches) != 1:
+                raise Rejected("目前仅支持已核实的 Nasdaq NMS 普通股")
+            row = matches[0]
+            resolved = {
+                "conid": str(row.conId), "symbol": symbol, "currency": currency,
+                "exchange": "SMART", "listing_exchange": "NASDAQ.NMS", "sec_type": "STK",
+            }
+            self._strategy_contracts[(symbol, currency)] = resolved
+            return dict(resolved)
+
+    def quote(self, conid):
+        with self.lock:
+            self._require_execution()
+            contract_info = next(
+                (row for row in self._strategy_contracts.values() if row["conid"] == str(conid)), None)
+            if contract_info is None:
+                raise Rejected("证券不在已核实列表")
+            self.ready()
+            contract = self._sdk_object("ibapi.contract", "Contract")
+            contract.conId = int(conid)
+            contract.symbol, contract.secType = contract_info["symbol"], "STK"
+            contract.currency, contract.exchange = contract_info["currency"], "SMART"
+            contract.primaryExchange = "NASDAQ"
+            req_id = self.session.quote_sequence
+            self.session.quote_sequence += 1
+            with self.session.mutex:
+                self.session.quotes[req_id] = {
+                    "conid": str(conid), "kind": None, "requested": self.clock(),
+                    "venue": "SMART", "farm_disconnected": self.session.market_data_down,
+                }
+            try:
+                self.session.client.reqMktData(req_id, contract, "", False, False, [])
+                deadline = time.monotonic() + 8
+                while time.monotonic() < deadline:
+                    with self.session.mutex:
+                        quote = dict(self.session.quotes.get(req_id, {}))
+                    bid = quote.get(1) or quote.get(66)
+                    ask = quote.get(2) or quote.get(67)
+                    if bid and ask and number(ask) >= number(bid) > 0:
+                        return {"bid": str(positive(bid)), "ask": str(positive(ask)),
+                                "timestamp": str(self.clock())}
+                    if self.session is None or not self.session.connected():
+                        raise failure("broker_disconnected", "IBKR 已断开连接，请重新登录")
+                    time.sleep(0.05)
+                raise Rejected("报价准备中")
+            finally:
+                try:
+                    self.session.client.cancelMktData(req_id)
+                except Exception:
+                    pass
+                with self.session.mutex:
+                    self.session.quotes.pop(req_id, None)
+
+    _TERMINAL_ORDER_STATES = {"Filled", "Cancelled", "Canceled", "Inactive", "ApiCancelled"}
+
+    def orders(self):
+        with self.lock:
+            self._require_execution()
+            cached_at, cached = self._orders_cache
+            if cached is not None and self.clock() - cached_at < 5:
+                return copy.deepcopy(cached)
+            self.ready()
+            session = self.session
+            session.open_orders_end.clear()
+            session.completed_orders_end.clear()
+            session.client.reqAllOpenOrders()
+            session.client.reqCompletedOrders(False)
+            self._wait_event(session.open_orders_end)
+            self._wait_event(session.completed_orders_end)
+            output = []
+            with session.mutex:
+                rows = [dict(row) for row in session.order_state.values()]
+            for row in rows:
+                if row.get("account") and row["account"] != self.account:
+                    if str(row.get("ref", "")).startswith("rad-strat-"):
+                        raise Rejected("策略订单账户不匹配")
+                    continue
+                if not row.get("id", "").isdigit() or not row.get("status"):
+                    continue
+                output.append({
+                    "id": row["id"], "status": row["status"],
+                    "active": row["status"] not in self._TERMINAL_ORDER_STATES,
+                    "symbol": row.get("symbol", ""), "side": row.get("side", ""),
+                    "quantity": row.get("quantity", ""), "filled": row.get("filled", "0"),
+                    "price": "", "ref": row.get("ref", ""),
+                })
+            self._orders_cache = (self.clock(), copy.deepcopy(output))
+            return output
+
+    def strategy_snapshot(self):
+        with self.lock:
+            self._require_execution()
+            self.ready()
+            summary, values, positions, nav_time, account_time = self.session.fetch(self.account)
+            prefixed = any(tag.startswith("$LEDGER-") for tag, _ in values)
+            ledger = {(tag.removeprefix("$LEDGER-"), ccy): value
+                      for (tag, ccy), value in values.items()
+                      if tag.startswith("$LEDGER-") == prefixed}
+            cash = {}
+            for tag in ("CashBalance", "TotalCashBalance"):
+                for (key, ccy), value in ledger.items():
+                    if key != tag or ccy == "BASE" or ccy in cash:
+                        continue
+                    if not re.fullmatch(r"[A-Z]{3}", ccy):
+                        continue
+                    fx = "1" if ccy == "NZD" else ledger.get(("ExchangeRate", ccy))
+                    settled = ledger.get(("SettledCash", ccy))
+                    cash[ccy] = {
+                        "balance": str(number(value)),
+                        "settled": str(number(settled)) if settled is not None else "0",
+                        "fx_nzd": str(positive(fx)) if fx is not None else None,
+                    }
+            orders = self.orders()
+            return {
+                "authenticated": True, "timestamp": str(self.clock()), "cash": cash,
+                "positions": {conid: str(number(row["quantity"]))
+                              for conid, row in positions.items() if number(row["quantity"]) != 0},
+                "orders": orders,
+                "open_orders": [row for row in orders if row["active"]],
+                "max_order_nzd": self.max_order,
+            }
+
+    @staticmethod
+    def _execution_time(value):
+        text = str(value).strip()
+        for fmt in ("%Y%m%d  %H:%M:%S", "%Y%m%d %H:%M:%S", "%Y-%m-%d %H:%M:%S"):
+            try:
+                parsed = datetime.strptime(text[:17].strip(), fmt)
+                return parsed.replace(tzinfo=NY).timestamp()
+            except ValueError:
+                continue
+        raise Rejected("券商成交时间无效")
+
+    def strategy_trades(self):
+        with self.lock:
+            self._require_execution()
+            self.ready()
+            session = self.session
+            req_id = session.quote_sequence
+            session.quote_sequence += 1
+            request = {"event": threading.Event(), "rows": [], "error": None}
+            session.execution_requests[req_id] = request
+            try:
+                exec_filter = self._sdk_object("ibapi.execution", "ExecutionFilter")
+                exec_filter.acctCode = self.account
+                session.client.reqExecutions(req_id, exec_filter)
+                self._wait_event(request["event"])
+                rows = list(request["rows"])
+            finally:
+                session.execution_requests.pop(req_id, None)
+            selected = []
+            for contract, execution in rows:
+                ref = getattr(execution, "orderRef", "") or ""
+                if not ref.startswith("rad-strat-"):
+                    continue
+                if getattr(execution, "acctNumber", None) != self.account:
+                    raise Rejected("券商成交账户不匹配")
+                if not re.fullmatch(r"rad-strat-[a-f0-9]{40}", ref):
+                    raise Rejected("券商策略成交编号无效")
+                selected.append((contract, execution))
+            # Commission reports arrive separately; never fabricate a fee.
+            deadline = time.monotonic() + 8
+            while selected and time.monotonic() < deadline:
+                with session.mutex:
+                    missing = [getattr(e, "execId", "") for _, e in selected
+                               if getattr(e, "execId", "") not in session.commissions]
+                if not missing:
+                    break
+                time.sleep(0.05)
+            result = []
+            for contract, execution in selected:
+                exec_id = getattr(execution, "execId", "")
+                if not isinstance(exec_id, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", exec_id):
+                    raise Rejected("券商成交编号无效")
+                with session.mutex:
+                    commission = session.commissions.get(exec_id)
+                if commission is None or commission["commission"] is None:
+                    raise Rejected("券商成交费用尚未确认")
+                fee = number(commission["commission"])
+                if fee < 0:
+                    raise Rejected("券商成交费用无效")
+                side = {"BOT": "BUY", "SLD": "SELL"}.get(getattr(execution, "side", None))
+                if side is None or getattr(contract, "secType", None) != "STK":
+                    raise Rejected("券商策略成交与已核实合约不匹配")
+                size = positive(getattr(execution, "shares", None))
+                if size != size.to_integral_value() or size > 1_000_000:
+                    raise Rejected("策略成交数量无效")
+                executed_at = self._execution_time(getattr(execution, "time", ""))
+                if executed_at <= 0 or executed_at > self.clock() + 60:
+                    raise Rejected("策略成交时间无效")
+                currency = getattr(contract, "currency", "")
+                if not re.fullmatch(r"[A-Z]{3}", currency or ""):
+                    raise Rejected("策略成交币种无效")
+                if commission["currency"] and commission["currency"] != currency:
+                    raise Rejected("券商成交费用币种不匹配")
+                result.append({
+                    "execution_id": exec_id,
+                    "order_ref": execution.orderRef,
+                    "conid": str(contract.conId),
+                    "side": side,
+                    "quantity": int(size),
+                    "price": str(positive(getattr(execution, "price", None))),
+                    "commission": str(fee),
+                    "currency": currency,
+                    "executed_at": str(executed_at),
+                })
+            return result
+
+    def submit_strategy_order(self, order):
+        with self.lock:
+            self._require_execution()
+            if not isinstance(order, dict) or set(order) != {
+                "order_ref", "conid", "symbol", "currency", "listing_exchange",
+                "side", "order_type", "tif", "quantity",
+            }:
+                raise Rejected("策略订单字段无效")
+            contract_info = self._strategy_contracts.get((order["symbol"], order["currency"]))
+            if (contract_info is None or contract_info["conid"] != order["conid"]
+                    or order["listing_exchange"] != "NASDAQ.NMS"):
+                raise Rejected("策略证券尚未核实")
+            if not isinstance(order["order_ref"], str) or not re.fullmatch(
+                    r"rad-strat-[a-f0-9]{40}", order["order_ref"]):
+                raise Rejected("策略订单幂等编号无效")
+            valid = (
+                (order["side"], order["order_type"], order["tif"]) == ("BUY", "MOC", "DAY")
+                or (order["side"], order["order_type"], order["tif"]) == ("SELL", "MKT", "OPG")
+            )
+            if not valid:
+                raise Rejected("隔夜策略只允许 MOC 入场和 MOO 出场")
+            quantity = positive(order["quantity"])
+            if quantity != quantity.to_integral_value() or quantity > 1_000_000:
+                raise Rejected("策略订单数量无效")
+            self.ready()
+            session = self.session
+            with session.mutex:
+                if session.next_order_id is None:
+                    raise Rejected("券商订单编号尚未就绪")
+                order_id = session.next_order_id
+                session.next_order_id += 1
+                session.order_state[order_id] = {
+                    "id": str(order_id), "ref": order["order_ref"],
+                    "symbol": order["symbol"], "conid": order["conid"],
+                    "side": order["side"], "quantity": str(int(quantity)),
+                    "account": self.account, "status": "", "filled": "0",
+                }
+            contract = self._sdk_object("ibapi.contract", "Contract")
+            contract.conId = int(order["conid"])
+            contract.symbol, contract.secType = order["symbol"], "STK"
+            contract.currency, contract.exchange = order["currency"], "SMART"
+            contract.primaryExchange = "NASDAQ"
+            ticket = self._sdk_object("ibapi.order", "Order")
+            ticket.action = order["side"]
+            ticket.orderType = order["order_type"]
+            ticket.tif = order["tif"]
+            ticket.totalQuantity = int(quantity)
+            ticket.orderRef = order["order_ref"]
+            ticket.account = self.account
+            ticket.outsideRth = False
+            ticket.transmit = True
+            self._orders_cache = (0.0, None)
+            session.client.placeOrder(order_id, contract, ticket)
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                with session.mutex:
+                    status = session.order_state.get(order_id, {}).get("status", "")
+                if status in {"Submitted", "PreSubmitted"}:
+                    return [{"order_id": str(order_id), "order_status": status}]
+                if status == "Filled":
+                    return [{"order_id": str(order_id), "order_status": "Submitted"}]
+                if status in {"Cancelled", "Canceled", "Inactive", "ApiCancelled"}:
+                    raise Rejected("券商未接受策略订单")
+                if not session.connected():
+                    raise failure("broker_disconnected", "IBKR 已断开连接，请重新登录")
+                time.sleep(0.05)
+            raise Rejected("券商未确认策略订单；已停止自动重试")
+
+    def cancel_strategy_order(self, order_id):
+        with self.lock:
+            self._require_execution()
+            if not isinstance(order_id, str) or not re.fullmatch(r"\d{1,20}", order_id):
+                raise Rejected("策略订单编号无效")
+            self.ready()
+            self._orders_cache = (0.0, None)
+            cancel = self._sdk_object("ibapi.order_cancel", "OrderCancel")
+            self.session.client.cancelOrder(int(order_id), cancel)
+            return {"state": "cancel_requested"}
 
     def diagnostics(self):
         try:

@@ -181,6 +181,17 @@ class StrategyStore:
             raise Rejected("策略所有者无效")
         return hashlib.sha256(scope.encode("utf-8")).hexdigest()
 
+    RESUME_CONFIRMATIONS = {
+        "PAPER": "RESUME PAPER STRATEGIES",
+        "LIVE": "RESUME LIVE STRATEGIES",
+    }
+
+    @staticmethod
+    def _mode(mode):
+        if mode not in ("PAPER", "LIVE"):
+            raise Rejected("策略交易模式无效")
+        return mode
+
     @staticmethod
     def _row(row):
         if row is None:
@@ -194,9 +205,12 @@ class StrategyStore:
             "updated_at": row["updated_at"],
         }
 
-    def create(self, scope, config):
+    def create(self, scope, config, mode="PAPER"):
         scope_hash = self._scope(scope)
-        normalized = validate_strategy_config(config)
+        mode = self._mode(mode)
+        if isinstance(config, dict) and config.get("trading_mode", mode) != mode:
+            raise Rejected("策略交易模式与当前登录账户不匹配")
+        normalized = validate_strategy_config({**config, "trading_mode": mode} if isinstance(config, dict) else config)
         now = float(self.clock())
         strategy_id = secrets.token_urlsafe(18)
         with self._connection() as connection:
@@ -233,9 +247,12 @@ class StrategyStore:
             rows = connection.execute(query + " ORDER BY created_at, id", args).fetchall()
         return [self._row(row) for row in rows]
 
-    def update(self, scope, strategy_id, config):
+    def update(self, scope, strategy_id, config, mode="PAPER"):
         scope_hash = self._scope(scope)
-        normalized = validate_strategy_config(config)
+        mode = self._mode(mode)
+        if isinstance(config, dict) and config.get("trading_mode", mode) != mode:
+            raise Rejected("策略交易模式与当前登录账户不匹配")
+        normalized = validate_strategy_config({**config, "trading_mode": mode} if isinstance(config, dict) else config)
         now = float(self.clock())
         with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -250,6 +267,8 @@ class StrategyStore:
                     or current["unresolved_orders"]):
                 raise Rejected("仅无持仓、无未解决订单的关闭策略可编辑")
             previous = json.loads(current["config"])
+            if previous.get("trading_mode", "PAPER") != mode:
+                raise Rejected("策略交易模式与当前登录账户不匹配")
             if normalized["allocated_capital"] != previous["allocated_capital"]:
                 raise Rejected("初始资金不可编辑；请通过资金流水调整")
             cursor = connection.execute(
@@ -301,11 +320,12 @@ class StrategyStore:
             "updated_at": None if row is None else row["updated_at"],
         }
 
-    def set_global_halt(self, scope, halted, confirmation=None):
+    def set_global_halt(self, scope, halted, confirmation=None, mode="PAPER"):
         scope_hash = self._scope(scope)
+        mode = self._mode(mode)
         if type(halted) is not bool:
             raise Rejected("全局紧急停止参数无效")
-        if not halted and confirmation != "RESUME PAPER STRATEGIES":
+        if not halted and confirmation != self.RESUME_CONFIRMATIONS[mode]:
             raise Rejected("清除全局紧急停止需要明确确认")
         now = float(self.clock())
         with self._connection() as connection:
@@ -454,7 +474,7 @@ class StrategyStore:
             "created_at": row["created_at"],
         }
 
-    def begin_order(self, scope, strategy_id, trading_date, action, conid, listing_exchange, quantity):
+    def begin_order(self, scope, strategy_id, trading_date, action, conid, listing_exchange, quantity, mode="PAPER"):
         """Persist the unique daily order intent before any external submission."""
         scope_hash = self._scope(scope)
         if not isinstance(trading_date, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", trading_date):
@@ -484,8 +504,8 @@ class StrategyStore:
             if strategy is None:
                 raise Rejected("找不到策略")
             config = json.loads(strategy["config"])
-            if config["trading_mode"] != "PAPER":
-                raise Rejected("策略订单仅允许 Paper Trading")
+            if config.get("trading_mode", "PAPER") != self._mode(mode):
+                raise Rejected("策略订单交易模式与当前登录账户不匹配")
             if config["symbol"] == "" or config["currency"] == "":
                 raise Rejected("策略证券配置无效")
             if action == "ENTRY":

@@ -1,4 +1,8 @@
-"""Fail-closed Paper-only scheduler and reconciliation for overnight strategies."""
+"""Fail-closed scheduler and reconciliation for overnight strategies.
+
+The mode (PAPER or LIVE) is bound to the logged-in account and to a
+separate private-config opt-in per mode; execution is off by default.
+"""
 import threading
 import time
 from contextlib import contextmanager
@@ -14,11 +18,25 @@ _CANCELLED_STATES = {"Cancelled", "Canceled", "ApiCancelled"}
 
 
 class StrategyRunner:
-    def __init__(self, store, broker, scope, clock=time.time, interval=15):
-        if (getattr(broker, "paper", False) is not True
-                or getattr(broker, "strategy_execution_enabled", False) is not True):
-            raise Rejected("策略调度器只允许明确启用的 Paper Web API 账户")
-        self.store, self.broker, self.scope = store, broker, scope
+    def __init__(self, store, broker, scope, clock=time.time, interval=15, mode=None):
+        if mode is None:
+            mode = "PAPER" if getattr(broker, "paper", False) is True else "LIVE"
+        if mode not in ("PAPER", "LIVE"):
+            raise Rejected("策略交易模式无效")
+        account = getattr(broker, "account", None)
+        if isinstance(account, str) and account:
+            account_mode = "PAPER" if account.startswith("DU") else "LIVE"
+            if account_mode != mode:
+                raise Rejected("策略调度器模式与登录账户不匹配")
+        enabled = getattr(broker, "execution_enabled", None)
+        if callable(enabled):
+            allowed = enabled(mode) is True
+        else:
+            allowed = (mode == "PAPER" and getattr(broker, "paper", False) is True
+                       and getattr(broker, "strategy_execution_enabled", False) is True)
+        if not allowed:
+            raise Rejected("策略调度器只允许私有配置明确启用的账户")
+        self.store, self.broker, self.scope, self.mode = store, broker, scope, mode
         self.clock, self.interval = clock, interval
         self._stop = threading.Event()
         self._thread = None
@@ -35,7 +53,7 @@ class StrategyRunner:
         if self._thread and self._thread.is_alive():
             return
         self._stop.clear()
-        self._thread = threading.Thread(target=self._run, name="paper-strategy-runner", daemon=True)
+        self._thread = threading.Thread(target=self._run, name="strategy-runner", daemon=True)
         self._thread.start()
 
     def stop(self, timeout=15):
@@ -43,7 +61,7 @@ class StrategyRunner:
         if self._thread:
             self._thread.join(timeout)
             if self._thread.is_alive():
-                raise Rejected("Paper 策略调度器未能及时停止")
+                raise Rejected("策略调度器未能及时停止")
 
     def _run(self):
         while not self._stop.is_set():
@@ -59,7 +77,7 @@ class StrategyRunner:
             return self._reconcile()
         except Exception:
             if not self.store.control_state(self.scope)["global_halt"]:
-                self.store.set_global_halt(self.scope, True)
+                self.store.set_global_halt(self.scope, True, mode=self.mode)
             raise
 
     def _reconcile(self):
@@ -158,9 +176,13 @@ class StrategyRunner:
                     self.store.update_order(self.scope, ref, "SUBMISSION_UNKNOWN")
                 healthy = False
         if not healthy and not self.store.control_state(self.scope)["global_halt"]:
-            self.store.set_global_halt(self.scope, True)
+            self.store.set_global_halt(self.scope, True, mode=self.mode)
         self._reconciled = healthy
         return healthy
+
+    def _snapshot(self):
+        strategy_snapshot = getattr(self.broker, "strategy_snapshot", None)
+        return strategy_snapshot() if callable(strategy_snapshot) else self.broker.snapshot()
 
     def _owned_quantity(self, conid):
         return sum(
@@ -180,21 +202,21 @@ class StrategyRunner:
         if strategy is None:
             raise Rejected("找不到策略")
         contract = self.broker.strategy_contract(strategy["symbol"], strategy["currency"])
-        snapshot = self.broker.snapshot()
+        snapshot = self._snapshot()
         if snapshot.get("open_orders") or not self._position_matches(snapshot, contract["conid"]):
-            self.store.set_global_halt(self.scope, True)
+            self.store.set_global_halt(self.scope, True, mode=self.mode)
             raise Rejected("账户订单或持仓尚未完成核对；已触发全局停止")
         return True
 
     def verify_all(self):
         self.broker.ready()
-        snapshot = self.broker.snapshot()
+        snapshot = self._snapshot()
         if snapshot.get("open_orders"):
             raise Rejected("账户存在未完成订单，不能清除全局停止")
         for strategy in self.store.list(self.scope):
             contract = self.broker.strategy_contract(strategy["symbol"], strategy["currency"])
             if not self._position_matches(snapshot, contract["conid"]):
-                self.store.set_global_halt(self.scope, True)
+                self.store.set_global_halt(self.scope, True, mode=self.mode)
                 raise Rejected("券商持仓与策略账本不一致；全局停止保持启用")
         return True
 
@@ -204,7 +226,7 @@ class StrategyRunner:
                 if not self.reconcile():
                     raise Rejected("券商对账未完成，不能清除全局停止")
                 self.verify_all()
-            state = self.store.set_global_halt(self.scope, halted, confirmation)
+            state = self.store.set_global_halt(self.scope, halted, confirmation, mode=self.mode)
             if halted:
                 healthy = self.reconcile()
                 self.cancel_strategy_entries()
@@ -285,9 +307,9 @@ class StrategyRunner:
                             self._run_entry(strategy, current, now)
 
     def _preflight(self, strategy, action, conid):
-        snapshot = self.broker.snapshot()
+        snapshot = self._snapshot()
         if not self._position_matches(snapshot, conid):
-            self.store.set_global_halt(self.scope, True)
+            self.store.set_global_halt(self.scope, True, mode=self.mode)
             raise Rejected("券商持仓与策略账本不一致；已触发全局停止")
         if snapshot.get("open_orders"):
             raise Rejected("账户存在未完成订单，策略订单暂缓")
@@ -319,7 +341,7 @@ class StrategyRunner:
         contract = self.broker.strategy_contract(strategy["symbol"], strategy["currency"])
         self._strategy_contracts[contract["conid"]] = contract
         if contract["conid"] != position["conid"]:
-            self.store.set_global_halt(self.scope, True)
+            self.store.set_global_halt(self.scope, True, mode=self.mode)
             raise Rejected("策略持仓与当前证券合约不匹配；已触发全局停止")
         self._preflight(strategy, "EXIT", contract["conid"])
         self._submit(strategy, day, "EXIT", contract, int(number(position["quantity"])))
@@ -327,7 +349,7 @@ class StrategyRunner:
     def _submit(self, strategy, day, action, contract, quantity):
         intent = self.store.begin_order(
             self.scope, strategy["id"], day.isoformat(), action, contract["conid"],
-            contract["listing_exchange"], quantity,
+            contract["listing_exchange"], quantity, mode=self.mode,
         )
         if not intent["created"]:
             return
@@ -356,5 +378,5 @@ class StrategyRunner:
         except Exception:
             self.store.update_order(self.scope, order["order_ref"], "SUBMISSION_UNKNOWN")
             if not self.store.control_state(self.scope)["global_halt"]:
-                self.store.set_global_halt(self.scope, True)
+                self.store.set_global_halt(self.scope, True, mode=self.mode)
             raise

@@ -111,6 +111,12 @@ def run():
                     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth'),width
                     page.locator('#gateway-open').click();expect(page.locator('#gateway-dialog')).to_be_visible()
                     expect(page.locator('#ibkr-username')).to_be_visible()
+                    expect(page.locator('#ibkr-paper')).not_to_be_checked()
+                    page.locator('.paper-toggle').click()
+                    expect(page.locator('#ibkr-paper')).to_be_checked()
+                    expect(page.locator('#ibkr-intro')).to_contain_text('Paper Trading')
+                    page.locator('.paper-toggle').click()
+                    expect(page.locator('#ibkr-paper')).not_to_be_checked()
                     expect(page.locator('#gateway-frame')).to_be_hidden()
                     page.locator('#gateway-advanced summary').click()
                     expect(page.frame_locator('#gateway-frame').get_by_role('heading')).to_have_text('Synthetic gateway fixture')
@@ -301,7 +307,7 @@ def run():
                 page.locator('#strategy-status').get_by_role('button',name='Retry').click()
                 expect(page.locator('#strategy-list')).to_contain_text('No strategies saved yet')
                 expect(page.locator('#strategy-status')).to_contain_text('Last updated')
-                expect(page.locator('#strategy-safety')).to_contain_text('Paper execution is not configured')
+                expect(page.locator('#strategy-safety')).to_contain_text('PAPER execution is not configured')
                 expect(page.locator('#strategy-add')).to_be_enabled()
                 # Hold the next refresh in flight to observe the loading state.
                 page.locator('[data-page="overview"]').click()

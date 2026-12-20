@@ -39,10 +39,45 @@ class BoundBroker:
         self.blocked_since=None
         self.identity_at_loss=False
         self.snapshot_observer=None
+        self.on_verified=None
+        self.on_close=None
+        self.login_paper=None
         self.lock=threading.RLock()
     @property
     def paper(self):
         return self.broker.paper if self.account else False
+    @property
+    def mode(self):
+        if not self.account:
+            return None
+        return "PAPER" if self.account.startswith("DU") else "LIVE"
+    def execution_enabled(self, mode):
+        if not self.account or self.mode != mode or not self.verified_session:
+            return False
+        enabled=getattr(self.broker,"execution_enabled",None)
+        return bool(enabled and enabled(mode) is True)
+    def _strategy_broker(self):
+        if not self.account or not self.verified_session or self.reauth_required:
+            raise TenantError("broker_login_required","请先登录自己的 IBKR 账户")
+        if getattr(self.broker,"account",None) != self.account:
+            raise TenantError("broker_identity_changed","账户身份发生变化，请退出并重新登录")
+        return self.broker
+    def ready(self):
+        return self._strategy_broker().ready()
+    def strategy_contract(self,symbol,currency):
+        return self._strategy_broker().strategy_contract(symbol,currency)
+    def quote(self,conid):
+        return self._strategy_broker().quote(conid)
+    def orders(self):
+        return self._strategy_broker().orders()
+    def strategy_trades(self):
+        return self._strategy_broker().strategy_trades()
+    def strategy_snapshot(self):
+        return self._strategy_broker().strategy_snapshot()
+    def submit_strategy_order(self,order):
+        return self._strategy_broker().submit_strategy_order(order)
+    def cancel_strategy_order(self,order_id):
+        return self._strategy_broker().cancel_strategy_order(order_id)
     def login_info(self):
         # Only a tracked, attended LOGIN can start the phone approval clock.
         # A resumed account pin and a disabled native form are not proof.
@@ -140,6 +175,13 @@ class BoundBroker:
                 return {**response("awaiting_confirmation"),**self.login_info()}
             if self.account is not None and (not self.resident or self.submitted or self.broker.history_identity()):
                 raise TenantError("already_connected","该会话已经连接；切换账户前请退出")
+            paper=body.get("paper",False) if isinstance(body,dict) else False
+            if type(paper) is not bool:
+                raise TenantError("invalid_login_mode","登录模式无效")
+            set_mode=getattr(self.broker,"set_login_mode",None)
+            if set_mode is not None:
+                set_mode(paper)
+            self.login_paper=paper
             result=self.bridge.login(body)
             if result.get("submitted") is False:
                 if self.resident and self.blocked_since is None:self.blocked_since=self.clock()
@@ -158,10 +200,15 @@ class BoundBroker:
             raise TenantError("broker_identity_unverified","尚未核实该会话的 IBKR 账户")
         if self.account is not None and identity!=self.account:
             raise TenantError("broker_identity_changed","账户身份发生变化，请退出并重新登录")
+        if self.login_paper is not None and identity.startswith("DU") is not self.login_paper:
+            raise TenantError("account_mode_mismatch","登录账户与所选 Paper/Live 模式不匹配")
         self.account=identity
         self.verified_session=True
         self.lost_since=self.attempt_started=self.blocked_since=None
         self.reauth_required=self.identity_at_loss=self.attempt_uncertain=False
+        if self.on_verified is not None:
+            try:self.on_verified()
+            except Exception as exc:event("strategy_runner",outcome="ensure_failed",error_type=type(exc).__name__)
     def verify_login(self):
         with self.lock:
             if self.reauth_required:raise TenantError("reauth_required","IBKR 会话已失效，请重新登录")
@@ -224,6 +271,10 @@ class BoundBroker:
     def close(self):
         with self.lock:
             self.account=None
+            self.login_paper=None
+            if self.on_close is not None:
+                try:self.on_close()
+                except Exception as exc:event("strategy_runner",outcome="stop_failed",error_type=type(exc).__name__)
             self._form_ready({})
             close=getattr(self.broker,"close",None)
             if close:close()
@@ -348,7 +399,9 @@ def port_closed(port):
         with socket.create_connection(("127.0.0.1",port),timeout=.5):return False
     except ConnectionRefusedError:return True
 
-def provision_slot(name,port,bridge_path,reset,target_factory,clock=time.monotonic,sleep=time.sleep):
+def provision_slot(name,port,bridge_path,reset,target_factory,clock=time.monotonic,sleep=time.sleep,
+                   paper_port=None,paper_execution_enabled=False,live_execution_enabled=False,
+                   max_order_nzd="10000"):
     """Build an operator-provisioned slot. Freshness is checked again after reset."""
     def ready_runtime(operation):
         started=clock()
@@ -358,7 +411,7 @@ def provision_slot(name,port,bridge_path,reset,target_factory,clock=time.monoton
         deadline=clock()+45
         ready_since=None
         while clock()<deadline:
-            if not port_closed(port):
+            if not port_closed(port) or not port_closed(paper_port or (4002 if port==4001 else port+1)):
                 raise RuntimeError("Broker API already listening before credential submission")
             if bridge.status().get("state")=="login_ready":
                 if ready_since is None:ready_since=clock()
@@ -367,7 +420,11 @@ def provision_slot(name,port,bridge_path,reset,target_factory,clock=time.monoton
                 if clock()-ready_since>=1:
                     from .tws import TWSReader
                     event("resident_runtime",stage="native_ready",duration_ms=int((clock()-started)*1000))
-                    return target_factory(BoundBroker(TWSReader(port=port,tenant=True),bridge))
+                    return target_factory(BoundBroker(TWSReader(
+                        port=port,tenant=True,paper_port=paper_port,
+                        paper_execution_enabled=paper_execution_enabled,
+                        live_execution_enabled=live_execution_enabled,
+                        max_order_nzd=max_order_nzd),bridge))
             else:ready_since=None
             sleep(.25)
         raise RuntimeError("Fresh native login screen not ready")
@@ -378,8 +435,12 @@ def provision_slot(name,port,bridge_path,reset,target_factory,clock=time.monoton
     def resume(account):
         reset.call("ensure",name)
         from .tws import TWSReader
-        bound=BoundBroker(TWSReader(account=account,port=port,tenant=True),GatewayLogin(bridge_path))
+        bound=BoundBroker(TWSReader(account=account,port=port,tenant=True,paper_port=paper_port,
+                                    paper_execution_enabled=paper_execution_enabled,
+                                    live_execution_enabled=live_execution_enabled,
+                                    max_order_nzd=max_order_nzd),GatewayLogin(bridge_path))
         bound.account=account;bound.submitted=True;bound.resident=True;bound.verified_session=True
+        bound.login_paper=account.startswith("DU")
         return target_factory(bound)
     return Slot(name,prepare,lambda:reset.call("release",name),resume=resume,ensure_ready=ensure_ready)
 
