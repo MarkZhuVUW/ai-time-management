@@ -17,7 +17,8 @@ public final class LoginAgentTest {
 
     static void reset(String title) {
         for (Window window : Window.getWindows()) window.dispose();
-        LoginAgent.lastId = ""; LoginAgent.lastSubmit = 0; LoginAgent.attempts.clear();
+        LoginAgent.lastId = ""; LoginAgent.lastSubmit = 0; LoginAgent.lastSubmitPaper = false;
+        LoginAgent.paperWarningAcknowledged = false; LoginAgent.attempts.clear();
         frame = new JFrame(title); frame.setDefaultCloseOperation(JFrame.DISPOSE_ON_CLOSE);
         frame.setLayout(new FlowLayout());
         user = new JTextField(20); password = new JPasswordField(20);
@@ -31,6 +32,26 @@ public final class LoginAgentTest {
 
     static String id() { return UUID.randomUUID().toString(); }
     static void check(boolean condition, String name) { if (!condition) throw new AssertionError(name); }
+
+    static final String PAPER_WARNING = "This is not a brokerage account.\n"
+        + "This is a \"paper\" trading account in which you can engage in simulated trading.\n"
+        + "Please confirm that you understand and wish to conduct simulated trading before proceeding.";
+    static JDialog warning(String text, String label, AtomicInteger accepted, boolean editable) {
+        JDialog dialog = new JDialog(frame, "Warning", false);
+        dialog.setLayout(new FlowLayout());
+        JTextArea message = new JTextArea(text); message.setEditable(editable);
+        dialog.add(message);
+        JButton button = new JButton(label);
+        button.addActionListener(event -> accepted.incrementAndGet());
+        dialog.add(button);
+        dialog.pack(); dialog.setVisible(true);
+        return dialog;
+    }
+    static void selectPaperFixture() {
+        login.setText("Paper Log In");
+        check(LoginAgent.login(id(), "synthetic-paper", "synthetic-pass", true).equals("awaiting_confirmation"),
+            "synthetic paper mode submitted");
+    }
 
     public static void main(String[] ignored) throws Exception {
         try {
@@ -107,6 +128,57 @@ public final class LoginAgentTest {
                 check(paperToggle.isSelected() && !liveToggle.isSelected(), "paper toggle selected");
                 check(login.getText().equals("Paper Log In") && submitted.get() == 1, "paper submit clicked once");
                 check(user.getText().equals("paper-user"), "paper username exact");
+
+                // Actual native Paper warning text from production, synthetic credentials only.
+                reset("IB Gateway");
+                selectPaperFixture();
+                AtomicInteger accepted = new AtomicInteger();
+                JDialog disclaimer = warning(PAPER_WARNING, "I understand and accept", accepted, false);
+                check(LoginAgent.state().equals("awaiting_confirmation") && accepted.get()==1,
+                    "explicit paper submit acknowledges exact simulator disclaimer");
+                LoginAgent.state();
+                check(accepted.get()==1, "same warning is never acknowledged twice");
+                disclaimer.dispose();
+
+                reset("IB Gateway");
+                accepted.set(0);
+                check(LoginAgent.login(id(), "synthetic-live", "synthetic-pass", false).equals("awaiting_confirmation"),
+                    "synthetic live submit");
+                disclaimer = warning(PAPER_WARNING, "I understand and accept", accepted, false);
+                LoginAgent.state();
+                check(accepted.get()==0, "never acknowledge paper warning for a live attempt");
+                disclaimer.dispose();
+
+                reset("IB Gateway");
+                selectPaperFixture();
+                disclaimer = warning("Confirm your second factor authentication", "I understand and accept", accepted, false);
+                LoginAgent.state();
+                check(accepted.get()==0, "unrelated security or warning dialog remains untouched");
+                disclaimer.dispose();
+
+                reset("IB Gateway"); selectPaperFixture();
+                disclaimer = warning(PAPER_WARNING, "I understand and accept", accepted, true);
+                LoginAgent.state();
+                check(accepted.get()==0, "never infer warning from editable fields");
+                disclaimer.dispose();
+
+                reset("IB Gateway"); selectPaperFixture();
+                LoginAgent.lastSubmit -= 180001;
+                disclaimer = warning(PAPER_WARNING, "I understand and accept", accepted, false);
+                LoginAgent.state();
+                check(accepted.get()==0, "stale attempt cannot acknowledge warning");
+                disclaimer.dispose();
+
+                reset("IB Gateway"); selectPaperFixture();
+                JDialog other = warning(PAPER_WARNING, "I understand and accept", accepted, false);
+                disclaimer = warning(PAPER_WARNING, "I understand and accept", accepted, false);
+                LoginAgent.state();
+                check(accepted.get()==0, "ambiguous warning dialogs are left untouched");
+                disclaimer.dispose(); other.dispose();
+                check(LoginAgent.paperDisclaimerText("<html>"+PAPER_WARNING.replace("\"","&quot;").replace("\n","<br>")+"</html>"),
+                    "normalise official HTML label text");
+                check(!LoginAgent.paperDisclaimerText("This is not a brokerage account. Please confirm."),
+                    "partial text cannot be accepted");
 
                 reset("IB Gateway");
                 check(LoginAgent.login(id(), "paper-user", "paper-pass", true).equals("unsupported_layout")

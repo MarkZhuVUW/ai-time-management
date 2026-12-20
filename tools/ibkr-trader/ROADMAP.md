@@ -213,3 +213,8 @@ default-off behind separate private-config opt-ins plus the global halt.
 Detailed progress and acceptance gates are in
 [TRADING_STRATEGIES_ROADMAP.md](TRADING_STRATEGIES_ROADMAP.md). No actual
 securities trades or production deployment are part of development acceptance.
+
+
+## Paper native disclaimer recovery · 2026-12-21
+- Actual owner-authorized Paper test on Oracle reached the native IBKR disclaimer: the account is a simulator, not a brokerage account. The API listener opened but login did not finish until the acknowledgement. After acknowledging the observed simulator-only disclaimer, the independent official SDK returned a Paper account identity and Net Liquidation data (existence only, no private values recorded): [run 50676336651](https://github.com/MarkZhuVUW/ai-time-management/actions/runs/50676336651). No live account, orders, account values or credentials were included in logs; execution and private ingress remained unchanged.
+- The bridge now recognizes this exact informational dialog exclusively following an explicitly selected, recent Paper login, requires a unique enabled acceptance button and does not retry or acknowledge live, unknown, stale, ambiguous or authentication dialogs. Synthetic regression cases cover these boundaries. The production release must pass full CI and a new native Paper login to verify the permanent behavior; the diagnostic workflow and script are removed.

@@ -20,6 +20,8 @@ import javax.swing.*;
 public final class LoginAgent {
     static String lastId = "";
     static long lastSubmit = 0;
+    static boolean lastSubmitPaper = false;
+    static boolean paperWarningAcknowledged = false;
     static final ArrayDeque<Long> attempts = new ArrayDeque<>();
     static final Set<String> loginLabels = Set.of("Login", "Log In");
     // Paper forms label the submit "Paper Log In" on current Gateway builds;
@@ -156,8 +158,62 @@ public final class LoginAgent {
             c instanceof JLabel label && rejectedText(label.getText()));
     }
 
+    /**
+     * IBKR displays this one informational disclaimer after a Paper login.
+     * Paper mode was explicitly selected by the owner; never acknowledge
+     * other warnings, live mode, MFA requests or an old/ambiguous dialog.
+     */
+    static boolean paperDisclaimerText(String raw) {
+        if (raw == null) return false;
+        String text = raw.replaceAll("<[^>]*>", " ").replace("&quot;", "\"")
+            .replace("&nbsp;", " ").replace('\u201c', '"').replace('\u201d', '"')
+            .replaceAll("\\s+", " ").strip().toLowerCase(Locale.ROOT);
+        return text.contains("this is not a brokerage account")
+            && text.contains("this is a \"paper\" trading account")
+            && text.contains("you can engage in simulated trading")
+            && text.contains("please confirm that you understand and wish to conduct simulated trading before proceeding");
+    }
+
+    static String warningTitle(Window window) {
+        if (window instanceof Dialog dialog) return dialog.getTitle();
+        if (window instanceof Frame frame) return frame.getTitle();
+        return "";
+    }
+
+    static AbstractButton paperWarningButton(Window window) {
+        if (!window.isShowing() || !"Warning".equals(warningTitle(window))) return null;
+        List<Component> components = visibleComponents(window);
+        StringBuilder text = new StringBuilder();
+        for (Component component : components) {
+            if (component instanceof JLabel label && label.getText() != null)
+                text.append(' ').append(label.getText());
+            else if (component instanceof Label label && label.getText() != null)
+                text.append(' ').append(label.getText());
+            else if (component instanceof javax.swing.text.JTextComponent area
+                    && !(area instanceof JTextField) && !area.isEditable())
+                text.append(' ').append(area.getText());
+        }
+        if (!paperDisclaimerText(text.toString())) return null;
+        AbstractButton accept = button(components, Set.of("I understand and accept"));
+        return accept != null && accept.isEnabled() ? accept : null;
+    }
+
+    static boolean acknowledgePaperWarning() {
+        long elapsed = System.currentTimeMillis() - lastSubmit;
+        if (!lastSubmitPaper || paperWarningAcknowledged || lastSubmit == 0 || elapsed < 0 || elapsed >= 180000)
+            return false;
+        List<AbstractButton> matches = Arrays.stream(Window.getWindows())
+            .map(LoginAgent::paperWarningButton).filter(Objects::nonNull).toList();
+        if (matches.size() != 1) return false;
+        // Mark before action: polling and a lost response never repeat the click.
+        paperWarningAcknowledged = true;
+        matches.get(0).doClick(0);
+        return true;
+    }
+
     static String state() {
         if (rejection() != null) return "login_rejected";
+        if (acknowledgePaperWarning()) return "awaiting_confirmation";
         Window window = loginWindow();
         if (window != null) {
             List<Component> components = visibleComponents(window);
@@ -239,7 +295,8 @@ public final class LoginAgent {
             return "unsupported_layout";
         }
         // Dedupe before the actual action; a lost response is never a new login.
-        lastId = id; lastSubmit = now; attempts.addLast(now);
+        lastId = id; lastSubmit = now; lastSubmitPaper = paper;
+        paperWarningAcknowledged = false; attempts.addLast(now);
         submit.doClick(0);
         return "awaiting_confirmation";
     }
