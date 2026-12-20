@@ -169,44 +169,47 @@ def change_read_only(desktop,guard):
     desktop.move(10,desktop.height-10)
     time.sleep(.5)
     save_encrypted_screen(desktop,"initial")
-    def region_hash(x1,y1,x2,y2):
+    def crop(x1,y1,x2,y2,scale=1):
         rgb=desktop.screenshot().split(b"\n",3)[3]
-        return hashlib.sha256(b"".join(rgb[(y*1280+x1)*3:(y*1280+x2)*3] for y in range(y1,y2))).hexdigest()
+        w=x2-x1;h=y2-y1
+        data=b"".join(rgb[(y*1280+x1)*3:(y*1280+x2)*3] for y in range(y1,y2))
+        if scale==1:return data
+        scaled=bytearray()
+        for n in range(h):
+            row=data[n*w*3:(n+1)*w*3]
+            repeated=bytearray(w*3*scale)
+            for c in range(3):
+                for k in range(scale):repeated[c+3*k::3*scale]=row[c::3]
+            scaled.extend(repeated*scale)
+        return ("P6\n%d %d\n255\n"%(w*scale,h*scale)).encode()+scaled
+    def hash_region(*r):return hashlib.sha256(crop(*r)).hexdigest()
+    def ocr_region(*r):
+        return subprocess.run(["tesseract","stdin","stdout","--psm","7"],input=crop(*r,scale=4),stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,check=True,timeout=20).stdout.decode(errors="replace").strip()
     if (desktop.width,desktop.height)!=(1280,800):raise UIError("desktop_geometry_changed")
-    if region_hash(535,477,670,497)=="6a7aad9501251146a86b296278bd69fcc25e1f815842c42d6d2c28f0d7c61cc0" and region_hash(380,343,900,390)=="53837084a033643e3b4b2418c96e2a6e12acd34d459d2f94b3aa289b73bf8f5e":
+    if hash_region(535,477,670,497)=="6a7aad9501251146a86b296278bd69fcc25e1f815842c42d6d2c28f0d7c61cc0" and hash_region(380,343,900,390)=="53837084a033643e3b4b2418c96e2a6e12acd34d459d2f94b3aa289b73bf8f5e":
         if not guard():raise UIError("paper_identity_guard_failed")
         desktop.click(603,488)
-        time.sleep(1.3)
-    if region_hash(162,131,460,245)!="9737c1204bf96c76cc9053026b01cf1d51cb9cd4cf73e6b78c9f7435ccd48ac9":
-        raise UIError("inspect_unexpected_api_tree")
+    # The official warning opens its own settings highlight asynchronously.
+    checked="3a68b155c8e57d35b36f8b3dad91913d8cf17a208495e3f7d8ed3c1f1664fbfa"
+    for _ in range(10):
+        time.sleep(.65)
+        if hash_region(477,177,587,196)==checked:break
+    else:raise UIError("verified_checked_readonly_not_found")
     if not guard():raise UIError("paper_identity_guard_failed")
-    desktop.click(171,210)
-    time.sleep(.7)
-    # For the compact configuration tree, use cropped 3x OCR.
-    rgb=desktop.screenshot().split(b"\n",3)[3]
-    x0,y0,w,h=158,132,300,168
-    scaled=bytearray()
-    for y in range(y0,y0+h):
-        row=rgb[(y*1280+x0)*3:(y*1280+x0+w)*3]
-        triple=bytearray(w*9)
-        for c in range(3):
-            for k in range(3):triple[c+3*k::9]=row[c::3]
-        scaled.extend(triple*3)
-    ppm=("P6\n%d %d\n255\n"%(w*3,h*3)).encode()+scaled
-    raw=subprocess.run(["tesseract","stdin","stdout","--psm","6","tsv"],input=ppm,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,check=True,timeout=20).stdout
-    settings=[]
-    for row in csv.DictReader(io.StringIO(raw.decode(errors="replace")),delimiter="\t"):
-        if norm(row.get("text",""))!="settings":continue
-        try:
-            x=x0+(int(row["left"])+int(row["width"])//2)//3
-            y=y0+(int(row["top"])+int(row["height"])//2)//3
-            if 171<x<350 and 210<y<260:settings.append((x,y))
-        except (ValueError,KeyError):continue
-    print("PAPER_API_TREE="+json.dumps({"settings_matches":settings}),flush=True)
-    if len(settings)!=1:raise UIError("inspect_expanded_api_tree")
-    desktop.click(*settings[0])
-    time.sleep(1.2)
-    raise UIError("inspect_checkbox_setting")
+    desktop.click(486,186)
+    desktop.move(10,desktop.height-10)
+    time.sleep(1)
+    # Require the checked focus region to change and the exact setting
+    # label and dialog's OK button to remain visible before committing.
+    if hash_region(477,177,587,196)==checked:raise UIError("checkbox_unchanged")
+    label=norm(ocr_region(495,177,587,196))
+    button=norm(ocr_region(530,660,595,688))
+    print("PAPER_API_SETTING_CHECK="+json.dumps({"read_only_label":label=="readonlyapi","ok_button":button=="ok"}),flush=True)
+    if label!="readonlyapi" or button!="ok":raise UIError("inspect_checkbox_after_click")
+    if not guard():raise UIError("paper_identity_guard_failed")
+    desktop.click(565,673)
+    time.sleep(1.5)
+    return True
 def validate(result):
     bools={"paper_only_guard","paper_identity","isolated_ledger","isolated_http_login","real_paper_dashboard","real_paper_strategy_list","real_order_window","real_execution_window","real_contract_lookup","real_paper_reconcile_clear","real_paper_enable","real_paper_disable","real_paper_stop","live_listener_absent","no_broker_writes","read_only_rejection","real_cap_under_limit","real_cap_over_limit_rejected","real_cap_checked","real_cap_halt_verified"}
     labels={"stage","error_type","error_code","rejection","missing_module"}
