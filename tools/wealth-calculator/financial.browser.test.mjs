@@ -157,6 +157,20 @@ test("each independent mock profile through rendered UI: all route cards, asset/
    await page.waitForURL(u=>u.pathname.endsWith("/retirement.html"));
    await dismiss();await page.locator("#fiCompareChart svg").waitFor();
    assert.equal(await page.locator("#decision-analysis").count(),0);
+   const ft=await chart(page,"#fiTaxComparison","累计投资税走势"),fb=await chart(page,"#fiTaxComparison","各路径累计税费");
+   const horizon=p.fiWorkYears+p.fiYears;
+   assert.equal(ft.points.length,horizon+1);
+   assert.match(await page.locator("#fiTaxComparison h3").first().innerText(),new RegExp("第 "+horizon+" 年"));
+   assert.equal(await page.locator("#fiTaxComparison details").count(),0,"only the requested tax charts");
+   for(const [i,r] of retired.entries()){
+    const sums=Object.fromEntries(taxes.map(([label])=>[label,0]));
+    close(point(ft,0)[routeDefs[i].id],0,name+" FI starts with zero accrued tax");
+    for(const [m,row] of r.fullMonths.entries()){
+     for(const [label,k] of taxes)sums[label]+=sc(row[k]??0,row.year);
+     if((m+1)%12===0)close(point(ft,(m+1)/12)[routeDefs[i].id],sums[taxes[1][0]]+sums[taxes[2][0]]+sums[taxes[3][0]]+sums[taxes[6][0]],name+" FI continuous cumulative investment tax");
+    }
+    for(const [label,value] of Object.entries(sums))close(point(fb,i)[label],value,name+" FI all-phase tax "+label);
+   }
    const four=await chart(page,"#fiCompareChart","财务自由四条路线长期净资产");
    assert.equal(four.points.length,p.fiYears+1);
    for(const [i,r] of retired.entries())for(const [y,row] of r.annual.entries())close(point(four,y)[routeDefs[i].id],sc(row.total,y+r.workYears),name+" retirement compare");

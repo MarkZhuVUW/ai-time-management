@@ -567,12 +567,14 @@ export function taxComparisonData(results,parameters,{currency,real,snapshotYear
   return {id:route.id,color:route.color,totals,investment};
  });
 }
-function taxComparisonMarkup(results,parameters,options){
+export function taxComparisonMarkup(results,parameters,options,{workYears=null}={}){
  const data=taxComparisonData(results,parameters,options),year=options.snapshotYear;
  const unit="万 "+options.currency+(options.real?" · 今天购买力":"");
  const sets=taxCategories.map(([name],i)=>series(name,[...palette,"#64748b"][i],data.map(r=>r.totals[i])));
  const lines=data.map(r=>series(r.id,r.color,r.investment));
  const labels=results[0].annual.map(a=>a.year);
+ let ratioMarkup="";
+ if(workYears===null){
  const scale=moneyScale(parameters,options.currency,options.real);
  const ratios=results.map((route,i)=>{
    let prior=0,gross=0;
@@ -584,10 +586,14 @@ function taxComparisonMarkup(results,parameters,options){
    return [route.id,money.format(gross),money.format(tax),gross>0?format(100*tax/gross,1)+"%":"—"];
  });
  const taxRatio=table(["路线","税前收益","投资税","税 / 收益"],ratios);
+  ratioMarkup='<details class="data-disclosure"><summary>累计投资税占税前投资收益</summary><p class="muted">金额：'+unit+'</p><div class="table-scroll tax-ratio-table">'+taxRatio+'</div><p class="muted">股票及退休账户税前投资收益，不含房产升值、工资、本金及供款税；收益非正时比例不显示。</p></details>';
+ }
  const breakdown=analyticPlot("各路径累计税费",unit,sets,data.map(r=>r.id),0,"stack",null,true)
   .replace(/<div class="analytics-legend">[\s\S]*?<\/div>/,'<div class="analytics-legend">'+sets.map(s=>'<span><i style="background:'+s.color+'"></i>'+s.name+'</span>').join("")+'</div>');
  const trend=analyticPlot("累计投资税走势",unit,lines,labels.map(year=>year+"年"),year,"line",null,true);
- return '<section class="tax-analysis" aria-label="税务负担对比"><h3>税费对比 · 第 '+year+' 年</h3>'
+ const fi=workYears!==null;
+ return '<section class="tax-analysis" aria-label="税务负担对比"><h3>'+(fi?'财务自由 · ':'')+'税费对比 · 第 '+year+' 年</h3>'
+  +(fi?'<p class="muted">第 0 年为现在，第 '+workYears+' 年末辞职。从现在累计至所选对比年份，默认截至本页退休模拟期末；包含工作和退休期间实际扣税，超过本页期限则以期末为准。</p>':'')
   +'<p class="muted">按实际模拟扣税月份累计；股票投资税包含 FIF 或 CGT 与股息税。不含未单列的 ESCT、印花税及未实现利得潜在税款。</p>'
-  +'<div class="analytics-grid tax-charts">'+trend+breakdown+'</div><details class="data-disclosure"><summary>累计投资税占税前投资收益</summary><p class="muted">金额：'+unit+'</p><div class="table-scroll tax-ratio-table">'+taxRatio+'</div><p class="muted">股票及退休账户税前投资收益，不含房产升值、工资、本金及供款税；收益非正时比例不显示。</p></details></section>';
+  +'<div class="analytics-grid tax-charts">'+trend+breakdown+'</div>'+ratioMarkup+'</section>';
 }

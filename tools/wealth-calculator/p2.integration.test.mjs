@@ -237,3 +237,29 @@ test("loss-making Super sells only the dividend tax; no CGT on a loss",()=>{
   approx(row.short,0,"household untouched");
  }
 });
+
+for(const work of [0,2,5])test("FI tax chart independent continuous monthly ledger, work years "+work,()=>{
+ const p=ready({stock:20000,return:4,dividendYield:4,pensionReturn:0,fiRoute:0,fx:1,
+   inflation:5,fiWorkYears:work,fiYears:3,fiLife:0,years:1});
+ const r=simulateRetirement(p),horizon=work+3;
+ assert.equal(r.fullMonths.length,horizon*12);assert.equal(r.fullAnnual.length,horizon+1);
+ assert.deepEqual(r.months,r.fullMonths.slice(work*12));
+ let stock=20000,nominal=0,real=0;const nom=[0],re=[0];
+ for(let m=1;m<=horizon*12;m++){
+  const tax=stock*.04/12*.105;
+  stock=stock*1.04**(1/12)-tax;
+  nominal+=tax;real+=tax/1.05**(m/12);
+  if(m%12===0){nom.push(nominal);re.push(real);}
+ }
+ const data={...r,annual:r.fullAnnual,months:r.fullMonths};
+ for(const currency of ["NZD","AUD","USD","RMB"]){
+  const multiplier={NZD:1,AUD:1,USD:p.usdfx,RMB:p.rmbfx}[currency];
+  for(const useReal of [false,true])for(const year of [0,work,horizon]){
+   const tax=taxComparisonData([data],p,{currency,real:useReal,snapshotYear:year})[0],expected=useReal?re:nom;
+   assert.equal(tax.investment.length,horizon+1);
+   for(const [i,v] of tax.investment.entries())approx(v,expected[i]*multiplier/10000,"FI annual tax");
+   approx(tax.totals[1],expected[year]*multiplier/10000,"FI selected breakdown");
+   approx(tax.totals[0],0,"zero wages");
+  }
+ }
+});

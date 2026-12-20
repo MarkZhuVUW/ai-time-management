@@ -42,7 +42,7 @@ export function simulateRetirement(p) {
   const full=simulate(parameters,retirementRoute);
   const offset=workYears*12;
   const annual=full.annual.slice(workYears).map((row,i)=>({...row,year:i,calendarYear:p.start+workYears+i}));
-  return {...full,fullAnnual:full.annual,annual,months:full.months.slice(offset),workYears,retirementYears,retirementStartYear:p.start+workYears+1,firstRetirementShortfall:full.firstRetirementShortfall===null?null:full.firstRetirementShortfall-offset};
+  return {...full,fullAnnual:full.annual,fullMonths:full.months,annual,months:full.months.slice(offset),workYears,retirementYears,retirementStartYear:p.start+workYears+1,firstRetirementShortfall:full.firstRetirementShortfall===null?null:full.firstRetirementShortfall-offset};
 }
 export function retirementMonth(p) {
   return p.fiYear>0?Math.max(0,(p.fiYear-p.start-1)*12):Infinity;

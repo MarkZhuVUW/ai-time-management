@@ -20,7 +20,7 @@ function checkLedger(p,r,workYears=Infinity){
  const timeline=r.fullAnnual?r.fullAnnual:r.annual;
  const rows=r.fullAnnual?simulate({...p,years:p.fiWorkYears+p.fiYears,fiYear:p.start+p.fiWorkYears+1},{id:"E",name:"test",au:true,sale:"sellAU"}).months:r.months;
  assert.equal(rows.length,(timeline.length-1)*12);
- if(r.fullAnnual)assert.deepEqual(r.months,rows.slice(workYears*12));
+ if(r.fullAnnual){assert.deepEqual(r.fullMonths,rows);assert.deepEqual(r.months,rows.slice(workYears*12));}
  let liquidLedger=p.stock+p.cash,investmentTax=0;
  const age0=p.currentAge;
  const stop=workYears*12;
