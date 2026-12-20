@@ -216,6 +216,12 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
   await yearSlider.scrollIntoViewIfNeeded();
   const assertComparisonCharts=await rememberChartNodes(page,"#summaryChart, #kpis");
   const initialCurve=await page.locator("#summaryChart polyline").first().getAttribute("points");
+  const routeStyle=async locator=>locator.evaluateAll(lines=>lines.map(line=>[line.getAttribute("stroke"),line.getAttribute("stroke-dasharray")]));
+  const summaryStyle=await routeStyle(page.locator("#summaryChart polyline"));
+  assert.equal(new Set(summaryStyle.map(v=>v[0])).size,4);
+  assert.equal(new Set(summaryStyle.map(v=>v[1])).size,4);
+  assert.deepEqual(await routeStyle(page.locator('#taxComparison svg[aria-label="累计投资税走势"] polyline')),summaryStyle);
+
   const initialMarker=await page.locator("#summaryChart circle").first().getAttribute("cx");
   const track=await yearSlider.boundingBox();
   assert.ok(track.height>=44 && track.width>=200);
@@ -255,6 +261,15 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
   await firstCash.press("End");
   assert.ok((await firstCash.getAttribute("aria-valuetext")).startsWith(ringPoints.at(-1)[1]));
   const cashRingTip=firstCash.locator("..").locator(".plot-scrub-tip");assert.equal(await cashRingTip.isVisible(),true);
+  assert.equal(await firstCash.evaluate(svg=>{
+    const plot=svg.closest("[data-scrub]"),data=JSON.parse(plot.dataset.scrub);
+    const paths=[...svg.querySelectorAll("path[transform]")];
+    const match=paths.every((path,i)=>path.getAttribute("fill")===data.colors[i]&&path.querySelector("title").textContent===data.points[i][1]);
+    const tipColor=plot.querySelector(".plot-tip-row i").style.backgroundColor;
+    const sample=document.createElement("i");sample.style.background=data.colors.at(-1);
+    return match&&tipColor===sample.style.backgroundColor;
+  }),true);
+
   assert.equal(await cashRingTip.locator(".plot-tip-row").count(),2);
   await firstCash.press("Escape");
   // Retain the many-series keyboard/scroll regression on the monthly timeline.
@@ -262,6 +277,18 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
   await focusedCash.press("End");assert.match(await focusedCash.getAttribute("aria-valuetext"),/^6年.*税费/);
   const tip=focusedCash.locator("..").locator(".plot-scrub-tip");assert.equal(await tip.isVisible(),true);
   assert.equal(await tip.locator(".plot-tip-row").count(),(await cashPoints(page,1)).at(-1)[2].length);
+  assert.equal(await focusedCash.evaluate(svg=>{
+    const plot=svg.closest("[data-scrub]"),data=JSON.parse(plot.dataset.scrub);
+    const sample=document.createElement("i");
+    const values=data.points.at(-1)[2];
+    return values.every(([name,value],i)=>{
+      const color=data.colors[i],rgb=color.match(/\w{2}/g).map(v=>parseInt(v,16));
+      sample.style.background=color;
+      const direction=name.includes("非收入")?true:value>0?rgb[1]>rgb[0]&&rgb[1]>rgb[2]:value<0?rgb[0]>rgb[1]&&rgb[0]>rgb[2]:true;
+      return direction&&plot.querySelectorAll(".plot-tip-row i")[i].style.backgroundColor===sample.style.backgroundColor;
+    });
+  }),true);
+
   await focusedCash.evaluate(svg=>{
     const r=svg.getBoundingClientRect();
     window.scrollBy(0,r.bottom>30?8:-8);

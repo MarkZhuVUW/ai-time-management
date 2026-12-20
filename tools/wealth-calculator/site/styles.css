@@ -545,7 +545,7 @@ button,input,select{border-radius:5px!important}.field input,.field select,thead
 @media(prefers-reduced-motion:no-preference){
  .masthead .intro::before{animation:pip-boot .6s ease-out both}
  main.dashboard{animation:pip-enter .35s ease-out both}
- .chart svg polyline{stroke-dasharray:1;stroke-dashoffset:0;animation:pip-draw .55s ease-out both}
+ .chart svg polyline:not([data-route-dash]){stroke-dasharray:1;stroke-dashoffset:0;animation:pip-draw .55s ease-out both}
  .rank strong,.kpi strong,.fi-cards strong{animation:pip-number .32s ease-out}
  input[type=range]::-webkit-slider-thumb{transition:box-shadow .16s ease}
  input[type=range]:active::-webkit-slider-thumb{box-shadow:0 0 0 5px #7bb34d55}
@@ -857,7 +857,7 @@ body{line-height:1.55;font-size:15px;-webkit-text-size-adjust:100%}
 /* Compact floating financial readout: one unit, aligned values and matching series colors. */
 .plot-scrub svg[data-pointer-focus]:focus{outline:none}
 .plot-scrub[data-inspecting] [data-snapshot-marker]{visibility:hidden}
-.plot-scrub[data-inspecting] polyline{animation:none;stroke-dasharray:none}
+.plot-scrub[data-inspecting] polyline{animation:none}.plot-scrub[data-inspecting] polyline:not([data-route-dash]){stroke-dasharray:none}
 .plot-scrub-marker{stroke:var(--muted);stroke-dasharray:3 3;stroke-width:1;vector-effect:non-scaling-stroke;fill:none;pointer-events:none}
 .plot-scrub-dots circle{stroke:var(--surface);stroke-width:1.5;vector-effect:non-scaling-stroke}
 .plot-scrub-tip{position:fixed;z-index:20;box-sizing:border-box;width:max-content;min-width:112px;max-width:min(260px,calc(100vw - 20px));padding:9px 11px;border:1px solid var(--line);border-radius:10px;background:var(--surface);background:color-mix(in srgb,var(--surface) 92%,transparent);box-shadow:0 4px 16px #0002;color:var(--ink);font-size:12px;line-height:1.4;font-variant-numeric:tabular-nums;pointer-events:none;overflow-wrap:anywhere}

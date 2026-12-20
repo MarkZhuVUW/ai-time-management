@@ -1,7 +1,7 @@
 import {connectFx} from "./fx.mjs";
 import {routeDefs,simulateRetirement} from "./model.mjs";
 import {loadSettings,storeSettings,retirementFields,fieldChoices,validValue,normalizeViews,storageKey,calculationReadiness,monetaryInputs,refreshMoneyInput,parseInputValue,recordMoneyEdit,displayInputValue} from "./parameters.mjs";
-import {renderChart,moneyScale,analyticPlot,taxComparisonMarkup,bindYearSlider,setYearSlider,updateContent} from "./view.mjs";
+import {renderChart,moneyScale,analyticPlot,taxComparisonMarkup,bindYearSlider,setYearSlider,updateContent,chartColors} from "./view.mjs";
 const $=id=>document.getElementById(id);
 let state=loadSettings(),result=null,routeResults=[];
 const fmt=new Intl.NumberFormat("zh-CN",{maximumFractionDigits:1,minimumFractionDigits:1});
@@ -39,8 +39,8 @@ function draw(){
  }
  $("fiStatus").textContent=short===null?"模拟期内未出现退休资金缺口（并非保证财务自由）。":`首次资金缺口：辞职后第 ${Math.floor(short/12)+1} 年、第 ${short%12+1} 个月；${last.short<=1e-7?"期末缺口已弥补。":fmt.format(scale(last.short,result.workYears+n,10000))==="0.0"?`期末累计缺口 ${fmt.format(scale(last.short,result.workYears+n))} ${cur}。`:`期末累计缺口 ${value(last.short,n)} 万 ${cur}。`}`;
  const labels=result.annual.map(r=>r.year),cursor=Math.max(0,Math.min(n,selected-result.workYears)),unit="万 "+cur+(real?" · 今天购买力":""),line=(name,color,fn)=>({name,color,values:labels.map((y)=>fn(y))});
- updateContent($("fiVisuals"),analyticPlot("退休资金缺口与可动用资产",unit,[line("可动用资产","#0f766e",y=>scale(result.annual[y].liquid,result.workYears+y,10000)),line("未融资缺口","#d97587",y=>scale(result.annual[y].short,result.workYears+y,10000))],labels,cursor));
- renderChart($("fiChart"),[{id:"净资产",color:"#2563eb",annual:result.annual},{id:"可动用资产",color:"#0f766e",annual:result.annual.map(r=>({...r,total:r.liquid}))}],{...p,years:n},chartOptions);
+ updateContent($("fiVisuals"),analyticPlot("退休资金缺口与可动用资产",unit,[line("可动用资产",chartColors.liquid,y=>scale(result.annual[y].liquid,result.workYears+y,10000)),line("未融资缺口",chartColors.expense,y=>scale(result.annual[y].short,result.workYears+y,10000))],labels,cursor));
+ renderChart($("fiChart"),[{id:"净资产",color:chartColors.net,annual:result.annual},{id:"可动用资产",color:chartColors.liquid,annual:result.annual.map(r=>({...r,total:r.liquid}))}],{...p,years:n},chartOptions);
 }
 let lastKey=null;function recalc(){
  const ready=calculationReadiness(state.parameters,{retirement:true});

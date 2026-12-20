@@ -29,10 +29,10 @@ export const routeDefs = [
     sale: "sellAU",
     au: true,
     buyApartment: true,
-    color: "#7c3aed",
+    color: "#8245d9",
   },
 ];
-const retirementRoute = { id: "E", name: "财务自由 · 提前辞职", sale: "sellAU", au: true, color: "#be185d", earlyRetirement: true };
+const retirementRoute = { id: "E", name: "财务自由 · 提前辞职", sale: "sellAU", au: true, color: "#c33b70", earlyRetirement: true };
 
 // The model begins at the end of p.start, so January of p.start+1 is month zero.
 export function simulateRetirement(p) {

@@ -305,4 +305,22 @@ test("monthly cash allocation separates deposits, withdrawals and unfunded bills
  assert.match(target.cashVisuals.innerHTML,/IBKR 提款 <b>50\.0/);
  assert.match(target.cashVisuals.innerHTML,/支出及投入合计 <b>200\.0/);
  assert.match(target.cashVisuals.innerHTML,/收入及提款合计 <b>200\.0/);
+ const {chartColors}=await import("./site/view.mjs");
+ assert.ok(target.cashVisuals.innerHTML.includes('background:'+chartColors.cashOut[10]+'"></i>IBKR 定投'));
+ assert.ok(target.cashVisuals.innerHTML.includes('background:'+chartColors.cashIn[10]+'"></i>IBKR 提款'));
+ assert.notEqual(chartColors.cashOut[10],chartColors.cashIn[10]);
+
+});
+
+test("semantic chart palette preserves cash direction and 3:1 graphical contrast in both themes",async()=>{
+ const {chartColors}=await import("./site/view.mjs");
+ const channels=color=>color.match(/\w{2}/g).map(v=>parseInt(v,16));
+ const luminance=color=>channels(color).map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4).reduce((n,v,i)=>n+v*[.2126,.7152,.0722][i],0);
+ const contrast=(a,b)=>(Math.max(luminance(a),luminance(b))+.05)/(Math.min(luminance(a),luminance(b))+.05);
+ for(const color of chartColors.cashIn.slice(0,11).filter(Boolean)){const [r,g,b]=channels(color);assert.ok(g>r&&g>b,color);}
+ for(const color of [...chartColors.cashOut.filter(Boolean),...chartColors.tax]){const [r,g,b]=channels(color);assert.ok(r>g&&r>b,color);}
+ assert.equal(chartColors.cashIn[11],chartColors.neutral);
+ for(const color of new Set([...chartColors.cashIn,...chartColors.cashOut,...chartColors.tax,...Object.values(chartColors.assets),chartColors.net,chartColors.liquid,...routeDefs.map(r=>r.color)].filter(Boolean))){
+  for(const surface of ["#f2f5e6","#102117"])assert.ok(contrast(color,surface)>=3,[color,surface,contrast(color,surface)].join(" "));
+ }
 });

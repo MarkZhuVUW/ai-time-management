@@ -5,7 +5,7 @@
 |---|---|---|
 | Asset comparison | Configure and compare headline net wealth | Global year/currency/real purchasing power; net wealth chart; compact route snapshots; parameters |
 | Sensitivity analysis | Stress assumptions and explain tradeoffs | Automatic single-factor scenarios, joint matrix, A/B attribution; no extra inputs |
-| Cash flow | Understand where annual household cash goes | Selected year four-route signed bars; selected route annual signed stack; shared currency, purchasing power and CPI |
+| Cash flow | Understand where annual household cash goes | Selected year/route monthly allocation donut and monthly-average yearly signed stack; shared currency, purchasing power and CPI |
 | Annual assets | Audit where wealth sits | Selected route, global year, allocation, pensions, assets/liabilities, net-worth projection and a separate tax comparison, monthly CSV (no five-year or annual detail table) |
 | Financial independence | Test stopping work | Route, work years, retirement years, spending; liquidity/shortfall |
 | Parameters (within comparison) | Configure once | Native base currency, personal assumptions, automatic defaults, backup/import/reset |
@@ -55,6 +55,8 @@ Use Node 24 and Playwright 1.58 as pinned in CI. Real iOS device validation rema
 Tax refresh (scheduled/manual; validate official snapshot before persisting) → change selection from last successful deployment → stage immutable assets → L1 → L2 → L3 → shared package verification → deploy Pages only after every required check passes. PRs validate but do not deploy. No private input or test fixture in public artifacts. No external chart dependencies. Keep the compressed worker below the existing byte budget.
 
 The former overview page is retired; its old URL is a compatibility alias for asset comparison, including offline navigation. No navigation tab links to it.
+
+Semantic chart palette: green inflows/red outflows, neutral unfunded gap, consistent asset and route identities; use labelled signed values, segment boundaries and distinct route line patterns independent of hue. L2 validates both themes against 3:1 graphical contrast; L3 checks actual ring/line fills and matching tooltip swatches.
 
 Visualization regression: L1 tests signed waterfall running totals, tornado ranges including non-monotonic points and zero/single-point chart domains. L2 renders real-engine stress charts at year zero, checks all series and finite geometry. L3 checks stress lines, winner strips, tornado and waterfall, route sparklines, additional cash/asset charts and FI visuals; currency/year changes and offline history retain inputs. No new chart dependencies.
 
