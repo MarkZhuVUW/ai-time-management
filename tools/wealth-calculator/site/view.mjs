@@ -330,7 +330,7 @@ export function renderOverview(elements, results, parameters, options) {
       const row = route.annual[year];
       return `<article class="kpi" style="--route:${route.color}">
       <h3><span class="route-code">${route.id}</span>${route.name}</h3>
-      <strong>${display(row.total)}</strong>${sparkline(route.annual.slice(0,year+1).map(a=>netAssetScale(a.total,a.year)),route.color,"万 "+currency,route.id)}
+      ${row.purchaseFundingGap>0?'<small class="muted" data-purchase-unfunded>购房款不足，仍按租房计算</small>':""}<strong>${display(row.total)}</strong>${sparkline(route.annual.slice(0,year+1).map(a=>netAssetScale(a.total,a.year)),route.color,"万 "+currency,route.id)}
       <dl><div><dt>股票</dt><dd>${display(row.stock)}</dd></div>${row.housingCash>0?`<div><dt>购房预留现金</dt><dd>${display(row.housingCash)}</dd></div>`:""}
       <div><dt>退休金</dt><dd>${display(sumSuper(row))}</dd></div><div><dt>当地房产净值</dt><dd>${display(row.home-row.debt)}</dd></div><div><dt>中国资产余值</dt><dd data-china-value>${display(row.china??0)}</dd></div>${row.short>0?`<div><dt>资金缺口</dt><dd>${display(row.short)}</dd></div>`:""}<div><dt>相对 A 差额</dt><dd>${display(row.total-results[0].annual[year].total)}</dd></div></dl>
     </article>`;
@@ -359,7 +359,7 @@ export function analyticPlot(name,unit,sets,labels,selected,kind="line",position
  const grid=Array.from({length:5},(_,i)=>{const v=min+(max-min)*i/4;return '<line x1="'+l+'" x2="'+(w-r)+'" y1="'+y(v)+'" y2="'+y(v)+'" stroke="var(--line)"/><text x="'+(l-5)+'" y="'+(y(v)+4)+'" text-anchor="end">'+axisNumber.format(v)+'</text>';}).join("");
  const stride=compact?[1,2,5,10,20,25,50].find(step=>step>=(n-1)/5):Math.ceil(n/6);
  const remaining=i=>compact?n-1-i>=.6*stride:n-i>stride/2;
- const ticks=labels.map((v,i)=>i===0||i===n-1||(i%stride===0&&remaining(i))?'<text x="'+x(i)+'" y="207" text-anchor="middle">'+v+'</text>':"").join("");
+ const ticks=labels.map((v,i)=>i===0||i===n-1||(i%stride===0&&remaining(i))?'<text x="'+x(i)+'" y="207" text-anchor="'+(i===n-1?'end':'middle')+'">'+v+'</text>':"").join("");
  const cursor='<line x1="'+x(selected)+'" x2="'+x(selected)+'" y1="'+t+'" y2="'+b+'" stroke="var(--muted)" stroke-dasharray="3 4"/>';
  const areas=()=>{let lower=labels.map(()=>0);return sets.map(s=>{const upper=lower.map((v,i)=>v+Math.max(0,s.values[i])),points=upper.map((v,i)=>x(i)+","+y(v)).concat(lower.map((v,i)=>x(i)+","+y(v)).reverse());lower=upper;return '<polygon points="'+points.join(" ")+'" fill="'+s.color+'" fill-opacity=".8"><title>'+s.name+'</title></polygon>';}).join("");};
  const marks=kind==="area"?areas():kind==="line"?sets.map(s=>'<polyline fill="none" stroke="'+s.color+'" stroke-width="2.4" stroke-linejoin="round" points="'+s.values.map((v,i)=>x(i)+','+y(v)).join(" ")+'"/><circle cx="'+x(selected)+'" cy="'+y(s.values[selected])+'" r="4" fill="'+s.color+'"><title>'+s.name+' '+format(s.values[selected],1)+'</title></circle>').join(""):labels.map((label,i)=>{let pos=0,neg=0;return sets.map(s=>{const v=s.values[i],start=v>=0?pos:neg;if(v>=0)pos+=v;else neg+=v;return '<rect x="'+(x(i)-Math.min(16,step*.35))+'" y="'+Math.min(y(start),y(start+v))+'" width="'+Math.min(32,step*.7)+'" height="'+Math.abs(y(start+v)-y(start))+'" rx="1" fill="'+s.color+'"><title>'+label+' '+s.name+' '+format(v,1)+'</title></rect>';}).join("");}).join("");
@@ -396,7 +396,14 @@ export function renderAssetAnalytics(target,route,parameters,views){
  const make=(name,key,color)=>series(name,color,route.annual.map(a=>scale(a[key]??0,a.year,10000)));
  const assets=[["IBKR / 股票","stock",0],["KiwiSaver","ks",1],["AU Super","au",3],["当地房产","home",4],["中国资产","china",5],["购房预留现金","housingCash",6]].filter(([,key])=>key!=="housingCash"||route.annual.some(a=>a.housingCash>0)).map(([name,key,j])=>make(name,key,palette[j]??"#0b7285"));
  const value=key=>scale(row[key]??0,i,10000);
- updateContent(target, allocation(assets,i,unit,value("total"),value("debt"),value("short"))+analyticPlot("年度正资产构成",unit,assets,labels,i,"area")+analyticPlot("净资产与可动用金融资产",unit,[make("净资产","total",palette[0]),make("可动用金融资产","liquid",palette[1])],labels,i)+analyticPlot("累计投资税及税后 Super 供款",unit,[make("投资税","cumInvestmentTax",palette[4]),make("税后供款","cumNcc",palette[1])],labels,i));
+ // Cumulative flows use the same per-month purchasing-power convention as the tax comparison.
+ const cumulative=(name,color,amount)=>{
+   let total=0;const values=[0];
+   route.months.forEach((m,j)=>{total+=scale(amount(m),m.year,10000);if((j+1)%12===0)values.push(total);});
+   return series(name,color,values);
+ };
+
+ updateContent(target, allocation(assets,i,unit,value("total"),value("debt"),value("short"))+analyticPlot("年度正资产构成",unit,assets,labels,i,"area")+analyticPlot("净资产与可动用金融资产",unit,[make("净资产","total",palette[0]),make("可动用金融资产","liquid",palette[1])],labels,i)+analyticPlot("累计投资税及税后 Super 供款",unit,[cumulative("投资税",palette[4],m=>(m.ibkrTax??0)+(m.nzPensionTax??0)+(m.superTax??0)+(m.div296??0)),cumulative("税后供款",palette[1],m=>m.ncc??0)],labels,i));
 }
 
 const cashItems = [
@@ -479,7 +486,7 @@ export function renderCash(elements, results, year, years, parameters, {currency
 export function monthlyCsv(results, parameters, currency="NZD") {
   const keys = [
     "year",
-    "retired", "withdrawal", "dividendCash", "superPension",
+    "retired", "withdrawal", "dividendCash", "superPension", "kiwiPension",
     "gross",
     "net",
     "gift",
@@ -502,7 +509,7 @@ export function monthlyCsv(results, parameters, currency="NZD") {
     "superIn",
     "stock",
     "ks",
-    "au", "auPension", "auAccumulation",
+    "au", "auPension", "auAccumulation", "auLockedNZ",
     "home",
     "debt",
     "short",

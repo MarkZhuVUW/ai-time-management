@@ -219,7 +219,7 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
   const citizenshipMonth=p.move+(p.auTemporary===1?Infinity:p.auTemporary===0?0:(p.auCitizenshipMonths??defaultAuCitizenshipMonths));
   let stockDeferred = 0, auDeferred = 0, stockOldGain = 0, stockTaxYear = null;
   let superEarnings = 0, superStartBalance = p.ausuper * p.fx, kiwiOverflow = 0;
-  let pensionBalance=0,pensionStarted=false,pensionMinimum=0;
+  let pensionBalance=0,pensionStarted=false,pensionMinimum=0,nzSourceInAu=0;
 
   let stock = p.stock + p.cash,
     ks = p.ks,
@@ -236,11 +236,12 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
     cumDca = 0,
     moveDone = false,
     held = true;
-  // Australian Super is accessible from 65, or from 60 once retired.
-  // Balances remain gross of any unrealised tax; the withdrawal ledger deducts tax when realised.
-  const unlockedSuperAt=month=>{
-    const age=(p.currentAge??defaultCurrentAge)+Math.floor(month/12);
-    return age>=65||age>=60&&month>=stopWork?au:0;
+  // NZ-source principal is preserved until 65; host earnings are AU-sourced.
+  const ageAt=month=>(p.currentAge??defaultCurrentAge)+Math.floor(month/12);
+  const unlockedPensionAt=month=>{
+    const age=ageAt(month);
+    if(age>=65)return au+ks;
+    return age>=60&&month>=stopWork?Math.max(0,au-nzSourceInAu):0;
   };
   let init = {
     year: 0,
@@ -252,9 +253,9 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
     short,
     china, chinaProceeds:0, chinaSold:0, chinaTransfer:0,
     auTaxable:0, auTaxBasisReset:0,
-    auAccumulation:au,auPension:0,superPension:0,dividendCash:0,
+    auAccumulation:au,auPension:0,auLockedNZ:0,kiwiPension:0,superPension:0,dividendCash:0,
     total: stock + ks + au + home + china - debt,
-    liquid:stock+unlockedSuperAt(0)-short, housingCash:0, purchaseFundingGap:0, cumInvestmentTax:0, cumNcc:0,
+    liquid:stock+unlockedPensionAt(0)-short, housingCash:0, purchaseFundingGap:0, cumInvestmentTax:0, cumNcc:0,
     cumInterest: 0,
     cumPrincipal: 0,
     cumDca: 0,
@@ -318,16 +319,18 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
       special += p.relocate * p.fx;
       kiwiToSuper = ks;
       // The user requests full transfer; if annual NCC is insufficient, defer the whole transfer until eligible.
-      if (ks <= nccRoom()) { au += ks; auBasis += ks; nccTracker.add(ks/p.fx); ks = 0; }
+      if (ks <= nccRoom()) { au += ks; auBasis += ks; nzSourceInAu += ks; nccTracker.add(ks/p.fx); ks = 0; }
       else { kiwiToSuper = 0; kiwiOverflow = ks; }
     }
-    if (abroad && moveDone && ks > 0 && ks <= nccRoom()) { kiwiToSuper = ks; au += ks; auBasis += ks; nccTracker.add(ks/p.fx); ks = 0; kiwiOverflow = 0; }
+    if (abroad && moveDone && ks > 0 && ks <= nccRoom()) { kiwiToSuper = ks; au += ks; auBasis += ks; nzSourceInAu += ks; nccTracker.add(ks/p.fx); ks = 0; kiwiOverflow = 0; }
     const retired=m>=stopWork;
-    const age=(p.currentAge??defaultCurrentAge)+y;
-    const startPension=abroad&&!pensionStarted&&au>0&&retired&&age>=60;
+    const age=ageAt(m);
+    if(age>=65)nzSourceInAu=0;
+    const eligibleAu=Math.max(0,au-nzSourceInAu);
+    const startPension=!pensionStarted&&eligibleAu>0&&retired&&age>=60;
     if(startPension){
       pensionStarted=true;
-      pensionBalance=Math.min(au,pensionTransferCap(y,p.fx));
+      pensionBalance=Math.min(eligibleAu,pensionTransferCap(y,p.fx));
       auBasis*=Math.max(0,1-pensionBalance/au);
     }
     if(startPension||m%12===6){
@@ -344,7 +347,8 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
     const accCash=Math.max(0,sr.balance-dividendTax), accBasis=sr.balance>0?sr.basis*accCash/sr.balance:0;
     const gainRatio=accCash>0?(accCash-accBasis)/accCash:0;
     const gainTaxFor=gross=>p.investmentTax?Math.max(0,auDeferred+gross*gainRatio)*.10:0;
-    const availableSuper=pensionStarted&&retired?pensionBalance+Math.max(0,accCash-gainTaxFor(accCash)):0;
+    const availableAcc=Math.max(0,accCash-nzSourceInAu);
+    const availableSuper=pensionStarted&&retired?pensionBalance+Math.max(0,availableAcc-gainTaxFor(availableAcc)):0;
     const noWork = retired || (abroad && m < p.move + p.gap);
     const gift =
       m < 20 * 12
@@ -413,6 +417,12 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
       : abroad
         ? auPay(p, m, policy, auFiscal,stopWork,Math.max(0,propertyCost+ownRent+life+mortgage+special-housingFeesFunded+short-gift-rent)/p.fx)
         : nzPay(p, y, policy);
+    const nzPir=abroad?28:prescribedRate(nzHistory);
+    const nzPieIncome=ks*0.05/12;
+    if(!abroad) nzPie+=nzPieIncome;
+    const nzPensionTax=p.investmentTax?nzPieIncome*nzPir/100:0;
+    const kiwiAfterGrowth=Math.max(0,ks*pensionMonthlyFactor+pay.ks/12-nzPensionTax);
+    const availableKiwi=retired&&age>=65?kiwiAfterGrowth:0;
     // Scenario assumption: no taxable rental income. Rental receipts enter cash flow net of vacancy.
     let dca =
       pay.net / 12 +
@@ -456,7 +466,7 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
         const wage=(pay.taxable??pay.gross)/p.fx, surcharge=(pay.surchargeIncome??pay.gross)/p.fx;
         const dividend=stockReturn.dividends/p.fx*12;
         const calc=tax=>{
-          const fraction=retired&&stock>0?Math.min(1,Math.max(0,tax-dca-availableSuper)/stock):0;
+          const fraction=retired&&stock>0?Math.min(1,Math.max(0,tax-dca-availableSuper-availableKiwi)/stock):0;
           const realized=(stock-stockBasis+stockOldGain)*fraction;
           const old=stockOldGain*fraction;
           const gain=Math.max(0,stockDeferred+realized),older=Math.min(gain,Math.max(0,old));
@@ -493,8 +503,8 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
       pensionBalance-=extra;superPension+=extra;dca+=extra;
       // Excess remains taxable inside accumulation; draw only when exempt pension cash is exhausted.
       const need=Math.max(0,-dca);
-      if(need>0&&accCash>0){
-        let lo=0,hi=accCash;
+      if(need>0&&availableAcc>0){
+        let lo=0,hi=availableAcc;
         if(hi-gainTaxFor(hi)>need){
           for(let i=0;i<45;i++){const mid=(lo+hi)/2;if(mid-gainTaxFor(mid)<need)lo=mid;else hi=mid;}
         }
@@ -503,6 +513,8 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
         superPension+=net;dca+=net;
       }
     }
+    const kiwiPension=Math.min(availableKiwi,Math.max(0,-dca));
+    dca+=kiwiPension;
     const ncc = abroad && !retired ? Math.min(Math.max(0,dca-short),(p.auNcc===undefined?Infinity:Math.max(0,p.auNcc)*p.fx/12),nccRoom()) : 0;
     nccTracker.add(ncc/p.fx); cumNcc += ncc;
     dca -= ncc;
@@ -538,11 +550,7 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
       nzPeakCost=Math.max(nzPeakCost,stockBasis);
     }
     if(retired&&short>1e-7&&firstRetirementShortfall===null)firstRetirementShortfall=m;
-    const nzPir=abroad?28:prescribedRate(nzHistory);
-    const nzPieIncome=ks*0.05/12;
-    if(!abroad) nzPie+=nzPieIncome;
-    const nzPensionTax = p.investmentTax ? nzPieIncome*nzPir/100 : 0;
-    ks = Math.max(0,ks * pensionMonthlyFactor + pay.ks / 12 - nzPensionTax);
+    ks=kiwiAfterGrowth-kiwiPension;
     const superGain=Math.max(0,auDeferred+accGain);
     auDeferred=Math.min(0,auDeferred+accGain);
     const superTax=dividendTax+accDrawTax;
@@ -553,6 +561,7 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
     const div296 = p.investmentTax && policy.auFiscalYear>=2026 && m%12===5 ? division296(superEarnings,Math.max(superStartBalance,au),p.fx) : 0;
     auBasis *= au>0?Math.max(0,1-div296/au):0; au=Math.max(0,au-div296);
     pensionBalance=Math.min(au,pensionBalance);
+    nzSourceInAu=Math.min(nzSourceInAu,Math.max(0,au-pensionBalance));
     cumInvestmentTax += ibkrTax+nzPensionTax+superTax+div296;
     cumInterest += interest;
     cumPrincipal += principal;
@@ -574,7 +583,7 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
       auTaxable:auTaxable?1:0, auTaxBasisReset,
       cumulativeNetTaxSaved, kiwiToSuper, kiwiOverflow,
       nzPir, nzMethod:abroad?"—":nzMethod, ibkrTax, nzPensionTax, superTax, div296, ncc, nccRemaining:nccTracker.remaining(), nccBringForwardUntil:nccTracker.activeUntil??0, nccFiscalUsed:nccTracker.used, cumInvestmentTax, cumNcc,
-      liquid:stock+housingCash+unlockedSuperAt(m+1)-short,
+      liquid:stock+housingCash+unlockedPensionAt(m+1)-short,
       housingCash, purchaseFundingGap,
       year: (m + 1) / 12,
       stock,
@@ -585,7 +594,7 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
       short,
       total: stock + housingCash + ks + au + home + china - debt - short,
       retired:retired?1:0,
-      withdrawal, dividendCash, superPension, auPension:pensionBalance, auAccumulation:Math.max(0,au-pensionBalance),
+      withdrawal, dividendCash, kiwiPension, superPension, auLockedNZ:nzSourceInAu, auPension:pensionBalance, auAccumulation:Math.max(0,au-pensionBalance),
       dca: invested,
       stockGrowth,
       surplus: dca-housingFeesFunded+settlementShortfall,

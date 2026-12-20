@@ -1,0 +1,220 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {calculationReadiness,importSettings,serializeSettings,viewDefaults} from "./site/parameters.mjs";
+import {simulate,simulateRetirement,routeDefs} from "./site/model.mjs";
+import {taxPolicy} from "./site/tax.mjs";
+import {renderAssetAnalytics,moneyScale} from "./site/view.mjs";
+
+import {fictional,simple,scenarios} from "./financial.mock.mjs";
+const ready=(patch,base=fictional)=>{
+ const p=calculationReadiness({...base,...patch},{retirement:true});
+ assert.equal(p.ready,true,p.missing.join(","));
+ return Object.freeze(p.parameters);
+};
+const close=(got,want,label)=>{
+ assert.ok(Number.isFinite(got)&&Number.isFinite(want),label+": nonfinite");
+ assert.ok(Math.abs(got-want)<=Math.max(.00001,Math.abs(want)*2e-10),label+": "+got+" vs "+want);
+};
+const nonnegative=["stock","housingCash","ks","au","home","debt","short","superTax","div296","ncc","nccRemaining","ccCarryRemaining","withdrawal","kiwiPension","superPension","auPension","auAccumulation","auLockedNZ"];
+function checkLedger(p,r,workYears=Infinity){
+ const timeline=r.fullAnnual?r.fullAnnual:r.annual;
+ const rows=r.fullAnnual?simulate({...p,years:p.fiWorkYears+p.fiYears,fiYear:p.start+p.fiWorkYears+1},{id:"E",name:"test",au:true,sale:"sellAU"}).months:r.months;
+ assert.equal(rows.length,(timeline.length-1)*12);
+ if(r.fullAnnual)assert.deepEqual(r.months,rows.slice(workYears*12));
+ let liquidLedger=p.stock+p.cash,investmentTax=0;
+ const age0=p.currentAge;
+ const stop=workYears*12;
+ for(const [i,m] of rows.entries()){
+  const label=r.id+" month "+(i+1);
+  for(const [k,v] of Object.entries(m))if(typeof v==="number")assert.ok(Number.isFinite(v),label+" "+k);
+  for(const k of nonnegative)assert.ok(m[k]>=-1e-7,label+" "+k+" "+m[k]);
+  close(m.total,m.stock+m.housingCash+m.ks+m.au+m.home+m.china-m.debt-m.short,label+" net worth");
+  const age=age0+Math.floor((i+1)/12);
+  const accessible=age>=65?m.ks+m.au:age>=60&&(i+1)>=stop?m.au-m.auLockedNZ:0;
+  close(m.liquid,m.stock+m.housingCash-m.short+accessible,label+" liquid");
+  close(m.au,m.auPension+m.auAccumulation,label+" Super split");
+  assert.ok(m.auLockedNZ<=m.auAccumulation+1e-6,label+" NZ lock");
+  investmentTax+=m.ibkrTax+m.nzPensionTax+m.superTax+m.div296;
+  close(m.cumInvestmentTax,investmentTax,label+" investment tax");
+  liquidLedger+=m.stockGrowth+m.surplus-m.purchaseEquity+m.chinaTransfer+(r.sale?.month===i?r.sale.proceeds:0);
+  close(m.stock+m.housingCash-m.short,liquidLedger,label+" cash ledger");
+  close(m.mortgage,m.principal+m.interest,label+" mortgage");
+  if(i<stop&&r.au)assert.equal(m.withdrawal,0,label+" working AU no share sales");
+  if(i>=stop){
+   for(const k of ["gross","net","employer","employee","ncc"])close(m[k],0,label+" retired "+k);
+  }
+  if(age0+Math.floor(i/12)<65)assert.equal(m.kiwiPension,0,label+" KiwiSaver still locked");
+  if((i+1)%12===0)close(timeline[(i+1)/12].total,m.total,label+" annual reconciliation");
+ }
+ if(r.purchase)assert.equal(r.purchase.loan,0,"official all-cash apartment");
+}
+// Distinct business expectations from the scenario inputs, in addition to
+// reconciliation. These are deliberately not computed by rerunning the engine.
+function judge(name,p,working,retired){
+ const [a,b,c,d]=working;
+ const [ra,,rc]=retired, end=r=>r.annual.at(-1);
+ switch(name){
+ case "all zero / no funding":
+  for(const r of [...working,...retired])close(end(r).total,0,"zero case cannot create wealth");
+  assert.equal(d.purchase,null);break;
+ case "small balance, no income, retirement at 64":
+  assert.equal(ra.firstRetirementShortfall,3);
+  close(ra.months[12].kiwiPension,p.fiLife*1.02,"age-65 living cash");
+  break;
+ case "high income and large employer base":
+  assert.ok(c.months.some(m=>m.division293>0));
+  assert.ok(c.months.every(m=>m.ccUsed<=m.ccFiscalCap+1e-5));
+  break;
+ case "negative equity, zero mortgage payments":
+  close(end(a).debt,p.loan*(1+p.rate/100/p.freq)**(p.freq*p.years),"capitalised unpaid mortgage interest");
+  assert.ok(b.sale.proceeds<0&&c.sale.proceeds<0&&end(a).short>0);assert.equal(d.purchase,null);break;
+ case "interest-only payment and delayed sale":
+  close(end(a).debt,p.loan,"interest-only loan balance");
+  assert.equal(c.sale.month,p.sellAU);break;
+ case "sell before migration, jobless gap":
+  assert.equal(c.sale.month,3);
+  assert.ok(c.months.slice(20,32).every(m=>m.gross===0)&&c.months[32].gross>0);
+  assert.equal(d.purchase.month,20);break;
+ case "migrate before sale":
+  assert.equal(c.sale.month,18);assert.ok(c.months.slice(0,5).every(m=>m.gross===0));
+  assert.ok(c.months[17].home>0&&c.months[18].home===0);break;
+ case "sell or move beyond horizon":
+  for(const r of working){assert.equal(r.sale,null);assert.equal(end(r).au,0);}
+  break;
+ case "minus 95% equities and home decline":
+  close(end(a).home,p.home*.7**p.years,"home decline");
+  assert.ok(c.months.every(m=>m.withdrawal===0&&m.ibkrTax===0));break;
+ case "strong returns, high dividend setting, FX variation":
+  assert.ok(c.months.slice(p.move,p.move+48).every(m=>m.ibkrTax===0));
+  assert.ok(c.months.slice(p.move+48).some(m=>m.ibkrTax>0));break;
+ case "zero investment returns, very low salary":
+  assert.ok(c.months.every(m=>m.stockGrowth===0&&m.ibkrTax===0));break;
+ case "Chinese property settlement after retirement":
+  close(a.annual[1].china,p.chinaAsset*.94/p.rmbfx,"China first-year decline");
+  close(a.annual[3].chinaProceeds,p.chinaAsset*.94**3/p.rmbfx,"China net sale");
+  assert.equal(a.months.filter(m=>m.chinaTransfer>0).length,1);break;
+ case "large retirement accounts including transfer above NCC":
+  assert.equal(c.months[0].kiwiToSuper,0);assert.ok(c.months[0].kiwiOverflow>0);
+  assert.ok(rc.months.slice(0,72).every(m=>m.kiwiPension===0));break;
+ case "age 95, annual pension minimum and depleted liquid portfolio":
+  close(rc.months[0].superPension,p.ausuper*p.fx*.14/12,"age-95 minimum payout before migration");
+  close(ra.months[0].superPension,p.ausuper*p.fx*.14/12,"age-95 payout while residing in NZ");break;
+ case "long horizon and pension return inheritance":
+  assert.equal(p.pensionReturn,p.return);assert.equal(p.superDividendYield,p.dividendYield);
+  close(end(a).home,p.home*.988**p.years,"50-year home price decline");break;
+ case "full supported planning horizon and falling wages relative to NZ":
+  close(end(a).home,p.home,"zero nominal house growth after 100 years");
+  close(end(a).home/1.02**100,p.home/1.02**100,"100-year real house value");break;
+ case "family gift ends after 20 years and no recurring salary":
+  for(const r of working)close(end(r).total,20*p.gift/p.rmbfx,"gift accumulation with no returns");
+  assert.equal(ra.firstRetirementShortfall,0);break;
+ case "lost principal in transferred NZ savings":
+  assert.ok(rc.months.slice(0,60).every(m=>m.auLockedNZ>=0&&m.au>=m.auLockedNZ-1e-7));
+  assert.ok(rc.months[59].auLockedNZ<p.ks);break;
+ case "weekly repayments, no dividends, high currency variation":{
+  let debt=p.loan;for(let i=0;i<4;i++)debt=debt*(1+p.rate/100/52)-p.pay;
+  close(a.months[0].debt,debt,"four weekly repayments in first month");break;
+ }
+ case "high but finite asset stress":
+  assert.ok(end(c).total>p.stock*(1+p.return/100)**p.years*.8);
+  assert.ok(c.months.some(m=>m.superTax>0));break;
+ default:assert.fail("Every mock must have an independent business judgement: "+name);
+ }
+}
+for(const [name,patch] of scenarios)test("independent scenario — "+name,()=>{
+ const p=ready(patch),working=[],retired=[];
+ for(const [i,route] of routeDefs.entries()){
+  const run=simulate(p,route);working.push(run);checkLedger(p,run);
+  const q=Object.freeze({...p,fiRoute:i}),ret=simulateRetirement(q);
+  retired.push(ret);
+  assert.equal(ret.months.length,q.fiYears*12);
+  assert.equal(ret.annual.length,q.fiYears+1);
+  checkLedger(q,ret,q.fiWorkYears);
+ }
+ judge(name,p,working,retired);
+});
+
+test("closed-form cash, investment and mortgage oracles",()=>{
+ let p=ready({stock:95000,return:-20,years:3},simple);
+ let a=simulate(p,routeDefs[0]);
+ for(let y=0;y<=3;y++)close(a.annual[y].stock,95000*.8**y,"NZ negative CV/no tax");
+ assert.ok(a.months.every(m=>m.ibkrTax===0));
+ p=ready({stock:73000,return:13,years:6},simple);
+ let c=simulate(p,routeDefs[2]);
+ for(let y=0;y<=6;y++)close(c.annual[y].stock,73000*1.13**y,"AU buy/hold without dividends or disposal");
+ assert.ok(c.months.every(m=>m.ibkrTax===0&&m.withdrawal===0));
+ p=ready({home:310000,loan:1550,pay:600,freq:12,years:1,stock:10000},simple);
+ a=simulate(p,routeDefs[0]);
+ assert.deepEqual(a.months.slice(0,4).map(m=>m.mortgage),[600,600,350,0]);
+ assert.deepEqual(a.months.slice(0,4).map(m=>m.debt),[950,350,0,0]);
+ close(a.annual[1].stock,8450,"mortgage cash paid once");
+});
+
+test("retirement access: KiwiSaver 65, transferred NZ component 65, AU component from 60",()=>{
+ let p=ready({currentAge:64,ks:24000,stock:0,fiYears:3,fiLife:1000},simple);
+ let r=simulateRetirement({...p,fiRoute:0});
+ assert.ok(r.months.slice(0,12).every(m=>m.kiwiPension===0&&m.short>0));
+ assert.equal(r.annual[0].liquid,0);
+ close(r.annual[1].liquid,24000*(1-.05*.105/12)**12-r.annual[1].short,"KS unlocked net of PIE/arrears");
+ close(r.months[12].kiwiPension,1020,"first eligible KiwiSaver withdrawal matches CPI-adjusted monthly spend");
+ assert.equal(r.months[12].withdrawal,0);
+ assert.ok(r.months[12].ks<r.months[11].ks);
+ p=ready({currentAge:60,ks:34000,ausuper:8000,fiYears:6,fiLife:1600},simple);
+ r=simulateRetirement({...p,fiRoute:2});
+ close(r.months[0].kiwiToSuper,34000,"transfer whole balance");
+ close(r.months[0].auLockedNZ,34000,"NZ principal locked");
+ assert.ok(r.months.slice(0,60).every(m=>m.auLockedNZ>=34000-1e-6&&m.au>=m.auLockedNZ-1e-6));
+ close(r.months.slice(0,60).reduce((v,m)=>v+m.superPension,0),8000*p.fx,"only Australian source paid");
+ assert.equal(r.months[60].auLockedNZ,0);
+ assert.ok(r.months[60].superPension>0);
+ const loss=simulateRetirement({...p,pensionReturn:-55,ausuper:0,fiRoute:2});
+ assert.ok(loss.months.slice(0,60).every(m=>m.au>=m.auLockedNZ-1e-7&&m.superPension===0));
+ assert.ok(loss.months[59].auLockedNZ<34000);
+ assert.equal(loss.months[60].auLockedNZ,0);
+
+});
+
+test("backup input validation and local/real presentation have independent oracles",()=>{
+ const p=ready({home:510000,stock:62500,fx:1.31,rmbfx:4.53,usdfx:.48,years:3});
+ const state={parameters:p,baseline:null,views:viewDefaults};
+ const imported=importSettings(serializeSettings(state),state);
+ const restored=ready(imported.parameters);
+ const a=simulate(p,routeDefs[0]);
+ assert.deepEqual(simulate(restored,routeDefs[0]),a);
+ for(const cur of ["NZD","AUD","RMB","USD"]){
+  const fx={NZD:1,AUD:1/p.fx,RMB:p.rmbfx,USD:p.usdfx}[cur];
+  for(const real of [false,true])for(const y of [0,1,3]){
+   close(moneyScale(p,cur,real)(a.annual[y].total,y,10000),a.annual[y].total*fx/(real?1.02**y:1)/10000,"currency and inflation");
+   const target={};renderAssetAnalytics(target,a,p,{currency:cur,real,snapshotYear:y});
+   assert.doesNotMatch(target.innerHTML,/NaN|Infinity|undefined/);
+  }
+ }
+ for(const patch of [{stock:-1},{return:101},{housegrowth:-31},{superDividendYield:31},{years:0},{fx:0}]){
+   assert.throws(()=>importSettings(patch,state));
+ }
+});
+
+test("Australian employment, tax residency and fiscal contribution bound checks",()=>{
+ const p=ready({currentAge:41,base:140321,bonus:8937,move:0,sellAU:0,gap:0,loan:0,
+ stock:217000,home:0,ks:0,ausuper:120000,dividendYield:3,years:7,nzLife:0,auLife:900,auRent:100},fictional);
+ const c=simulate(p,routeDefs[2]);
+ assert.ok(c.months.slice(0,48).every(m=>m.auTaxable===0&&m.ibkrTax===0));
+ assert.equal(c.months[48].auTaxBasisReset,c.months[47].stock);
+ assert.ok(c.months.slice(48).some(m=>m.ibkrTax>0));
+ for(const [i,m] of c.months.entries()){
+  const policy=taxPolicy(p,i);
+  assert.ok(m.ccUsed<=m.ccFiscalCap+1e-5);
+  assert.ok(m.sgUsed<=policy.sgBase+1e-5);
+  assert.ok(m.ncc>=0&&m.nccRemaining>=0);
+  assert.ok(m.employer>=0&&m.employee>=0);
+ }
+});
+
+test("fixed real retirement spending and family-gift expiry use independent time bases",()=>{
+ const p=ready({currentAge:40,gift:26400,fiLife:740,fiYears:22,rmbfx:4.4},simple);
+ const r=simulateRetirement({...p,fiRoute:0});
+ for(const [i,m] of r.months.entries()){
+   close(m.gift,i<240?500:0,"gift ends after 240 months");
+   close(m.life,740*1.02**Math.floor(i/12),"fixed real monthly spending");
+ }
+});

@@ -639,6 +639,20 @@ test("staged UI: refresh, cross-tab state, full JSON export/import, personal def
   for(const [y,row] of selectedRun.annual.entries())assert.ok(Math.abs(Object.fromEntries(liquidPoints[y][2])["可动用资产"]-scale(row.liquid,y+selectedRun.workYears,10000))<1e-7);
 
   assert.equal(await copyFi.locator("#fiCompareChart").evaluate(el=>el.getBoundingClientRect().top<document.querySelector("#fiCards").getBoundingClientRect().top),true);
+  // An independent fictional NZ profile: savings are counted and drawn at 65.
+  await upload(imported,{...testParameters,fiRoute:0,fiWorkYears:0,fiYears:2,fiLife:710,currentAge:64,
+    home:0,loan:0,ks:29000,stock:1200,ausuper:0,base:0,bonus:0,gift:0,other:0,
+    rentIn:0,holdingCost:0,return:0,pensionReturn:0,dividendYield:0,superDividendYield:0});
+  await copyFi.reload();await dismissBoot(copyFi);
+  await graph.waitFor();
+  const kiwiPoints=await graph.locator("..").evaluate(el=>JSON.parse(el.dataset.scrub).points);
+  assert.equal(kiwiPoints.length,24);
+  assert.equal(Object.fromEntries(kiwiPoints[11][2])["KiwiSaver 提款"],0);
+  assert.ok(Object.fromEntries(kiwiPoints[12][2])["KiwiSaver 提款"]>0);
+  assert.equal(Object.fromEntries(kiwiPoints[12][2])["实际卖出"],0);
+  const kiwiWealth=await liquidPlot.locator("..").evaluate(el=>JSON.parse(el.dataset.scrub).points);
+  assert.ok(Object.fromEntries(kiwiWealth[1][2])["可动用资产"]>Object.fromEntries(kiwiWealth[0][2])["可动用资产"]);
+
 
 
   assert.deepEqual(errors,[]);

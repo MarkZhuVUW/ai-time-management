@@ -22,8 +22,8 @@
 | Level | Scope | Files | CI |
 |---|---|---|---|
 | L1 unit/model | Pure formulas, bounds, defaults, tax brackets, currency, contributions, sensitivity levels/patches/ties/cache | calculator.test.mjs (legacy mixed model suite), sensitivity.unit.test.mjs | First |
-| L2 integration/contracts | Actual engine across routes, model/view agreement, stress baseline equivalence, FX/real display, immutable release integrity and size, service worker lifecycle | sensitivity.integration.test.mjs, offline.test.mjs; existing model integration cases in calculator.test.mjs retained | Second |
-| L3 end-to-end | Real controls and visible results, mobile layout, settings persistence, navigation, offline server shutdown, release upgrade | browser.test.mjs | Last: desktop Chromium + mobile WebKit |
+| L2 integration/contracts | Actual engine across routes, model/view agreement, stress baseline equivalence, FX/real display, immutable release integrity and size, service worker lifecycle | financial.integration.test.mjs, sensitivity.integration.test.mjs, offline.test.mjs; existing model integration cases in calculator.test.mjs retained | Second |
+| L3 end-to-end | Real controls and visible results, mobile layout, settings persistence, navigation, offline server shutdown, release upgrade | browser.test.mjs, financial.browser.test.mjs | Last: desktop Chromium + mobile WebKit |
 
 Prefer many inexpensive focused assertions; only cross-component risks need integration tests; exercise a small number of complete real user journeys in browser tests. Do not relocate existing tests merely to change counts, remove assertions or relax release limits. Use synthetic fixtures only. New features must include positive, edge and regression cases at the lowest appropriate layer.
 
@@ -44,9 +44,9 @@ Prefer many inexpensive focused assertions; only cross-component risks need inte
 python3 -m pip install zopfli==0.4.3  # build-only; use a virtualenv
 python3 tools/wealth-calculator/scripts/stage.py dist/wealth-calculator
 node --test tools/wealth-calculator/calculator.test.mjs tools/wealth-calculator/sensitivity.unit.test.mjs
-node --test tools/wealth-calculator/sensitivity.integration.test.mjs tools/wealth-calculator/offline.test.mjs
-WEALTH_BROWSER=chromium WEALTH_MOBILE=0 node --test tools/wealth-calculator/browser.test.mjs
-WEALTH_BROWSER=webkit WEALTH_MOBILE=1 node --test tools/wealth-calculator/browser.test.mjs
+node --test tools/wealth-calculator/financial.integration.test.mjs tools/wealth-calculator/sensitivity.integration.test.mjs tools/wealth-calculator/offline.test.mjs
+WEALTH_BROWSER=chromium WEALTH_MOBILE=0 node --test --test-concurrency=1 tools/wealth-calculator/browser.test.mjs tools/wealth-calculator/financial.browser.test.mjs
+WEALTH_BROWSER=webkit WEALTH_MOBILE=1 node --test --test-concurrency=1 tools/wealth-calculator/browser.test.mjs tools/wealth-calculator/financial.browser.test.mjs
 ```
 Use Node 24 and Playwright 1.58 as pinned in CI. Real iOS device validation remains separate from emulated WebKit.
 
@@ -86,3 +86,8 @@ Liquid wealth includes unlocked AU Super from age 60 with retirement or age 65 u
 FI parameters now share the top FX-and-display panel; browser asserts all four inputs are in the panel and above the retirement charts.
 
 Super monthly chart combines accumulation dividends, realised-gain tax and the annual Division 296 surcharge, spread over the displayed fiscal-year months. Nominal and real display totals reconcile; the model retains actual June charges.
+
+## Independent synthetic financial integration suite
+The fixture is fictional and unrelated to any owner settings, with adversarial and realistic profiles across A–D and each route's continuous FI trajectory. Validate monthly cash/debt/net-worth ledgers, liquid/illiquid balances, funding deficits, age 60/65 retirement access (including the NZ-source transfer restriction), tax and contribution cap boundaries, zero/negative/high returns, sale/move/job-gap order, transfers above NCC, FX/real display, invalid imports, 100-year horizon, and closed-form reference values. IRD confirms ordinary KiwiSaver access at 65 and no withdrawal tax; ATO requires NZ-source KiwiSaver transfers to remain preserved until 65. The engine assumes the input KiwiSaver balance is NZ sourced; accrued AU-host investment growth is Australian sourced. No actual personal values in tests.
+
+See [MANUAL_AUDIT.md](MANUAL_AUDIT.md) for the 20 workflow judgments, seven exact hand-derived cases and visual findings. L3 independently verifies every rendered snapshot field and numeric chart series using the real form, including total and available assets, taxes, and contribution amounts. Synthetic captures can be generated locally; do not publish screenshots.
