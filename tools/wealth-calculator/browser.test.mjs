@@ -69,14 +69,26 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
   for(const k of ["aptOC","aptHolding","auContribTax","hospitalCover","auCap"])delete legacy[k];
   await upload(page,legacy);await page.locator("#cashflow table").waitFor({state:"attached"});
   await selectView(page,"annual");
-  await page.locator("#taxAnalysis > summary").click();
   const taxChart=page.locator('[aria-label="税务负担对比"]');
   await taxChart.waitFor({state:"visible"});
   const taxTrend=taxChart.locator('svg[aria-label="累计投资税走势"]');
   await taxTrend.waitFor({state:"visible"});
   assert.equal(await taxTrend.locator("polyline").count(),4);
+  assert.equal(await taxChart.locator("xpath=ancestor::details").count(),0);
+  const originalSize=page.viewportSize();
+  await page.setViewportSize({width:320,height:730});
+  const fit=await taxChart.evaluate(section=>{
+   const chart=section.querySelector('svg[aria-label="累计投资税走势"]');
+   const table=section.querySelector('.tax-table');
+   const bounds=element=>element.getBoundingClientRect();
+   return {pageFits:document.documentElement.scrollWidth<=document.documentElement.clientWidth+1,
+    chartFits:bounds(chart).right<=bounds(section).right+1,
+    tableFits:bounds(table).right<=bounds(section).right+1,
+    scrollable:getComputedStyle(table).overflowX==="auto"};
+  });
+  assert.deepEqual(fit,{pageFits:true,chartFits:true,tableFits:true,scrollable:true});
+  if(originalSize)await page.setViewportSize(originalSize);
   const checkTaxCharts=await rememberChartNodes(page,'[aria-label="税务负担对比"]');
-  await page.locator("#taxAnalysis > summary").click();
   await selectView(page,"compare");
   for(const key of Object.keys(automaticParameters))assert.equal(await page.locator(`[data-key="${key}"]`).count(),0,key);
   for(const name of ["apartmentNote","automaticTaxNote"])await page.locator("#"+name+" summary").click();

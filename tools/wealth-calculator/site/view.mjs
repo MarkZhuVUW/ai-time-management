@@ -219,18 +219,20 @@ const axisNumber=new Intl.NumberFormat("zh-CN",{notation:"compact",maximumFracti
 const legend=(series,i)=>'<div class="analytics-legend">'+series.map(s=>'<span><i style="background:'+s.color+'"></i>'+s.name+' <b>'+format(s.values[i]??0,1)+'</b></span>').join("")+'</div>';
 const frame=(name,unit,body)=>'<article class="analytic-card"><h3>'+name+'</h3><small>'+unit+'</small>'+body+'</article>';
 const series=(name,color,values)=>({name,color,values});
-export function analyticPlot(name,unit,sets,labels,selected,kind="line",positions=null){
- const w=480,h=225,l=49,r=12,t=15,b=188,n=labels.length;
+export function analyticPlot(name,unit,sets,labels,selected,kind="line",positions=null,compact=false){
+ const w=compact?360:480,h=225,l=compact?55:49,r=compact?18:12,t=15,b=188,n=labels.length;
  const sum=(i,positive)=>sets.reduce((v,s)=>v+(positive?Math.max(0,s.values[i]):Math.min(0,s.values[i])),0);
  const vals=kind==="line"?sets.flatMap(s=>s.values):labels.flatMap((_,i)=>[sum(i,true),sum(i,false)]);
  const min=Math.min(0,...vals),max=Math.max(1,...vals),y=v=>t+(b-t)*(max-v)/(max-min);
  const continuous=kind==="line"||kind==="area",step=(w-l-r)/Math.max(1,n-(continuous?1:0)),x=i=>positions&&positions.at(-1)>positions[0]?l+(w-l-r)*(positions[i]-positions[0])/(positions.at(-1)-positions[0]):l+step*(i+(continuous?0:.5));
  const grid=Array.from({length:5},(_,i)=>{const v=min+(max-min)*i/4;return '<line x1="'+l+'" x2="'+(w-r)+'" y1="'+y(v)+'" y2="'+y(v)+'" stroke="var(--line)"/><text x="'+(l-5)+'" y="'+(y(v)+4)+'" text-anchor="end">'+axisNumber.format(v)+'</text>';}).join("");
- const ticks=labels.map((v,i)=>i===0||i===n-1||(i%Math.ceil(n/6)===0&&n-i>Math.ceil(n/6)/2)?'<text x="'+x(i)+'" y="207" text-anchor="middle">'+v+'</text>':"").join("");
+ const stride=compact?[1,2,5,10,20,25,50].find(step=>step>=(n-1)/5):Math.ceil(n/6);
+ const remaining=i=>compact?n-1-i>=.6*stride:n-i>stride/2;
+ const ticks=labels.map((v,i)=>i===0||i===n-1||(i%stride===0&&remaining(i))?'<text x="'+x(i)+'" y="207" text-anchor="middle">'+v+'</text>':"").join("");
  const cursor='<line x1="'+x(selected)+'" x2="'+x(selected)+'" y1="'+t+'" y2="'+b+'" stroke="var(--muted)" stroke-dasharray="3 4"/>';
  const areas=()=>{let lower=labels.map(()=>0);return sets.map(s=>{const upper=lower.map((v,i)=>v+Math.max(0,s.values[i])),points=upper.map((v,i)=>x(i)+","+y(v)).concat(lower.map((v,i)=>x(i)+","+y(v)).reverse());lower=upper;return '<polygon points="'+points.join(" ")+'" fill="'+s.color+'" fill-opacity=".8"><title>'+s.name+'</title></polygon>';}).join("");};
  const marks=kind==="area"?areas():kind==="line"?sets.map(s=>'<polyline fill="none" stroke="'+s.color+'" stroke-width="2.4" stroke-linejoin="round" points="'+s.values.map((v,i)=>x(i)+','+y(v)).join(" ")+'"/><circle cx="'+x(selected)+'" cy="'+y(s.values[selected])+'" r="4" fill="'+s.color+'"><title>'+s.name+' '+format(s.values[selected],1)+'</title></circle>').join(""):labels.map((label,i)=>{let pos=0,neg=0;return sets.map(s=>{const v=s.values[i],start=v>=0?pos:neg;if(v>=0)pos+=v;else neg+=v;return '<rect x="'+(x(i)-Math.min(16,step*.35))+'" y="'+Math.min(y(start),y(start+v))+'" width="'+Math.min(32,step*.7)+'" height="'+Math.abs(y(start+v)-y(start))+'" rx="1" fill="'+s.color+'"><title>'+label+' '+s.name+' '+format(v,1)+'</title></rect>';}).join("");}).join("");
- return frame(name,unit,'<svg role="img" aria-label="'+name+'" viewBox="0 0 '+w+' '+h+'" fill="var(--muted)" font-size="11">'+grid+ticks+cursor+marks+'</svg>'+legend(sets,selected));
+ return frame(name,unit,'<svg role="img" aria-label="'+name+'" viewBox="0 0 '+w+' '+h+'" fill="var(--muted)" font-size="'+(compact?14:11)+'">'+grid+ticks+cursor+marks+'</svg>'+legend(sets,selected));
 }
 function allocation(sets,i,unit,net,debt,short){
  const vals=sets.map(s=>Math.max(0,s.values[i])),total=vals.reduce((a,b)=>a+b,0);
@@ -401,5 +403,14 @@ function taxComparisonMarkup(results,parameters,options){
  const sets=taxCategories.map(([name],i)=>series(name,[...palette,"#64748b"][i],data.map(r=>r.totals[i])));
  const lines=data.map(r=>series(r.id,r.color,r.investment));
  const labels=results[0].annual.map(a=>a.year);
- return '<section aria-label="税务负担对比"><h3>税务负担对比 · 第 '+year+' 年</h3><p class="muted">按实际模拟扣税月份累计；股票投资税包含 FIF 或 CGT 与股息税。仅展示模型已记录税费，不含未单列的 ESCT、印花税及未实现利得潜在税款。</p>'+analyticPlot("各路径累计税费",unit,sets,data.map(r=>r.id),0,"stack").replace(/<div class="analytics-legend">[\s\S]*?<\/div>/,'<div class="analytics-legend">'+sets.map(s=>'<span><i style="background:'+s.color+'"></i>'+s.name+'</span>').join("")+'</div>')+analyticPlot("累计投资税走势",unit,lines,labels,year)+table(["累计税费 · "+unit,...data.map(r=>r.id)],[...taxCategories.map(([name],i)=>[name,...data.map(r=>format(r.totals[i],1))]),["合计",...data.map(r=>format(r.totals.reduce((a,b)=>a+b,0),1))]])+'</section>';
+ const breakdown=analyticPlot("各路径累计税费",unit,sets,data.map(r=>r.id),0,"stack",null,true)
+  .replace(/<div class="analytics-legend">[\s\S]*?<\/div>/,'<div class="analytics-legend">'+sets.map(s=>'<span><i style="background:'+s.color+'"></i>'+s.name+'</span>').join("")+'</div>');
+ const trend=analyticPlot("累计投资税走势",unit,lines,labels.map(year=>year+"年"),year,"line",null,true);
+ const rows=[...taxCategories.map(([name],i)=>[name,...data.map(r=>format(r.totals[i],1))]),
+  ["合计",...data.map(r=>format(r.totals.reduce((a,b)=>a+b,0),1))]];
+ return '<section class="tax-analysis" aria-label="税务负担对比"><h3>税费对比 · 第 '+year+' 年</h3>'
+  +'<p class="muted">按实际模拟扣税月份累计；股票投资税包含 FIF 或 CGT 与股息税。不含未单列的 ESCT、印花税及未实现利得潜在税款。</p>'
+  +'<div class="analytics-grid tax-charts">'+trend+breakdown+'</div>'
+  +'<div class="table-scroll tax-table" tabindex="0" role="region" aria-label="各路径累计税费明细">'
+  +table(["累计税费 · "+unit,...data.map(r=>r.id)],rows)+'</div></section>';
 }

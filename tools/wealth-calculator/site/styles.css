@@ -846,3 +846,5 @@ body{line-height:1.55;font-size:15px;-webkit-text-size-adjust:100%}
 .heat-cell{background:rgba(var(--heat-rgb),var(--heat))!important;font-variant-numeric:tabular-nums}[data-baseline=true]{outline:2px solid var(--accent);outline-offset:-2px}.sensitivity-factor{margin-top:8px}#sensitivityResults h3{margin-top:16px}
 
 .sparkline{display:block;width:100%;max-width:140px;height:28px;margin:4px 0}.winner-strip{display:flex;gap:4px;margin:-8px 0 8px;font-size:.75rem}.winner-strip span{flex:1;min-width:0;border-bottom:3px solid;text-align:center;padding:4px}.winner-strip b{display:block}.stress-charts .analytic-card{overflow:hidden}
+
+.tax-analysis,.tax-table{min-width:0;max-width:100%}.tax-table{overflow-x:auto}.tax-charts .analytic-card:first-child{grid-column:1/-1}.tax-charts .analytic-card:first-child svg{max-height:360px}
