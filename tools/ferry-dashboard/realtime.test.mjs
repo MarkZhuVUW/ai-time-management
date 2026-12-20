@@ -11,3 +11,13 @@ test('skipped origin and destination; unrelated stop does not cancel',()=>{asser
 test('only active matching route alerts',()=>{const alert=(route,end)=>({alert:{informed_entity:[{route_id:route}],active_period:[{end}],header_text:{translation:[{text:'Disruption'}]}}});assert.equal(alertsFor(data,{header:{timestamp:ts},entity:[alert('w',ts+60),alert('other',ts+60),alert('w',ts-1)]},now).length,1);assert.equal(fresh({header:{timestamp:ts-1000},entity:[]},now),false)});
 
 test('explicit cancellation persists when recorded earlier in a fresh full feed',()=>{const rt=feed({schedule_relationship:3});rt.entity[0].trip_update.timestamp=ts-3600;assert.equal(tripStatus(row,date,rt,now).status,'cancelled')});
+
+test('next six are ordered by predicted departure across both routes',()=>{
+ const rows=['13:50','13:25','13:40','13:10','13:45','13:20','13:15','13:05'].map((departure,i)=>({
+  ...row,departure,tripId:i===7?'t':String(i),route:i%2?'WSTH':'HOBS'
+ }));
+ const delayed=feed({},[{stop_sequence:1,departure:{delay:2100}}]);
+ const actual=liveUpcoming({days:{[date]:rows}},now,'city',delayed);
+ assert.deepEqual(actual.map(r=>r.delta),[10,15,20,25,40,40]);
+ assert.equal(actual.find(r=>r.tripId==='t').rt.depMinute,820);
+});

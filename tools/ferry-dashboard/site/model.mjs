@@ -1,5 +1,6 @@
 import {holiday} from './holidays.mjs';
 export const zone='Pacific/Auckland';
+export const NEXT_DEPARTURE_COUNT=6;
 export const routes={WSTH:'West Harbour',HOBS:'Hobsonville Point'};
 const whCity='06:30 06:50 07:15 07:40 08:10 08:30 09:15 11:25 13:35 15:05 15:30 15:55 16:20 16:50 17:20 18:00';
 const whHome='07:05 07:25 07:50 08:15 10:00 12:00 14:10 15:40 16:05 16:30 16:55 17:25 17:55 18:35';
@@ -24,7 +25,7 @@ export function fallback(date){
  return [...(weekend?[]:[...fallbackRows('WSTH','city',whCity,35),...fallbackRows('WSTH','home',whHome+(day===5?' 21:00':''),35)]),...fallbackRows('HOBS','city',weekend?wkCity+(day===6?' 23:05':''):hbCity,30),...fallbackRows('HOBS','home',weekend?wkHome+(day===6?' 22:25':''):hbHome,30)];
 }
 export function scheduleFor(data,date){return data&&Object.hasOwn(data.days??{},date)?{rows:data.days[date],official:true}:{rows:fallback(date),official:false}}
-export function upcoming(data,now,direction,count=3){
+export function upcoming(data,now,direction,count=NEXT_DEPARTURE_COUNT){
  const p=localParts(now);const rows=[];
  for(let i=0;i<4;i++){const date=addDate(p.date,i),s=scheduleFor(data,date);for(const r of s.rows){const delta=i*1440+minutes(r.departure)-p.minute;if(r.direction===direction&&(delta>0||(delta===0&&p.second===0)))rows.push({...r,date,delta,official:s.official});}}
  return rows.sort((a,b)=>a.delta-b.delta||a.route.localeCompare(b.route)).slice(0,count);

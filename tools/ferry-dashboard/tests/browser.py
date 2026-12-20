@@ -96,6 +96,10 @@ def run(engine, live=False):
                 else:
                     expect(status).to_contain_text("AT mirror downloaded")
                     expect(page.locator("#table")).to_contain_text("07:00")
+                    expect(page.locator("#next .trip")).to_have_count(6)
+                    page.locator("#home").click()
+                    expect(page.locator("#next .trip")).to_have_count(6)
+                    page.locator("#city").click()
                     expect(page.locator("input[type=date]")).to_have_count(0)
                     expect(page.locator("#calendarDays .calendarDay.selected")).to_have_count(1)
                     available = page.locator("#calendarDays .calendarDay:not(.selected):not(:disabled)")

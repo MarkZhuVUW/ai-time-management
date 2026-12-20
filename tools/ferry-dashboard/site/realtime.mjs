@@ -1,4 +1,4 @@
-import {localParts,minutes,format,addDate} from './model.mjs';
+import {localParts,minutes,format,addDate,NEXT_DEPARTURE_COUNT} from './model.mjs';
 const cancelled=x=>x===3||x==='3'||x==='CANCELED'||x==='CANCELLED';
 const skipped=x=>cancelled(x)||x===1||x==='1'||x==='SKIPPED';
 const number=x=>x!==null&&x!==undefined&&x!==''&&Number.isFinite(Number(x))?Number(x):null;
@@ -51,7 +51,7 @@ export function alertsFor(data,feed,now=new Date()){
  .filter(a=>(a.informed_entity??[]).some(e=>ids.has(e.route_id)||trips.has(e.trip?.trip_id)||Number(e.route_type)===4))
  .map(a=>({title:translation(a.header_text),description:translation(a.description_text)})).filter(a=>a.title||a.description);
 }
-export function liveUpcoming(data,now,direction,feed,count=3){
+export function liveUpcoming(data,now,direction,feed,count=NEXT_DEPARTURE_COUNT){
  const p=localParts(now),rows=[];
  // Include the preceding service day for GTFS departures after midnight.
  for(let i=-1;i<4;i++){
