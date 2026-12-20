@@ -273,7 +273,7 @@ function init() {
           }
           ${key!=="chinaSellYear"?'<span class="field-help">':""}
           ${monetaryInputs[key]?'<small class="muted money-input-help" hidden></small>':""}
-          ${key === "auuplift" ? '<output class="salary-preview" id="auSalaryPreview" aria-live="polite"></output><small class="muted">按同币种比较赴澳时税前现金收入（含奖金）的提升比例；赴澳前工资按模型增长，税务计算使用 AUD 原币。</small>' : key === "housegrowth" ? '<small class="muted">−30% 至 +30%；例如 -2 表示房价每年下降 2%。</small>' : key === "ksEmployer" ? '<small class="muted" id="nzAutoTaxHelp"></small>' : key === "gift" ? '<small class="muted">默认连续资助20年，人民币金额固定不增长，第21年起为0。</small>' : key === "auEmployer" ? '<small class="muted">默认全部现金工资计入雇主 Super 基数（100%），仍受法定 SG 基数上限约束。</small>' : ""}
+          ${key === "auuplift" ? '<output class="salary-preview" id="auSalaryPreview" aria-live="polite"></output><small class="muted">按同币种比较赴澳时税前现金收入（含奖金）的提升比例；赴澳前工资按模型增长，税务计算使用 AUD 原币。</small>' : key === "housegrowth" ? '<small class="muted">−30% 至 +30%；例如 -2 表示房价每年下降 2%。</small>' : key === "ksEmployer" ? '<small class="muted" id="nzAutoTaxHelp"></small>' : key === "gift" ? '<small class="muted">默认连续资助20年，人民币金额固定不增长，第21年起为0。</small>' : key === "pensionReturn" ? '<small class="muted">股息率跟随 IBKR；总回报含股息。KiwiSaver 投资税按 FIF／PIR 估算，不另重复征股息税。</small>' : key === "auEmployer" ? '<small class="muted">默认全部现金工资计入雇主 Super 基数（100%），仍受法定 SG 基数上限约束。</small>' : ""}
           ${key!=="chinaSellYear"?"</span>":""}
         </label>`,
         )

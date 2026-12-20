@@ -451,14 +451,16 @@ test("Super realization and short holding assumptions no longer require user inp
  assert.ok(result.months.every(x=>Number.isFinite(x.total)));
 });
 
-test("KiwiSaver uses one shared bonus basis, and buy-and-hold Super still pays dividend tax",()=>{
+test("KiwiSaver always includes 100% of bonus, and buy-and-hold Super pays dividend tax",()=>{
  const p={...defaults,base:100000,bonus:10000,ksEmp:4,ksEmployer:10,nzBonusBasis:100,years:1};
  const a=simulate(p,routeDefs[0]).months[0];
  assert.ok(Math.abs(a.employee*12-4400)<1e-8);
  assert.ok(Math.abs(a.employer*12-11000)<1e-8);
  const b=simulate({...p,nzBonusBasis:0},routeDefs[0]).months[0];
- assert.ok(Math.abs(b.employee*12-4000)<1e-8);
- assert.ok(Math.abs(b.employer*12-10000)<1e-8);
+ assert.ok(Math.abs(b.employee*12-4400)<1e-8);
+ assert.ok(Math.abs(b.employer*12-11000)<1e-8);
+ assert.equal(calculationReadiness({...p,nzBonusBasis:0}).parameters.nzBonusBasis,100);
+ assert.equal(mergeParameters({nzBonusBasis:0},defaults).nzBonusBasis,100);
  const migrated=mergeParameters({bonusEmployer:0,bonusEmployee:100},defaults);
  assert.equal(migrated.nzBonusBasis,100);
  assert.equal(Object.hasOwn(defaults,"bonusEmployer"),false);
@@ -1163,16 +1165,18 @@ test("ten-year work plan starts monthly retirement sales for RMB 20,000 plus act
  assert.ok(Math.abs(r.months[0].withdrawal-noTax.months[0].withdrawal-r.months[0].ibkrTax)<1e-6);
 });
 
-test("temporary residency uses 48 months as default and rebases on the configured actual end",()=>{
+test("temporary residency automatically uses the four-year earliest citizenship scenario and rebases",()=>{
  const raw={...defaults,auCitizenshipMonths:null,move:2,years:7};
  const ready=calculationReadiness(raw);
  assert.equal(ready.parameters.auCitizenshipMonths,48);
  const p=calculationReadiness({...raw,auCitizenshipMonths:55}).parameters;
  const r=simulateModel(p,routeDefs[2]);
- assert.equal(r.citizenshipMonth,57);
- assert.equal(r.months[56].auTaxable,0);
- assert.equal(r.months[57].auTaxable,1);
- assert.equal(r.months[57].auTaxBasisReset,r.months[56].stock);
+ assert.equal(p.auCitizenshipMonths,48);
+ assert.equal(r.citizenshipMonth,50);
+ assert.equal(r.months[49].auTaxable,0);
+ assert.equal(r.months[50].auTaxable,1);
+ assert.equal(r.months[50].auTaxBasisReset,r.months[49].stock);
+ assert.equal(mergeParameters({auCitizenshipMonths:120},defaults).auCitizenshipMonths,48);
 });
 
 test("retirement consumes dividend cash before selling shares; no double counted return",async()=>{
@@ -1191,7 +1195,7 @@ test("retirement consumes dividend cash before selling shares; no double counted
  assert.ok(Math.abs(zeroReturn.stock-998800)<1e-7);
 });
 
-test("Super pension starts at 60 if retired and at 65 even if still working; excess remains taxable",async()=>{
+test("Retired AU can access Super from 60, while working routes keep accumulating; excess remains taxable",async()=>{
  const {simulateRetirement}=await import("./site/model.mjs");
  const {pensionDrawRate,pensionTransferCap}=await import("./site/investment.mjs");
  const p={...defaults,years:2,fiRoute:2,fiWorkYears:0,fiYears:2,currentAge:59,move:0,sellAU:0,home:0,loan:0,saleFixed:0,stock:0,cash:0,ks:0,ausuper:1000000,gift:0,base:0,bonus:0,auRent:0,fiLife:1000,return:0,pensionReturn:4,dividendYield:4,fx:1,auCitizenshipMonths:0,investmentTax:1};
@@ -1209,5 +1213,27 @@ test("Super pension starts at 60 if retired and at 65 even if still working; exc
  assert.deepEqual([60,65,75,80,85,90,95].map(pensionDrawRate),[.04,.05,.06,.07,.09,.11,.14]);
  const working=simulateModel({...p,years:2,currentAge:64},routeDefs[2]);
  assert.ok(working.months.slice(0,12).every(m=>m.superPension===0));
- assert.ok(working.months[12].superPension>0);
+ assert.ok(working.months.every(m=>m.superPension===0&&m.auPension===0));
+});
+
+test("only IBKR provides capital for early retirement; eligible Super covers additional living and income tax first",async()=>{
+ const {simulateRetirement}=await import("./site/model.mjs");
+ const p={...defaults,fiRoute:2,fiWorkYears:0,fiYears:2,currentAge:59,move:0,sellAU:0,home:0,loan:0,saleFixed:0,
+ stock:200000,cash:0,ks:0,ausuper:500000,base:0,bonus:0,gift:0,auRent:0,fiLife:4000,return:0,pensionReturn:0,dividendYield:0,fx:1,auCitizenshipMonths:0,investmentTax:1};
+ const r=simulateRetirement(p);
+ assert.ok(r.months.slice(0,12).every(m=>m.superPension===0&&m.withdrawal>0));
+ const eligible=r.months[12];
+ assert.equal(eligible.withdrawal,0);
+ assert.ok(Math.abs(eligible.superPension-eligible.life-eligible.ibkrTax)<1e-7);
+ assert.equal(eligible.short,0);
+ const excess=simulateRetirement({...p,currentAge:65,fiLife:2200000,ausuper:3000000}).months[0];
+ assert.equal(excess.withdrawal,0);
+ assert.ok(excess.auPension<=1e-7);
+ assert.ok(Math.abs(excess.superPension-2200000)<1e-7);
+ assert.ok(Math.abs(excess.au-800000)<1e-6);
+ const growth=simulateRetirement({...p,currentAge:65,fiLife:2200000,ausuper:3000000,pensionReturn:12}).months[0];
+ assert.equal(growth.withdrawal,0);
+ assert.ok(growth.superTax>0);
+ assert.ok(Math.abs(growth.superPension-2200000)<1e-6);
+ assert.ok(Math.abs(growth.au-(3000000*1.12**(1/12)-growth.superPension-growth.superTax))<1e-6);
 });

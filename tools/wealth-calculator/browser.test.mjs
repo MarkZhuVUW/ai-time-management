@@ -236,11 +236,11 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
   const loan=page.locator('[data-key="loan"]'),payment=page.locator('[data-key="pay"]');
   await loan.fill("0");assert.equal(await payment.isVisible(),false);await checkTables(1);
   await loan.fill(String(testParameters.loan));assert.equal(await payment.inputValue(),String(testParameters.pay));
-  const bonus=page.locator('[data-key="bonus"]'),basis=page.locator('[data-key="nzBonusBasis"]');
-  assert.equal(await basis.isVisible(),false);await bonus.fill("300");
-  assert.equal(await basis.isVisible(),true);assert.equal(await basis.getAttribute("placeholder"),"100");
-  await basis.fill("50");await bonus.fill("");assert.equal(await basis.isVisible(),false);
-  await bonus.fill("300");assert.equal(await basis.inputValue(),"50");
+  const bonus=page.locator('[data-key="bonus"]');
+  assert.equal(await page.locator('[data-key="nzBonusBasis"]').count(),0);
+  await bonus.fill("300");
+  assert.equal((await saved(page)).parameters.nzBonusBasis,100);
+  assert.match(await page.locator('[data-key="pensionReturn"]').locator("..").innerText(),/股息率跟随 IBKR/);
   await page.locator('nav a[href="./retirement.html"]').click();
   assert.deepEqual(await page.locator("nav.page-tabs a").allTextContents(),["年度资产构成","财务自由","参数修改"]);
   assert.equal(await page.locator('nav a[href$="#cash"],nav a[href$="#sensitivity"]').count(),0);
@@ -347,13 +347,9 @@ test("staged UI: refresh, cross-tab state, full JSON export/import, personal def
   for(const field of ["auSacrifice","auNcc","auTemporary"]) assert.equal(await page.locator(`[data-key="${field}"]`).count(),0);
   for(const field of ["aptPrice","aptDeposit","aptPay","aptWait","aptOC","aptHolding","officialTax","investmentTax","hospitalCover"])
     assert.equal(await page.locator(`[data-key="${field}"]`).count(),0);
-  const residency=page.locator('[data-key="auCitizenshipMonths"]');
-  assert.equal(await residency.getAttribute("placeholder"),"48");
-  await residency.evaluate(el=>el.closest("details").open=true);
-  await residency.fill("55");
-  assert.equal((await saved(page)).parameters.auCitizenshipMonths,55);
-  await residency.fill("");
-  assert.equal(await residency.getAttribute("placeholder"),"48");
+  assert.equal(await page.locator('[data-key="auCitizenshipMonths"]').count(),0);
+  assert.equal((await saved(page)).parameters.auCitizenshipMonths,48);
+  assert.equal((await saved(page)).parameters.nzBonusBasis,100);
   const age=page.locator('[data-key="currentAge"]');
   assert.equal(await age.getAttribute("placeholder"),"30");
   await age.evaluate(el=>el.closest("details").open=true);

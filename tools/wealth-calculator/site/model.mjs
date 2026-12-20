@@ -62,7 +62,7 @@ function nzPay(p, y, policy) {
     gross = base + bonus,
     t = policy.nzIncome(gross),
     acc = policy.acc(gross),
-    eb = base + (bonus * p.nzBonusBasis) / 100,
+    eb = gross,
     pb = eb,
     k = (pb * p.ksEmp) / 100,
     ek = (eb * p.ksEmployer) / 100,
@@ -317,7 +317,7 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
     if (abroad && moveDone && ks > 0 && ks <= nccRoom()) { kiwiToSuper = ks; au += ks; auBasis += ks; nccTracker.add(ks/p.fx); ks = 0; kiwiOverflow = 0; }
     const retired=m>=stopWork;
     const age=(p.currentAge??defaultCurrentAge)+y;
-    const startPension=abroad&&!pensionStarted&&au>0&&(age>=65||(age>=60&&retired));
+    const startPension=abroad&&!pensionStarted&&au>0&&retired&&age>=60;
     if(startPension){
       pensionStarted=true;
       pensionBalance=Math.min(au,pensionTransferCap(y,p.fx));
@@ -330,8 +330,14 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
     const accumulationStart=au-pensionBalance;
     const pensionDividend=pensionBalance*p.dividendYield/100/12;
     pensionBalance*=pensionMonthlyFactor;
-    const superPension=Math.min(pensionBalance,pensionMinimum);
+    let superPension=Math.min(pensionBalance,pensionMinimum);
     pensionBalance-=superPension;
+    const sr=investmentStep({balance:Math.max(0,accumulationStart),basis:auBasis,oldGain:0,rate:pensionRate,dividend:p.dividendYield,turnover:0,inflation:0,reform:false,previousReform:false});
+    const dividendTax=p.investmentTax?sr.dividends*.15:0;
+    const accCash=Math.max(0,sr.balance-dividendTax), accBasis=sr.balance>0?sr.basis*accCash/sr.balance:0;
+    const gainRatio=accCash>0?(accCash-accBasis)/accCash:0;
+    const gainTaxFor=gross=>p.investmentTax?Math.max(0,auDeferred+gross*gainRatio)*.10:0;
+    const availableSuper=pensionStarted&&retired?pensionBalance+Math.max(0,accCash-gainTaxFor(accCash)):0;
     const noWork = retired || (abroad && m < p.move + p.gap);
     const gift =
       m < 20 * 12
@@ -443,7 +449,7 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
         const wage=(pay.taxable??pay.gross)/p.fx, surcharge=(pay.surchargeIncome??pay.gross)/p.fx;
         const dividend=stockReturn.dividends/p.fx*12;
         const calc=tax=>{
-          const fraction=retired&&stock>0?Math.min(1,Math.max(0,tax-dca)/stock):0;
+          const fraction=retired&&stock>0?Math.min(1,Math.max(0,tax-dca-availableSuper)/stock):0;
           const realized=(stock-stockBasis+stockOldGain)*fraction;
           const old=stockOldGain*fraction;
           const gain=Math.max(0,stockDeferred+realized),older=Math.min(gain,Math.max(0,old));
@@ -474,6 +480,22 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
       }
     }
     dca -= ibkrTax;
+    let accDraw=0,accDrawTax=0,accGain=0;
+    if(retired&&pensionStarted&&dca<0){
+      const extra=Math.min(pensionBalance,-dca);
+      pensionBalance-=extra;superPension+=extra;dca+=extra;
+      // Excess remains taxable inside accumulation; draw only when exempt pension cash is exhausted.
+      const need=Math.max(0,-dca);
+      if(need>0&&accCash>0){
+        let lo=0,hi=accCash;
+        if(hi-gainTaxFor(hi)>need){
+          for(let i=0;i<45;i++){const mid=(lo+hi)/2;if(mid-gainTaxFor(mid)<need)lo=mid;else hi=mid;}
+        }
+        accDraw=hi;accDrawTax=gainTaxFor(accDraw);accGain=accDraw*gainRatio;
+        const net=accDraw-accDrawTax;
+        superPension+=net;dca+=net;
+      }
+    }
     const ncc = abroad && !retired ? Math.min(Math.max(0,dca-short),(p.auNcc===undefined?Infinity:Math.max(0,p.auNcc)*p.fx/12),nccRoom()) : 0;
     nccTracker.add(ncc/p.fx); cumNcc += ncc;
     dca -= ncc;
@@ -514,14 +536,13 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
     if(!abroad) nzPie+=nzPieIncome;
     const nzPensionTax = p.investmentTax ? nzPieIncome*nzPir/100 : 0;
     ks = Math.max(0,ks * pensionMonthlyFactor + pay.ks / 12 - nzPensionTax);
-    const sr = investmentStep({balance:Math.max(0,accumulationStart),basis:auBasis,oldGain:0,rate:pensionRate,dividend:p.dividendYield,turnover:longTermInvestmentAssumptions.superRealization,inflation:0,reform:false,previousReform:false});
-    auDeferred += sr.realized; const superGain=Math.max(0,auDeferred); auDeferred-=superGain;
-    const superIncome=sr.dividends+superGain*(2/3+longTermInvestmentAssumptions.shortGainShare/300);
-    const superTax=p.investmentTax ? Math.max(0,superIncome*0.15) : 0;
-    superEarnings += Math.max(0,sr.dividends+superGain-superTax+pensionDividend);
-    au = Math.max(0,sr.balance + pensionBalance + pay.au / 12 + ncc - superTax - investmentDiv293);
+    const superGain=Math.max(0,auDeferred+accGain);
+    auDeferred=Math.min(0,auDeferred+accGain);
+    const superTax=dividendTax+accDrawTax;
+    superEarnings+=Math.max(0,sr.dividends+superGain-superTax+pensionDividend);
+    au=Math.max(0,accCash-accDraw+pensionBalance+pay.au/12+ncc-investmentDiv293);
     pensionBalance=Math.min(au,pensionBalance);
-    auBasis = sr.basis * (sr.balance>0?Math.max(0,1-(superTax+investmentDiv293)/sr.balance):0) + pay.au / 12 + ncc;
+    auBasis=accBasis*(accCash>0?Math.max(0,1-(accDraw+investmentDiv293)/accCash):0)+pay.au/12+ncc;
     const div296 = p.investmentTax && policy.auFiscalYear>=2026 && m%12===5 ? division296(superEarnings,Math.max(superStartBalance,au),p.fx) : 0;
     auBasis *= au>0?Math.max(0,1-div296/au):0; au=Math.max(0,au-div296);
     pensionBalance=Math.min(au,pensionBalance);
