@@ -40,3 +40,11 @@ jobs:
           RAD_DEPLOY_KNOWN_HOSTS: ${{ secrets.RAD_DEPLOY_KNOWN_HOSTS }}
           RAD_OCI_ADMIN_SSH_KEY: ${{ secrets.RAD_OCI_ADMIN_SSH_KEY }}
         run: python .github/scripts/rad_paper_acceptance_once.py
+      - name: Save encrypted failure screen (no plaintext leaves runner)
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: paper-native-encrypted-screen
+          path: ${{ runner.temp }}/rad-paper-private-screen/*.cms
+          retention-days: 1
+          if-no-files-found: ignore

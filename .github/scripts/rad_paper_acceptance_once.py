@@ -137,6 +137,19 @@ def matches(lines,phrase,area=None):
 def unique(lines,phrase,area=None):
     locations=matches(lines,phrase,area)
     return locations[0] if len(locations)==1 else None
+SCREEN_CERT = "-----BEGIN CERTIFICATE-----\nMIIEKzCCApOgAwIBAgIUVKlwCzNldOvaOyJBSSnb7AKFo44wDQYJKoZIhvcNAQEL\nBQAwJTEjMCEGA1UEAwwaUGFwZXIgb25lLXRpbWUgZGlhZ25vc3RpY3MwHhcNMjYx\nMjIwMjIwNzI2WhcNMjYxMjIxMjIwNzI2WjAlMSMwIQYDVQQDDBpQYXBlciBvbmUt\ndGltZSBkaWFnbm9zdGljczCCAaIwDQYJKoZIhvcNAQEBBQADggGPADCCAYoCggGB\nAKp5MpkNCvr9Vz51S94H88jPGMOx+y0Wo1o7pK5/hyDKl47rCIifKr/EdUIAhgql\ngd30CzrlPDUNo2IdyTB+ew693r7xpOeJz3QxI0nQT1Gnp8+Tadb7rpPjAkXA0h6l\naLkEUXLJQ1zywLdAunLQ1ZGlCZD2pb10ZaMW3k33CuQX9VyoFED9uC3xjHkHXuh4\nMzhSYd5s0gGMOuiOoEDoNzQ82XUJlGYixgQIbSL/69a/evmSyB19Xfn++P5W4uSo\n2Vaqmbb/qT0ZoFmzR5/5IeuvgE0m6puFh33QT311QGATfKQxnMOPOWtvYhP+Kzs5\napS08dXwWvNuz6nV2vP4cTrbUi3i/u6SksQDAva+nTyLz+YLXGj4IU8e3+A0HC/T\nTewGpJV7cfyqO08LX5oG+qYYnl2Ah6piGotNxag2kjUF+JKq3uAKYhAm8IHULWWV\nhWcJbKH48qO2rbGlBidoVATY3zY2eHcdbJk5P+WpCWQ7LZ9M42Zs/9IedC2+zuNg\nLwIDAQABo1MwUTAdBgNVHQ4EFgQU14ERrrhi7bB8njTiks580AVJh6UwHwYDVR0j\nBBgwFoAU14ERrrhi7bB8njTiks580AVJh6UwDwYDVR0TAQH/BAUwAwEB/zANBgkq\nhkiG9w0BAQsFAAOCAYEACWBaybHZD3rBqXvJUXfP2vdGViKe6v0UKYEAaQPZ79Xt\nMBkVf/hUqGOMmKna+MHsPPwE9aYSPm6Nu033X/P02RgxKGyw0hKlcNQFNq0YOKyl\nmA43/hE5sRBKDlhy5Jdi5neLvnBuBCC9SSdahyq+3eY/c1tWHQ3zq5JrxTJOuKkR\n9rPXt4Dk4lZXYCNVmy+rkdt5G7VzpZkoyb6XIrsh4p+Ya3rUPhUxRapixnZrr4zf\nx9hs0JMzYjiTeiAoEvyeggTk8pSlE9eWhdAV/zKQaUl0B21veIsn/itI0B6L3AYT\njl1JgPC8pWJ8uVXqV4ssWL4MhCodcZm1PoEQXKPTQ8lfYsFo5Tw6zksm+b0qarjX\nuwNiSffxGBkYIMPW1fwZT7CscSZGd+m4Lon3OgOSgaGkBTolZyAjvyIvvklV0nod\nu63ZO9vMaOyWhi54nNbIG+VhSInqwKLMshtiMR8+ESvtNDGYwS3flvqg1zhxeIrD\n7+654zNlqPMropm0aFvj\n-----END CERTIFICATE-----\n"
+def save_encrypted_screen(desktop,label):
+    import gzip
+    if label not in {"initial","failure"}:raise ValueError()
+    directory=Path(os.environ["RUNNER_TEMP"])/"rad-paper-private-screen"
+    directory.mkdir(mode=0o700,exist_ok=True)
+    with tempfile.TemporaryDirectory() as folder:
+        certificate=Path(folder)/"recipient.pem"
+        certificate.write_text(SCREEN_CERT)
+        packed=gzip.compress(desktop.screenshot(),compresslevel=6,mtime=0)
+        result=subprocess.run(["openssl","cms","-encrypt","-binary","-aes-256-cbc","-outform","DER",str(certificate)],
+                              input=packed,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,check=True,timeout=10)
+        (directory/(label+".cms")).write_bytes(result.stdout)
 def diagnostic(ls,stage):
     phrases=("Configure","Settings","Global Configuration","Configuration","API","API Settings","Read-Only API","Socket port","Trusted IP Addresses","Allow connections from localhost only","OK","Apply","Cancel","IB Gateway","Paper Trading","Connections","General","Status")
     safe={phrase:matches(ls,phrase)[:8] for phrase in phrases if matches(ls,phrase)}
@@ -160,6 +173,7 @@ def change_read_only(desktop,guard):
         time.sleep(1)
         recent=words(desktop)
     diagnostic(recent,"initial")
+    save_encrypted_screen(desktop,"initial")
     readonly=unique(recent,"Read-Only API")
     if readonly is None:
         def api_tree(lines):
@@ -256,7 +270,10 @@ def main():
                             desktop=RFB(port);break
                         except OSError:time.sleep(.5)
                     if desktop is None:raise UIError("private_desktop_unavailable")
-                    changed=change_read_only(desktop,guard)
+                    try:changed=change_read_only(desktop,guard)
+                    except UIError:
+                        save_encrypted_screen(desktop,"failure")
+                        raise
                     if not changed:raise UIError("setting_change_not_observed")
                     print("PAPER_GATEWAY_SETTING=checkbox_toggled_via_official_settings",flush=True)
                 finally:
