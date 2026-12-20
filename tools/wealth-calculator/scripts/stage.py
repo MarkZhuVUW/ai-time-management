@@ -36,7 +36,8 @@ shutil.copyfile(target / 'index.html', target / 'overview.html')
 (target / 'release.json').write_text(json.dumps({'version': version, 'worker': f'sw-{version}.js'}))
 files = [f'assets/{version}/{name}' for name in PAGES + ASSETS]
 types = {'.html': 'text/html; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8'}
-bundle = {name: {'body': (target / name).read_text(), 'type': types[Path(name).suffix]} for name in files}
+# Put the two pages last so their shared updater remains in the gzip window.
+bundle = {name: {'body': (target / name).read_text(), 'type': types[Path(name).suffix]} for name in reversed(files)}
 alphabet = ''.join(chr(i) for i in range(33, 127) if i not in (34, 92, 96))
 def encode91(data):
     b = n = 0
@@ -57,7 +58,11 @@ def encode91(data):
             out.append(alphabet[b // 91])
     return ''.join(out)
 packed = encode91(gzip.compress(json.dumps(bundle, ensure_ascii=False, separators=(',', ':')).encode('utf-8'), mtime=0))
-worker = (SITE / 'sw.js').read_text().replace('__RELEASE__', version).replace('__FILES__', json.dumps(files)).replace('__BUNDLE_GZIP__', packed)
+# Strip standalone comments and indentation from the worker template only.
+# Never rewrite the bundled release assets.
+template = '\n'.join(line.strip() for line in (SITE / 'sw.js').read_text().splitlines()
+                     if line.strip() and not line.lstrip().startswith(('//', '/* Generated')))
+worker = template.replace('__RELEASE__', version).replace('__FILES__', json.dumps(files)).replace('__BUNDLE_GZIP__', packed)
 print(f'Offline worker: {len(worker.encode())} bytes; raw bundle: {sum(len(v["body"].encode()) for v in bundle.values())} bytes')
 (target / 'sw.js').write_text(worker)
 (target / f'sw-{version}.js').write_text(worker)

@@ -6,6 +6,19 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 
+REQUIRED_SITE_FILES = frozenset({
+    "index.html", "style.css", "model.mjs", "holidays.mjs", "app.mjs", "pwa.mjs",
+    "gtfs.mjs", "gtfs-worker.mjs", "realtime.mjs", "realtime-config.mjs",
+    "manifest.webmanifest", "icon.svg", "sw.js",
+})
+OPTIONAL_SITE_FILES = frozenset({"schedule.json"})
+
+
+def verify_site_assets(names):
+    if not REQUIRED_SITE_FILES <= set(names) <= REQUIRED_SITE_FILES | OPTIONAL_SITE_FILES:
+        raise ValueError("Unexpected Ferry staged assets")
+
+
 REMOTE = r'''
 import base64,json,os,pathlib,re,subprocess,sys,time
 from urllib.request import urlopen
@@ -33,8 +46,9 @@ root.mkdir(exist_ok=True,mode=0o755)
 site=root/"site"
 site.mkdir(exist_ok=True,mode=0o755)
 if site.is_symlink():raise RuntimeError("Unexpected site link")
-allowed={"index.html","style.css","model.mjs","holidays.mjs","app.mjs","gtfs.mjs","gtfs-worker.mjs","realtime.mjs","realtime-config.mjs","manifest.webmanifest","icon.svg","sw.js","schedule.json"}
-if not set(data["files"])<=allowed or not allowed-{"schedule.json"}<=set(data["files"]):raise RuntimeError("Unexpected assets")
+required=set(__REQUIRED_SITE_FILES__)
+optional=set(__OPTIONAL_SITE_FILES__)
+if not required <= set(data["files"]) <= required | optional:raise RuntimeError("Unexpected assets")
 for name,encoded in data["files"].items():
     raw=base64.b64decode(encoded,validate=True)
     if len(raw)>4_000_000:raise RuntimeError("Oversized asset")
@@ -123,17 +137,25 @@ def main():
     root=Path(__file__).resolve().parents[1]
     stage=Path(os.environ["FERRY_STAGE"])
     data={"host":host,"key":key,"proxy":base64.b64encode((root/"deploy/proxy.py").read_bytes()).decode(),"files":{p.name:base64.b64encode(p.read_bytes()).decode() for p in stage.iterdir() if p.is_file()}}
+    verify_site_assets(data["files"])
+    script = (REMOTE.replace("__REQUIRED_SITE_FILES__", repr(sorted(REQUIRED_SITE_FILES)))
+              .replace("__OPTIONAL_SITE_FILES__", repr(sorted(OPTIONAL_SITE_FILES)))
+              .replace("__DATA__", repr(json.dumps(data))))
     with tempfile.TemporaryDirectory() as folder:
         identity=Path(folder)/"operator";known=Path(folder)/"known_hosts"
         identity.write_text(os.environ["RAD_OCI_ADMIN_SSH_KEY"].rstrip()+"\n");identity.chmod(0o600)
         known.write_text(os.environ["RAD_DEPLOY_KNOWN_HOSTS"])
-        result=subprocess.run(["ssh","-i",str(identity),"-o","BatchMode=yes","-o","IdentitiesOnly=yes","-o","StrictHostKeyChecking=yes","-o","UserKnownHostsFile="+str(known),"-o","ConnectTimeout=15","ubuntu@"+str(private),"sudo -n python3 -"],input=REMOTE.replace("__DATA__",repr(json.dumps(data))).encode(),stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=420)
+        result=subprocess.run(["ssh","-i",str(identity),"-o","BatchMode=yes","-o","IdentitiesOnly=yes","-o","StrictHostKeyChecking=yes","-o","UserKnownHostsFile="+str(known),"-o","ConnectTimeout=15","ubuntu@"+str(private),"sudo -n python3 -"],input=script.encode(),stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=420)
         if result.returncode:raise RuntimeError("Ferry remote installation failed (private diagnostic withheld)")
         print("Isolated remote installation successful",flush=True)
     for _ in range(18):
         try:
             with urlopen("https://"+host+"/",timeout=10) as r:
                 if b"Ferry Express" not in r.read(200000):raise RuntimeError("Unexpected ferry page")
+            for name in ("pwa.mjs", "sw.js"):
+                with urlopen("https://"+host+"/"+name,timeout=10) as r:
+                    if r.read(200000) != (stage/name).read_bytes():
+                        raise RuntimeError("Unexpected deployed Ferry asset: "+name)
             with urlopen("https://"+host+"/ferry-realtime",timeout=25) as r:feeds=json.load(r)
             for name in ("trips","alerts"):
                 feed=feeds[name];stamp=float(feed["header"]["timestamp"])
