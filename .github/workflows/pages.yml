@@ -207,11 +207,6 @@ jobs:
       - name: Ferry — staged offline release contract
         if: needs.plan.outputs.ferry == 'true'
         run: python3 tools/ferry-dashboard/tests/test_stage.py
-      - name: Stage Ferry Express
-        if: needs.plan.outputs.ferry == 'true'
-        env:
-          FERRY_REALTIME_URL: ${{ secrets.FERRY_REALTIME_URL || vars.FERRY_REALTIME_URL }}
-        run: python3 tools/ferry-dashboard/scripts/stage.py dist/ferry-dashboard
       - name: Wealth L1 — unit and model regressions
         if: needs.plan.outputs.wealth == 'true'
         run: node --test tools/wealth-calculator/calculator.test.mjs tools/wealth-calculator/sensitivity.unit.test.mjs
@@ -231,7 +226,7 @@ jobs:
           python tools/portfolio/tests/check_static.py
           python tools/portfolio/tests/browser.py --engine all
       - name: Download previous successful Pages release
-        if: github.event_name != 'pull_request' && (needs.plan.outputs.wealth != 'true' || needs.plan.outputs.portfolio != 'true' || needs.plan.outputs.ferry != 'true')
+        if: github.event_name != 'pull_request' && (needs.plan.outputs.wealth != 'true' || needs.plan.outputs.portfolio != 'true')
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: github-pages
@@ -239,7 +234,7 @@ jobs:
           github-token: ${{ github.token }}
           run-id: ${{ needs.plan.outputs.baseline_run }}
       - name: Preserve unselected published projects
-        if: github.event_name != 'pull_request' && (needs.plan.outputs.wealth != 'true' || needs.plan.outputs.portfolio != 'true' || needs.plan.outputs.ferry != 'true')
+        if: github.event_name != 'pull_request' && (needs.plan.outputs.wealth != 'true' || needs.plan.outputs.portfolio != 'true')
         env:
           NEED_WEALTH: ${{ needs.plan.outputs.wealth }}
           NEED_PORTFOLIO: ${{ needs.plan.outputs.portfolio }}
@@ -251,7 +246,6 @@ jobs:
           projects=()
           [[ "$NEED_WEALTH" == true ]] || projects+=(wealth-calculator)
           [[ "$NEED_PORTFOLIO" == true ]] || projects+=(portfolio)
-          [[ "$NEED_FERRY" == true ]] || projects+=(ferry-dashboard)
           python3 .github/scripts/pages_plan.py --restore previous-pages/artifact.tar --projects "${projects[@]}"
       - name: Assemble and verify shared public release
         if: github.event_name != 'pull_request'
@@ -265,11 +259,11 @@ jobs:
             <title>AI 效率工具</title>
           </head>
           <body>
-            <main><h1>AI 效率工具</h1><a href="./wealth-calculator/">澳新复利计算器</a> · <a href="./ferry-dashboard/">Ferry Express</a></main>
+            <main><h1>AI 效率工具</h1><a href="./wealth-calculator/">澳新复利计算器</a></main>
           </body>
           </html>
           HTML
-          python -c "from pathlib import Path; assert {x.name for x in Path('dist').iterdir()} == {'index.html','wealth-calculator','portfolio','ferry-dashboard'}; assert not any(x.is_symlink() for x in Path('dist').rglob('*'))"
+          python -c "from pathlib import Path; assert {x.name for x in Path('dist').iterdir()} == {'index.html','wealth-calculator','portfolio'}; assert not any(x.is_symlink() for x in Path('dist').rglob('*'))"
       - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4
         if: github.event_name != 'pull_request'
         with:
