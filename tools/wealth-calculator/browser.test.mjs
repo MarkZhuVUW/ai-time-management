@@ -220,10 +220,11 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
 });
 async function assertMain(page,expected){
  await ready(page);
- for(const field of ["currency","metric","snapshotYear","cashYear","detailRoute"]){
+ for(const field of ["currency","snapshotYear","cashYear","detailRoute"]){
   assert.equal(await page.locator("#"+field).inputValue(),String(expected[field]),field);
  }
  assert.equal(await page.locator("#real").isChecked(),expected.real);
+ assert.equal(await page.locator("#metric").count(),0);
 }
 test("staged UI: refresh, cross-tab state, full JSON export/import, personal defaults and invalid import",{timeout:120000},async()=>{
  const server=createServer(async(req,res)=>{
@@ -403,7 +404,7 @@ test("staged UI: refresh, cross-tab state, full JSON export/import, personal def
   await page.locator("#themeToggle").click();
   await waitSaved(page,"theme","light");
   await page.locator("#makeBaseline").click();
-  const mainView={currency:"USD",metric:"stock",snapshotYear:10,cashYear:7,detailRoute:3,real:true};
+  const mainView={currency:"USD",snapshotYear:10,cashYear:7,detailRoute:3,real:true};
   await page.reload();await assertMain(page,mainView);
   assert.equal(await page.locator("html").getAttribute("data-theme"),"light");
   assert.ok(Math.abs(Number(await page.locator('[data-key="base"]').inputValue())-123456)<1e-6);
