@@ -386,7 +386,7 @@ export function renderAssetAnalytics(target,route,parameters,views){
  const make=(name,key,color)=>series(name,color,route.annual.map(a=>scale(a[key]??0,a.year,10000)));
  const assets=[["IBKR / 股票","stock",0],["KiwiSaver","ks",1],["AU Super","au",3],["当地房产","home",4],["中国资产","china",5],["购房预留现金","housingCash",6]].filter(([,key])=>key!=="housingCash"||route.annual.some(a=>a.housingCash>0)).map(([name,key,j])=>make(name,key,palette[j]??"#0b7285"));
  const value=key=>scale(row[key]??0,i,10000);
- updateContent(target, allocation(assets,i,unit,value("total"),value("debt"),value("short"))+analyticPlot("年度正资产构成",unit,assets,labels,i,"area")+analyticPlot("累计投资税及税后 Super 供款",unit,[make("投资税","cumInvestmentTax",palette[4]),make("税后供款","cumNcc",palette[1])],labels,i));
+ updateContent(target, allocation(assets,i,unit,value("total"),value("debt"),value("short"))+analyticPlot("年度正资产构成",unit,assets,labels,i,"area")+analyticPlot("净资产与可动用金融资产",unit,[make("净资产","total",palette[0]),make("可动用金融资产","liquid",palette[1])],labels,i)+analyticPlot("累计投资税及税后 Super 供款",unit,[make("投资税","cumInvestmentTax",palette[4]),make("税后供款","cumNcc",palette[1])],labels,i));
 }
 
 const cashItems = [
