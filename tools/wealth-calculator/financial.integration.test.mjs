@@ -219,7 +219,7 @@ test("fixed real retirement spending and family-gift expiry use independent time
  }
 });
 
-test("cash flow chart reconciles each signed year to the household ledger across synthetic routes and FX/CPI",async()=>{
+test("cash flow chart reconciles each signed monthly average to the household ledger across synthetic routes and FX/CPI",async()=>{
  const {cashAllocationData}=await import("./site/view.mjs");
  for(const [name,patch] of scenarios){
   const p=ready(patch),results=routeDefs.map(r=>simulate(p,r));
@@ -227,9 +227,9 @@ test("cash flow chart reconciles each signed year to the household ledger across
    const data=cashAllocationData(results,p,{currency,real});
    for(const [i,r] of results.entries()){
     assert.equal(data[i].annual.length,p.years+1);
-    assert.ok(data[i].annual[0].every(v=>v===0));
+    assert.ok([data[i].annual[0],data[i].received[0],data[i].spent[0]].every(row=>row.every(v=>v===0)));
     for(let y=1;y<=p.years;y++){
-     const rows=r.months.slice((y-1)*12,y*12),total=f=>rows.reduce((n,m)=>n+f(m)*fx/(real?(1+p.inflation/100)**m.year:1),0);
+     const rows=r.months.slice((y-1)*12,y*12),total=f=>rows.reduce((n,m)=>n+f(m)*fx/(real?(1+p.inflation/100)**m.year:1),0)/12;
      const [salary,employer,rent,other,tax,mortgage,housing,life,kiwi,superIn,stock,short]=data[i].annual[y],label=name+" "+r.id+" "+y;
      close(salary,total(m=>m.gross),label+" gross");
      close(employer,total(m=>m.employer),label+" employer");
@@ -244,23 +244,36 @@ test("cash flow chart reconciles each signed year to the household ledger across
      close(stock,-total(m=>m.dca),label+" actual stock net flow");
      close(short,total(m=>m.cashShort),label+" unfunded or repaid cash balance");
      close(data[i].annual[y].reduce((a,b)=>a+b,0),0,label+" income equals allocated cash");
+     const inFlow=data[i].received[y],outFlow=data[i].spent[y];
+     assert.ok([...inFlow,...outFlow].every(v=>v>=0&&Number.isFinite(v)));
+     close(inFlow.reduce((a,b)=>a+b,0),outFlow.reduce((a,b)=>a+b,0),label+" incoming plus unfunded equals expense and deposits");
+     // Independent gross-side references ensure netting does not hide an investment
+     // withdrawal, tax refund or previous gap repayment in a mixed year.
+     const amounts=[m=>m.gross,m=>m.employer,m=>m.rent,m=>m.otherIncome+m.gift+m.dividendCash+m.kiwiPension+m.superPension,
+       m=>-(m.tax+m.ibkrTax+m.employee+m.employer+m.ncc-m.kiwiIn-m.auIn),m=>-m.mortgage-m.extra,
+       m=>-m.propertyCost-m.ownRent,m=>-m.life-m.cashSpecial,m=>-m.kiwiIn,m=>-m.auIn,m=>-m.dca,m=>m.cashShort];
+     amounts.forEach((amount,j)=>{
+       close(inFlow[j],total(m=>Math.max(0,amount(m))),label+" gross source "+j);
+       close(outFlow[j],total(m=>Math.max(0,-amount(m))),label+" gross use "+j);
+       close(inFlow[j]-outFlow[j],data[i].annual[y][j],label+" signed monthly trend "+j);
+     });
     }
    }
   }
  }
 });
 
-test("cash allocation uses closed-form annual totals, keeps sale proceeds and internal retirement taxes separate",async()=>{
+test("cash allocation uses closed-form monthly averages, keeps sale proceeds and internal retirement taxes separate",async()=>{
  const {cashAllocationData}=await import("./site/view.mjs");
  const p=ready({home:310000,loan:1550,pay:600,freq:12,years:1,stock:10000,rentIn:100,nzLife:250,ks:45000},simple);
  const results=routeDefs.map(r=>simulate(p,r));
  const values=cashAllocationData(results,p,{currency:"NZD",real:false})[0].annual[1];
- close(values[2],100*52*.9,"actual rent after vacancy");
- close(values[5],-1550,"three mortgage installments");
- close(values[7],-3000,"twelve payments for living");
+ close(values[2],100*52*.9/12,"actual rent after vacancy");
+ close(values[5],-1550/12,"three mortgage installments");
+ close(values[7],-3000/12,"twelve payments for living");
  close(values[8],0,"existing KiwiSaver balance not fresh contribution");
  close(values[4],0,"existing KiwiSaver internal investment tax not household cash expense");
- close(values[10],-(100*52*.9-1550-3000),"cash-funded investment");
+ close(values[10],-(100*52*.9-1550-3000)/12,"cash-funded investment");
  const transfer=ready({home:560000,loan:0,years:2,sellNZ:0,sellAU:0,move:0,nzRent:0,auRent:0,ks:40000,stock:0},simple);
  const moved=routeDefs.map(r=>simulate(transfer,r));
  const totals=cashAllocationData(moved,transfer,{currency:"NZD",real:false});
@@ -268,4 +281,28 @@ test("cash allocation uses closed-form annual totals, keeps sale proceeds and in
  close(totals[1].annual[1][10],0,"sale invested as asset transfer, not paycheck DCA");
  assert.ok(moved[2].months.some(m=>m.kiwiToSuper>0));
  close(totals[2].annual[1][9],0,"retirement transfer isn't fresh Super contribution");
+});
+
+
+test("monthly cash allocation separates deposits, withdrawals and unfunded bills, including retirement",async()=>{
+ const {cashAllocationData,renderCash}=await import("./site/view.mjs");
+ const p=ready({years:1,fiYears:1,fiWorkYears:0,fiRoute:0,fiLife:1000,stock:3500},simple);
+ const retired=simulateRetirement(p),data=cashAllocationData([retired],p,{currency:"NZD",real:false})[0];
+ close(data.received[1][0],0,"retired no wages");
+ close(data.received[1][10],3500/12,"retirement portfolio withdrawals");
+ close(data.received[1][11],8500/12,"remaining bills unfunded");
+ close(data.spent[1][7],1000,"monthly living expense");
+ close(data.spent[1][10],0,"withdrawals never counted as allocation outflow");
+ const zero={gross:0,employer:0,rent:0,otherIncome:0,gift:0,dividendCash:0,kiwiPension:0,superPension:0,tax:0,ibkrTax:0,employee:0,ncc:0,kiwiIn:0,auIn:0,mortgage:0,extra:0,ownRent:0,propertyCost:0,life:100,cashSpecial:0,cashShort:0};
+ const mixed={id:"A",annual:[{year:0},{year:1}],months:Array.from({length:12},(_,i)=>({...zero,year:(i+1)/12,gross:i<6?300:0,dca:i<6?200:-100}))};
+ const flows=cashAllocationData([mixed],p,{currency:"NZD",real:false})[0];
+ close(flows.spent[1][10],100,"six monthly deposits spread across the full year");
+ close(flows.received[1][10],50,"six monthly withdrawals remain visible as income source");
+ close(flows.annual[1][10],-50,"signed net is available but never used for pie");
+ const target={cashVisuals:{}};
+ renderCash(target,[mixed],1,p,{currency:"NZD",real:false,detailRoute:0});
+ assert.match(target.cashVisuals.innerHTML,/IBKR 定投 <b>100\.0 · 50\.0%/);
+ assert.match(target.cashVisuals.innerHTML,/IBKR 提款 <b>50\.0/);
+ assert.match(target.cashVisuals.innerHTML,/支出及投入合计 <b>200\.0/);
+ assert.match(target.cashVisuals.innerHTML,/收入及提款合计 <b>200\.0/);
 });

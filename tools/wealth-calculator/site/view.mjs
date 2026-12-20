@@ -279,18 +279,21 @@ export function analyticPlot(name,unit,sets,labels,selected,kind="line",position
  const svg='<svg viewBox="0 0 '+w+' '+h+'" fill="var(--muted)" font-size="'+(compact?14:11)+'"><g>'+grid+'</g><g>'+ticks+'</g>'+cursor+'<g>'+marks+'</g></svg>';
  return frame(name,unit,scrubPlot(name,unit,svg,seriesPoints(labels,plotEntries(sets),x),{start:t,end:b,initial:selected,colors:sets.map(s=>s.color),line:kind==="line"})+legend(sets,selected));
 }
-function allocation(sets,i,unit,net,debt,short){
+function allocationRing(sets,i,unit,label,centre,empty,compact=false){
  const vals=sets.map(s=>Math.max(0,s.values[i])),total=vals.reduce((a,b)=>a+b,0);
  const rings=pie().sort(null)(vals).map((slice,j)=>slice.value?'<path d="'+arc().innerRadius(49.5).outerRadius(70.5)(slice)+'" transform="translate(80 80)" fill="'+sets[j].color+'"/>':"").join("");
- const svg='<svg viewBox="0 0 160 160"><circle cx="80" cy="80" r="60" fill="none" stroke="var(--line)" stroke-width="21"/>'+rings+'<text x="80" y="76" text-anchor="middle" fill="var(--muted)" font-size="11">正资产合计</text><text x="80" y="94" text-anchor="middle" fill="var(--ink)" font-size="15" font-weight="700">'+format(total,1)+'</text></svg>';
+ const svg='<svg viewBox="0 0 160 160"><circle cx="80" cy="80" r="60" fill="none" stroke="var(--line)" stroke-width="21"/>'+rings+'<text x="80" y="76" text-anchor="middle" fill="var(--muted)" font-size="11">'+centre+'</text><text x="80" y="94" text-anchor="middle" fill="var(--ink)" font-size="15" font-weight="700">'+(compact?axisNumber.format(total):format(total,1))+'</text></svg>';
  const points=[],ringColors=[];let turn=0;
  vals.forEach((value,j)=>{
   const share=total?value/total:0;
   if(share>0){points.push([turn,sets[j].name,[["金额",value],["占比",format(share*100,1)+"%"]]]);ringColors.push(sets[j].color); }
   turn+=share;
  });
- if(!points.length)points.push([0,"无正资产",[["金额",0]]]);
- return frame("所选年份资产配置",unit,'<div class="allocation">'+scrubPlot("正资产配置比例",unit,svg,points,{axis:"ring",colors:ringColors})+'<div class="analytics-legend">'+sets.map((s,j)=>'<span><i style="background:'+s.color+'"></i>'+s.name+' <b>'+format(vals[j],1)+' · '+format(total?vals[j]/total*100:0,1)+'%</b></span>').join("")+'</div></div><div class="analytics-legend"><span>房贷 <b>'+format(debt,1)+'</b></span><span>未融资缺口 <b>'+format(short,1)+'</b></span><span>净资产 <b>'+format(net,1)+'</b></span></div>');
+ if(!points.length)points.push([0,empty,[["金额",0]]]);
+ return '<div class="allocation">'+scrubPlot(label,unit,svg,points,{axis:"ring",colors:ringColors})+'<div class="analytics-legend">'+sets.map((s,j)=>'<span><i style="background:'+s.color+'"></i>'+s.name+' <b>'+format(vals[j],1)+' · '+format(total?vals[j]/total*100:0,1)+'%</b></span>').join("")+'</div></div>';
+}
+function allocation(sets,i,unit,net,debt,short){
+ return frame("所选年份资产配置",unit,allocationRing(sets,i,unit,"正资产配置比例","正资产合计","无正资产")+'<div class="analytics-legend"><span>房贷 <b>'+format(debt,1)+'</b></span><span>未融资缺口 <b>'+format(short,1)+'</b></span><span>净资产 <b>'+format(net,1)+'</b></span></div>');
 }
 export function renderAssetAnalytics(target,route,parameters,views){
  if(!target)return;const scale=moneyScale(parameters,views.currency,views.real),unit="万 "+views.currency+(views.real?" · 今天购买力":""),labels=route.annual.map(a=>a.year),i=views.snapshotYear??parameters.years,row=route.annual[i];
@@ -326,23 +329,43 @@ const cashCategories=[
  ["未融资 / 回补缺口","#c678ac",m=>m.cashShort],
 ];
 
+// Split positive and negative flows before averaging. A year containing both
+// deposits and withdrawals must show both uses and sources, not just the net.
 export function cashAllocationData(results,parameters,{currency,real}){
  const scale=moneyScale(parameters,currency,real);
+ const zero=()=>Array.from({length:parameters.years+1},()=>cashCategories.map(()=>0));
  return results.map(({id,months})=>{
-   const annual=Array.from({length:parameters.years+1},()=>cashCategories.map(()=>0));
-   for(const [i,m] of months.entries())cashCategories.forEach(([, ,amount],j)=>{annual[Math.floor(i/12)+1][j]+=scale(amount(m),m.year);});
-   return {id,annual};
+   const received=zero(),spent=zero();
+   for(const [i,m] of months.entries())cashCategories.forEach(([, ,amount],j)=>{
+     const signed=amount(m),value=scale(Math.abs(signed)<1e-8?0:signed,m.year)/12,y=Math.floor(i/12)+1;
+     (value>=0?received:spent)[y][j]+=Math.abs(value);
+   });
+   const annual=received.map((row,y)=>row.map((v,j)=>v-spent[y][j]));
+   return {id,annual,received,spent};
  });
 }
+const cashSource=(name,i)=>i===4?"税费退回":i===10?"IBKR 提款":i===11?"未融资缺口（非收入）":name;
+const cashUse=(name,i)=>i===10?"IBKR 定投":i===11?"回补缺口":name;
+const cashTotal=values=>values.reduce((a,b)=>a+b,0);
 
 export function renderCash(elements,results,year,parameters,views){
- const data=cashAllocationData(results,parameters,views),route=views.detailRoute??0;
- const labels=results[0].annual.map(a=>a.year+"年"),unit=views.currency+"/年"+(views.real?" · 今天购买力":"");
- const selected=cashCategories.map(([name,color],i)=>series(name,color,data.map(r=>r.annual[year][i])));
- const trend=cashCategories.map(([name,color],i)=>series(name,color,data[route].annual.map(values=>values[i])));
- const compare=analyticPlot("所选年份现金流分配 · 第 "+year+" 年",unit,selected,data.map(r=>r.id),route,"stack",null,true)
-   .replace(/<div class="analytics-legend">[\s\S]*?<\/div>/,'<div class="analytics-legend">'+selected.map(s=>'<span><i style="background:'+s.color+'"></i>'+s.name+'</span>').join("")+'</div>');
- updateContent(elements.cashVisuals,(year===0?compare.replace("</article>",'<p class="muted">第 0 年为模拟起点，尚无现金流。</p></article>'):compare)+analyticPlot("逐年现金流构成 · "+data[route].id,unit,trend,labels,year,"stack",null,true));
+ const data=cashAllocationData(results,parameters,views)[views.detailRoute??0];
+ const labels=results[0].annual.map(a=>a.year+"年"),unit=views.currency+"/月"+(views.real?" · 今天购买力":"");
+ const incoming=data.received[year],outgoing=data.spent[year],gap=cashCategories.length-1;
+ const uses=cashCategories.map(([name,color],i)=>series(cashUse(name,i),color,[outgoing[i]])).filter(s=>s.values[0]>0);
+ const sources=cashCategories.slice(0,gap).flatMap(([name,color],i)=>i<4||incoming[i]>0?[series(cashSource(name,i),color,[incoming[i]])]:[]);
+ const totals=[["收入及提款合计",cashTotal(incoming.slice(0,gap))],["支出及投入合计",cashTotal(outgoing)],["未融资缺口（非收入）",incoming[gap]]];
+ const summary='<div class="analytics-legend cash-totals">'+totals.map(([name,value])=>'<span>'+name+' <b>'+format(value,1)+'</b></span>').join("")+'</div>';
+ const compare=frame("所选年份月均现金流分配 · "+data.id+" · 第 "+year+" 年",unit,
+   allocationRing(uses,0,unit,"月均现金支出去向","月均支出","无月均支出",true)
+   +'<h4>月均收入及提款</h4>'+legend(sources,0)+summary+(year===0?'<p class="muted">第 0 年为模拟起点，尚无现金流。</p>':""));
+ const trend=cashCategories.flatMap(([name,color],i)=>{
+   if(![4,10,11].includes(i))return [series(name,color,data.annual.map(values=>values[i]))];
+   const credit=series(cashSource(name,i),color,data.received.map(values=>values[i]));
+   const debit=series(cashUse(name,i),color,data.spent.map(values=>-values[i]||0));
+   return i===11?[credit,...(debit.values.some(Boolean)?[debit]:[])]:[...(credit.values.some(Boolean)?[credit]:[]),debit];
+ });
+ updateContent(elements.cashVisuals,compare+analyticPlot("逐年月均现金流构成 · "+data.id,unit,trend,labels,year,"stack",null,true));
 }
 
 export function monthlyCsv(results, parameters, currency="NZD") {

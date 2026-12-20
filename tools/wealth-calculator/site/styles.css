@@ -874,3 +874,5 @@ body{line-height:1.55;font-size:15px;-webkit-text-size-adjust:100%}
 .tax-ratio-table table { width:100%; min-width:0; table-layout:fixed; }
 .tax-ratio-table th,.tax-ratio-table td { white-space:normal; overflow-wrap:anywhere; min-width:0; padding:8px 5px; }
 .tax-ratio-table th:first-child { width:14%; }
+
+.cash-totals{border-top:1px solid var(--line);padding-top:8px;margin-top:8px;grid-template-columns:1fr}.cash-totals span{justify-content:space-between}#cashVisuals .analytic-card h4{margin:12px 0 6px;font-size:.9rem}

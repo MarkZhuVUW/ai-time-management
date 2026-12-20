@@ -101,7 +101,7 @@ test("cash flows and annual asset charts cover every route and horizon with fini
     renderCash(e,results,year,p,{currency,real});
     assert.match(e.cashVisuals.innerHTML,/税前工资/);assert.match(e.cashVisuals.innerHTML,/税费/);
     assert.equal((e.cashVisuals.innerHTML.match(/<svg /g)??[]).length,2);
-    assert.match(e.cashVisuals.innerHTML,/&quot;D&quot;/);
+    assert.match(e.cashVisuals.innerHTML,/data-axis="ring"/);assert.match(e.cashVisuals.innerHTML,/月均收入及提款/);
     assert.ok(!/NaN|Infinity|undefined/.test(e.cashVisuals.innerHTML));
    }
    for(const r of results){
@@ -872,7 +872,7 @@ test("money views and nominal exports share FX, preserve dates/flags and convert
   const e={cashVisuals:{}},detail={};
   renderCash(e,results,1,p,{currency,real:false});
   renderAssetAnalytics(detail,results[0],p,{currency,real:false,snapshotYear:0});
-  assert.ok(e.cashVisuals.innerHTML.includes(currency+"/年"));
+  assert.ok(e.cashVisuals.innerHTML.includes(currency+"/月"));
   assert.equal((e.cashVisuals.innerHTML.match(/<svg /g)??[]).length,2);
   assert.ok(detail.innerHTML.includes("万 "+currency));
   const initial=new Intl.NumberFormat("en-NZ",{minimumFractionDigits:1,maximumFractionDigits:1}).format(p.stock*factor/10000);
