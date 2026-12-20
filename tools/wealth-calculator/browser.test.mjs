@@ -56,6 +56,8 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
   const page=await context.newPage(),errors=[];page.on("pageerror",e=>errors.push(e.message));
   const base="http://127.0.0.1:"+server.address().port+"/";
   await page.goto(base);await ready(page);
+   await page.locator('[aria-label="税务负担对比"]').waitFor({state:"visible"});
+   assert.equal(await page.locator('svg[aria-label="累计投资税走势"]').count(),1);
    assert.equal(await page.locator("nav [data-view]").first().getAttribute("data-view"),"annual");
    assert.deepEqual(await page.locator("nav.page-tabs a").allTextContents(),["年度资产构成","财务自由","参数修改"]);
    assert.equal(await page.locator('nav a[href$="#cash"],nav a[href$="#sensitivity"]').count(),0);

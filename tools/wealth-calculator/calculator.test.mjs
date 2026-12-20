@@ -1110,3 +1110,16 @@ test("negative NZ property growth survives validation and backup; compounds unti
  for(const invalid of [-30.1,30.1])assert.equal(validValue("housegrowth",invalid),false);
  assert.equal(parseInputValue("housegrowth","",defaults,"NZD"),null);
 });
+
+test("tax comparison reconciles monthly investment taxes and respects year and currency",async()=>{
+ const {taxComparisonData}=await import("./site/view.mjs");
+ const p={...defaults,years:2};
+ const routes=routeDefs.map(r=>simulateModel(p,r));
+ const opts={currency:"NZD",real:false,snapshotYear:2};
+ const data=taxComparisonData(routes,p,opts);
+ for(let i=0;i<routes.length;i++){
+  assert.ok(Math.abs(data[i].investment[2]*10000-routes[i].annual[2].cumInvestmentTax)<1e-6);
+  assert.ok(taxComparisonData(routes,p,{...opts,snapshotYear:0})[i].totals.every(v=>v===0));
+  assert.ok(Math.abs(taxComparisonData(routes,p,{...opts,currency:"AUD"})[i].investment[2]*p.fx-data[i].investment[2])<1e-8);
+ }
+});

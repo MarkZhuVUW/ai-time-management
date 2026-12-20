@@ -31,6 +31,7 @@ Prefer many inexpensive focused assertions; only cross-component risks need inte
 | Feature | L1 | L2 | L3 |
 |---|---|---|---|
 | A/B/C/D projections, housing, tax, pension | formulas and invariants | monthly ledger/annual balance, A/B bridge | change inputs and route comparison |
+| Tax comparison | monthly tax aggregation and zero-year boundary | all routes reconcile investment tax | visible tax comparison charts |
 | Global FX, real display, native currency | conversions/rounding | engine-to-view and CSV | switch currencies, cross-page sync, reload |
 | Cash flow/mortgage & annual charts | existing finance calculations | tables and annual data | real tab clicks, chart presence, snapshot changes, invalid inputs |
 | Sensitivity | bounded levels, immutable patches, ties, cache, matrix orientation | real-engine baseline and stressed matrix, converted display | navigate dedicated tab, inspect, change currency/year, refresh/history/offline, saved-input integrity |

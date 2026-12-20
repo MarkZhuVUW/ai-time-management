@@ -236,6 +236,7 @@ export function renderOverview(elements, results, parameters, options) {
       ];
     }),
   ));
+  elements.comparison.insertAdjacentHTML("beforeend", taxComparisonMarkup(results,parameters,options));
   renderChart(elements.chart, results, parameters, options);
 }
 
@@ -434,3 +435,26 @@ export function waterfallSteps(pairs){let running=0;const rows=pairs.map(([name,
 export function waterfall(pairs,unit){const rows=waterfallSteps(pairs),max=Math.max(1,...rows.flatMap(r=>[Math.abs(r.start),Math.abs(r.end)])),x=v=>260+150*v/max;return frame("A/B 净资产差额瀑布图",unit,'<svg role="img" aria-label="A/B 差额归因瀑布图" viewBox="0 0 480 '+(rows.length*31+12)+'" fill="var(--muted)" font-size="11"><path d="M260 0 V'+rows.length*31+'" stroke="var(--line)"/>'+rows.map((r,i)=>'<text x="4" y="'+(i*31+19)+'">'+r.name+'</text><rect x="'+Math.min(x(r.start),x(r.end))+'" y="'+(i*31+5)+'" width="'+Math.abs(x(r.end)-x(r.start))+'" height="17" fill="'+(i===rows.length-1?'#3e8de5':r.value<0?'#d97587':'#19a889')+'"><title>'+format(r.value,1)+'</title></rect><text x="476" y="'+(i*31+19)+'" text-anchor="end">'+format(r.value,1)+'</text>').join("")+'</svg>');}
 
 export function retirementVariants(p,baseline,run){return [baseline,...[1,3,5].filter(extra=>baseline.workYears+extra<=100).map(extra=>run({...p,fiWorkYears:baseline.workYears+extra}))];}
+
+const taxCategories=[["工资税及 ACC","tax"],["股票投资税（FIF / CGT / 股息）","ibkrTax"],["NZ 退休金投资税","nzPensionTax"],["AU Super 投资税","superTax"],["AU Super 供款税","fundTax"],["Division 293","division293"],["Division 296","div296"]];
+export function taxComparisonData(results,parameters,{currency,real,snapshotYear}){
+ const scale=moneyScale(parameters,currency,real);
+ return results.map(route=>{
+  const totals=taxCategories.map(()=>0),investment=[0];let running=0;
+  for(const [i,row] of route.months.entries()){
+   const amounts=taxCategories.map(([,key])=>scale(row[key]??0,row.year,10000));
+   if(i<snapshotYear*12)amounts.forEach((value,j)=>totals[j]+=value);
+   running+=amounts[1]+amounts[2]+amounts[3]+amounts[6];
+   if((i+1)%12===0)investment.push(running);
+  }
+  return {id:route.id,color:route.color,totals,investment};
+ });
+}
+function taxComparisonMarkup(results,parameters,options){
+ const data=taxComparisonData(results,parameters,options),year=options.snapshotYear;
+ const unit="万 "+options.currency+(options.real?" · 今天购买力":"");
+ const sets=taxCategories.map(([name],i)=>series(name,[...palette,"#64748b"][i],data.map(r=>r.totals[i])));
+ const lines=data.map(r=>series(r.id,r.color,r.investment));
+ const labels=results[0].annual.map(a=>a.year);
+ return '<section aria-label="税务负担对比"><h3>税务负担对比 · 第 '+year+' 年</h3><p class="muted">按实际模拟扣税月份累计；股票投资税包含 FIF 或 CGT 与股息税。仅展示模型已记录税费，不含未单列的 ESCT、印花税及未实现利得潜在税款。</p>'+analyticPlot("各路径累计税费",unit,sets,data.map(r=>r.id),0,"stack").replace(/<div class="analytics-legend">[\s\S]*?<\/div>/,'<div class="analytics-legend">'+sets.map(s=>'<span><i style="background:'+s.color+'"></i>'+s.name+'</span>').join("")+'</div>')+analyticPlot("累计投资税走势",unit,lines,labels,year)+table(["累计税费 · "+unit,...data.map(r=>r.id)],[...taxCategories.map(([name],i)=>[name,...data.map(r=>format(r.totals[i],1))]),["合计",...data.map(r=>format(r.totals.reduce((a,b)=>a+b,0),1))]])+'</section>';
+}
