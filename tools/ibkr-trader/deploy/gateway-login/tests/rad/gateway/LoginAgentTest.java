@@ -113,6 +113,31 @@ public final class LoginAgentTest {
                     && submitted.get() == 0 && user.getText().isEmpty(),
                     "paper login without mode controls fails closed");
 
+                // Some native builds use ordinary buttons for the account
+                // selector. An explicit Paper label or selected toggle is
+                // required after the click; a generic login must not be
+                // sent to an unproven mode.
+                reset("IB Gateway");
+                JButton paperButton = new JButton("Paper Trading");
+                JButton liveButton = new JButton("Live Trading");
+                paperButton.addActionListener(event -> login.setText("Paper Log In"));
+                frame.add(paperButton); frame.add(liveButton); frame.pack();
+                check(LoginAgent.login(id(), "paper-user", "paper-pass", true).equals("awaiting_confirmation")
+                    && submitted.get()==1 && login.getText().equals("Paper Log In"),
+                    "ordinary paper selector establishes mode before submit");
+
+                reset("IB Gateway");
+                frame.add(new JButton("Paper Trading")); frame.add(new JButton("Live Trading")); frame.pack();
+                check(LoginAgent.login(id(), "must-not-type", "must-not-type", true).equals("unsupported_layout")
+                    && submitted.get()==0 && user.getText().isEmpty(),
+                    "ordinary paper selector without proof does not submit");
+
+                reset("IB Gateway");
+                check(LoginAgent.login(id(), "paper-user", "paper-pass", false).equals("awaiting_confirmation"),
+                    "submit before native inline failure");
+                JLabel inlineFailure = new JLabel("Login failed: Passwords are case sensitive.");
+                frame.add(inlineFailure); frame.pack();
+                check(LoginAgent.state().equals("login_rejected"), "inline rejection is recognised without exposing text");
                 for (Window window : Window.getWindows()) window.dispose();
             });
             check(LoginAgent.onUi(() -> EventQueue.isDispatchThread()), "mutations execute on Swing thread");

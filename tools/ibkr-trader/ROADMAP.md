@@ -114,6 +114,24 @@ default-off behind separate private-config opt-ins plus the global halt.
   code change.
 - Release `c881fdc` passed [CI 50667609688](https://github.com/MarkZhuVUW/ai-time-management/actions/runs/50667609688): 335 Python, 81 JS, 97 deploy checks, both browser engines, privacy, Oracle deployment and restricted production HTTPS acceptance. The one-time diagnostic workflow was removed after its approved run; no extra public access or Gateway restart was performed.
 
+## Native Paper login follow-up · 2026-12-21
+
+- A second approved read-only SDK diagnostic found that the native form
+  returned before an API handshake completed. The SDK had no authorized
+  account callback. This is separate from the corrected Paper identity
+  validation and must not be presented as a confirmed broker login.
+- Verify the account-mode selection after clicking either a toggle or a
+  plain native button; do not send Paper credentials into an unproven
+  generic form. Recognize explicit inline rejection labels without exposing
+  native text. A Paper attempt with a returned form, a failed SDK handshake
+  and no verified identity offers manual recovery rather than continuing
+  an indefinite confirmation wait. No automatic credential replay,
+  authentication bypass or broker writes.
+- Synthetic tests cover ordinary mode buttons, mode evidence, inline
+  rejection, returned form recovery, and an already verified SDK identity.
+  The tested bridge refresh and real owner login are separate acceptance
+  gates; execution remains disabled.
+
 ## Product
 
 - Keep the responsive account overview, NZD totals, holdings, quotes, history,

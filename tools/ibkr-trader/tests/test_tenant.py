@@ -669,6 +669,40 @@ class AttendedRecoveryTests(unittest.TestCase):
         self.assertFalse(b.login_info()["broker_pending"])
         self.new_bridge.login.assert_called_once()
 
+    def test_paper_sdk_timeout_and_returned_form_requires_explicit_recovery(self):
+        from rad.tenant import TenantError
+        b=self.bound
+        b.login({"paper":True})
+        self.broker.authenticate.side_effect=TenantError("handshake_timeout","pending")
+        self.bridge.status.return_value=response("login_ready")
+        with self.assertRaises(Rejected):b.verify_login()
+        self.now+=10
+        self.assertEqual(b.status()["state"],"awaiting_confirmation")
+        self.now+=15
+        self.assertEqual(b.status()["state"],"reauth_required")
+        self.assertIn("返回登录窗口",b.status()["message"])
+        self.bridge.login.assert_called_once()
+        self.prepare.assert_not_called()
+        self.broker.close.assert_not_called()
+        self.assertTrue(b.reset_login(self.prepare)["can_submit"])
+        self.prepare.assert_called_once()
+        self.new_bridge.login.assert_not_called()
+
+    def test_paper_returned_form_cannot_block_an_already_verified_sdk_identity(self):
+        from rad.tenant import TenantError
+        b=self.bound
+        b.login({"paper":True})
+        self.broker.authenticate.side_effect=TenantError("handshake_timeout","pending")
+        with self.assertRaises(Rejected):b.verify_login()
+        self.now+=45
+        self.broker.history_identity.return_value="DU123"
+        self.bridge.status.return_value=response("login_ready")
+        self.assertEqual(b.status()["state"],"awaiting_confirmation")
+        self.broker.authenticate.side_effect=None
+        self.broker.authenticate.return_value="DU123"
+        self.assertTrue(b.verify_login()["identity_verified"])
+        self.bridge.login.assert_called_once()
+        self.prepare.assert_not_called()
     def test_busy_window_without_submit_never_claims_phone_challenge(self):
         b=self.bound
         self.bridge.status.return_value=response("awaiting_confirmation")

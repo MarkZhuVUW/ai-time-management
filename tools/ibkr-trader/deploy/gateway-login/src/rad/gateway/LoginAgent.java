@@ -134,11 +134,26 @@ public final class LoginAgent {
             if (owner == null || !gateway(owner)) continue;
             String text = dialog.getTitle();
             for (Component c : visibleComponents(dialog)) if (c instanceof JLabel label) text += " " + label.getText();
-            text = text.toLowerCase(Locale.ROOT);
-            if (text.contains("unrecognized username") || text.contains("invalid username") || text.contains("login failed")
-                    || text.contains("authentication failed") || text.contains("incorrect password")) return dialog;
+            if (rejectedText(text)) return dialog;
         }
         return null;
+    }
+
+    static boolean rejectedText(String raw) {
+        if (raw == null) return false;
+        String text = raw.toLowerCase(Locale.ROOT);
+        return text.contains("unrecognized username") || text.contains("invalid username")
+                || text.contains("login failed") || text.contains("authentication failed")
+                || text.contains("incorrect password") || text.contains("invalid password")
+                || text.contains("incorrect username or password") || text.contains("invalid login");
+    }
+
+    static boolean inlineRejected(List<Component> components) {
+        // Static instructions may contain password guidance. Only classify
+        // explicit rejection wording after an attended submission; never
+        // capture a field, username, credential or arbitrary UI text.
+        return lastSubmit > 0 && components.stream().anyMatch(c ->
+            c instanceof JLabel label && rejectedText(label.getText()));
     }
 
     static String state() {
@@ -146,6 +161,7 @@ public final class LoginAgent {
         Window window = loginWindow();
         if (window != null) {
             List<Component> components = visibleComponents(window);
+            if (inlineRejected(components)) return "login_rejected";
             long users = components.stream().filter(c -> c instanceof JTextField && !(c instanceof JPasswordField)).count();
             long passwords = components.stream().filter(c -> c instanceof JPasswordField).count();
             boolean enabled = components.stream().filter(c -> c instanceof JTextField).allMatch(Component::isEnabled);
@@ -187,11 +203,26 @@ public final class LoginAgent {
         if (paper && modeToggle == null && !paperSubmit) return "unsupported_layout";
         if (!paper && modeToggle == null && (otherToggle != null || paperSubmit))
             return "unsupported_layout";
-        if (modeToggle instanceof JToggleButton toggle && !toggle.isSelected()) toggle.doClick(0);
+        // A plain Swing button has no persistent selected state. Click it
+        // if transitioning, then require independent native mode evidence.
+        if (modeToggle != null && (modeToggle instanceof JToggleButton toggle
+                ? !toggle.isSelected() : paper != paperSubmit)) {
+            if (!modeToggle.isEnabled()) return "unsupported_layout";
+            modeToggle.doClick(0);
+        }
+        // Mode selection may replace the entire native login window.
+        window = loginWindow();
+        if (window == null) return "window_starting";
         components = visibleComponents(window);
         AbstractButton selected = button(components,
             Set.of(paper ? "Paper Trading" : "Live Trading"));
-        if (selected instanceof JToggleButton toggle && !toggle.isSelected())
+        AbstractButton opposite = button(components,
+            Set.of(paper ? "Live Trading" : "Paper Trading"));
+        boolean requestedSelected = selected instanceof JToggleButton toggle && toggle.isSelected();
+        boolean oppositeSelected = opposite instanceof JToggleButton toggle && toggle.isSelected();
+        boolean paperLabel = button(components, Set.of("Paper Log In")) != null;
+        if (oppositeSelected || (selected instanceof JToggleButton && !requestedSelected)
+                || (paper ? !requestedSelected && !paperLabel : paperLabel))
             return "unsupported_layout";
         List<JTextField> users = components.stream().filter(c -> c instanceof JTextField && !(c instanceof JPasswordField))
             .map(c -> (JTextField)c).filter(c -> c.isEnabled() && c.isEditable()).toList();

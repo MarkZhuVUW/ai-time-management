@@ -37,6 +37,8 @@ class BoundBroker:
         self.verified_session=False
         self.attempt_started=None
         self.attempt_uncertain=False
+        self.attempt_error=None
+        self.attempt_returned=False
         self.blocked_since=None
         self.identity_at_loss=False
         self.snapshot_observer=None
@@ -105,6 +107,8 @@ class BoundBroker:
         self.submitted=self.verified_session=self.reauth_required=False
         self.lost_since=self.attempt_started=self.blocked_since=None
         self.attempt_uncertain=self.identity_at_loss=False
+        self.attempt_error=None
+        self.attempt_returned=False
         return {**native,"relogin_ready":True}
     def _session_check(self):
         return {**response("awaiting_confirmation"),"check_session":True,"broker_pending":False}
@@ -120,13 +124,30 @@ class BoundBroker:
                     # A native form after session displacement is not proof
                     # that the old authentication runtime can send a new MFA.
                     self.reauth_required=True
-                if self.reauth_required:return response("reauth_required")
+                if self.reauth_required:
+                    if self.attempt_returned:
+                        return {**response("reauth_required"),"returned_to_form":True,
+                                "message":"IBKR 已返回登录窗口，模拟盘 API 未建立连接。请重新准备登录，不会自动重发。"}
+                    return response("reauth_required")
                 # Offer a manual action even if a stale SDK identity survives.
                 return {**response("window_starting"),"can_relogin":True}
             if self.attempt_started is not None:
                 if native["state"]=="login_rejected":
                     self.broker.close()
                     return self._form_ready(native)
+                # A broker-confirmed native form, repeated attempted SDK
+                # handshake failure and no verified identity are evidence
+                # that this Paper attempt did not finish. Do not conceal it
+                # behind an unconditional phone confirmation timer, nor
+                # automatically reset or resubmit a user's credentials.
+                if (self.login_paper is True and native["state"]=="login_ready"
+                        and self.clock()-self.attempt_started>=25
+                        and self.attempt_error in {"handshake_timeout","sdk_connect_failed"}
+                        and not self.broker.history_identity()):
+                    self.reauth_required=self.attempt_returned=True
+                    event("resident_identity",outcome="returned_form",code=self.attempt_error)
+                    return {**response("reauth_required"),"returned_to_form":True,
+                            "message":"IBKR 已返回登录窗口，模拟盘 API 未建立连接。请重新准备登录，不会自动重发。"}
                 return {**response("awaiting_confirmation"),**self.login_info()}
             if native.get("can_submit"):
                 self.blocked_since=None
@@ -202,6 +223,8 @@ class BoundBroker:
                 self.lost_since=self.blocked_since=None
                 if self.resident:
                     self.attempt_started=self.clock()
+                    self.attempt_error=None
+                    self.attempt_returned=False
                     self.attempt_uncertain=result["state"]=="uncertain"
                     return {**result,**self.login_info()}
             return result
@@ -217,6 +240,8 @@ class BoundBroker:
         self.verified_session=True
         self.lost_since=self.attempt_started=self.blocked_since=None
         self.reauth_required=self.identity_at_loss=self.attempt_uncertain=False
+        self.attempt_error=None
+        self.attempt_returned=False
         if self.on_verified is not None:
             try:self.on_verified()
             except Exception as exc:event("strategy_runner",outcome="ensure_failed",error_type=type(exc).__name__)
@@ -232,6 +257,8 @@ class BoundBroker:
             try:
                 identity=self.broker.authenticate()
             except Rejected as exc:
+                if self.attempt_started is not None:
+                    self.attempt_error=getattr(exc,"code","broker_rejected")
                 if self.resident and self.verified_session and self.account is not None and not self.broker.history_identity() and self.lost_since is None:
                     self.lost_since=self.clock()
                 event("resident_identity",outcome="pending",code=getattr(exc,"code","broker_rejected"),duration_ms=int((self.clock()-started)*1000))

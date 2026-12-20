@@ -627,7 +627,7 @@ async function pollBrokerLogin(){
     const status=await api('/api/gateway-login/status',undefined,8000);
     if(!active())return;
     if(status.state==='reauth_required'||status.can_relogin){
-      pauseBrokerRecovery();return;
+      pauseBrokerRecovery(status.returned_to_form?status.message:undefined);return;
     }
     if(status.check_session&&residentMode){
       verifyRestoredSession();return;
