@@ -287,3 +287,6 @@ verified broker session; login hashing outside the auth lock; captcha
 pre-throttle; Flex/diagnostics requests ignore environment proxies;
 Trade History removed and calendar top-mover labels added per owner
 correction. Execution remains default-off in both modes.
+
+CI verification for this review shipment runs on master push; execution
+remains default-off pending owner Paper/Live acceptance.
