@@ -1,22 +1,39 @@
-# Rad Trader — current read-only roadmap
+# Rad Trader — portfolio and strategy roadmap
 
-Updated 2026-12-07 (Auckland). Latest explicit owner instructions supersede earlier trading plans: temporarily remove trading, provide secure phone access without installing Tailscale, and retain real-time balances, positions and quotes. Owner accepts periodic broker verification and explicitly declined the daily-report alternative.
+Updated 2026-12-20. The owner has authorized a separate Trading Strategies
+feature, superseding the earlier no-trading scope for this new capability.
+Preserve the existing portfolio as read-only: do not change its account
+calculations, authentication, or broker-read behavior. The strategy feature
+starts in Paper Trading only. Live Trading remains disabled pending a separate
+explicit review.
 
 ## Product
 
-- One responsive portfolio overview, NZD totals/cash/leverage, native-currency holdings and available market quotes.
-- Interactive real-history chart and selectable country benchmarks only when documented actual feeds are connected. Keep unavailable states honest.
-- No order ticket, buy/sell, preview, submit, cancel, broker warning acceptance, trading resume or other broker writes. Broker permissions/client and website routes must enforce read-only behavior.
-- Phone opens ordinary HTTPS and logs into this website. No Tailscale phone installation; its existing private CI transport may remain.
-- Protected gateway GUI entry for necessary IBKR authentication and phone approval. Do not copy IBKR Mobile/ChatGPT connector sessions or bypass broker authentication.
+- Keep the responsive account overview, NZD totals, holdings, quotes, history,
+  calendar, ranking, and current read-only account operations unchanged.
+- Add an independently routed Trading Strategies tab, strategy-specific
+  persistence, controls, performance accounting, and Paper Trading execution.
+- Never include virtual strategy allocations in account deposits, account NAV,
+  or existing portfolio performance.
+- No backtesting, fabricated trades, paid services, additional public ports,
+  or deployment during development.
+- Retain ordinary HTTPS access, existing authentication/CSRF protections,
+  and protected Gateway access. Do not bypass broker authentication.
 
-## Delivery gates
+## Delivery gates and progress
 
-1. Remove trading UI and HTTP endpoints; refuse live-enabled config; exclude retired engine/journal from runtime; test authenticated attempts to restore write paths.
-2. Add official IB Gateway/TWS read adapter, account discovery without fabricated ids, NZD validation, balances, positions, real-time/delayed/unavailable quote labels, connection loss and reconnect handling. No order-placement APIs in the client.
-3. Install the official signed-source/hash-pinned gateway/SDK on the existing free host; measure memory, retain the existing app, and avoid paid fallback. Broker/VNC listeners remain private.
-4. Configure ordinary HTTPS, strong independent website login and authenticated gateway verification proxy. Disable trusting Tailscale headers on public requests; keep account data inaccessible before login. No direct public broker or VNC ports.
-5. Owner completes real gateway login/2FA. Verify actual account reads, permissions, quote freshness, restart/re-authentication and phone behavior. A running gateway/login page is not a connected account.
-6. Complete real historical NAV/transfers and properly licensed NZD benchmark feeds; do not relabel sample or price-only data as actual total return.
+1. **Deterministic strategy domain — In progress.** Independent configuration,
+   10-strategy limit, capital ledger, equity, and weighted-return calculations.
+2. **Persistence and API — Not started.** Transactional create limit, owner
+   isolation, lifecycle controls, archival, capital events, and snapshots.
+3. **Paper order execution — Not started.** Verify exchange-specific MOC/MOO
+   rules, add idempotent order tracking and reconciliation, and use an
+   exchange calendar with `America/New_York`.
+4. **UI and charts — Not started.** Add a separate responsive tab, cards,
+   details, trade history, and individual/combined performance history.
+5. **Recovery and acceptance — Not started.** Crash/reconnect recovery,
+   targeted browser tests, full CI, and owner-verified Paper Trading checks.
 
-All code changes need appropriate tests and test-gated deployment. Progress is recorded in root and project PROGRESS.md with exact commits/runs, current limitations and safe resume instructions. No actual securities trades are part of development or acceptance.
+Detailed progress and acceptance gates are in
+[TRADING_STRATEGIES_ROADMAP.md](TRADING_STRATEGIES_ROADMAP.md). No actual
+securities trades or production deployment are part of development acceptance.
