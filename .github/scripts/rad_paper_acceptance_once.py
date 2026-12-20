@@ -165,75 +165,48 @@ def wait_screen(desktop,predicate,stage,attempts=6):
     diagnostic(ls,stage+"_missing")
     raise UIError(stage+"_not_found")
 def change_read_only(desktop,guard):
-    desktop.move(10,desktop.height-10)
-    time.sleep(.7)
-    recent=words(desktop)
-    if not recent:
-        desktop.move(desktop.width-10,desktop.height-10)
-        time.sleep(1)
-        recent=words(desktop)
-    diagnostic(recent,"initial")
-    save_encrypted_screen(desktop,"initial")
-    # The actual native warning dialog blocks the menu. Only click its
-    # Configure API Settings button when both the visible warning and
-    # button match the observed UI, never by unverified coordinate.
     import hashlib
-    if (desktop.width,desktop.height)==(1280,800):
+    desktop.move(10,desktop.height-10)
+    time.sleep(.5)
+    save_encrypted_screen(desktop,"initial")
+    def region_hash(x1,y1,x2,y2):
         rgb=desktop.screenshot().split(b"\n",3)[3]
-        def region_hash(x1,y1,x2,y2):
-            return hashlib.sha256(b"".join(rgb[(y*1280+x1)*3:(y*1280+x2)*3] for y in range(y1,y2))).hexdigest()
-        if region_hash(535,477,670,497)=="6a7aad9501251146a86b296278bd69fcc25e1f815842c42d6d2c28f0d7c61cc0" and region_hash(380,343,900,390)=="53837084a033643e3b4b2418c96e2a6e12acd34d459d2f94b3aa289b73bf8f5e":
-            if not guard():raise UIError("paper_identity_guard_failed")
-            desktop.click(603,488)
-            time.sleep(1.5)
-            recent=words(desktop)
-            diagnostic(recent,"native_warning_configure")
-            # Inspect the actual checkbox state before applying a change.
-            raise UIError("inspect_native_api_settings")
-    readonly=unique(recent,"Read-Only API")
-    if readonly is None:
-        def api_tree(lines):
-            return unique(lines,"API",lambda x,y:x<desktop.width*.50 and y>35)
-        # Recover an already open configuration dialog without closing or
-        # changing unrelated settings. Require visible dialog controls.
-        api=api_tree(recent) if matches(recent,"Cancel") and matches(recent,"OK") else None
-        if api is not None:ls=recent
-        else:
-            menu=unique(recent,"Configure",lambda x,y:y<180)
-            if menu is None:raise UIError("configure_menu_missing")
-            # If the menu is already expanded do not accidentally close it.
-            menu_area=lambda x,y:menu[0]-150<=x<=menu[0]+400 and menu[1]<y<=menu[1]+250
-            settings=unique(recent,"Settings",menu_area)
-            if settings is None:
-                desktop.click(*menu)
-                ls,settings=wait_screen(desktop,lambda lines:unique(lines,"Settings",menu_area) or unique(lines,"Settings"),"configure_settings")
-            desktop.click(*settings)
-            ls,api=wait_screen(desktop,api_tree,"api_tree")
-        below=lambda x,y: abs(x-api[0])<100 and api[1]<y<=api[1]+110
-        sub=unique(ls,"Settings",below)
-        if sub is None:
-            desktop.click(*api);time.sleep(.2);desktop.click(*api)
-            ls,sub=wait_screen(desktop,lambda lines:unique(lines,"Settings",below),"api_settings_tree")
-        desktop.click(*sub)
-        ls,readonly=wait_screen(desktop,lambda lines:unique(lines,"Read-Only API",lambda x,y:x>api[0]),"read_only_checkbox")
-    else:ls=recent
-    if not (matches(ls,"Socket port") or matches(ls,"Trusted IP Addresses") or matches(ls,"Allow connections from localhost only")):
-        diagnostic(ls,"api_settings_screen_not_verified")
-        raise UIError("api_settings_screen_not_verified")
+        return hashlib.sha256(b"".join(rgb[(y*1280+x1)*3:(y*1280+x2)*3] for y in range(y1,y2))).hexdigest()
+    if (desktop.width,desktop.height)!=(1280,800):raise UIError("desktop_geometry_changed")
+    if region_hash(535,477,670,497)=="6a7aad9501251146a86b296278bd69fcc25e1f815842c42d6d2c28f0d7c61cc0" and region_hash(380,343,900,390)=="53837084a033643e3b4b2418c96e2a6e12acd34d459d2f94b3aa289b73bf8f5e":
+        if not guard():raise UIError("paper_identity_guard_failed")
+        desktop.click(603,488)
+        time.sleep(1.3)
+    if region_hash(162,131,460,245)!="9737c1204bf96c76cc9053026b01cf1d51cb9cd4cf73e6b78c9f7435ccd48ac9":
+        raise UIError("inspect_unexpected_api_tree")
     if not guard():raise UIError("paper_identity_guard_failed")
-    desktop.click(*readonly)
-    time.sleep(.35)
-    ls=words(desktop)
-    diagnostic(ls,"after_checkbox")
-    if unique(ls,"Read-Only API") is None:raise UIError("setting_disappeared")
-    ok=unique(ls,"OK",lambda x,y:y>desktop.height*.52)
-    if ok is None:raise UIError("settings_ok_not_unique")
-    desktop.click(*ok)
-    time.sleep(1)
-    after=words(desktop)
-    diagnostic(after,"after_ok")
-    if matches(after,"Read-Only API"):raise UIError("settings_still_open")
-    return True
+    desktop.click(171,210)
+    time.sleep(.7)
+    # For the compact configuration tree, use cropped 3x OCR.
+    rgb=desktop.screenshot().split(b"\n",3)[3]
+    x0,y0,w,h=158,132,300,168
+    scaled=bytearray()
+    for y in range(y0,y0+h):
+        row=rgb[(y*1280+x0)*3:(y*1280+x0+w)*3]
+        triple=bytearray(w*9)
+        for c in range(3):
+            for k in range(3):triple[c+3*k::9]=row[c::3]
+        scaled.extend(triple*3)
+    ppm=("P6\n%d %d\n255\n"%(w*3,h*3)).encode()+scaled
+    raw=subprocess.run(["tesseract","stdin","stdout","--psm","6","tsv"],input=ppm,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,check=True,timeout=20).stdout
+    settings=[]
+    for row in csv.DictReader(io.StringIO(raw.decode(errors="replace")),delimiter="\t"):
+        if norm(row.get("text",""))!="settings":continue
+        try:
+            x=x0+(int(row["left"])+int(row["width"])//2)//3
+            y=y0+(int(row["top"])+int(row["height"])//2)//3
+            if 171<x<350 and 210<y<260:settings.append((x,y))
+        except (ValueError,KeyError):continue
+    print("PAPER_API_TREE="+json.dumps({"settings_matches":settings}),flush=True)
+    if len(settings)!=1:raise UIError("inspect_expanded_api_tree")
+    desktop.click(*settings[0])
+    time.sleep(1.2)
+    raise UIError("inspect_checkbox_setting")
 def validate(result):
     bools={"paper_only_guard","paper_identity","isolated_ledger","isolated_http_login","real_paper_dashboard","real_paper_strategy_list","real_order_window","real_execution_window","real_contract_lookup","real_paper_reconcile_clear","real_paper_enable","real_paper_disable","real_paper_stop","live_listener_absent","no_broker_writes","read_only_rejection","real_cap_under_limit","real_cap_over_limit_rejected","real_cap_checked","real_cap_halt_verified"}
     labels={"stage","error_type","error_code","rejection","missing_module"}
