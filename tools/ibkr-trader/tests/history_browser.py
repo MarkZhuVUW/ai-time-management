@@ -168,6 +168,7 @@ def run():
                     expect(page.locator("#chart-tooltip")).to_contain_text("2026-01-04 · Portfolio 30%")
                     broker.estimate="270"
                     expect(page.locator("#profit-return")).to_have_text("+35%",timeout=10000)
+                    print("::error::DIAG tooltip="+page.locator("#chart-tooltip").inner_text()+" dates="+page.locator("#chart-dates").inner_text()+" profit="+page.locator("#profit").inner_text(),flush=True)
                     expect(page.locator("#chart-tooltip")).to_contain_text("2026-01-04 · Portfolio 35%")
                     page.locator('[data-page="calendar"]').click()
                     expect(page.locator('[data-date="2026-01-04"] .pnl-cell-return')).to_have_text("+22.73%")
