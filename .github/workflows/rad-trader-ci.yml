@@ -14,6 +14,10 @@ on:
         description: Explicitly install or reconcile the resident Gateway controller
         type: boolean
         default: false
+      setup_private_tunnel:
+        description: Connect the dedicated outbound Cloudflare tunnel without changing existing ingress
+        type: boolean
+        default: false
   # Hourly lightweight reconciliation covers commits whose push event was not delivered.
   schedule:
     - cron: '17 * * * *'
@@ -378,4 +382,47 @@ jobs:
           RAD_OCI_PUBLIC_HOST: ${{ secrets.RAD_OCI_PUBLIC_HOST }}
           RAD_VIEW_PASSWORD: ${{ secrets.RAD_VIEW_PASSWORD }}
         run: bash .github/scripts/private-run.sh python tools/ibkr-trader/tests/live_gateway.py
+
+  setup_private_tunnel:
+    if: >-
+      github.repository_id == '1493607562' && vars.PRODUCTION_MIGRATED == 'true' && (!cancelled() && needs.verify.result == 'success' && needs.deploy.result == 'success' && github.ref == 'refs/heads/master' && github.event_name == 'workflow_dispatch' && inputs.setup_private_tunnel && !(inputs.bootstrap_host || inputs.setup_readonly || inputs.activate_broker_only))
+    name: Connect private outbound Cloudflare Tunnel
+    needs: [verify, deploy]
+    environment: rad-operator
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: rad-trader-oracle-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Require tested project and workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RELEASE_SHA: ${{ github.sha }}
+        run: python tools/ibkr-trader/deploy/check_current.py
+      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
+        with:
+          oauth-client-id: ${{ secrets.RAD_TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.RAD_TS_OAUTH_SECRET }}
+          tags: tag:rad-deploy
+          log-mode: quiet
+          use-cache: false
+      - name: Install and verify outbound connector
+        env:
+          RELEASE_SHA: ${{ github.sha }}
+          RAD_DEPLOY_HOST: ${{ secrets.RAD_DEPLOY_HOST }}
+          RAD_DEPLOY_JUMP_HOST: ${{ secrets.RAD_DEPLOY_JUMP_HOST }}
+          RAD_DEPLOY_SSH_KEY: ${{ secrets.RAD_DEPLOY_SSH_KEY }}
+          RAD_DEPLOY_KNOWN_HOSTS: ${{ secrets.RAD_DEPLOY_KNOWN_HOSTS }}
+          RAD_OCI_ADMIN_SSH_KEY: ${{ secrets.RAD_OCI_ADMIN_SSH_KEY }}
+          RAD_CF_TUNNEL_TOKEN: ${{ secrets.RAD_CF_TUNNEL_TOKEN }}
+        run: bash .github/scripts/private-run.sh python tools/ibkr-trader/deploy/bootstrap_cloudflared.py
+
 
