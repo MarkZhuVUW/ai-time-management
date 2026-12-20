@@ -1,5 +1,11 @@
 name: Oracle owner access audit (read-only)
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      host_only:
+        description: Repeat only the read-only SSH audit
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -41,6 +47,7 @@ jobs:
           RAD_OCI_PUBLIC_HOST: ${{ secrets.RAD_OCI_PUBLIC_HOST }}
         run: bash .github/scripts/private-run.sh python3 .github/scripts/oracle_owner_access_audit.py
   iam:
+    if: inputs.host_only == false
     needs: test
     environment: oracle-operator
     runs-on: ubuntu-latest

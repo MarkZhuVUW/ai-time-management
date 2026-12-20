@@ -53,19 +53,27 @@ def audit(expected):
     if not files or not set(files)<={".ssh/authorized_keys",".ssh/authorized_keys2"}:
         return 82
     seen_operator=False
+    issues=set()
     for account in pwd.getpwall():
+        # With direct root login disabled, its cloud-init recovery entry cannot authenticate.
+        if account.pw_name=="root" and ssh.get("permitrootlogin")=="no":
+            continue
         for file in files:
             target=pathlib.Path(account.pw_dir)/file
             if target.is_symlink():
-                return 83
+                return 106
             if not target.is_file():
                 continue
             for digest,opts in keys(target.read_text()):
-                if not permitted(account.pw_name,digest,opts,expected,account.pw_shell):
-                    return 83
-                seen_operator |= account.pw_name=="ubuntu"
+                if permitted(account.pw_name,digest,opts,expected,account.pw_shell):
+                    seen_operator |= account.pw_name=="ubuntu"
+                else:
+                    issues.add({"ubuntu":101,"root":102,"rad-deploy":103,
+                                "rad-jump":104}.get(account.pw_name,105))
     if not seen_operator:
-        return 83
+        return 107
+    if issues:
+        return min(issues)
     for group in ("sudo","adm","docker","lxd","disk"):
         try:
             members=grp.getgrnam(group).gr_mem
@@ -108,7 +116,7 @@ def main():
             status=subprocess.run(["ssh",*options,*base,"ubuntu@"+host,"sudo -n python3 -"],
                                   input=probe.encode(),capture_output=True,timeout=40).returncode
             if status and not result:
-                result=(status if 81<=status<=85 else 85)+index*10
+                result=(status if status in (*range(81,86),*range(101,108)) else 85)+index*10
         return result
 
 

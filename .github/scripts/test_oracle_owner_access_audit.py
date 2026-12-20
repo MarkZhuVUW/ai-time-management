@@ -1,6 +1,10 @@
 import base64
 import hashlib
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from oracle_owner_access_audit import REMOTE
 
@@ -31,3 +35,24 @@ class OwnerAuditTests(unittest.TestCase):
         fake=base64.b64encode(b"fixture").decode()
         rows=list(self.ns["keys"]('restrict,command="/bin/example arg" ssh-ed25519 '+fake+' test'))
         self.assertEqual(rows,[(hashlib.sha256(b"fixture").hexdigest(),"restrict,command=/bin/example arg")])
+
+
+    def test_root_recovery_entry_only_ignored_if_ssh_really_disables_root(self):
+        with TemporaryDirectory() as tmp:
+            home=Path(tmp)
+            accounts=[]
+            for role,data in (("root",b"root"),("ubuntu",b"owner")):
+                folder=home/role/".ssh"
+                folder.mkdir(parents=True)
+                (folder/"authorized_keys").write_text("ssh-ed25519 "+base64.b64encode(data).decode())
+                accounts.append(SimpleNamespace(pw_dir=str(home/role),pw_name=role,pw_shell="/bin/bash"))
+            group=SimpleNamespace(gr_mem=["ubuntu"])
+            fake=("passwordauthentication no\nkbdinteractiveauthentication no\n"
+                  "hostbasedauthentication no\nauthorizedkeysfile .ssh/authorized_keys\n")
+            params={"operator":hashlib.sha256(b"owner").hexdigest(),"ci":"ci","arm":"10.0.0.2"}
+            with patch.object(self.ns["pwd"],"getpwall",return_value=accounts), \
+                 patch.object(self.ns["grp"],"getgrnam",return_value=group), \
+                 patch.object(self.ns["subprocess"],"check_output",side_effect=[
+                    fake+"permitrootlogin prohibit-password",fake+"permitrootlogin no"]):
+                self.assertEqual(self.ns["audit"](params),102)
+                self.assertEqual(self.ns["audit"](params),0)
