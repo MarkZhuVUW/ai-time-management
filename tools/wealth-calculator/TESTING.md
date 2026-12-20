@@ -71,4 +71,8 @@ Fixed parameters now reject old resident-timing and bonus-ratio overrides; brows
 
 Super dividend override: model and browser regressions cover blank inheritance, explicit zero, independent taxation, pension-phase exemption, validation and saved settings.
 
-Annual assets retain five charts; the standalone pension balance and debt/shortfall charts are intentionally removed. Browser assertions verify the exact remaining charts and retained pension allocations, including offline navigation.
+Annual assets retain three charts; standalone pension balance, debt/shortfall, net/liquid wealth and home/mortgage/gap charts are intentionally removed. Browser assertions verify the exact remaining charts and retained pension allocations, including offline navigation.
+
+FI chart displays IBKR tax and Super investment tax (including Division 296 estimate) separately; browser points reconcile to the monthly ledger before and after age-60 pension commencement.
+
+FI removes annual housing/living expense and delayed-resignation comparison charts; their unused UI scenario simulations are no longer run. Browser expects the exact two remaining FI analytics charts.

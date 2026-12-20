@@ -143,9 +143,9 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
   assert.match(await page.locator("#automaticTaxNote").innerText(),/实际须审批并完成宣誓/);
   const checkTables=async(years=6)=>{
    await selectView(page,"cash");assert.equal(await page.locator("#cashflow table").isVisible(),true);assert.equal(await page.locator("#cashVisuals svg").count(),8);assert.doesNotMatch(await page.locator("#cashVisuals").innerHTML(),/NaN|Infinity|undefined/);assert.equal(await page.locator("#fxHeading").isVisible(),true);assert.equal(await page.locator("#currency").isVisible(),true);
-   await selectView(page,"annual");assert.equal(await page.getByRole("heading",{name:"逐年资产明细",exact:true}).count(),0);assert.equal(await page.locator("#assetVisuals svg").count(),5);
-   assert.deepEqual(await page.locator("#assetVisuals .analytic-card h3").allTextContents(),["所选年份资产配置","年度正资产构成","净资产与可动用金融资产","房产、房贷及资金缺口","累计投资税及税后 Super 供款"]);
-   for(const name of ["退休金账户余额","负债及未融资缺口"])assert.equal(await page.getByRole("heading",{name,exact:true}).count(),0);
+   await selectView(page,"annual");assert.equal(await page.getByRole("heading",{name:"逐年资产明细",exact:true}).count(),0);assert.equal(await page.locator("#assetVisuals svg").count(),3);
+   assert.deepEqual(await page.locator("#assetVisuals .analytic-card h3").allTextContents(),["所选年份资产配置","年度正资产构成","累计投资税及税后 Super 供款"]);
+   for(const name of ["退休金账户余额","负债及未融资缺口","净资产与可动用金融资产","房产、房贷及资金缺口"])assert.equal(await page.getByRole("heading",{name,exact:true}).count(),0);
    const allocation=page.locator("#assetVisuals .allocation .analytics-legend");
    assert.equal(await allocation.locator("span").filter({hasText:"KiwiSaver"}).count(),1);
    assert.equal(await allocation.locator("span").filter({hasText:"AU Super"}).count(),1);assert.doesNotMatch(await page.locator("#assetVisuals").innerHTML(),/NaN|Infinity|undefined/);assert.equal(await page.locator("#fxHeading").isVisible(),true);assert.equal(await page.locator("#currency").isVisible(),true);
@@ -540,7 +540,7 @@ test("staged UI: refresh, cross-tab state, full JSON export/import, personal def
   await fi.locator("#fiCurrency").selectOption("RMB");
   await page.waitForFunction(()=>document.querySelector("#currency").value==="RMB");await overview.waitForFunction(()=>document.querySelector("#currency").value==="RMB");
   assert.equal(await fi.locator("#fiReal").isChecked(),false);
-  assert.match(await fi.locator("#fiChartUnit").innerText(),/万 RMB/);assert.equal(await fi.locator("#fiVisuals svg").count(),4);assert.match(await fi.locator("#fiPeriod").innerText(),/辞职首月：卖出股票.*股息.*Super 养老金/);assert.doesNotMatch(await fi.locator("#fiVisuals").innerHTML(),/NaN|Infinity|undefined/);
+  assert.match(await fi.locator("#fiChartUnit").innerText(),/万 RMB/);assert.equal(await fi.locator("#fiVisuals svg").count(),2);assert.deepEqual(await fi.locator("#fiVisuals .analytic-card h3").allTextContents(),["退休每月收入、售股与投资税","退休资金缺口与可动用资产"]);assert.match(await fi.locator("#fiPeriod").innerText(),/辞职首月：卖出股票.*股息.*Super 养老金/);assert.doesNotMatch(await fi.locator("#fiVisuals").innerHTML(),/NaN|Infinity|undefined/);
   assert.match(await fi.locator("#fiTable thead").innerText(),/万 RMB/);
   assert.match(await page.locator("#mortgage thead").innerText(),/RMB/);
    await fi.locator("#fiReal").check();await waitSaved(fi,"real",true);
@@ -584,6 +584,31 @@ test("staged UI: refresh, cross-tab state, full JSON export/import, personal def
   await assertMain(imported,mainView);
   assert.equal((await saved(imported)).parameters.fiYears,backup.baseline.fiYears);
   assert.deepEqual((await saved(imported)).views,backup.baselineViews);
+  // Test actual retirement-chart points against the engine across the age-60 release.
+  await upload(imported,{...testParameters,fiRoute:2,fiWorkYears:0,fiYears:2,fiLife:1000,currentAge:59,
+    move:0,sellAU:0,home:0,loan:0,ks:0,stock:100000,ausuper:3000000,base:0,bonus:0,gift:0,
+    auRent:0,fx:1,return:4,pensionReturn:4,dividendYield:2,superDividendYield:4});
+  await copyFi.reload();await dismissBoot(copyFi);
+  const graph=copyFi.getByRole("slider",{name:"退休每月收入、售股与投资税"});
+  await graph.waitFor();
+  const state=await saved(copyFi);
+  const {calculationReadiness}=await import("./site/parameters.mjs");
+  const {simulateRetirement}=await import("./site/model.mjs");
+  const {moneyScale}=await import("./site/view.mjs");
+  const p=calculationReadiness(state.parameters,{retirement:true}).parameters;
+  const ledger=simulateRetirement(p).months;
+  const scale=moneyScale(state.parameters,state.views.currency,state.views.real);
+  const points=await graph.locator("..").evaluate(el=>JSON.parse(el.dataset.scrub).points);
+  assert.equal(points.length,24);
+  assert.ok(ledger[0].superTax>0&&ledger[12].superTax>0&&ledger[12].superTax<ledger[0].superTax);
+  assert.equal(ledger[0].superPension,0);assert.ok(ledger[12].superPension>0);
+  for(const [i,m] of ledger.entries()){
+    const entries=Object.fromEntries(points[i][2]);
+    assert.ok(Math.abs(entries["Super 投资税"]-scale(m.superTax+m.div296,m.year))<1e-7);
+    assert.ok(Math.abs(entries["IBKR 投资税"]-scale(m.ibkrTax,m.year))<1e-7);
+  }
+  await graph.press("Home");assert.match(await graph.getAttribute("aria-valuetext"),/Super 投资税/);
+
   assert.deepEqual(errors,[]);
  }finally{await browser?.close();await new Promise(r=>server.close(r));}
 });
@@ -758,7 +783,7 @@ test("offline: first online visit caches every tab, offline reload and fresh nav
    assert.equal(await boot.getAttribute("data-replays"),"0","Internal tab navigation must not play boot");
    assert.equal(await boot.isVisible(),false);
   }
-  await selectView(page,"annual");assert.equal(await page.locator("#assetVisuals svg").count(),5);
+  await selectView(page,"annual");assert.equal(await page.locator("#assetVisuals svg").count(),3);
   await nav("retirement.html","#fiCards article");
   assert.equal(await page.locator("#baseCurrency").isVisible(),false);
   assert.equal(await page.locator("#fxBaseLabel").innerText(),"1 AUD 等于");
