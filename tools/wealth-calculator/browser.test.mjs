@@ -69,16 +69,14 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
   for(const k of ["aptOC","aptHolding","auContribTax","hospitalCover","auCap"])delete legacy[k];
   await upload(page,legacy);await page.locator("#cashflow table").waitFor({state:"attached"});
   await selectView(page,"annual");
-  await page.locator("#crossRouteAnalysis > summary").click();
-  await page.getByText("查看每 5 年的数据",{exact:true}).click();
+  await page.locator("#taxAnalysis > summary").click();
   const taxChart=page.locator('[aria-label="税务负担对比"]');
   await taxChart.waitFor({state:"visible"});
   const taxTrend=taxChart.locator('svg[aria-label="累计投资税走势"]');
   await taxTrend.waitFor({state:"visible"});
   assert.equal(await taxTrend.locator("polyline").count(),4);
   const checkTaxCharts=await rememberChartNodes(page,'[aria-label="税务负担对比"]');
-  await page.getByText("查看每 5 年的数据",{exact:true}).click();
-  await page.locator("#crossRouteAnalysis > summary").click();
+  await page.locator("#taxAnalysis > summary").click();
   await selectView(page,"compare");
   for(const key of Object.keys(automaticParameters))assert.equal(await page.locator(`[data-key="${key}"]`).count(),0,key);
   for(const name of ["apartmentNote","automaticTaxNote"])await page.locator("#"+name+" summary").click();
@@ -153,7 +151,7 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
   await page.reload();await ready(page);await checkTables();
   assert.equal(await page.locator("#cashYear").inputValue(),"2");assert.equal(await page.locator("#detailRoute").inputValue(),"3");
   await selectView(page,"compare");assert.equal(await page.locator('nav a[href="./overview.html"]').count(),0);
-  assert.equal(await page.locator("#summaryChart").isVisible(),false);assert.equal(await page.locator("#kpis").isVisible(),false);assert.equal(await page.locator("#snapshotYear").isVisible(),false);assert.equal(await page.locator("#parameters").isVisible(),true);await selectView(page,"annual");assert.equal(await page.locator("#summaryChart svg").count(),1);assert.equal(await page.locator("#kpis .sparkline").count(),4);assert.equal(await page.locator("#sensitivity").isVisible(),false);assert.equal(await page.locator("#metric").isVisible(),false);const beforeStress=await saved(page);await selectView(page,"sensitivity");assert.equal(await page.locator("#parameters").isVisible(),false);assert.equal(await page.locator("#fxHeading").isVisible(),true);assert.equal(await page.locator("#snapshotYear").isVisible(),true);await page.locator("#sensitivityResults .heat-cell").first().waitFor();assert.equal(await page.locator("#sensitivityResults .sensitivity-factor").count(),5);assert.equal(await page.locator(".stress-charts svg").count(),8);assert.equal(await page.locator("#sensitivityResults > .table-scroll").count(),3);assert.doesNotMatch(await page.locator(".stress-charts").innerHTML(),/NaN|Infinity|undefined/);await page.locator("#abComparison").locator("..").locator("summary").click();assert.equal(await page.locator("#abComparison svg").isVisible(),true);assert.deepEqual((await saved(page)).parameters,beforeStress.parameters);await page.locator("#sensitivityResults .sensitivity-factor summary").first().click();assert.equal(await page.locator("#sensitivityResults .sensitivity-factor table").first().isVisible(),true);await selectDisplayCurrency(page,"AUD");assert.match(await page.locator("#sensitivityResults").innerText(),/AUD/);await selectDisplayCurrency(page,beforeStress.views.currency);const assertStressCharts=await rememberChartNodes(page,"#sensitivityResults, #abComparison");await slideTo(page.locator("#snapshotYear"),0);assert.match(await page.locator("#sensitivityResults").innerText(),/第 0 年/);assert.equal(await page.locator("#sensitivityResults .sensitivity-factor table").first().isVisible(),true);await slideTo(page.locator("#snapshotYear"),5);await assertStressCharts();await page.reload();await ready(page);assert.equal(await page.locator("#sensitivity").isVisible(),true);await page.locator("#sensitivityResults .heat-cell").first().waitFor();await selectView(page,"compare");
+  assert.equal(await page.locator("#summaryChart").isVisible(),false);assert.equal(await page.locator("#kpis").isVisible(),false);assert.equal(await page.locator("#snapshotYear").isVisible(),false);assert.equal(await page.locator("#parameters").isVisible(),true);await selectView(page,"annual");assert.equal(await page.locator("#summaryChart svg").count(),1);assert.equal(await page.locator("#kpis .sparkline").count(),4);assert.equal(await page.locator("#sensitivity").isVisible(),false);assert.equal(await page.locator("#metric,#crossRouteAnalysis,#comparison").count(),0);const beforeStress=await saved(page);await selectView(page,"sensitivity");assert.equal(await page.locator("#parameters").isVisible(),false);assert.equal(await page.locator("#fxHeading").isVisible(),true);assert.equal(await page.locator("#snapshotYear").isVisible(),true);await page.locator("#sensitivityResults .heat-cell").first().waitFor();assert.equal(await page.locator("#sensitivityResults .sensitivity-factor").count(),5);assert.equal(await page.locator(".stress-charts svg").count(),8);assert.equal(await page.locator("#sensitivityResults > .table-scroll").count(),3);assert.doesNotMatch(await page.locator(".stress-charts").innerHTML(),/NaN|Infinity|undefined/);await page.locator("#abComparison").locator("..").locator("summary").click();assert.equal(await page.locator("#abComparison svg").isVisible(),true);assert.deepEqual((await saved(page)).parameters,beforeStress.parameters);await page.locator("#sensitivityResults .sensitivity-factor summary").first().click();assert.equal(await page.locator("#sensitivityResults .sensitivity-factor table").first().isVisible(),true);await selectDisplayCurrency(page,"AUD");assert.match(await page.locator("#sensitivityResults").innerText(),/AUD/);await selectDisplayCurrency(page,beforeStress.views.currency);const assertStressCharts=await rememberChartNodes(page,"#sensitivityResults, #abComparison");await slideTo(page.locator("#snapshotYear"),0);assert.match(await page.locator("#sensitivityResults").innerText(),/第 0 年/);assert.equal(await page.locator("#sensitivityResults .sensitivity-factor table").first().isVisible(),true);await slideTo(page.locator("#snapshotYear"),5);await assertStressCharts();await page.reload();await ready(page);assert.equal(await page.locator("#sensitivity").isVisible(),true);await page.locator("#sensitivityResults .heat-cell").first().waitFor();await selectView(page,"compare");
   await page.locator('nav a[href="./index.html"]').click();await ready(page);await checkTables();
   const salary=page.locator('[data-key="base"]');await salary.evaluate(el=>el.closest("details").open=true);
   await salary.fill("");assert.equal(await page.locator("#cashVisuals svg,#assetVisuals svg").count(),0);assert.equal(await page.locator("#cashflow table").count(),0);assert.equal(await page.locator("#details").count(),0);
@@ -385,9 +383,11 @@ test("staged UI: refresh, cross-tab state, full JSON export/import, personal def
      });
      assert.deepEqual(layout,{sameClass:true,sameDisplay:true,samePadding:true,singleRow:true});
    }
-  await selectView(page,"annual");await page.locator("#crossRouteAnalysis > summary").click();await page.locator("#metric").selectOption("china");await page.locator("#comparison").locator("..").locator("summary").click();assert.equal(await page.locator("#comparison").getByRole("img",{name:"年度净资产排名（1 为第一，并列同名次）",exact:true}).isVisible(),true);
-  assert.match(await page.locator("#chartUnit").innerText(),/万 USD/);
-  assert.deepEqual(await page.locator("#comparison tbody tr").first().locator("td").allTextContents(),Array(4).fill(chinaFormat.format(321.25*testParameters.usdfx)));
+  await selectView(page,"annual");
+  assert.equal(await page.getByText("跨路线资产指标与五年对比",{exact:true}).count(),0);
+  assert.equal(await page.getByText("查看每 5 年的数据",{exact:true}).count(),0);
+  assert.match(await page.locator("#summaryUnit").innerText(),/万 USD/);
+  assert.equal(await page.locator("#summaryChart svg polyline").count(),4);
   await selectView(page,"compare");const slider=page.locator("#chinaSaleSlider");
   await slider.evaluate(el=>{el.value="5";el.dispatchEvent(new Event("input",{bubbles:true}));});
   await selectView(page,"annual");await slideTo(page.locator("#snapshotYear"),5);
@@ -396,7 +396,7 @@ test("staged UI: refresh, cross-tab state, full JSON export/import, personal def
   await selectView(page,"compare");await slider.evaluate(el=>{el.value="0";el.dispatchEvent(new Event("input",{bubbles:true}));});
    await selectView(page,"annual");await slideTo(page.locator("#snapshotYear"),10);
   await selectDisplayCurrency(page,"USD");
-  await selectView(page,"annual");if(!await page.locator("#crossRouteAnalysis").evaluate(el=>el.open))await page.locator("#crossRouteAnalysis > summary").click();await page.locator("#metric").selectOption("stock");await selectView(page,"compare");
+  await selectView(page,"compare");
   await setRealDisplay(page);
   await selectView(page,"cash");await slideTo(page.locator("#cashYear"),7);
   await selectView(page,"annual");await page.locator("#detailRoute").selectOption("3");await selectView(page,"compare");

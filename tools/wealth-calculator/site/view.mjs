@@ -187,9 +187,8 @@ export function renderChart(target, results, parameters, options) {
     ${lines.join("")}</svg>`);
 }
 
-export const wealthRanks=results=>results.map(r=>r.annual.map((a,i)=>1+results.filter(other=>other.annual[i].total>a.total+.005).length));
 export function renderOverview(elements, results, parameters, options) {
-  const { currency, real, metric, snapshotYear: year } = options;
+  const { currency, real, snapshotYear: year } = options;
   const netAssetScale = displayScale(parameters, {
     ...options,
     metric: "total",
@@ -197,8 +196,6 @@ export function renderOverview(elements, results, parameters, options) {
   const display = (value) => format(netAssetScale(value, year), 1);
   const basis = real ? ` · 今天购买力（${annualInflation}% 年通胀）` : "";
   elements.horizon.textContent = `${year ? `第 ${year} 年` : "当前"}净资产 · 万 ${currency}`;
-  const chartUnit = metric === "avgDca" ? `${currency} / 月` : `万 ${currency}`;
-  elements.chartUnit.textContent = chartUnit + basis;
   if(elements.summaryUnit)elements.summaryUnit.textContent=`万 ${currency}`+basis;
   if(elements.summaryChart)renderChart(elements.summaryChart,results,parameters,{...options,metric:"total"});
   updateContent(elements.kpis, results
@@ -212,31 +209,7 @@ export function renderOverview(elements, results, parameters, options) {
     </article>`;
     })
     .join(""));
-  const scale = displayScale(parameters, options);
-  updateContent(elements.comparison, analyticPlot("年度净资产排名（1 为第一，并列同名次）","名次",wealthRanks(results).map((values,i)=>({name:results[i].id,color:results[i].color,values})),results[0].annual.map(a=>a.year),year,"line",null,true)+table(
-    [`年份 · ${chartUnit}`, ...results.map(({ id }) => id)],
-    checkpoints(parameters.years).map((checkpoint) => {
-      const values = results.map(({ annual }) =>
-        metricValue(annual[checkpoint], metric),
-      );
-      return [
-        checkpoint
-          ? `${checkpoint}年 · ${parameters.start + checkpoint}`
-          : "当前",
-        ...values.map((value) => {
-          if (checkpoint === 0 && metric === "avgDca") return "—";
-          const displayValue = format(
-            scale(value, checkpoint),
-            metric === "avgDca" ? 0 : 1,
-          );
-          return metric !== "debt" && value === Math.max(...values)
-            ? { value: displayValue }
-            : displayValue;
-        }),
-      ];
-    }),
-  )+taxComparisonMarkup(results,parameters,options));
-  renderChart(elements.chart, results, parameters, options);
+  updateContent(elements.taxComparison,taxComparisonMarkup(results,parameters,options));
 }
 
 
@@ -246,13 +219,13 @@ const axisNumber=new Intl.NumberFormat("zh-CN",{notation:"compact",maximumFracti
 const legend=(series,i)=>'<div class="analytics-legend">'+series.map(s=>'<span><i style="background:'+s.color+'"></i>'+s.name+' <b>'+format(s.values[i]??0,1)+'</b></span>').join("")+'</div>';
 const frame=(name,unit,body)=>'<article class="analytic-card"><h3>'+name+'</h3><small>'+unit+'</small>'+body+'</article>';
 const series=(name,color,values)=>({name,color,values});
-export function analyticPlot(name,unit,sets,labels,selected,kind="line",positions=null,reverse=false){
+export function analyticPlot(name,unit,sets,labels,selected,kind="line",positions=null){
  const w=480,h=225,l=49,r=12,t=15,b=188,n=labels.length;
  const sum=(i,positive)=>sets.reduce((v,s)=>v+(positive?Math.max(0,s.values[i]):Math.min(0,s.values[i])),0);
  const vals=kind==="line"?sets.flatMap(s=>s.values):labels.flatMap((_,i)=>[sum(i,true),sum(i,false)]);
- const min=reverse?1:Math.min(0,...vals),max=reverse?4:Math.max(1,...vals),y=v=>t+(b-t)*(reverse?v-min:max-v)/(max-min);
+ const min=Math.min(0,...vals),max=Math.max(1,...vals),y=v=>t+(b-t)*(max-v)/(max-min);
  const continuous=kind==="line"||kind==="area",step=(w-l-r)/Math.max(1,n-(continuous?1:0)),x=i=>positions&&positions.at(-1)>positions[0]?l+(w-l-r)*(positions[i]-positions[0])/(positions.at(-1)-positions[0]):l+step*(i+(continuous?0:.5));
- const grid=Array.from({length:reverse?4:5},(_,i)=>{const v=min+(max-min)*i/(reverse?3:4);return '<line x1="'+l+'" x2="'+(w-r)+'" y1="'+y(v)+'" y2="'+y(v)+'" stroke="var(--line)"/><text x="'+(l-5)+'" y="'+(y(v)+4)+'" text-anchor="end">'+axisNumber.format(v)+'</text>';}).join("");
+ const grid=Array.from({length:5},(_,i)=>{const v=min+(max-min)*i/4;return '<line x1="'+l+'" x2="'+(w-r)+'" y1="'+y(v)+'" y2="'+y(v)+'" stroke="var(--line)"/><text x="'+(l-5)+'" y="'+(y(v)+4)+'" text-anchor="end">'+axisNumber.format(v)+'</text>';}).join("");
  const ticks=labels.map((v,i)=>i===0||i===n-1||(i%Math.ceil(n/6)===0&&n-i>Math.ceil(n/6)/2)?'<text x="'+x(i)+'" y="207" text-anchor="middle">'+v+'</text>':"").join("");
  const cursor='<line x1="'+x(selected)+'" x2="'+x(selected)+'" y1="'+t+'" y2="'+b+'" stroke="var(--muted)" stroke-dasharray="3 4"/>';
  const areas=()=>{let lower=labels.map(()=>0);return sets.map(s=>{const upper=lower.map((v,i)=>v+Math.max(0,s.values[i])),points=upper.map((v,i)=>x(i)+","+y(v)).concat(lower.map((v,i)=>x(i)+","+y(v)).reverse());lower=upper;return '<polygon points="'+points.join(" ")+'" fill="'+s.color+'" fill-opacity=".8"><title>'+s.name+'</title></polygon>';}).join("");};

@@ -6,7 +6,7 @@
 | Asset comparison | Configure and compare headline net wealth | Global year/currency/real purchasing power; net wealth chart; compact route snapshots; parameters |
 | Sensitivity analysis | Stress assumptions and explain tradeoffs | Automatic single-factor scenarios, joint matrix, A/B attribution; no extra inputs |
 | Cash flow & mortgage | Validate affordability | Annual month-average inflows/outflows, DCA, debt, principal/interest and cumulative flows |
-| Annual assets | Audit where wealth sits | Selected route, global year, allocation, pensions, assets/liabilities, cross-route metrics and five-year table, monthly CSV (no standalone annual detail table) |
+| Annual assets | Audit where wealth sits | Selected route, global year, allocation, pensions, assets/liabilities, net-worth projection and a separate tax comparison, monthly CSV (no five-year or annual detail table) |
 | Financial independence | Test stopping work | Route, work years, retirement years, spending; liquidity/shortfall |
 | Parameters (within comparison) | Configure once | Native base currency, personal assumptions, automatic defaults, backup/import/reset |
 

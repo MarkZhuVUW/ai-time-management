@@ -100,7 +100,7 @@ function renderOptions() {
   return {
     currency: elements.currency.value,
     real: elements.real.checked,
-    metric: elements.metric.value,
+    metric: "total",
     snapshotYear: Number(elements.snapshotYear.value),
   };
 }
@@ -143,7 +143,6 @@ function recalculate() {
   views=normalizeViews(views,parameters);
   elements.currency.value=views.currency;
   elements.real.checked=views.real;
-  elements.metric.value=views.metric;
   elements.draftStatus.hidden=readiness.ready;
   elements.draftStatus.textContent=readiness.ready?"":"尚缺 "+readiness.missing.filter(key=>inputs.has(key)).length+" 项个人或情景参数。";
   const next=readiness.missing.find(key=>inputs.has(key));
@@ -152,10 +151,10 @@ function recalculate() {
   if(readiness.missing.some(key=>!inputs.has(key)))elements.draftStatus.textContent+=" 汇率尚未就绪，请联网重新打开或导入备份。";
   setYearSlider(elements.snapshotYear, parameters, views.snapshotYear, readiness.ready);
   setYearSlider(elements.cashYear, parameters, views.cashYear, readiness.ready);
-  for(const control of ["real","metric","detailRoute","exportCsv"])elements[control].disabled=!readiness.ready;
+  for(const control of ["real","detailRoute","exportCsv"])elements[control].disabled=!readiness.ready;
   if(!readiness.ready){
     results=[];calculated=null;lastSimulationKey=null;sensitivityKey=null;sensitivityData=null;elements.sensitivityResults.replaceChildren();elements.abComparison.replaceChildren();renderSensitivity();
-    for(const key of ["kpis","chart","summaryChart","summaryUnit","comparison","cashflow","mortgage","cashVisuals","assetVisuals","chartUnit","detailRoute"])elements[key].replaceChildren();
+    for(const key of ["kpis","summaryChart","summaryUnit","taxComparison","cashflow","mortgage","cashVisuals","assetVisuals","detailRoute"])elements[key].replaceChildren();
     document.getElementById("nzAutoTaxHelp").textContent="";
     const help="在「模型参数」中填写必填项后，这里会自动显示计算结果。";
     for(const key of ["cashflow","mortgage"]){const note=document.createElement("p");note.className="muted";note.textContent=help;elements[key].append(note);}
@@ -307,12 +306,17 @@ function init() {
   });
   elements.fields.addEventListener("input", onParameterInput);
   elements.fields.addEventListener("focusout",e=>{const input=e.target,key=input.dataset.key;if(numericInput(input)&&inputs.has(key)&&input.getAttribute("aria-invalid")!=="true")input.value=displayInputValue(key,parameters[key],parameters,views.baseCurrency);});
-  for(const control of ["currency","real","metric"]){
+  for(const control of ["currency","real"]){
     elements[control].addEventListener("change",()=>{
       const value=control==="real"?elements.real.checked:elements[control].value;
       views=normalizeViews({[control]:value},parameters,views);
       showSaveStatus();
-      if(results.length){renderOverview(elements,results,calculated,renderOptions());if(control!=="metric"){renderAB();renderSensitivity();renderCash(elements,results,views.cashYear,parameters.years,calculated,views);renderAssetAnalytics(elements.assetVisuals,results[views.detailRoute],calculated,views);}}
+      if(results.length){
+        renderOverview(elements,results,calculated,renderOptions());
+        renderAB();renderSensitivity();
+        renderCash(elements,results,views.cashYear,parameters.years,calculated,views);
+        renderAssetAnalytics(elements.assetVisuals,results[views.detailRoute],calculated,views);
+      }
     });
   }
   bindYearSlider(elements.snapshotYear, year => {
@@ -367,8 +371,8 @@ function init() {
   showBaseline();
   recalculate();
   showSaveStatus();
-  const chartObserver=new ResizeObserver(entries=>{if(!results.length)return;for(const entry of entries)renderChart(entry.target,results,calculated,{...renderOptions(),...(entry.target===elements.summaryChart?{metric:"total"}:{})});});
-  chartObserver.observe(elements.chart);chartObserver.observe(elements.summaryChart);
+  const chartObserver=new ResizeObserver(()=>{if(results.length)renderChart(elements.summaryChart,results,calculated,renderOptions());});
+  chartObserver.observe(elements.summaryChart);
   elements.startup.hidden = true;
   connectFx(reload);
 }

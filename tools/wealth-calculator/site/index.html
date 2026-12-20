@@ -299,41 +299,9 @@
         </div>
         <p class="muted">所有资产、累计税费及供款以万所选货币显示；月均定投以所选货币/月显示。现金流及房贷金额也跟随全局币种。</p>
         <div id="assetVisuals" class="analytics-grid"></div>
-        <details class="data-disclosure" id="crossRouteAnalysis"><summary>跨路线资产指标与五年对比</summary>
-        <div class="chart-panel">
-          <div class="section-heading chart-heading">
-            <div>
-              <h3>长期资产走势</h3>
-              <p id="chartUnit" class="muted"></p>
-            </div>
-            <div class="chart-controls">
-              <label class="control" for="metric"
-                >图表指标
-                <select id="metric">
-                  <option value="total">总净资产</option>
-                  <option value="stock">可支配股票资产</option>
-                  <option value="super">退休金合计</option>
-                  <option value="avgDca">月均股票定投</option>
-                  <option value="debt">剩余房贷</option>
-                  <option value="equity">房产净权益（含中国）</option>
-                  <option value="china">中国资产</option>
-                </select>
-              </label>
-
-            </div>
-          </div>
-          <div id="chart" class="chart" aria-label="四条路线长期趋势"></div>
-        </div>
-        <details class="data-disclosure">
-          <summary>查看每 5 年的数据</summary>
-          <div
-            id="comparison"
-            class="table-scroll"
-            tabindex="0"
-            role="region"
-            aria-label="每五年路线对比"
-          ></div>
-        </details>
+        <details class="data-disclosure" id="taxAnalysis">
+          <summary>税费对比</summary>
+          <div id="taxComparison"></div>
         </details>
         <div class="actions">
           <button type="button" id="exportCsv">导出逐月 CSV（所选币种 · 名义金额）</button>

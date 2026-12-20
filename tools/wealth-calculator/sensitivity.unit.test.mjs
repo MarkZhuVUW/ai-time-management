@@ -32,16 +32,12 @@ test("tornado ranges use all discrete points and baseline differences, including
  const d={sweeps:[{label:"x",base:1,rows:[{value:0,totals:[0,2,10,0]},{value:1,totals:[1,4,3,1]},{value:2,totals:[3,10,-1,3]}]}]};
  assert.deepEqual(impactRanges(d,1),[{label:"x",low:-1,high:4}]);assert.deepEqual(impactRanges(d,2),[{label:"x",low:-6,high:8}]);
 });
-import {waterfallSteps,waterfall,analyticPlot,sparkline,wealthRanks,retirementVariants} from "./site/view.mjs";
+import {waterfallSteps,waterfall,analyticPlot,sparkline,retirementVariants} from "./site/view.mjs";
 test("waterfall uses signed running totals; equal/single-point series stay finite",()=>{
  assert.deepEqual(waterfallSteps([["a",4],["b",-7]]).map(r=>[r.start,r.end]),[[0,4],[4,-3],[0,-3]]);
  for(const chart of [waterfall([["a",0]],"NZD"),sparkline([0],"#000"),analyticPlot("x","NZD",[{name:"a",color:"#000",values:[0,0]}],[0,1],0,"area")])assert.doesNotMatch(chart,/NaN|Infinity|undefined/);
 });
 
-test("rank trajectories use shared ranks for ties and actual annual values",()=>{
- const results=[[1,3],[1,2],[0,4],[-1,1]].map(values=>({annual:values.map(total=>({total}))}));
- assert.deepEqual(wealthRanks(results),[[1,2],[1,3],[3,1],[4,4]]);
-});
 test("retirement alternatives preserve parameters, skip work years above 100",()=>{
  const p=Object.freeze({fiWorkYears:98,fiYears:7}),base={workYears:98,retirementYears:7};
  assert.deepEqual(retirementVariants(p,base,q=>({workYears:q.fiWorkYears,retirementYears:q.fiYears})),[base,{workYears:99,retirementYears:7}]);
