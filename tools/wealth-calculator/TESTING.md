@@ -78,3 +78,5 @@ FI chart displays IBKR tax and Super investment tax (including Division 296 esti
 FI removes annual housing/living expense and delayed-resignation comparison charts; their unused UI scenario simulations are no longer run. Browser expects the exact two remaining FI analytics charts.
 
 Financial-independence checkpoint table is removed; the remaining plots retain the data and cross-page currency behavior.
+
+The FI four-route net-wealth chart uses four continuous retirement simulations with common work and retirement duration, expenses and currency. Browser compares every plotted year with the model and checks chart placement and pointer/keyboard data.

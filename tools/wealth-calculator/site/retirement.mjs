@@ -3,7 +3,7 @@ import {routeDefs,simulateRetirement} from "./model.mjs";
 import {loadSettings,storeSettings,retirementFields,fieldChoices,validValue,normalizeViews,storageKey,calculationReadiness,monetaryInputs,refreshMoneyInput,parseInputValue,recordMoneyEdit,displayInputValue} from "./parameters.mjs";
 import {renderChart,moneyScale,analyticPlot,bindYearSlider,setYearSlider,updateContent} from "./view.mjs";
 const $=id=>document.getElementById(id);
-let state=loadSettings(),result=null;
+let state=loadSettings(),result=null,routeResults=[];
 const fmt=new Intl.NumberFormat("zh-CN",{maximumFractionDigits:1,minimumFractionDigits:1});
 const fields=$("fiFields");
 const yearSlider=$("fiSnapshotYear");
@@ -19,6 +19,10 @@ function draw(){
  const point=result.fullAnnual[selected];
  const at=(v,y)=>fmt.format(scale(v,y,10000));
  $("fiChartUnit").textContent="万 "+cur+(real?" · 今天购买力":" · 名义金额");
+ $("fiCompareUnit").textContent=$("fiChartUnit").textContent+" · 辞职后第0–"+n+"年";
+ const chartOptions={metric:"total",currency:cur,real,yearOffset:result.workYears,snapshotYear:selected>=result.workYears&&selected<=result.workYears+n?selected-result.workYears:null};
+ renderChart($("fiCompareChart"),routeDefs.map((route,i)=>({...route,annual:routeResults[i].annual})),{...p,years:n},chartOptions);
+
  updateContent($("fiSnapshot"),point?`<span>统一对比时点 · ${selected===0?"当前":`第 ${selected} 年`} · ${p.start+selected} 年底 · ${selected<result.workYears?"工作阶段":"退休阶段"}</span><strong>${at(point.total,selected)} 万 ${cur}</strong><span>可动用 ${at(point.liquid,selected)} 万 ${cur} · 中国资产余值 ${at(point.china??0,selected)} 万 ${cur}</span>`:`<span>统一对比时点 · 第 ${selected} 年</span><strong>超出本页模拟范围</strong><small>本页模拟至从现在起第 ${result.workYears+result.retirementYears} 年；可增加退休模拟年限，原参数不会自动修改。</small>`);
  $("fiPeriod").textContent=`基于 ${routeDefs[p.fiRoute].id} · ${routeDefs[p.fiRoute].name}；工作 ${result.workYears} 年，${result.retirementStartYear} 年1月辞职，退休第 ${n} 年末为 ${last.calendarYear} 年底（主页面模拟年限不限制此页）。${real?" 今天购买力（年通胀2%）。":" 名义金额。"}`;
  updateContent($("fiCards"),[["辞职时净资产",first.total,0],["辞职时可动用资产",first.liquid,0],[`辞职 ${n} 年后净资产`,last.total,n],[`辞职 ${n} 年后可动用资产`,last.liquid,n]].map(([label,amount,y])=>`<article><small>${label}</small><strong>${value(amount,y)} 万 ${cur}</strong></article>`).join(""));
@@ -42,14 +46,15 @@ function draw(){
  ],monthLabels,selectedMonth).replace("</article>",'<p class="muted">Super 退休收入账户内收益免税；积累账户股息、已实现利得税及 Division 296 估算计入 Super 投资税。</p></article>');
  const labels=result.annual.map(r=>r.year),cursor=Math.max(0,Math.min(n,selected-result.workYears)),unit="万 "+cur+(real?" · 今天购买力":""),line=(name,color,fn)=>({name,color,values:labels.map((y)=>fn(y))});
  updateContent($("fiVisuals"),withdrawalChart+analyticPlot("退休资金缺口与可动用资产",unit,[line("可动用资产","#0f766e",y=>scale(result.annual[y].liquid,result.workYears+y,10000)),line("未融资缺口","#d97587",y=>scale(result.annual[y].short,result.workYears+y,10000))],labels,cursor));
- renderChart($("fiChart"),[{id:"净资产",color:"#2563eb",annual:result.annual},{id:"可动用资产",color:"#0f766e",annual:result.annual.map(r=>({...r,total:r.liquid}))}],{...p,years:n},{metric:"total",currency:cur,real,yearOffset:result.workYears,snapshotYear:selected>=result.workYears&&selected<=result.workYears+n?selected-result.workYears:null});
+ renderChart($("fiChart"),[{id:"净资产",color:"#2563eb",annual:result.annual},{id:"可动用资产",color:"#0f766e",annual:result.annual.map(r=>({...r,total:r.liquid}))}],{...p,years:n},chartOptions);
 }
 let lastKey=null;function recalc(){
  const ready=calculationReadiness(state.parameters,{retirement:true});
  setYearSlider(yearSlider,state.parameters,state.views.snapshotYear,ready.ready);
- if(!ready.ready){result=null;lastKey=null;$("fiPeriod").textContent="请先填写基础及本页退休参数（尚缺 "+ready.missing.length+" 项）。";for(const id of ["fiCards","fiChart","fiVisuals","fiStatus","fiSnapshot","fiChartUnit"])$(id).replaceChildren();return;}
- const key=JSON.stringify(ready.parameters);
- if(key!==lastKey){result=simulateRetirement(ready.parameters);lastKey=key;}
+ if(!ready.ready){result=null;routeResults=[];lastKey=null;$("fiPeriod").textContent="请先填写基础及本页退休参数（尚缺 "+ready.missing.length+" 项）。";for(const id of ["fiCards","fiChart","fiVisuals","fiStatus","fiSnapshot","fiChartUnit","fiCompareChart","fiCompareUnit"])$(id).replaceChildren();return;}
+ const {fiRoute,...shared}=ready.parameters,key=JSON.stringify(shared);
+ if(key!==lastKey){routeResults=routeDefs.map((_,i)=>simulateRetirement({...shared,fiRoute:i}));lastKey=key;}
+ result=routeResults[fiRoute];
  draw();
 }
 fields.addEventListener("input",e=>{const input=e.target,key=input.dataset.key;if(!key)return;const value=parseInputValue(key,input.value,state.parameters,state.views.baseCurrency);if(value!==null&&!validValue(key,value)){input.setAttribute("aria-invalid","true");$("fiError").hidden=false;$("fiError").textContent="请输入有效的年份或金额。保留上次有效计算。";return;}input.removeAttribute("aria-invalid");$("fiError").hidden=!!fields.querySelector('[aria-invalid="true"]')?false:true;recordMoneyEdit(state.parameters,key,value,input.value,state.views.baseCurrency,state.views.baseCurrency);if(monetaryInputs[key]){const draft=input.value;refreshMoneyInput(input,key,state.parameters,state.views.baseCurrency);input.value=draft;}storeSettings(state);recalc();});

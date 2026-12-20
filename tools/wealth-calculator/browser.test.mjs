@@ -527,7 +527,7 @@ test("staged UI: refresh, cross-tab state, full JSON export/import, personal def
   assert.equal(await fi.locator("#fiSnapshotYear").inputValue(),"5");assert.equal(await fi.locator("#fiCurrency").inputValue(),"USD");
   assert.match(await fi.locator("#fiSnapshot").innerText(),/第 5 年.*工作阶段/);
   const fiSlider=fi.getByRole("slider",{name:"对比年份"});
-  const assertRetirementCharts=await rememberChartNodes(fi,"#fiChart, #fiVisuals");
+  const assertRetirementCharts=await rememberChartNodes(fi,"#fiCompareChart, #fiChart, #fiVisuals");
   assert.equal(await fiSlider.getAttribute("max"),"12");
   await fiSlider.press("Home");assert.match(await fi.locator("#fiSnapshot").innerText(),/当前.*工作阶段/);
   await slideTo(fiSlider,7);await waitSaved(fi,"snapshotYear",7);
@@ -541,7 +541,7 @@ test("staged UI: refresh, cross-tab state, full JSON export/import, personal def
   await page.waitForFunction(()=>document.querySelector("#currency").value==="RMB");await overview.waitForFunction(()=>document.querySelector("#currency").value==="RMB");
   assert.equal(await fi.locator("#fiReal").isChecked(),false);
   assert.match(await fi.locator("#fiChartUnit").innerText(),/万 RMB/);assert.equal(await fi.locator("#fiVisuals svg").count(),2);assert.deepEqual(await fi.locator("#fiVisuals .analytic-card h3").allTextContents(),["退休每月收入、售股与投资税","退休资金缺口与可动用资产"]);assert.match(await fi.locator("#fiPeriod").innerText(),/辞职首月：卖出股票.*股息.*Super 养老金/);assert.doesNotMatch(await fi.locator("#fiVisuals").innerHTML(),/NaN|Infinity|undefined/);
-  assert.equal(await fi.locator("#fiTable,table").count(),0);assert.match(await fi.locator("#fiVisuals").innerText(),/RMB\/月/);
+  assert.equal(await fi.locator("#fiTable,section:has(#fiVisuals) table").count(),0);assert.match(await fi.locator("#fiVisuals").innerText(),/RMB\/月/);
   assert.match(await page.locator("#mortgage thead").innerText(),/RMB/);
    await fi.locator("#fiReal").check();await waitSaved(fi,"real",true);
    await overview.waitForFunction(()=>document.querySelector("#real").checked);
@@ -608,6 +608,19 @@ test("staged UI: refresh, cross-tab state, full JSON export/import, personal def
     assert.ok(Math.abs(entries["IBKR 投资税"]-scale(m.ibkrTax,m.year))<1e-7);
   }
   await graph.press("Home");assert.match(await graph.getAttribute("aria-valuetext"),/Super 投资税/);
+  const compare=copyFi.getByRole("slider",{name:"财务自由四条路线长期净资产"});
+  assert.equal(await compare.locator("polyline").count(),4);
+  const comparison=await compare.locator("..").evaluate(el=>JSON.parse(el.dataset.scrub).points);
+  assert.equal(comparison.length,3);
+  for(const [i,id] of ["A","B","C","D"].entries()){
+    const run=simulateRetirement({...p,fiRoute:i});
+    for(const [y,row] of run.annual.entries()){
+      assert.ok(Math.abs(Object.fromEntries(comparison[y][2])[id]-scale(row.total,y+run.workYears,10000))<1e-7);
+    }
+  }
+  await compare.press("End");assert.match(await compare.getAttribute("aria-valuetext"),/第 2 年.*A.*B.*C.*D/);
+  assert.equal(await copyFi.locator("#fiCompareChart").evaluate(el=>el.getBoundingClientRect().top<document.querySelector("#fiCards").getBoundingClientRect().top),true);
+
 
   assert.deepEqual(errors,[]);
  }finally{await browser?.close();await new Promise(r=>server.close(r));}
