@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import importlib.util
 import json
 import os
@@ -24,6 +25,11 @@ def settings():
 
 
 class CloudflaredBootstrapTests(unittest.TestCase):
+    def setUp(self):
+        downloader = patch.object(module, "download_connector", return_value=b"synthetic-connector")
+        downloader.start()
+        self.addCleanup(downloader.stop)
+
     def test_valid_target_and_token(self):
         data = module.payload(settings())
         self.assertEqual(data['host'], '10.0.1.5')
@@ -49,6 +55,8 @@ class CloudflaredBootstrapTests(unittest.TestCase):
         self.assertNotIn(token, ' '.join(args[0]))
         self.assertIn(token, kwargs['input'].decode())
         compile(kwargs['input'].decode(), 'remote-connector', 'exec')
+        self.assertIn(base64.b64encode(b'synthetic-connector').decode(), kwargs['input'].decode())
+        self.assertIn(module.CONNECTOR_SHA256, kwargs['input'].decode())
         self.assertIn('LoadCredential=tunnel-token:/etc/rad-cloudflared/token', module.REMOTE)
         self.assertIn('--token-file %d/tunnel-token', module.REMOTE)
         self.assertIn('--metrics 127.0.0.1:49312', module.REMOTE)
@@ -74,6 +82,41 @@ class CloudflaredBootstrapTests(unittest.TestCase):
             with self.assertRaises(SystemExit) as error:
                 exec(compile(script, 'remote-connector', 'exec'), {})
         self.assertEqual(error.exception.code, 30)
+
+
+class ConnectorIntegrityTests(unittest.TestCase):
+    def test_download_accepts_only_pinned_checksum(self):
+        payload = b"synthetic-connector"
+        with patch.object(module, "urlopen") as fetch, patch.object(
+            module, "CONNECTOR_SHA256", hashlib.sha256(payload).hexdigest()
+        ):
+            fetch.return_value.__enter__.return_value.read.return_value = payload
+            self.assertEqual(module.download_connector(), payload)
+            fetch.assert_called_once_with(module.CONNECTOR_URL, timeout=120)
+            fetch.return_value.__enter__.return_value.read.return_value = b"tampered"
+            with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+                module.download_connector()
+
+    def test_remote_rejects_tampered_binary_before_installation(self):
+        # Load definitions without running the privileged entry point.
+        namespace = {}
+        exec(module.REMOTE.split("\ntry:\n    setup(", 1)[0], namespace)
+        with patch("platform.machine", return_value="aarch64"), patch.dict(
+            namespace, {"protected_write": unittest.mock.Mock()}
+        ):
+            with self.assertRaisesRegex(RuntimeError, "checksum mismatch"):
+                namespace["install_vendor_connector"]({
+                    "connector": base64.b64encode(b"tampered").decode(),
+                    "connector_sha256": hashlib.sha256(b"expected").hexdigest(),
+                })
+            namespace["protected_write"].assert_not_called()
+
+    def test_remote_rejects_non_arm_server(self):
+        namespace = {}
+        exec(module.REMOTE.split("\ntry:\n    setup(", 1)[0], namespace)
+        with patch("platform.machine", return_value="x86_64"):
+            with self.assertRaisesRegex(RuntimeError, "ARM64"):
+                namespace["install_vendor_connector"]({})
 
 
 if __name__ == '__main__':

@@ -6,20 +6,40 @@ file loaded by systemd, never as a command-line argument or in release assets.
 
 The private workflow wrapper exposes only process exit status. Reserved
 failure codes: 20 runner preparation, 24 SSH transport, 30 root check,
-31 release check, 32 local service, 33 package repository key/config,
-34 package index, 35 package installation, 36 version, 37 credentials/unit,
+31 release check, 32 local service, 33 connector integrity/architecture,
+35 connector installation, 36 version, 37 credentials/unit,
 38 systemd activation, 39 tunnel readiness. No remote diagnostic text is
 published, even on failure.
 """
 import base64
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import tempfile
+from urllib.request import urlopen
 
 from ssh_transport import private_target, proxy_options
+
+
+# Official vendor release, pinned to its published ARM64 binary SHA-256.
+CONNECTOR_VERSION = "2026.12.2"
+CONNECTOR_SHA256 = "4dcab96c353485a9b7f3919c2762f2875560553469460c821a696b6f16e2d947"
+CONNECTOR_URL = (
+    "https://github.com/cloudflare/cloudflared/releases/download/"
+    + CONNECTOR_VERSION + "/cloudflared-linux-arm64"
+)
+MAX_CONNECTOR_BYTES = 100 * 1024 * 1024
+
+
+def download_connector():
+    with urlopen(CONNECTOR_URL, timeout=120) as response:
+        binary = response.read(MAX_CONNECTOR_BYTES + 1)
+    if len(binary) > MAX_CONNECTOR_BYTES or hashlib.sha256(binary).hexdigest() != CONNECTOR_SHA256:
+        raise ValueError("Vendor connector checksum mismatch")
+    return binary
 
 
 def validated_token(value):
@@ -35,8 +55,8 @@ def validated_token(value):
 
 
 REMOTE = r'''
-import json, os, pathlib, re, subprocess, tempfile, time
-from urllib.request import build_opener, ProxyHandler, urlopen
+import base64, hashlib, json, os, pathlib, platform, re, subprocess, tempfile, time
+from urllib.request import build_opener, ProxyHandler
 
 UNIT = """[Unit]
 Description=RadTrader private Cloudflare Tunnel connector
@@ -46,7 +66,7 @@ Wants=network-online.target
 Type=simple
 DynamicUser=yes
 LoadCredential=tunnel-token:/etc/rad-cloudflared/token
-ExecStart=/usr/bin/cloudflared tunnel --no-autoupdate --metrics 127.0.0.1:49312 run --token-file %d/tunnel-token
+ExecStart=/usr/local/bin/rad-cloudflared tunnel --no-autoupdate --metrics 127.0.0.1:49312 run --token-file %d/tunnel-token
 Restart=on-failure
 RestartSec=10
 UMask=0077
@@ -83,28 +103,24 @@ def protected_write(path, data, mode):
         pathlib.Path(name).unlink(missing_ok=True)
     return True
 
-def install_vendor_connector():
+def install_vendor_connector(data):
     global stage
-    binary = pathlib.Path("/usr/bin/cloudflared")
-    if not binary.exists():
-        # Official vendor HTTPS package repository and its signing key.
-        stage = 33
-        with urlopen("https://pkg.cloudflare.com/cloudflare-main.gpg", timeout=30) as response:
-            key = response.read(65537)
-        if not 0 < len(key) <= 65536:
-            raise RuntimeError("Invalid vendor signing key")
-        protected_write(pathlib.Path("/usr/share/keyrings/rad-cloudflared.gpg"), key, 0o644)
-        protected_write(pathlib.Path("/etc/apt/sources.list.d/rad-cloudflared.list"),
-            b"deb [signed-by=/usr/share/keyrings/rad-cloudflared.gpg] https://pkg.cloudflare.com/cloudflared any main\n", 0o644)
-        stage = 34
-        run(["apt-get", "update"], 300)
-        stage = 35
-        run(["apt-get", "install", "-y", "--no-install-recommends", "cloudflared"], 300)
+    stage = 33
+    if platform.machine() not in ("aarch64", "arm64"):
+        raise RuntimeError("Expected ARM64 server")
+    payload = base64.b64decode(data["connector"], validate=True)
+    if hashlib.sha256(payload).hexdigest() != data["connector_sha256"]:
+        raise RuntimeError("Transferred connector checksum mismatch")
+    binary = pathlib.Path("/usr/local/bin/rad-cloudflared")
+    stage = 35
+    changed = protected_write(binary, payload, 0o755)
     stage = 36
     version = run([str(binary), "--version"]).decode()
-    match = re.search(r"\b(\d{4})\.(\d+)\.(\d+)\b", version)
-    if not match or tuple(map(int, match.groups())) < (2025, 4, 0):
-        raise RuntimeError("Connector is too old for credential-file support")
+    match = re.search(r"\b(\d{4}\.\d+\.\d+)\b", version)
+    if not match or match.group(1) != data["connector_version"]:
+        raise RuntimeError("Unexpected connector version")
+    return changed
+
 
 def setup(data):
     global stage
@@ -120,7 +136,7 @@ def setup(data):
         health = json.load(response)
     if health.get("service") != "rad-trader" or health.get("read_only") is not True:
         raise RuntimeError("Expected read-only RadTrader host")
-    install_vendor_connector()
+    changed_binary = install_vendor_connector(data)
     stage = 37
     directory = pathlib.Path("/etc/rad-cloudflared")
     if directory.is_symlink():
@@ -133,7 +149,7 @@ def setup(data):
     stage = 38
     run(["systemctl", "daemon-reload"])
     run(["systemctl", "enable", "--now", SERVICE])
-    if changed_token or changed_unit:
+    if changed_token or changed_unit or changed_binary:
         run(["systemctl", "restart", SERVICE])
     stage = 39
     deadline = time.monotonic() + 75
@@ -168,6 +184,7 @@ def payload(environment):
 
 def main():
     data = payload(os.environ)
+    binary = download_connector()
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
         key, known = root / "operator", root / "known_hosts"
@@ -179,7 +196,9 @@ def main():
         command = ["ssh", *options, "-i", str(key), "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
                    "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=" + str(known),
                    "-o", "ConnectTimeout=15", "ubuntu@" + data["host"], "sudo -n python3 -"]
-        script = REMOTE.replace("__DATA__", repr(json.dumps({"revision": data["revision"], "token": data["token"]})))
+        script = REMOTE.replace("__DATA__", repr(json.dumps({"revision": data["revision"], "token": data["token"],
+            "connector": base64.b64encode(binary).decode("ascii"),
+            "connector_sha256": CONNECTOR_SHA256, "connector_version": CONNECTOR_VERSION})))
         result = subprocess.run(command, input=script.encode(), stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, timeout=960)
         if result.returncode:
