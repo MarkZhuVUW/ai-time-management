@@ -236,3 +236,7 @@ nav button{background:transparent;color:var(--muted);border:1px solid transparen
 nav button[aria-current="page"]{background:#263d2b;color:var(--accent);border-color:#36543e}
 @media(hover:hover){nav button:not([aria-current="page"]):hover{background:#1d2c22}}
 @media(hover:none){nav button:not([aria-current="page"]):hover{background:transparent}}
+.section-heading>*{min-width:0}
+#trade-coverage{text-align:right;overflow-wrap:anywhere}
+#trades{max-width:100%}
+.trades-table{min-width:560px}
