@@ -855,6 +855,9 @@ body{line-height:1.55;font-size:15px;-webkit-text-size-adjust:100%}
 .plot-scrub svg{touch-action:pan-y pinch-zoom;cursor:crosshair}
 .plot-scrub[data-axis="y"] svg,.plot-scrub[data-axis="ring"] svg{touch-action:pinch-zoom}
 /* Compact floating financial readout: one unit, aligned values and matching series colors. */
+.plot-scrub svg[data-pointer-focus]:focus{outline:none}
+.plot-scrub[data-inspecting] [data-snapshot-marker]{visibility:hidden}
+.plot-scrub[data-inspecting] polyline{animation:none;stroke-dasharray:none}
 .plot-scrub-marker{stroke:var(--muted);stroke-dasharray:3 3;stroke-width:1;vector-effect:non-scaling-stroke;fill:none;pointer-events:none}
 .plot-scrub-dots circle{stroke:var(--surface);stroke-width:1.5;vector-effect:non-scaling-stroke}
 .plot-scrub-tip{position:fixed;z-index:20;box-sizing:border-box;width:max-content;min-width:112px;max-width:min(260px,calc(100vw - 20px));padding:9px 11px;border:1px solid var(--line);border-radius:10px;background:var(--surface);background:color-mix(in srgb,var(--surface) 92%,transparent);box-shadow:0 4px 16px #0002;color:var(--ink);font-size:12px;line-height:1.4;font-variant-numeric:tabular-nums;pointer-events:none;overflow-wrap:anywhere}
@@ -862,7 +865,7 @@ body{line-height:1.55;font-size:15px;-webkit-text-size-adjust:100%}
 .plot-tip-row{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin:3px 0}
 .plot-tip-name{display:flex;align-items:baseline;gap:6px;min-width:0;color:var(--muted)}
 .plot-tip-name i{flex:none;width:7px;height:7px;border-radius:50%;display:inline-block}
-.plot-tip-row b{font-weight:650;text-align:right;white-space:nowrap}
+.plot-tip-row b{font-weight:650;text-align:right;max-width:62%;overflow-wrap:anywhere}
 .plot-scrub-tip small{display:block;margin-top:5px;color:var(--muted);font-size:10px;text-align:right}
 .plot-scrub-tip[hidden]{display:none}
 .allocation>.plot-scrub{width:42%;flex-shrink:0}

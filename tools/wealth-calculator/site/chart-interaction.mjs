@@ -32,6 +32,7 @@ function indexAt(data,x,y){
 function clear(data=visible){
  if(!data)return;
  data.tip.hidden=true;
+ delete data.root.dataset.inspecting;
  data.svg.querySelector(".plot-scrub-marker")?.setAttribute("visibility","hidden");
  data.svg.querySelector(".plot-scrub-dots")?.setAttribute("visibility","hidden");
  if(visible?.root===data.root)visible=null;
@@ -60,7 +61,7 @@ function position(data,at){
     if(y<top+padding)y=bounds.bottom+gap;}
  }
  // For rings and sparklines, keep the data off the drawing itself.
- if(axis==="ring"||svg.classList.contains("sparkline")){
+ if(axis==="ring"||svg.classList.contains("sparkline")||(data.points[0]?.[2].length>5&&bounds.top-height-gap>=top+padding)){
   y=bounds.top-height-gap;if(y<top+padding)y=bounds.bottom+gap;
  }
  tip.style.left=Math.max(left+padding,Math.min(right-width-padding,x))+"px";
@@ -70,7 +71,7 @@ function select(data,i){
  const {svg,tip,axis,unit,start,end,points,colors,line}=data;
  if(!points.length)return;
  if(visible&&visible.root!==data.root)clear();
- visible=data;i=Math.max(0,Math.min(points.length-1,i));
+ visible=data;data.root.dataset.inspecting="";i=Math.max(0,Math.min(points.length-1,i));
  const [at,label,entries]=points[i];
  const marker=svg.querySelector(".plot-scrub-marker"),dots=svg.querySelector(".plot-scrub-dots");
  marker.setAttribute("d",axis==="x"?`M ${at} ${start} V ${end}`:axis==="y"?`M ${start} ${at} H ${end}`:"");
@@ -106,9 +107,11 @@ function select(data,i){
 function onPointer(event){
  const data=target(event.target);
  if(!data||event.type==="pointermove"&&event.pointerType!=="mouse"&&pointers.get(event.pointerId)!==data.root)return;
+ if(!data.svg.getScreenCTM())return;
  const [x,y]=pointer(event,data.svg);
  if(event.type==="pointerdown"){
   pointers.set(event.pointerId,data.root);
+  data.svg.dataset.pointerFocus="";
   if(event.isTrusted)data.svg.setPointerCapture?.(event.pointerId);
  }
  select(data,indexAt(data,x,y));
@@ -121,8 +124,10 @@ if(typeof document!=="undefined"){
  document.addEventListener("pointerup",event=>pointers.delete(event.pointerId));
  document.addEventListener("pointercancel",event=>{clear(target(event.target)??undefined);pointers.delete(event.pointerId);});
  document.addEventListener("pointerout",event=>{const data=target(event.target);if(data&&event.pointerType==="mouse"&&!data.root.contains(event.relatedTarget))clear(data);});
+ document.addEventListener("focusout",event=>{const data=target(event.target);if(data)delete data.svg.dataset.pointerFocus;});
  document.addEventListener("keydown",event=>{
   const data=target(event.target);if(!data)return;
+  delete data.svg.dataset.pointerFocus;
   const current=Number(data.svg.getAttribute("aria-valuenow")),next={Home:0,End:data.points.length-1,ArrowLeft:current-1,ArrowRight:current+1,ArrowDown:current-1,ArrowUp:current+1}[event.key];
   if(next===undefined&&event.key!=="Escape")return;
   event.preventDefault();if(next===undefined)clear(data);else select(data,next);

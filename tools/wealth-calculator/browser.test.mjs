@@ -157,8 +157,11 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
       return JSON.parse(el.dataset.scrub).points[selected][2].map(([,value])=>typeof value==="number"?new Intl.NumberFormat("en-NZ",{minimumFractionDigits:1,maximumFractionDigits:1}).format(value):value);
     });
     assert.deepEqual(await readout.locator(".plot-tip-row b").allTextContents(),plotted);
+    assert.equal(await chart.evaluate(el=>getComputedStyle(el).outlineStyle),"none","Pointer selection has no intrusive keyboard focus ring");
+    if(await chart.locator("[data-snapshot-marker]").count())assert.equal(await chart.locator("[data-snapshot-marker]").first().evaluate(el=>getComputedStyle(el).visibility),"hidden","Only the active scrub cursor is visible");
     assert.equal(await readout.evaluate(el=>{const r=el.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth+1&&r.top>=0&&r.bottom<=innerHeight+1;}),true);
     await chart.press("Escape");assert.equal(await readout.isVisible(),false);
+    if(await chart.locator("[data-snapshot-marker]").count())assert.equal(await chart.locator("[data-snapshot-marker]").first().evaluate(el=>getComputedStyle(el).visibility),"visible","Snapshot indicator returns after dismissal");
   }
 
   await taxTrend.press("End");

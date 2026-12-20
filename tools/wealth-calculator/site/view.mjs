@@ -186,7 +186,7 @@ export function renderChart(target, results, parameters, options) {
       .join(" ");
     return `<polyline pathLength="1" points="${points}" fill="none" stroke="${color}" stroke-width="2.5"
       stroke-linecap="round" stroke-linejoin="round"/>
-      <circle cx="${x(markerYear)}" cy="${y(series[markerYear])}" r="4"
+      <circle data-snapshot-marker cx="${x(markerYear)}" cy="${y(series[markerYear])}" r="4"
       fill="${color}" stroke="var(--surface)" stroke-width="1.5" visibility="${markerVisibility}"/>`;
   });
   const offset=options.yearOffset??0,events=new Map();
@@ -211,7 +211,7 @@ export function renderChart(target, results, parameters, options) {
   const markers=[...events].map(([year])=>`<path data-event-marker d="M ${x(year)} ${top} v 7" stroke="var(--muted)" stroke-width="2"><title>${attribute(eventText(year))}</title></path>`).join("");
   const svg=`<svg viewBox="0 0 ${width} ${height}" fill="var(--muted)" font-size="11">
     <g>${grid.join("")}</g><g>${labels.join("")}</g><g>${markers}</g>
-    <path d="M ${x(markerYear)} ${top} V ${bottom}" stroke="#849bb3" stroke-dasharray="4 4" visibility="${markerVisibility}"/>
+    <path data-snapshot-marker d="M ${x(markerYear)} ${top} V ${bottom}" stroke="#849bb3" stroke-dasharray="4 4" visibility="${markerVisibility}"/>
     <g>${lines.join("")}</g></svg>`;
   const names=target.id==="fiChart"?["净资产","可动用金融资产"]:[];
   const entries=results.map((route,i)=>[route.id??names[i]??"",values[i]]);
@@ -272,10 +272,10 @@ export function analyticPlot(name,unit,sets,labels,selected,kind="line",position
   if(centre-half<lastRight+4||centre+half>endLeft-4)return false;
   lastRight=centre+half;return true;};
  const ticks=labels.map((v,i)=>show(i)?'<text x="'+x(i)+'" y="207" text-anchor="'+(i===n-1?'end':'middle')+'">'+v+'</text>':"").join("");
- const cursor='<line x1="'+x(selected)+'" x2="'+x(selected)+'" y1="'+t+'" y2="'+b+'" stroke="var(--muted)" stroke-dasharray="3 4"/>';
+ const cursor='<line data-snapshot-marker x1="'+x(selected)+'" x2="'+x(selected)+'" y1="'+t+'" y2="'+b+'" stroke="var(--muted)" stroke-dasharray="3 4"/>';
  const layers=kind==="line"?[]:stack().keys(sets.map((_,j)=>j)).value((i,j)=>kind==="area"?Math.max(0,sets[j].values[i]):sets[j].values[i]).offset(stackOffsetDiverging)(labels.map((_,i)=>i));
  const areas=()=>layers.map((layer,j)=>'<path d="'+area().x((_,i)=>x(i)).y0(v=>y(v[0])).y1(v=>y(v[1]))(layer)+'" fill="'+sets[j].color+'" fill-opacity=".8"><title>'+sets[j].name+'</title></path>').join("");
- const marks=kind==="area"?areas():kind==="line"?sets.map(s=>'<polyline fill="none" stroke="'+s.color+'" stroke-width="2.4" stroke-linejoin="round" points="'+s.values.map((v,i)=>x(i)+','+y(v)).join(" ")+'"/><circle cx="'+x(selected)+'" cy="'+y(s.values[selected])+'" r="4" fill="'+s.color+'"><title>'+s.name+' '+format(s.values[selected],1)+'</title></circle>').join(""):labels.map((label,i)=>layers.map((layer,j)=>{const v=sets[j].values[i],[low,high]=layer[i];return '<rect x="'+(x(i)-Math.min(16,step*.35))+'" y="'+y(high)+'" width="'+Math.min(32,step*.7)+'" height="'+Math.abs(y(low)-y(high))+'" rx="1" fill="'+sets[j].color+'"><title>'+label+' '+sets[j].name+' '+format(v,1)+'</title></rect>';}).join("")).join("");
+ const marks=kind==="area"?areas():kind==="line"?sets.map(s=>'<polyline fill="none" stroke="'+s.color+'" stroke-width="2.4" stroke-linejoin="round" points="'+s.values.map((v,i)=>x(i)+','+y(v)).join(" ")+'"/><circle data-snapshot-marker cx="'+x(selected)+'" cy="'+y(s.values[selected])+'" r="4" fill="'+s.color+'"><title>'+s.name+' '+format(s.values[selected],1)+'</title></circle>').join(""):labels.map((label,i)=>layers.map((layer,j)=>{const v=sets[j].values[i],[low,high]=layer[i];return '<rect x="'+(x(i)-Math.min(16,step*.35))+'" y="'+y(high)+'" width="'+Math.min(32,step*.7)+'" height="'+Math.abs(y(low)-y(high))+'" rx="1" fill="'+sets[j].color+'"><title>'+label+' '+sets[j].name+' '+format(v,1)+'</title></rect>';}).join("")).join("");
  const svg='<svg viewBox="0 0 '+w+' '+h+'" fill="var(--muted)" font-size="'+(compact?14:11)+'"><g>'+grid+'</g><g>'+ticks+'</g>'+cursor+'<g>'+marks+'</g></svg>';
  return frame(name,unit,scrubPlot(name,unit,svg,seriesPoints(labels,plotEntries(sets),x),{start:t,end:b,initial:selected,colors:sets.map(s=>s.color),line:kind==="line"})+legend(sets,selected));
 }
