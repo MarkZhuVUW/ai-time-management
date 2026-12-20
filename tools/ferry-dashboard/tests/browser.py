@@ -150,18 +150,32 @@ def run(engine, live=False):
                     assert page.evaluate("caches.keys().then(keys => keys.includes('unrelated-project-release'))")
                     expect(page.locator("#table")).to_contain_text("07:00", timeout=165000)
                     context.close()
-                    # Simulate an installed legacy worker without a popup.
+                    # A legacy installed page has a cached three-card shell and no update UI.
                     context = browser.new_context(service_workers="allow")
-                    worker.write_text("self.addEventListener('install',e=>e.waitUntil(caches.open('ferry-express-v9').then(()=>self.skipWaiting())));self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));")
+                    index = root/"index.html"
+                    replacement = index.read_text()
+                    legacy = """<body><div id="next"><div class="trip">1</div><div class="trip">2</div><div class="trip">3</div></div>
+                    <script>localStorage.setItem('ferry-direction','home');navigator.serviceWorker.register('./sw.js');</script></body>"""
+                    index.write_text(legacy)
+                    worker.write_text("""self.addEventListener('install',e=>e.waitUntil(caches.open('ferry-express-v9').then(c=>c.addAll(['./','./index.html'])).then(()=>self.skipWaiting())));
+                    self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));
+                    self.addEventListener('fetch',e=>{if(e.request.mode==='navigate')e.respondWith(caches.match('./'));});""")
                     page = context.new_page()
                     page.goto(app_url + "/")
                     page.wait_for_function("!!navigator.serviceWorker.controller")
+                    expect(page.locator("#next .trip")).to_have_count(3)
+                    # Even an abandoned scoped cache must not prevent the one-time migration.
+                    page.evaluate("caches.open('ferry-express:'+location.origin+'/:abandoned')")
+                    index.write_text(replacement)
                     worker.write_text((SITE/"sw.js").read_text())
-                    page.evaluate("navigator.serviceWorker.ready.then(r=>r.update())")
-                    page.wait_for_function("caches.keys().then(keys=>keys.some(k=>k.startsWith('ferry-express:')))")
-                    page.wait_for_function("navigator.serviceWorker.ready.then(r=>!r.installing&&!r.waiting)")
-                    page.reload()
-                    expect(page.locator("#next .trip")).to_have_count(6)
+                    try:
+                        page.evaluate("navigator.serviceWorker.ready.then(r=>r.update())")
+                    except Exception as e:
+                        if "Execution context was destroyed" not in str(e):
+                            raise
+                    expect(page.locator("#next .trip")).to_have_count(6,timeout=30000)
+                    expect(page.locator("#home")).to_have_attribute("aria-pressed","true")
+                    expect(page.locator("#updatePopup")).not_to_be_visible()
                     context.close()
                     print("chromium: offline reload, update popup, unrelated cache preservation PASS")
                 browser.close()
