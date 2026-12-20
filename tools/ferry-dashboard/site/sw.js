@@ -1,8 +1,17 @@
 const PREFIX='ferry-express:'+self.registration.scope+':';
 const CACHE=PREFIX+'ferry-dev-v11';
 const FILES=['./','./index.html','./style.css','./model.mjs','./holidays.mjs','./app.mjs','./pwa.mjs','./gtfs.mjs','./gtfs-worker.mjs','./realtime.mjs','./realtime-config.mjs','./manifest.webmanifest','./icon.svg'];
+// Legacy clients never registered the update dialog. Migrate once, only from
+// an active legacy worker, after the complete new shell has been cached.
+async function migrateLegacy(){
+ if(!self.registration.active)return;
+ const keys=await caches.keys();
+ if(keys.some(k=>/^ferry-express-v\d+$/.test(k))&&!keys.some(k=>k.startsWith(PREFIX)&&k!==CACHE)){
+  await self.skipWaiting();
+ }
+}
 const urls=new Set(FILES.map(name=>new URL(name,self.registration.scope).href));
-self.addEventListener('install',e=>e.waitUntil(caches.open(CACHE).then(c=>c.addAll(FILES.map(name=>new Request(new URL(name,self.registration.scope),{cache:'reload'}))))));
+self.addEventListener('install',e=>e.waitUntil(caches.open(CACHE).then(c=>c.addAll(FILES.map(name=>new Request(new URL(name,self.registration.scope),{cache:'reload'})))).then(migrateLegacy)));
 self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k.startsWith(PREFIX)&&k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim())));
 self.addEventListener('fetch',e=>{
  const url=new URL(e.request.url), scope=self.registration.scope;
