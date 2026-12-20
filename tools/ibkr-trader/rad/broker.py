@@ -9,6 +9,7 @@ import time
 from urllib.error import URLError
 from urllib.parse import urlencode, urlparse
 from urllib.request import build_opener, HTTPSHandler, HTTPCookieProcessor, Request, HTTPRedirectHandler
+from .account_identity import valid_account_id, paper_account_id
 from .risk import Rejected, number, positive
 
 
@@ -79,11 +80,11 @@ class UnconfiguredBroker:
 class Broker:
     def __init__(self, request, account, contracts, max_order_nzd="10000", clock=time.time,
                  strategy_execution_enabled=False):
-        if not re.fullmatch(r"(?:DU|U)[0-9]+", account):
+        if not valid_account_id(account):
             raise Rejected("请在私有配置中指定单一账户")
         if type(strategy_execution_enabled) is not bool:
             raise Rejected("策略执行开关无效")
-        if strategy_execution_enabled and not account.startswith("DU"):
+        if strategy_execution_enabled and not paper_account_id(account):
             raise Rejected("策略执行仅允许 Paper Trading 账户")
         self.request, self.account, self.contracts = request, account, contracts
         self.max_order = str(positive(max_order_nzd))
@@ -92,7 +93,7 @@ class Broker:
 
     @property
     def paper(self):
-        return self.account.startswith("DU")
+        return paper_account_id(self.account)
 
     def execution_enabled(self, mode):
         # The Web API runtime remains Paper-only; live execution is only

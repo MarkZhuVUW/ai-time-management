@@ -16,6 +16,14 @@ test("credential, contact and deployment values are reported without disclosure"
     assert.ok(!JSON.stringify(result).includes(value));
   }
 });
+test("all broker identity variants are flagged without disclosing the ID",()=>{
+  for(const prefix of ["U","DU","DUR"]){
+    const value=prefix+"9".repeat(7);
+    const result=inspectFile("example.txt",value);
+    assert.ok(result.some(x=>x.category==="broker-account-identity"));
+    assert.ok(!JSON.stringify(result).includes(value));
+  }
+});
 test("synthetic fixtures, public keys and no-reply authors are allowed",()=>{
   assert.deepEqual(inspectFile("examples/demo.json",'{"email":"owner@example.com"}'),[]);
   assert.deepEqual(inspectFile("source.py","owner@example.test owner@fixture.example 29388401+maintainer@users.noreply.github.com"),[]);

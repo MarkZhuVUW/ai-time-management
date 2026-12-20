@@ -116,7 +116,31 @@ def run():
                 expect(page.locator('#ibkr-connect')).to_be_disabled();assert len(bridge.calls)==1
                 expect(page.locator('#ibkr-password')).to_have_value('')
                 assert not errors,errors
-                context.close();browser.close()
+                context.close()
+                # Paper may authenticate without a phone prompt. The UI
+                # must not imply IB Key was sent, and SDK readiness still
+                # completes the login without a second credential submit.
+                broker.offline=True;bridge.state='login_ready';bridge.calls.clear()
+                paper_context=browser.new_context(viewport={'width':402,'height':874},is_mobile=True,has_touch=True)
+                paper_page=paper_context.new_page()
+                paper_page.on('pageerror',lambda error:errors.append(str(error)))
+                paper_page.goto(app.origin)
+                paper_page.locator('#password').fill('test-pass')
+                paper_page.locator('#entry-button').click()
+                expect(paper_page.locator('#gateway-open')).to_be_visible()
+                paper_page.locator('#gateway-open').click()
+                expect(paper_page.locator('#ibkr-connect')).to_be_enabled()
+                paper_page.locator('.paper-toggle').click()
+                paper_page.locator('#ibkr-username').fill('synthetic-paper')
+                paper_page.locator('#ibkr-password').fill('synthetic-only')
+                paper_page.locator('#ibkr-connect').click()
+                expect(paper_page.locator('#ibkr-step')).to_have_text('等待 Paper 连接')
+                expect(paper_page.locator('#ibkr-intro')).to_contain_text('模拟盘可能无需手机验证')
+                assert len(bridge.calls)==1 and bridge.calls[0]['paper'] is True
+                broker.offline=False
+                expect(paper_page.locator('#gateway-dialog')).to_be_hidden(timeout=15000)
+                assert len(bridge.calls)==1 and not errors,errors
+                paper_context.close();browser.close()
                 print(f'{name}: native form, no iframe needed, exact one credential transfer, phone wait, real snapshot gate, no replay/storage, mobile layout PASS')
         finally:server.shutdown();server.server_close();thread.join()
 

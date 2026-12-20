@@ -1,8 +1,8 @@
 """Account-bound persistent Flex configurations for broker-only sessions."""
 import hashlib
-import re
 import threading
 from pathlib import Path
+from .account_identity import valid_account_id
 from .flex_sync import FlexSync
 from .risk import Rejected
 from .eventlog import event
@@ -34,7 +34,7 @@ class AccountFlex:
             account=job.config.get("account")
             if account and path==self.path(account):self.jobs[account]=job
     def path(self,account):
-        if not isinstance(account,str) or not re.fullmatch(r"(?:U|DU)[0-9]+",account):
+        if not valid_account_id(account):
             raise Rejected("账户未核实")
         return self.root/(hashlib.sha256(account.encode()).hexdigest()+".json")
     def status(self,account):

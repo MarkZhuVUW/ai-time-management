@@ -7,6 +7,7 @@ import time
 from datetime import datetime,timedelta,date
 from pathlib import Path
 from zoneinfo import ZoneInfo
+from .account_identity import valid_account_id
 from .risk import Rejected,number
 from .eventlog import event
 
@@ -40,7 +41,7 @@ class LivePnlStore:
         self.next_save={}
 
     def path(self,account):
-        if not isinstance(account,str) or not re.fullmatch(r"(?:U|DU)[0-9]+",account):raise Rejected("账户未就绪")
+        if not valid_account_id(account):raise Rejected("账户未就绪")
         return self.root/(hashlib.sha256(account.encode()).hexdigest()+".json")
 
     def _read(self,path,now):

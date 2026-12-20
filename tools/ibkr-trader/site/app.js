@@ -169,8 +169,8 @@ function brokerControls(){
   const stopped=brokerPhase==='stopped',checking=brokerPhase==='restoring';
   const locked=brokerBusy()||approval||checking||brokerPhase==='mismatch';
   $('gateway-auth').dataset.step=brokerPhase;
-  $('ibkr-step').textContent=brokerHeaders[brokerPhase]||'连接 IBKR';
-  $('ibkr-intro').textContent=brokerInstructions[brokerPhase]||'只读访问资产与行情，Rad Trader 不保存券商密码。';
+  $('ibkr-step').textContent=approval&&$('ibkr-paper').checked?'等待 Paper 连接':brokerHeaders[brokerPhase]||'连接 IBKR';
+  $('ibkr-intro').textContent=approval&&$('ibkr-paper').checked?'模拟盘可能无需手机验证；Rad Trader 会自动核实账户连接。':brokerInstructions[brokerPhase]||'只读访问资产与行情，Rad Trader 不保存券商密码。';
   $('ibkr-login-form').hidden=approval||checking||preparing||stopped||brokerPhase==='mismatch';
   for(const id of ['ibkr-username','ibkr-password'])$(id).disabled=locked;
   $('ibkr-connect').disabled=brokerPhase!=='form';
@@ -230,7 +230,9 @@ function waitForApproval(result){
     clearBrokerFields();$('gateway-auth').scrollTop=0;
     $('gateway-advanced').open=false;
   }
-  brokerStep('approval',brokerUncertain?'提交结果尚未确认，请检查 IBKR Mobile。不会自动重发。':'请在 IBKR Mobile 查看并批准本次登录。',true);
+  if(typeof result.broker_paper==='boolean')$('ibkr-paper').checked=result.broker_paper;
+  const paper=$('ibkr-paper').checked;
+  brokerStep('approval',brokerUncertain?'提交结果尚未确认，请检查 IBKR Mobile。不会自动重发。':paper?'正在等待 IBKR 确认模拟盘连接。如收到 IBKR Mobile 验证，请批准本次登录。':'请在 IBKR Mobile 查看并批准本次登录。',true);
   if(!continuing)$('ibkr-step').focus({preventScroll:true});
   brokerTick();
 }

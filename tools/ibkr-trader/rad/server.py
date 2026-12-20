@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 from datetime import datetime
 from contextlib import contextmanager
 from collections import deque
+from .account_identity import valid_account_id, paper_account_id
 from .broker import Broker, Transport, UnconfiguredBroker
 from .history import load
 from .diagnostics import diagnose_runtime
@@ -185,9 +186,9 @@ class App:
             raise Rejected("策略服务尚未配置")
         broker=target.engine.broker
         account=getattr(broker,"account",None)
-        if not isinstance(account,str) or not re.fullmatch(r"(?:DU|U)[0-9]+",account):
+        if not valid_account_id(account):
             raise Rejected("策略需要先登录 IBKR 账户")
-        if getattr(broker,"paper",None) is not account.startswith("DU"):
+        if getattr(broker,"paper",None) is not paper_account_id(account):
             raise Rejected("策略账户模式无法核实")
         if hasattr(broker,"verified_session") and not (
                 broker.verified_session and broker.submitted
@@ -196,7 +197,7 @@ class App:
         return account
 
     def strategy_mode(self, target):
-        return "PAPER" if self.strategy_scope(target).startswith("DU") else "LIVE"
+        return "PAPER" if paper_account_id(self.strategy_scope(target)) else "LIVE"
 
     def ensure_strategy_runner(self):
         """Start the scheduler only for a verified, opted-in account.
@@ -208,9 +209,9 @@ class App:
             return None
         broker=self.engine.broker
         account=getattr(broker,"account",None)
-        if not isinstance(account,str) or not re.fullmatch(r"(?:DU|U)[0-9]+",account):
+        if not valid_account_id(account):
             return None
-        mode="PAPER" if account.startswith("DU") else "LIVE"
+        mode="PAPER" if paper_account_id(account) else "LIVE"
         with self._strategy_runner_lock:
             runner=self.strategy_runner
             if runner is not None and runner.scope==account and runner.mode==mode:
@@ -278,8 +279,8 @@ class App:
         result["sync_enabled"]=self.flex_sync is not None and account is not None
         if self.flex_sync is not None:
             result["flex_sync"]=self.flex_sync.status(account)
-        result["mode"]=("PAPER" if account.startswith("DU") else "LIVE") if account else None
-        result["paper"]=bool(account and account.startswith("DU"))
+        result["mode"]=("PAPER" if paper_account_id(account) else "LIVE") if account else None
+        result["paper"]=bool(account and paper_account_id(account))
         return result
 
     def configure_flex(self,body):
@@ -756,9 +757,7 @@ def configured_broker(config):
         return UnconfiguredBroker()
     if live_execution_enabled:
         raise Rejected("实盘策略执行仅支持 Gateway 登录路径")
-    if strategy_execution_enabled and not (
-        isinstance(config["account"], str) and re.fullmatch(r"DU[0-9]+", config["account"])
-    ):
+    if strategy_execution_enabled and not paper_account_id(config["account"]):
         raise Rejected("Web API 策略执行仅允许 Paper Trading 账户")
 
     class ReadTransport(Transport):
@@ -821,7 +820,7 @@ def main():
     strategy_store=StrategyStore(private/"strategies.sqlite3")
     strategy_runner=None
     if getattr(broker,"account",None):
-        _mode="PAPER" if broker.account.startswith("DU") else "LIVE"
+        _mode="PAPER" if paper_account_id(broker.account) else "LIVE"
         _enabled=getattr(broker,"execution_enabled",None)
         if callable(_enabled) and _enabled(_mode) is True and config.get("tenant_slots") is None:
             strategy_runner=StrategyRunner(strategy_store,broker,broker.account,mode=_mode)

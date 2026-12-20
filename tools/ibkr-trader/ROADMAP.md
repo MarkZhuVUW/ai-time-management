@@ -99,6 +99,20 @@ default-off behind separate private-config opt-ins plus the global halt.
   the real owner account, Paper Flex setup and actual execution were not
   exercised. Paper and Live execution opt-ins remain disabled.
 
+## Paper login follow-up · 2026-12-21
+
+- A read-only production investigation showed the Paper API listener was
+  available while the app remained in its login-wait stage. Synthetic
+  regression tests reproduced the identity-format rejection: the old
+  validation accepted U and DU, but not the DUR Paper variant. Use one
+  strict identifier validator across Gateway, session persistence, Flex,
+  history and portfolio scope; preserve each exact account identity and
+  enforce the same selected trading mode and private opt-ins. The Paper
+  UI no longer asserts that mobile verification is required. All regression
+  inputs are synthetic. Real owner Paper/Flex acceptance is still separate.
+  No additional Gateway restart or public ingress is required by this
+  code change.
+
 ## Product
 
 - Keep the responsive account overview, NZD totals, holdings, quotes, history,

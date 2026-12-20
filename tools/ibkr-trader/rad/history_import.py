@@ -9,6 +9,7 @@ import threading
 import xml.etree.ElementTree as ET
 from datetime import date,timedelta
 from pathlib import Path
+from .account_identity import valid_account_id
 from .risk import Rejected, number, positive
 from .history import load
 from .eventlog import event
@@ -227,7 +228,7 @@ class PrivateHistory:
         self.lock=threading.RLock()
         self.live_pnl=LivePnlStore(self.root/"live-pnl",atomic_json)
     def path(self, account):
-        if not isinstance(account,str) or not re.fullmatch(r"(?:U|DU)[0-9]+",account):
+        if not valid_account_id(account):
             raise Rejected("账户未就绪")
         return self.root/(hashlib.sha256(account.encode()).hexdigest()+".json")
     def read(self,account):

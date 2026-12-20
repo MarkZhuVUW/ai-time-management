@@ -3,6 +3,7 @@ from collections import deque
 import hashlib
 import json
 from pathlib import Path
+from .account_identity import valid_account_id, paper_account_id
 from .history_import import atomic_json
 from contextlib import contextmanager
 from dataclasses import dataclass,field
@@ -50,7 +51,7 @@ class BoundBroker:
     def mode(self):
         if not self.account:
             return None
-        return "PAPER" if self.account.startswith("DU") else "LIVE"
+        return "PAPER" if paper_account_id(self.account) else "LIVE"
     def _strategy_session_ready(self):
         return (self.account and self.submitted and self.verified_session
                 and not self.reauth_required and self.lost_since is None)
@@ -97,7 +98,7 @@ class BoundBroker:
                 info["recovery_seconds"]=int(self.clock()-self.lost_since)
             if self.attempt_started is not None:
                 age=int(self.clock()-self.attempt_started)
-                info.update(retry_in=max(0,self.retry_after-age),expires_in=max(0,self.approval_timeout-age),
+                info.update(broker_paper=self.login_paper,retry_in=max(0,self.retry_after-age),expires_in=max(0,self.approval_timeout-age),
                             uncertain=self.attempt_uncertain)
             return info
     def _form_ready(self,native):
@@ -206,11 +207,11 @@ class BoundBroker:
             return result
 
     def _verified(self,identity):
-        if not isinstance(identity,str) or not re.fullmatch(r"(?:U|DU)[0-9]+",identity):
+        if not valid_account_id(identity):
             raise TenantError("broker_identity_unverified","尚未核实该会话的 IBKR 账户")
         if self.account is not None and identity!=self.account:
             raise TenantError("broker_identity_changed","账户身份发生变化，请退出并重新登录")
-        if self.login_paper is not None and identity.startswith("DU") is not self.login_paper:
+        if self.login_paper is not None and paper_account_id(identity) is not self.login_paper:
             raise TenantError("account_mode_mismatch","登录账户与所选 Paper/Live 模式不匹配")
         self.account=identity
         self.verified_session=True
@@ -482,7 +483,7 @@ def provision_slot(name,port,bridge_path,reset,target_factory,clock=time.monoton
                                     live_execution_enabled=live_execution_enabled,
                                     max_order_nzd=max_order_nzd),GatewayLogin(bridge_path))
         bound.account=account;bound.submitted=True;bound.resident=True;bound.verified_session=True
-        bound.login_paper=account.startswith("DU")
+        bound.login_paper=paper_account_id(account)
         return target_factory(bound)
     return Slot(name,prepare,lambda:reset.call("release",name),resume=resume,ensure_ready=ensure_ready)
 
@@ -519,7 +520,7 @@ class ResidentPool(TenantPool):
                     if self.state.is_symlink() or self.state.stat().st_mode&0o077:raise ValueError()
                     data=json.loads(self.state.read_text())
                     locked=data.get("locked") is True
-                    if not re.fullmatch(r"(?:U|DU)[0-9]+",data["account"]) or not self.wall()<data["expires"]<=self.wall()+self.cookie_age+60:
+                    if not valid_account_id(data["account"]) or not self.wall()<data["expires"]<=self.wall()+self.cookie_age+60:
                         raise ValueError()
                     if not locked and (not re.fullmatch(r"[a-f0-9]{64}",data["key"]) or not re.fullmatch(r"[A-Za-z0-9_-]{43}",data["csrf"])):
                         raise ValueError()

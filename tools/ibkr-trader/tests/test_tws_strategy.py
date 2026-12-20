@@ -257,6 +257,37 @@ class LoginModeRoutingTests(unittest.TestCase):
                 login2.login({**self.BODY, "paper": "yes"})
             call.assert_not_called()
 
+    def test_dur_paper_identity_connects_without_phone_confirmation(self):
+        # Synthetic account only: a completed paper SDK handshake must be
+        # accepted independently of whether IBKR required an IB Key prompt.
+        reader, session, client = make_reader(None)
+        session.accounts = ["DUR901"]
+        bridge = Mock()
+        bridge.status.return_value = response("window_starting")
+        bridge.login.return_value = response("awaiting_confirmation")
+        bound = BoundBroker(reader, bridge)
+        bound.resident = True
+        pending=bound.login({**self.BODY, "paper": True})
+        self.assertIs(pending["broker_paper"], True)
+        self.assertEqual(reader.port, 4002)
+        self.assertEqual(bound.verify_login(), {"identity_verified": True})
+        self.assertEqual(bound.account, "DUR901")
+        self.assertEqual(bound.mode, "PAPER")
+        self.assertFalse(bound.execution_enabled("PAPER"))
+        self.assertFalse(bound.execution_enabled("LIVE"))
+        self.assertEqual(client.placed, [])
+        for wrong in ("U901", "DURx", "DUR", "DUr901"):
+            other, other_session, _ = make_reader(None)
+            other_session.accounts = [wrong]
+            other.set_login_mode(True)
+            with self.subTest(account=wrong), self.assertRaises(Rejected):
+                other.ready()
+        other, other_session, _ = make_reader(None)
+        other_session.accounts = ["DUR901"]
+        other.set_login_mode(False)
+        with self.assertRaises(Rejected):
+            other.ready()
+
     def test_bound_broker_paper_login_and_identity_mismatch(self):
         reader, session, _ = make_reader(None, paper_execution_enabled=True)
         reader.account = None

@@ -9,7 +9,7 @@ const rules = [
   ["private-key", /-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----/g],
   ["credential", /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[A-Z0-9]{16}|sk-[A-Za-z0-9_-]{30,}|xox[baprs]-[A-Za-z0-9-]{20,})\b/g],
   ["webhook", /https?:\/\/(?:canary\.|ptb\.)?discord(?:app)?\.com\/api\/webhooks\/[^\s"'<>]+/g],
-  ["broker-account-identity", /\b(?:DU|U)[0-9]{6,12}\b/g],
+  ["broker-account-identity", /\b(?:DUR|DU|U)[0-9]{6,12}\b/g],
   ["cloud-identity", /\bocid1\.[a-z]+\.[a-z0-9.-]*[a-z0-9]{32,}/g],
   ["captcha-site-identity", /\b0x4AAAA[A-Za-z0-9_-]{12,}/g],
   ["deployment-domain", /https?:\/\/[^\s"'<>]*(?:\d+-\d+-\d+-\d+|trycloudflare\.com)[^\s"'<>]*/g],

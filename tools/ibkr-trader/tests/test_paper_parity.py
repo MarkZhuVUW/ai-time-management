@@ -107,6 +107,34 @@ class PaperParityTests(unittest.TestCase):
             broker.account, broker.paper = "DU123", True
             self.assertEqual(app.history()["flex_sync"]["query_id"], "22")
 
+    def test_dur_account_flex_data_and_strategy_scope_are_isolated(self):
+        from types import SimpleNamespace
+        from rad.server import App
+        from rad.strategy_store import StrategyStore
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            history = PrivateHistory(root / "history")
+            registry = AccountFlex(root / "flex", history)
+            for account, query in (("U901", "11"), ("DU901", "22"), ("DUR901", "33")):
+                history.write(account, statement(account))
+                registry.configure(account, "synthetic-token", query)
+            self.assertEqual(len({history.path(a) for a in ("U901", "DU901", "DUR901")}), 3)
+            broker = SimpleNamespace(account="DUR901", paper=True,
+                                     history_identity=lambda: broker.account)
+            app = App(SimpleNamespace(broker=broker), "pw", "http://127.0.0.1",
+                      history_store=history, flex_sync=registry,
+                      strategy_store=StrategyStore(root / "strategies.sqlite3"))
+            self.assertEqual(app.history()["mode"], "PAPER")
+            self.assertEqual(app.history()["flex_sync"]["query_id"], "33")
+            self.assertEqual(app.strategy_scope(app), "DUR901")
+            self.assertIsNone(app.ensure_strategy_runner())
+            broker.account, broker.paper = "DU901", True
+            self.assertEqual(app.history()["flex_sync"]["query_id"], "22")
+            broker.account, broker.paper = "U901", False
+            self.assertEqual(app.history()["flex_sync"]["query_id"], "11")
+            with self.assertRaises(Rejected):
+                parse_flex(statement("DU901"), "DUR901")
+
     def test_app_history_without_login_is_empty_and_modeless(self):
         from types import SimpleNamespace
         from rad.server import App

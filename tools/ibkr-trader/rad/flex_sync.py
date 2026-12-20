@@ -9,6 +9,7 @@ from datetime import date,datetime,timedelta
 from zoneinfo import ZoneInfo
 from urllib.parse import urlencode
 from urllib.request import Request,build_opener,HTTPRedirectHandler,ProxyHandler
+from .account_identity import valid_account_id
 from .history_import import atomic_json,PrivateHistory,parse_flex
 from .risk import Rejected
 from .eventlog import event
@@ -178,7 +179,7 @@ class FlexSync:
             return {}
     @staticmethod
     def validate(account,token,query):
-        if not isinstance(account,str) or not re.fullmatch(r"(?:U|DU)[0-9]+",account):raise Rejected("账户未连接")
+        if not valid_account_id(account):raise Rejected("账户未连接")
         if not isinstance(token,str) or not re.fullmatch(r"[A-Za-z0-9_-]{8,256}",token):raise Rejected("Flex Token 格式无效")
         if not isinstance(query,str) or not re.fullmatch(r"[0-9]{1,30}",query):raise Rejected("Flex Query ID 格式无效")
     def save(self,data):

@@ -13,6 +13,7 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
+from .account_identity import valid_account_id, paper_account_id
 from .risk import Rejected, number, positive
 from .eventlog import event
 from .us_calendar import NY, US_EARLY_CLOSE, US_HOLIDAYS, previous_trading_day, regular_end, trading_day
@@ -911,7 +912,7 @@ class TWSReader:
     def __init__(self, account=None, port=4001, factory=sdk_session, clock=time.time, tenant=False,
                  paper_port=None, paper_execution_enabled=False, live_execution_enabled=False,
                  max_order_nzd="10000"):
-        if account is not None and (not isinstance(account, str) or not re.fullmatch(r"(?:DU|U)[0-9]+", account)):
+        if account is not None and not valid_account_id(account):
             raise Rejected("读取账户配置无效")
         if type(port) is not int or (port not in range(4001,4200) if tenant else port not in (4001,4002)):
             raise Rejected("仅允许本机 IB Gateway 标准端口")
@@ -925,7 +926,7 @@ class TWSReader:
         self.account, self.factory, self.clock = account, factory, clock
         self.live_port, self.paper_port = port, paper_port
         self.login_paper = None
-        self.port = paper_port if account and account.startswith("DU") else port
+        self.port = paper_port if account and paper_account_id(account) else port
         self.paper_execution_enabled = paper_execution_enabled
         self.live_execution_enabled = live_execution_enabled
         self.max_order = str(positive(max_order_nzd))
@@ -939,7 +940,7 @@ class TWSReader:
 
     @property
     def paper(self):
-        return bool(self.account and self.account.startswith("DU"))
+        return paper_account_id(self.account)
 
     def set_login_mode(self, paper):
         """Select the Gateway API port for the attended login mode.
@@ -1041,7 +1042,7 @@ class TWSReader:
             self.session.market_data_mode_pending=False
         accounts = self.session.accounts
         if self.account is None:
-            if len(accounts) != 1 or not re.fullmatch(r"(?:DU|U)[0-9]+", accounts[0]):
+            if len(accounts) != 1 or not valid_account_id(accounts[0]):
                 event("account_selection_failed",account_count=len(accounts),code="account_selection")
                 raise failure("account_selection","网关账户无法唯一识别，请指定只读账户")
             self.account = accounts[0]
