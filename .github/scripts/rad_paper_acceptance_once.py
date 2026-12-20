@@ -113,48 +113,67 @@ def matches(lines,phrase,area=None):
 def unique(lines,phrase,area=None):
     locations=matches(lines,phrase,area)
     return locations[0] if len(locations)==1 else None
-def wait_screen(desktop,predicate,attempts=5):
+def diagnostic(ls,stage):
+    phrases=("Configure","Settings","Global Configuration","Configuration","API","API Settings","Read-Only API","Socket port","Trusted IP Addresses","Allow connections from localhost only","OK","Apply","Cancel","IB Gateway","Paper Trading","Connections","General","Status")
+    safe={phrase:matches(ls,phrase)[:8] for phrase in phrases if matches(ls,phrase)}
+    print("PAPER_GUI="+json.dumps({"stage":stage,"known_controls":safe},separators=(",",":")),flush=True)
+def wait_screen(desktop,predicate,stage,attempts=6):
     for _ in range(attempts):
-        time.sleep(.35)
+        time.sleep(.5)
         ls=words(desktop)
         value=predicate(ls)
-        if value is not None:return ls,value
-    raise UIError("expected_control_not_found")
+        if value is not None:
+            diagnostic(ls,stage)
+            return ls,value
+    diagnostic(ls,stage+"_missing")
+    raise UIError(stage+"_not_found")
 def change_read_only(desktop,guard):
     recent=words(desktop)
+    diagnostic(recent,"initial")
     readonly=unique(recent,"Read-Only API")
     if readonly is None:
-        menu=unique(recent,"Configure",lambda x,y:y<180)
-        if menu is None:raise UIError("configure_menu_missing")
-        desktop.click(*menu)
-        ls,settings=wait_screen(desktop,lambda lines:unique(lines,"Settings",lambda x,y:menu[0]-90<=x<=menu[0]+280 and menu[1]<=y<=menu[1]+180))
-        desktop.click(*settings)
-        ls,api=wait_screen(desktop,lambda lines:unique(lines,"API",lambda x,y:x<desktop.width*.40 and y>35))
-        below=lambda x,y: x<desktop.width*.45 and api[1]<y<=api[1]+95
+        def api_tree(lines):
+            return unique(lines,"API",lambda x,y:x<desktop.width*.50 and y>35)
+        # Recover an already open configuration dialog without closing or
+        # changing unrelated settings. Require visible dialog controls.
+        api=api_tree(recent) if matches(recent,"Cancel") and matches(recent,"OK") else None
+        if api is not None:ls=recent
+        else:
+            menu=unique(recent,"Configure",lambda x,y:y<180)
+            if menu is None:raise UIError("configure_menu_missing")
+            # If the menu is already expanded do not accidentally close it.
+            menu_area=lambda x,y:menu[0]-110<=x<=menu[0]+350 and menu[1]<y<=menu[1]+220
+            settings=unique(recent,"Settings",menu_area)
+            if settings is None:
+                desktop.click(*menu)
+                ls,settings=wait_screen(desktop,lambda lines:unique(lines,"Settings",menu_area),"configure_settings")
+            desktop.click(*settings)
+            ls,api=wait_screen(desktop,api_tree,"api_tree")
+        below=lambda x,y: abs(x-api[0])<100 and api[1]<y<=api[1]+110
         sub=unique(ls,"Settings",below)
         if sub is None:
             desktop.click(*api);time.sleep(.2);desktop.click(*api)
-            ls,sub=wait_screen(desktop,lambda lines:unique(lines,"Settings",below))
+            ls,sub=wait_screen(desktop,lambda lines:unique(lines,"Settings",below),"api_settings_tree")
         desktop.click(*sub)
-        ls,readonly=wait_screen(desktop,lambda lines:unique(lines,"Read-Only API",lambda x,y:x>api[0]))
+        ls,readonly=wait_screen(desktop,lambda lines:unique(lines,"Read-Only API",lambda x,y:x>api[0]),"read_only_checkbox")
     else:ls=recent
-    # Strong screen identity, not a guessed click. The setting is only
-    # changed if the new official API probe returned the exact read-only denial.
-    if not (matches(ls,"Socket port") or matches(ls,"Socket Port") or matches(ls,"Trusted IP Addresses") or matches(ls,"Allow connections from localhost only")):
+    if not (matches(ls,"Socket port") or matches(ls,"Trusted IP Addresses") or matches(ls,"Allow connections from localhost only")):
+        diagnostic(ls,"api_settings_screen_not_verified")
         raise UIError("api_settings_screen_not_verified")
     if not guard():raise UIError("paper_identity_guard_failed")
     desktop.click(*readonly)
+    time.sleep(.35)
     ls=words(desktop)
+    diagnostic(ls,"after_checkbox")
     if unique(ls,"Read-Only API") is None:raise UIError("setting_disappeared")
-    ok=unique(ls,"OK",lambda x,y:y>desktop.height*.55)
+    ok=unique(ls,"OK",lambda x,y:y>desktop.height*.52)
     if ok is None:raise UIError("settings_ok_not_unique")
     desktop.click(*ok)
-    # Any other confirmation or modal is intentionally left untouched.
     time.sleep(1)
     after=words(desktop)
+    diagnostic(after,"after_ok")
     if matches(after,"Read-Only API"):raise UIError("settings_still_open")
     return True
-
 def validate(result):
     bools={"paper_only_guard","paper_identity","isolated_ledger","isolated_http_login","real_paper_dashboard","real_paper_strategy_list","real_order_window","real_execution_window","real_contract_lookup","real_paper_reconcile_clear","real_paper_enable","real_paper_disable","real_paper_stop","live_listener_absent","no_broker_writes","read_only_rejection"}
     labels={"stage","error_type","error_code","rejection","missing_module"}
