@@ -112,6 +112,7 @@ default-off behind separate private-config opt-ins plus the global halt.
   inputs are synthetic. Real owner Paper/Flex acceptance is still separate.
   No additional Gateway restart or public ingress is required by this
   code change.
+- Release `c881fdc` passed [CI 50667609688](https://github.com/MarkZhuVUW/ai-time-management/actions/runs/50667609688): 335 Python, 81 JS, 97 deploy checks, both browser engines, privacy, Oracle deployment and restricted production HTTPS acceptance. The one-time diagnostic workflow was removed after its approved run; no extra public access or Gateway restart was performed.
 
 ## Product
 
