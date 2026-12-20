@@ -292,18 +292,6 @@ function allocation(sets,i,unit,net,debt,short){
  if(!points.length)points.push([0,"无正资产",[["金额",0]]]);
  return frame("所选年份资产配置",unit,'<div class="allocation">'+scrubPlot("正资产配置比例",unit,svg,points,{axis:"ring",colors:ringColors})+'<div class="analytics-legend">'+sets.map((s,j)=>'<span><i style="background:'+s.color+'"></i>'+s.name+' <b>'+format(vals[j],1)+' · '+format(total?vals[j]/total*100:0,1)+'%</b></span>').join("")+'</div></div><div class="analytics-legend"><span>房贷 <b>'+format(debt,1)+'</b></span><span>未融资缺口 <b>'+format(short,1)+'</b></span><span>净资产 <b>'+format(net,1)+'</b></span></div>');
 }
-function cashAnalytics(target,results,year,parameters,views){
- if(!target)return;const scale=moneyScale(parameters,views.currency,views.real),basis=views.real?" · 今天购买力":"",unit=views.currency+basis,labels=Array.from({length:parameters.years+1},(_,i)=>i);
- const flow=(route,key,y)=>y?route.months.slice((y-1)*12,y*12).reduce((s,m)=>s+scale(m[key]??0,m.year),0)/12:0;
- const all=(key,div=1)=>results.map(r=>series(r.id,r.color,r.annual.map(a=>scale(a[key]??0,a.year,div))));
- const annual=key=>results.map(r=>series(r.id,r.color,labels.map(y=>flow(r,key,y))));
- const balance=all("debt",10000),interest=all("cumInterest",10000),dca=annual("dca"),cum=all("cumDca",10000),route=results[0];
- const principal=["principal","interest"].map((key,i)=>series(i?"利息":"本金",palette[i],labels.map(y=>flow(route,key,y)*12/10000)));
- const sources=[["税后到手","net"],["父母资助","gift"],["收到租金","rent"],["房贷还款","mortgage",-1],["住房及生活费","life",-1],["其他住房与一次性费用","special",-1],["股票股息","dividendCash"],["Super 养老金派发","superPension"]].map(([name,key,sign=1],i)=>series(name,[...palette,"#0b7285","#b05b25"][i],results.map(r=>sign*(flow(r,key,year)+(key==="life"?flow(r,"propertyCost",year)+flow(r,"ownRent",year):key==="special"?flow(r,"purchaseEquity",year):0)))));
- updateContent(target, analyticPlot("月均股票净投入",unit+"/月",dca,labels,year)+analyticPlot("月均现金来源与支出",unit+"/月（不含资产出售回款）",sources,results.map(r=>r.id),0,"stack")+analyticPlot("剩余房贷", "万 "+unit,balance,labels,year)+analyticPlot("A · 每年偿还本金与利息","万 "+unit,principal,labels,year,"stack")+analyticPlot("累计房贷利息","万 "+unit,interest,labels,year)+analyticPlot("累计股票净投入","万 "+unit,cum,labels,year)+analyticPlot("A · 累计还本与付息","万 "+unit,[series("本金",palette[0],all("cumPrincipal",10000)[0].values),series("利息",palette[1],interest[0].values)],labels,year)+analyticPlot("期末未融资缺口","万 "+unit,all("short",10000),labels,year));
- target.querySelectorAll(".analytic-card")[1].querySelector(".analytics-legend").remove();
- target.querySelectorAll(".analytic-card")[1].insertAdjacentHTML("beforeend",'<div class="analytics-legend">'+sources.map(s=>'<span><i style="background:'+s.color+'"></i>'+s.name+'</span>').join("")+'</div>');
-}
 export function renderAssetAnalytics(target,route,parameters,views){
  if(!target)return;const scale=moneyScale(parameters,views.currency,views.real),unit="万 "+views.currency+(views.real?" · 今天购买力":""),labels=route.annual.map(a=>a.year),i=views.snapshotYear??parameters.years,row=route.annual[i];
  const make=(name,key,color)=>series(name,color,route.annual.map(a=>scale(a[key]??0,a.year,10000)));
@@ -319,81 +307,42 @@ export function renderAssetAnalytics(target,route,parameters,views){
  updateContent(target, allocation(assets,i,unit,value("total"),value("debt"),value("short"))+analyticPlot("年度正资产构成",unit,assets,labels,i,"area")+analyticPlot("净资产与可动用金融资产",unit,[make("净资产","total",palette[0]),make("可动用金融资产","liquid",palette[1])],labels,i)+analyticPlot("累计投资税及税后 Super 供款",unit,[cumulative("投资税",palette[4],m=>(m.ibkrTax??0)+(m.nzPensionTax??0)+(m.superTax??0)+(m.div296??0)),cumulative("税后供款",palette[1],m=>m.ncc??0)],labels,i).replace("</article>",route.au?'<p class="muted" data-ncc-note>税后供款（NCC）并非全部 Super 供款。上一财年末 Super 总余额达到适用门槛（2026–27 财年为 A$210 万），或当年可用 NCC 额度用完时，税后供款暂停；剩余可投资资金进入 IBKR。雇主及符合额度的税前供款仍可继续。未来按已公布税表，未知年份沿用最近一期。</p></article>':"</article>"));
 }
 
-const cashItems = [
-  ["税前现金工资", "gross"],
-  ["税后到手（扣本人退休金）", "net"],
-  ["父母资助", "gift"],
-  ["自住期间收到的租金", "rent"],
-  ["股票股息（用于退休开支）", "dividendCash"],
-  ["Super 养老金派发", "superPension"],
-  ["房贷总还款", "mortgage", -1],
-  ["其中：利息", "interest", -1],
-  ["持房成本", "propertyCost", -1],
-  ["自己租房支出", "ownRent", -1],
-  ["生活费", "life", -1],
-  ["购房首付或全款（资产划转）", "purchaseEquity", -1],
-  ["搬家、过户及印花税", "special", -1],
-  ["收支结余（缺口优先回补）", "surplus"],
-  ["股票月均净投入（负数＝提款）", "dca"],
-  ["IBKR 月均必要提款", "withdrawal", -1],
-  ["IBKR 投资税", "ibkrTax", -1],
-  ["NZ 退休金投资税", "nzPensionTax", -1],
-  ["AU Super 投资税", "superTax", -1],
-  ["AU Division 296 估算", "div296", -1],
-  ["AU 税后 Super 供款", "ncc"],
-  ["澳洲额外税前供款", "sacrifice"],
-  ["澳洲 Super 供款税（含雇主份额）", "fundTax"],
-  ["澳洲 Division 293（含雇主份额）", "division293"],
-  ["额外供款节省的工资税费", "wageTaxSaved"],
-  ["额外供款净节税（已反映在工资及 Super）", "netTaxSaved"],
-  ["另：退休金月均净供款", "superIn"],
+// Signed household cash-flow ledger. Gross income and gross employer contributions
+// enter once; fresh pension contributions are net of their contribution taxes.
+// Reinvested gains, in-account investment taxes and asset sales/transfers are not
+// household cash flows. A positive financing-gap entry is unpaid costs, not income.
+const cashCategories=[
+ ["税前工资","#3e8de5",m=>m.gross],
+ ["雇主退休金供款","#a78bfa",m=>m.employer],
+ ["房租收入","#19a889",m=>m.rent],
+ ["其他收入","#7899ad",m=>m.net-m.gross+m.tax+m.employee+m.gift+m.dividendCash+m.kiwiPension+m.superPension],
+ ["税费","#d97587",m=>-(m.tax+m.ibkrTax+m.employee+m.employer+m.ncc-m.kiwiIn-m.auIn)],
+ ["房贷还款","#d4a04b",m=>-m.mortgage-m.extra],
+ ["房租及持房成本","#b05b25",m=>-m.ownRent-m.propertyCost],
+ ["生活及一次性支出","#64748b",m=>-m.life-m.cashSpecial],
+ ["KiwiSaver","#0b7285",m=>-m.kiwiIn],
+ ["AU Super","#8b5cf6",m=>-m.auIn],
+ ["IBKR 定投 / 提款","#4caa5d",m=>-m.dca],
+ ["未融资 / 回补缺口","#c678ac",m=>m.cashShort],
 ];
 
-export function renderCash(elements, results, year, years, parameters, {currency,real}) {
-  const discount=moneyScale(parameters,currency,real);
-  const basis=real?" · 今天购买力":"";
-  const monthly = results.map(({ months }) =>
-    months.slice((year - 1) * 12, year * 12),
-  );
-  const routeIds = results.map(({ id }) => id);
-  updateContent(elements.cashflow, year === 0
-    ? '<p class="muted">第 0 年为模拟起点，尚无月度现金流。</p>'
-    : table(
-    ["月均 · "+currency+basis, ...routeIds],
-    cashItems.map(([label, key, sign = 1]) => [
-      label,
-      ...monthly.map((rows) => {
-        const value = format(
-          (sign * rows.reduce((total, row,i) => total + discount(row[key]??0,year-1+(i+1)/12), 0)) / 12 || 0,
-        );
-        return key === "dca" ? { value } : value;
-      }),
-    ]),
-  ));
-  const mortgageItems = [
-    [
-      "奥克兰房贷清偿",
-      ({ cleared, sale }) => {
-        if (cleared !== null) return `${format(cleared, 1)} 年`;
-        return sale ? "卖房时清偿" : `超过 ${years} 年`;
-      },
-    ],
-    ["出售时房价", ({ sale }) => (sale ? format(discount(sale.home,sale.month/12)) : "—")],
-    ["出售时剩余贷款", ({ sale }) => (sale ? format(discount(sale.debt,sale.month/12)) : "—")],
-    ["卖房净套现", ({ sale }) => (sale ? format(discount(sale.proceeds,sale.month/12)) : "—")],
-    ["墨尔本购入月份（从起点起）", ({ purchase }) => purchase ? String(purchase.month) : "—"],
-    ["公寓成交价", ({ purchase }) => purchase ? format(discount(purchase.price,purchase.month/12)) : "—"],
-    ["购房印花税", ({ purchase }) => purchase ? format(discount(purchase.duty,purchase.month/12)) : "—"],
-    ["澳洲房贷还清", ({ purchase }) => !purchase?.loan ? "—" : purchase.cleared == null ? "模拟期内未还清" : `${format(purchase.cleared - purchase.month / 12, 1)} 年（购入后）`],
-    ["澳洲初始贷款", ({ purchase }) => purchase ? format(discount(purchase.loan,purchase.month/12)) : "—"],
-    ["累计利息（模拟期内）", ({ annual }) => format(discount(annual[years].cumInterest,years))],
-    ["期末房贷余额", ({ annual }) => format(discount(annual[years].debt,years))],
-  ];
-  cashAnalytics(elements.cashVisuals,results,year,parameters,{currency,real});
-  updateContent(elements.mortgage, table(
-    ["金额 · "+currency+basis, ...routeIds],
-    mortgageItems.map(([label, value]) => [label, ...results.map(value)]),
-  ));
+export function cashAllocationData(results,parameters,{currency,real}){
+ const scale=moneyScale(parameters,currency,real);
+ return results.map(({id,months})=>{
+   const annual=Array.from({length:parameters.years+1},()=>cashCategories.map(()=>0));
+   for(const [i,m] of months.entries())cashCategories.forEach(([, ,amount],j)=>{annual[Math.floor(i/12)+1][j]+=scale(amount(m),m.year);});
+   return {id,annual};
+ });
+}
+
+export function renderCash(elements,results,year,parameters,views){
+ const data=cashAllocationData(results,parameters,views),route=views.detailRoute??0;
+ const labels=results[0].annual.map(a=>a.year+"年"),unit=views.currency+"/年"+(views.real?" · 今天购买力":"");
+ const selected=cashCategories.map(([name,color],i)=>series(name,color,data.map(r=>r.annual[year][i])));
+ const trend=cashCategories.map(([name,color],i)=>series(name,color,data[route].annual.map(values=>values[i])));
+ const compare=analyticPlot("所选年份现金流分配 · 第 "+year+" 年",unit,selected,data.map(r=>r.id),route,"stack",null,true)
+   .replace(/<div class="analytics-legend">[\s\S]*?<\/div>/,'<div class="analytics-legend">'+selected.map(s=>'<span><i style="background:'+s.color+'"></i>'+s.name+'</span>').join("")+'</div>');
+ updateContent(elements.cashVisuals,(year===0?compare.replace("</article>",'<p class="muted">第 0 年为模拟起点，尚无现金流。</p></article>'):compare)+analyticPlot("逐年现金流构成 · "+data[route].id,unit,trend,labels,year,"stack",null,true));
 }
 
 export function monthlyCsv(results, parameters, currency="NZD") {
@@ -419,7 +368,7 @@ export function monthlyCsv(results, parameters, currency="NZD") {
     "dca",
     "sacrifice", "fundTax", "division293", "wageTaxSaved", "netTaxSaved",
     "ibkrTax","nzPensionTax","superTax","div296","auTaxable","auTaxBasisReset","ncc","nccRemaining","ccFiscalCap","ccCarryUsed","ccCarryRemaining","cumInvestmentTax","cumNcc","kiwiOverflow","liquid",
-    "superIn",
+    "superIn", "kiwiIn", "auIn", "employer", "employee", "cashSpecial", "cashShort",
     "stock",
     "ks",
     "au", "auPension", "auAccumulation", "auLockedNZ",

@@ -33,6 +33,7 @@ const elements = Object.fromEntries(
 let { parameters, baseline, views, baselineViews } = loadSettings();
 let results = [], calculated=null, lastSimulationKey=null;
 const inputs = new Map();
+let inflationOrigin;
 const numericInput = input => input.matches('input[type="number"], input[data-signed]');
 
 const options = (choices) =>
@@ -64,6 +65,12 @@ function showView(){
   const active=hash==="parameters"||hash==="compare"?"compare":["cash","sensitivity"].includes(hash)?hash:"annual";
   const yearSlot=active==="sensitivity"?elements.sensitivityYearSlot:elements.snapshotYearSlot;
   if(elements.snapshotYearControl.parentElement!==yearSlot)yearSlot.append(elements.snapshotYearControl);
+  const inflation=inputs.get("inflation")?.closest("label");
+  if(inflation&&inflationOrigin){
+    if(active==="cash"&&inflation.parentElement!==elements.cashInflationSlot)elements.cashInflationSlot.prepend(inflation);
+    else if(active!=="cash"&&inflation.parentElement===elements.cashInflationSlot)inflationOrigin.after(inflation);
+  }
+  elements.cashInflationSlot.hidden=active!=="cash";
   elements.cash.hidden=active!=="cash";
   elements.cashYearControl.hidden=active!=="cash";
   elements.snapshotYearControl.hidden=active!=="annual"&&active!=="sensitivity";
@@ -78,6 +85,7 @@ function showView(){
     else link.removeAttribute("aria-current");
   }
   if(active==="annual"&&results.length)renderChart(elements.summaryChart,results,calculated,renderOptions());
+  if(active==="cash"&&results.length)renderCash(elements,results,views.cashYear,calculated,views);
   renderAB();renderSensitivity();
 }
 let sensitivityKey=null,sensitivityData=null;
@@ -153,13 +161,13 @@ function recalculate() {
   if(readiness.missing.some(key=>!inputs.has(key)))elements.draftStatus.textContent+=" 汇率尚未就绪，请联网重新打开或导入备份。";
   setYearSlider(elements.snapshotYear, parameters, views.snapshotYear, readiness.ready);
   setYearSlider(elements.cashYear, parameters, views.cashYear, readiness.ready);
-  for(const control of ["real","detailRoute","exportCsv"])elements[control].disabled=!readiness.ready;
+  for(const control of ["real","detailRoute","cashRoute","exportCsv"])elements[control].disabled=!readiness.ready;
   if(!readiness.ready){
     results=[];calculated=null;lastSimulationKey=null;sensitivityKey=null;sensitivityData=null;elements.sensitivityResults.replaceChildren();elements.abComparison.replaceChildren();renderSensitivity();
-    for(const key of ["kpis","summaryChart","summaryUnit","taxComparison","cashflow","mortgage","cashVisuals","assetVisuals","detailRoute"])elements[key].replaceChildren();
+    for(const key of ["kpis","summaryChart","summaryUnit","taxComparison","cashVisuals","assetVisuals","detailRoute","cashRoute"])elements[key].replaceChildren();
     document.getElementById("nzAutoTaxHelp").textContent="";
     const help="在「模型参数」中填写必填项后，这里会自动显示计算结果。";
-    for(const key of ["cashflow","mortgage"]){const note=document.createElement("p");note.className="muted";note.textContent=help;elements[key].append(note);}
+    elements.cashVisuals.textContent=help;
     elements.horizon.textContent="所选年份资产快照";report(elements.modelStatus,"");return;
   }
   calculated=readiness.parameters;
@@ -168,10 +176,10 @@ function recalculate() {
   const nz=results[0].months[0];
   document.getElementById("nzAutoTaxHelp").textContent=`自动估算：首月 PIR ${nz.nzPir}% · IBKR ${nz.nzMethod}；后续按财年和资产变化更新。`;
   const selectedRoute = String(views.detailRoute);
-  elements.detailRoute.innerHTML = options(
-    results.map((route, index) => [index, `${route.id} · ${route.name}`]),
-  );
-  elements.detailRoute.value = selectedRoute;
+  for(const select of [elements.detailRoute,elements.cashRoute]){
+    select.innerHTML=options(results.map((route,index)=>[index,`${route.id} · ${route.name}`]));
+    select.value=selectedRoute;
+  }
 
   const lowPayment =
     parameters.loan > 0 &&
@@ -183,7 +191,7 @@ function recalculate() {
   if (lowPayment) warnings.push("长期每期还款可能不足以覆盖利息。");
   report(elements.modelStatus, warnings.join(" "));
   renderOverview(elements, results, calculated, renderOptions());renderAB();renderSensitivity();
-  renderCash(elements, results, Number(elements.cashYear.value), years,calculated,views);
+  renderCash(elements, results, Number(elements.cashYear.value), calculated,views);
   renderAssetAnalytics(elements.assetVisuals,results[views.detailRoute],calculated,views);
 }
 
@@ -213,10 +221,11 @@ function onParameterInput({ target }) {
 
   report(
     elements.inputStatus,
-    elements.fields.querySelector('[aria-invalid="true"]')
+    [...inputs.values()].some(input=>input.getAttribute("aria-invalid")==="true")
       ? "请检查标红的输入。计算结果保留最后一次有效数值。"
       : "",
   );
+  if(key==="inflation")report(elements.cashInflationStatus,valid?"":"通胀率须为 −5% 至 20%；保留最后有效值。");
   if (!valid) return;
   recordMoneyEdit(parameters,key,value,target.value,views.baseCurrency,views.baseCurrency);
   if(monetaryInputs[key]){const hint=target.closest("label").querySelector(".money-input-help");if(hint){const draft=target.value;refreshMoneyInput(target,key,parameters,views.baseCurrency);target.value=draft;}}
@@ -282,6 +291,8 @@ function init() {
   for (const input of elements.fields.querySelectorAll("[data-key]")) {
     inputs.set(input.dataset.key, input);
   }
+  inflationOrigin=document.createComment("inflation input home");
+  inputs.get("inflation").closest("label").before(inflationOrigin);
   const sourceLabels = {
     nzIncome: "NZ 所得税", acc: "ACC", esct: "ESCT", auIncome: "AU 所得税 / Medicare",
     auCuts: "已立法减税", mls: "Medicare 附加税", medLow: "低收入减免",
@@ -299,12 +310,15 @@ function init() {
   window.addEventListener("hashchange",showView);
   window.addEventListener("pageshow",showView);
   document.querySelector("nav [data-view=annual]").addEventListener("click",event=>{if(event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;event.preventDefault();location.hash="annual";showView();});
+  document.querySelector("nav [data-view=cash]").addEventListener("click",event=>{if(event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;event.preventDefault();if(location.hash!=="#cash")history.pushState(null,"","#cash");showView();window.scrollTo(0,0);});
   elements.nextMissing.addEventListener("click",()=>{
     const input=inputs.get(calculationReadiness(parameters).missing.find(key=>inputs.has(key)));
     if(input){if(elements.parameters.hidden){location.hash="parameters";showView();}input.closest("details").open=true;input.focus();}
   });
-  elements.fields.addEventListener("input", onParameterInput);
-  elements.fields.addEventListener("focusout",e=>{const input=e.target,key=input.dataset.key;if(numericInput(input)&&inputs.has(key)&&input.getAttribute("aria-invalid")!=="true")input.value=displayInputValue(key,parameters[key],parameters,views.baseCurrency);});
+  for(const fields of [elements.fields,elements.cashInflationSlot]){
+    fields.addEventListener("input",onParameterInput);
+    fields.addEventListener("focusout",e=>{const input=e.target,key=input.dataset.key;if(numericInput(input)&&inputs.has(key)&&input.getAttribute("aria-invalid")!=="true")input.value=displayInputValue(key,parameters[key],parameters,views.baseCurrency);});
+  }
   for(const control of ["currency","real"]){
     elements[control].addEventListener("change",()=>{
       const value=control==="real"?elements.real.checked:elements[control].value;
@@ -313,7 +327,7 @@ function init() {
       if(results.length){
         renderOverview(elements,results,calculated,renderOptions());
         renderAB();renderSensitivity();
-        renderCash(elements,results,views.cashYear,parameters.years,calculated,views);
+        renderCash(elements,results,views.cashYear,calculated,views);
         renderAssetAnalytics(elements.assetVisuals,results[views.detailRoute],calculated,views);
       }
     });
@@ -326,11 +340,15 @@ function init() {
   }, showSaveStatus);
   bindYearSlider(elements.cashYear, year => {
     views=normalizeViews({cashYear:year},parameters,views);
-    renderCash(elements,results,year,parameters.years,calculated,views);
+    renderCash(elements,results,year,calculated,views);
   }, showSaveStatus);
-  elements.detailRoute.addEventListener("change",()=>{
-    views=normalizeViews({detailRoute:Number(elements.detailRoute.value)},parameters,views);
-    showSaveStatus();if(results.length)renderAssetAnalytics(elements.assetVisuals,results[views.detailRoute],calculated,views);
+  for(const select of [elements.detailRoute,elements.cashRoute])select.addEventListener("change",()=>{
+    views=normalizeViews({detailRoute:Number(select.value)},parameters,views);
+    elements.detailRoute.value=elements.cashRoute.value=String(views.detailRoute);
+    showSaveStatus();if(results.length){
+      renderAssetAnalytics(elements.assetVisuals,results[views.detailRoute],calculated,views);
+      renderCash(elements,results,views.cashYear,calculated,views);
+    }
   });
   window.addEventListener("wealth-theme-change",e=>{views=normalizeViews({theme:e.detail},parameters,views);showSaveStatus();});
   const reload=()=>{({parameters,baseline,views,baselineViews}=loadSettings());syncInputs();showBaseline();recalculate();};

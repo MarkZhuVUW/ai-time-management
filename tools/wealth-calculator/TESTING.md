@@ -5,7 +5,7 @@
 |---|---|---|
 | Asset comparison | Configure and compare headline net wealth | Global year/currency/real purchasing power; net wealth chart; compact route snapshots; parameters |
 | Sensitivity analysis | Stress assumptions and explain tradeoffs | Automatic single-factor scenarios, joint matrix, A/B attribution; no extra inputs |
-| Cash flow & mortgage | Validate affordability | Annual month-average inflows/outflows, DCA, debt, principal/interest and cumulative flows |
+| Cash flow | Understand where annual household cash goes | Selected year four-route signed bars; selected route annual signed stack; shared currency, purchasing power and CPI |
 | Annual assets | Audit where wealth sits | Selected route, global year, allocation, pensions, assets/liabilities, net-worth projection and a separate tax comparison, monthly CSV (no five-year or annual detail table) |
 | Financial independence | Test stopping work | Route, work years, retirement years, spending; liquidity/shortfall |
 | Parameters (within comparison) | Configure once | Native base currency, personal assumptions, automatic defaults, backup/import/reset |
@@ -15,7 +15,7 @@
 2. Set base currency and required personal parameters. Defaults and official tax schedules fill the rest.
 3. Compare routes; change global year/currency/purchasing power. These display settings must not mutate financial inputs.
 4. Inspect decision drivers and stress assumptions without altering saved inputs. Open the sensitivity tab on demand; cache full scenario trajectories for subsequent display changes.
-5. Inspect annual assets, then evaluate retirement liquidity. The legacy #cash and #sensitivity deep links retain cash-flow, mortgage and sensitivity regression coverage without navigation tabs.
+5. Inspect annual assets, then evaluate retirement liquidity. Cash flow has its own visible tab and retains the #cash deep link. The legacy #sensitivity deep link retains sensitivity regression coverage without a navigation tab.
 6. Export nominal CSV or versioned settings; reopen/reload offline with preserved state.
 
 ## Testing pyramid
@@ -33,7 +33,7 @@ Prefer many inexpensive focused assertions; only cross-component risks need inte
 | A/B/C/D projections, housing, tax, pension | formulas and invariants | monthly ledger/annual balance, A/B bridge | change inputs and route comparison |
 | Tax comparison | monthly tax aggregation and zero-year boundary | all routes reconcile investment tax | always-visible charts, no cumulative tax table, and touch scrubbing |
 | Global FX, real display, native currency | conversions/rounding | engine-to-view and CSV | switch currencies, cross-page sync, reload |
-| Cash flow/mortgage & annual charts | existing finance calculations | cash-flow tables and annual chart data | real tab clicks, route/currency/year changes, invalid inputs, no annual detail table |
+| Cash flow & annual charts | existing finance calculations | signed annual income/expense allocation reconciles monthly cash ledgers using independent fictional cases; zero year, tax, mortgage, asset-transfer, FX/CPI boundaries | real tab clicks, two charts only, route/currency/year/CPI changes, invalid inputs, chart scrubbing, persistence, offline navigation |
 | Sensitivity | bounded levels, immutable patches, ties, cache, matrix orientation | real-engine baseline and stressed matrix, converted display | navigate dedicated tab, inspect, change currency/year, refresh/history/offline, saved-input integrity |
 | FI | retirement rules | cash shortfall, pension lock, monthly taxable withdrawals | change FI controls and share display settings |
 | Storage/import/export | validation and migrations | roundtrip contracts | invalid import, backup restore, personal defaults |
@@ -109,3 +109,7 @@ AU route C/D asset charts explain the NCC pause at the applicable prior-year bal
 FI tax charts use the same chart renderer and the full continuous monthly ledger, independently verify the cumulative amount at every year, and default to the specified work-plus-retirement horizon. Changing the shared comparison year updates the breakdown; real amounts discount each actual payment month. Only the two requested plots are shown, not the ratio disclosure.
 
 Chart rendering uses a checked-in, license-bearing D3 subset (regenerate with `bash scripts/vendor-charts.sh` from the project directory); D3 supplies ticks, signed stacks, areas, ring paths and nearest-point/pointer math. Browser checks exercise real taps/clicks on the summary, sparkline, area and ring, moving touch, keyboard, crosshair dots, outside dismissal, exact values and viewport bounds, and the seven-series tax breakdown. All chart assets remain in the exact offline bundle; the 90 KB limit is unchanged.
+
+## Annual cash flow tab
+
+The existing #cash route returns to navigation. Only two charts remain: the selected annual A/B/C/D cash allocation, and annual allocation over time on the selected route. Both show actual annual flows with signed income/spending and share currency, real purchasing power and the existing CPI parameter; the same CPI input is presented at the top of this tab and returned to the parameters tab on navigation. Gross salary and employer contributions are counted once. Tax includes household income and IBKR taxes plus retirement contribution taxes; net fresh KiwiSaver/Super deposits are separate. Internal investment taxes on existing retirement assets stay in the investment tax comparison. Mortgage payments are not counted again as interest; asset sales, purchase principal, pre-funded purchase fees, KiwiSaver transfer and investment growth are excluded from the household allocation. Negative stock flow is DCA, positive is funding via shares. A positive gap entry means newly unfunded spending, not earned income; a negative entry represents arrears repaid. Every monthly cash allocation reconciles to zero after these entries (annual values discount each month when real display is selected). The new integration cases cover all independent fictional scenarios, currencies and both real/nominal modes plus hand-calculated rent, mortgage, spending, tax exclusions and asset transfers. Browser tests check the same accessible scrubbing and state, not a retired table.

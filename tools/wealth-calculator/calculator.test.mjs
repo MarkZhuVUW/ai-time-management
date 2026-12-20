@@ -96,12 +96,13 @@ test("cash flows and annual asset charts cover every route and horizon with fini
  for(const years of [1,6,30]){
   const p=calculationReadiness({...defaults,years}).parameters,results=routeDefs.map(r=>simulateModel(p,r));
   for(const currency of ["NZD","AUD","RMB","USD"])for(const real of [false,true]){
-   const e={cashflow:{},mortgage:{}};
+   const e={cashVisuals:{}};
    for(const year of [1,years]){
-    renderCash(e,results,year,years,p,{currency,real});
-    assert.match(e.cashflow.innerHTML,/税前现金工资/);assert.match(e.cashflow.innerHTML,/IBKR 投资税/);
-    assert.match(e.cashflow.innerHTML,/<th scope="col">D<\/th>/);
-    assert.ok(!/NaN|Infinity|undefined/.test(e.cashflow.innerHTML+e.mortgage.innerHTML));
+    renderCash(e,results,year,p,{currency,real});
+    assert.match(e.cashVisuals.innerHTML,/税前工资/);assert.match(e.cashVisuals.innerHTML,/税费/);
+    assert.equal((e.cashVisuals.innerHTML.match(/<svg /g)??[]).length,2);
+    assert.match(e.cashVisuals.innerHTML,/&quot;D&quot;/);
+    assert.ok(!/NaN|Infinity|undefined/.test(e.cashVisuals.innerHTML));
    }
    for(const r of results){
     const charts={};renderAssetAnalytics(charts,r,p,{currency,real});
@@ -868,11 +869,11 @@ test("money views and nominal exports share FX, preserve dates/flags and convert
  const results=routeDefs.map(r=>simulateModel(p,r));
  for(const [currency,factor] of [["NZD",1],["AUD",1/p.fx],["RMB",4],["USD",.5]]){
   assert.ok(Math.abs(moneyScale(p,currency,true)(120000,5,10000)-12*factor/1.02**5)<1e-10);
-  const e={cashflow:{},mortgage:{}},detail={};
-  renderCash(e,results,1,2,p,{currency,real:false});
+  const e={cashVisuals:{}},detail={};
+  renderCash(e,results,1,p,{currency,real:false});
   renderAssetAnalytics(detail,results[0],p,{currency,real:false,snapshotYear:0});
-  assert.ok(e.cashflow.innerHTML.includes("月均 · "+currency));
-  assert.ok(e.mortgage.innerHTML.includes("金额 · "+currency));
+  assert.ok(e.cashVisuals.innerHTML.includes(currency+"/年"));
+  assert.equal((e.cashVisuals.innerHTML.match(/<svg /g)??[]).length,2);
   assert.ok(detail.innerHTML.includes("万 "+currency));
   const initial=new Intl.NumberFormat("en-NZ",{minimumFractionDigits:1,maximumFractionDigits:1}).format(p.stock*factor/10000);
   assert.ok(detail.innerHTML.includes("IBKR / 股票 <b>"+initial+" · "));

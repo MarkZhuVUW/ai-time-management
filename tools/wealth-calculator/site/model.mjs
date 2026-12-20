@@ -637,6 +637,10 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
       wageTaxSaved: (pay.wageTaxSaved ?? 0) / 12,
       netTaxSaved: (pay.netTaxSaved ?? 0) / 12,
       superIn: (pay.ks + pay.au) / 12 + ncc,
+      // Cash-flow audit components: actual fresh contributions and household
+      // spending, excluding asset-to-asset purchases already paid from sale cash.
+      kiwiIn: pay.ks / 12, auIn: pay.au / 12 + ncc,
+      cashSpecial: special - housingFeesFunded, cashShort: invested - dca,
       employer: pay.employer / 12,
       employee: pay.emp / 12,
       ccUsed:auFiscal.cc, ccFiscalCap:auFiscal.ccTracker.cap, ccCarryUsed:auFiscal.ccTracker.carryUsed, ccCarryRemaining:auFiscal.ccTracker.remaining,

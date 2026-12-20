@@ -218,3 +218,53 @@ test("fixed real retirement spending and family-gift expiry use independent time
    close(m.life,740*1.02**Math.floor(i/12),"fixed real monthly spending");
  }
 });
+
+test("cash flow chart reconciles each signed year to the household ledger across synthetic routes and FX/CPI",async()=>{
+ const {cashAllocationData}=await import("./site/view.mjs");
+ for(const [name,patch] of scenarios){
+  const p=ready(patch),results=routeDefs.map(r=>simulate(p,r));
+  for(const [currency,fx] of [["NZD",1],["AUD",1/p.fx],["RMB",p.rmbfx],["USD",p.usdfx]])for(const real of [false,true]){
+   const data=cashAllocationData(results,p,{currency,real});
+   for(const [i,r] of results.entries()){
+    assert.equal(data[i].annual.length,p.years+1);
+    assert.ok(data[i].annual[0].every(v=>v===0));
+    for(let y=1;y<=p.years;y++){
+     const rows=r.months.slice((y-1)*12,y*12),total=f=>rows.reduce((n,m)=>n+f(m)*fx/(real?(1+p.inflation/100)**m.year:1),0);
+     const [salary,employer,rent,other,tax,mortgage,housing,life,kiwi,superIn,stock,short]=data[i].annual[y],label=name+" "+r.id+" "+y;
+     close(salary,total(m=>m.gross),label+" gross");
+     close(employer,total(m=>m.employer),label+" employer");
+     close(rent,total(m=>m.rent),label+" actual rental income");
+     close(other,total(m=>m.net-m.gross+m.tax+m.employee+m.gift+m.dividendCash+m.kiwiPension+m.superPension),label+" other income");
+     close(tax+kiwi+superIn,-total(m=>m.tax+m.ibkrTax+m.employee+m.employer+m.ncc),label+" contributions and tax counted once");
+     close(kiwi+superIn,-total(m=>m.superIn),label+" actual fresh retirement-account deposits");
+     close(mortgage,-total(m=>m.mortgage+m.extra),label+" mortgage exactly once");
+     close(housing,-total(m=>m.propertyCost+m.ownRent),label+" housing costs");
+     close(life,-total(m=>m.life+m.cashSpecial),label+" living and cash-funded one-off");
+     close(stock,-total(m=>m.dca),label+" actual stock net flow");
+     close(short,total(m=>m.cashShort),label+" unfunded or repaid cash balance");
+     close(data[i].annual[y].reduce((a,b)=>a+b,0),0,label+" income equals allocated cash");
+    }
+   }
+  }
+ }
+});
+
+test("cash allocation uses closed-form annual totals, keeps sale proceeds and internal retirement taxes separate",async()=>{
+ const {cashAllocationData}=await import("./site/view.mjs");
+ const p=ready({home:310000,loan:1550,pay:600,freq:12,years:1,stock:10000,rentIn:100,nzLife:250,ks:45000},simple);
+ const results=routeDefs.map(r=>simulate(p,r));
+ const values=cashAllocationData(results,p,{currency:"NZD",real:false})[0].annual[1];
+ close(values[2],100*52*.9,"actual rent after vacancy");
+ close(values[5],-1550,"three mortgage installments");
+ close(values[7],-3000,"twelve payments for living");
+ close(values[8],0,"existing KiwiSaver balance not fresh contribution");
+ close(values[4],0,"existing KiwiSaver internal investment tax not household cash expense");
+ close(values[10],-(100*52*.9-1550-3000),"cash-funded investment");
+ const transfer=ready({home:560000,loan:0,years:2,sellNZ:0,sellAU:0,move:0,nzRent:0,auRent:0,ks:40000,stock:0},simple);
+ const moved=routeDefs.map(r=>simulate(transfer,r));
+ const totals=cashAllocationData(moved,transfer,{currency:"NZD",real:false});
+ assert.ok(moved[1].sale.proceeds>0);
+ close(totals[1].annual[1][10],0,"sale invested as asset transfer, not paycheck DCA");
+ assert.ok(moved[2].months.some(m=>m.kiwiToSuper>0));
+ close(totals[2].annual[1][9],0,"retirement transfer isn't fresh Super contribution");
+});

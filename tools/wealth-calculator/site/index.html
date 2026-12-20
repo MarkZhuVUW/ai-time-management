@@ -229,7 +229,7 @@
         </p>
         <h1>澳新复利计算器</h1>
         <p>比较四条居住路线下的长期净资产、每月现金流和房贷。</p>
-        <nav class="page-tabs" aria-label="页面导航"><a class="button secondary" href="./index.html" data-view="annual" aria-current="page">年度资产构成</a><a class="button secondary" href="./retirement.html">财务自由</a><a class="button secondary" href="#compare" data-view="compare">参数修改</a></nav><div class="quick-links"><a href="#parameters" id="parameterLink">调整参数 ↓</a></div>
+        <nav class="page-tabs" aria-label="页面导航"><a class="button secondary" href="./index.html" data-view="annual" aria-current="page">年度资产构成</a><a class="button secondary" href="#cash" data-view="cash">现金流</a><a class="button secondary" href="./retirement.html">财务自由</a><a class="button secondary" href="#compare" data-view="compare">参数修改</a></nav><div class="quick-links"><a href="#parameters" id="parameterLink">调整参数 ↓</a></div>
         <p class="release"><span id="offlineStatus" role="status">正在检查离线缓存…</span> <button type="button" id="pipReplay" class="pip-replay" aria-label="重播 Pip-Boy 启动动画">☢ 重播动画</button></p>
       </div>
     </header>
@@ -257,7 +257,7 @@
                 <option value="USD">USD</option>
               </select>
             </label>
-            <label class="toggle"><input type="checkbox" id="real" /><span id="inflationLabel">以今天购买力显示（2% 通胀）</span></label></div>
+            <div id="cashInflationSlot" hidden><p id="cashInflationStatus" class="muted" role="status" hidden></p></div><label class="toggle"><input type="checkbox" id="real" /><span id="inflationLabel">以今天购买力显示（2% 通胀）</span></label></div>
 </section>
       <p id="startup" class="notice" role="status">正在加载计算器…</p>
       <p id="draftStatus" class="notice" role="status" hidden></p><button id="nextMissing" class="secondary" type="button" hidden></button>
@@ -267,30 +267,11 @@
       >
 
       <section class="panel" id="cash" aria-labelledby="cash-heading" hidden>
-        <div class="section-heading">
-          <div>
-            <p class="eyebrow">收支与房贷</p>
-            <h2 id="cash-heading">现金流与房贷核算</h2>
-          </div>
+        <div class="section-heading"><div><h2 id="cash-heading">现金流</h2></div>
+          <label class="control" for="cashRoute">逐年查看路线<select id="cashRoute"></select></label>
         </div>
-        <p class="muted">
-          按年度显示各路线的月均收支。卖房净额直接计入股票资产，搬家费用计入当期支出；房贷只按设定的定期还款金额偿还。
-        </p>
-        <div id="cashVisuals" class="analytics-grid"></div><h3 class="table-heading">月均现金流明细</h3><div
-          id="cashflow"
-          class="table-scroll"
-          tabindex="0"
-          role="region"
-          aria-label="现金流对比"
-        ></div>
-        <h3 class="table-heading">贷款还清与卖房</h3>
-        <div
-          id="mortgage"
-          class="table-scroll"
-          tabindex="0"
-          role="region"
-          aria-label="房贷与卖房对比"
-        ></div>
+        <p class="muted">按实际模拟月份合计，正值为现金来源，负值为支出与投入。税费包含工资、IBKR 及供款税；退休账户内部投资税仍在年度资产税图中。卖房回款、购房本金及 KiwiSaver 转 AU Super 等资产内部划转不重复计入。</p>
+        <div id="cashVisuals" class="analytics-grid"></div>
       </section>
 
       <section class="panel" id="annual" aria-labelledby="details-heading">

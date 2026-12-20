@@ -648,7 +648,7 @@ body{line-height:1.55;font-size:15px;-webkit-text-size-adjust:100%}
 .intro>p:not(.release){max-width:65ch;color:#c2dcb3;font-size:.9rem;overflow-wrap:anywhere}
 .theme-toggle{position:absolute;float:none;top:calc(9px + env(safe-area-inset-top));right:max(14px,env(safe-area-inset-right));margin:0;z-index:2;min-height:34px;font-size:.75rem}
 .masthead .intro::before{padding-right:90px}
-.page-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;width:min(100%,540px);margin:16px 0 0;padding:4px;border:1px solid #6c8e58;border-radius:10px;background:#09170e77}
+.page-tabs{display:grid;grid-template-columns:1.45fr repeat(3,minmax(0,1fr));gap:6px;width:min(100%,540px);margin:16px 0 0;padding:4px;border:1px solid #6c8e58;border-radius:10px;background:#09170e77}
 .page-tabs .button{min-width:0;min-height:40px;padding:8px 5px;border:0;border-radius:7px!important;font-size:.86rem;white-space:nowrap;background:transparent;color:#c7e5b6}
 .page-tabs .button[aria-current=page]{background:#b4ed75;color:#14280f;font-weight:750;box-shadow:0 1px 4px #0002}
 .quick-links{display:flex;gap:18px;flex-wrap:wrap;margin:9px 0 0;font-size:.8rem}
