@@ -1,6 +1,6 @@
 # Read-only viewer deployment
 
-Latest owner scope: real-time portfolio reads, no trading, phone access without Tailscale. The application is one overview; login/logout are the only website POST actions. Old trading engine/journal are excluded from releases. Real broker permissions/market data remain separate acceptance gates.
+Latest owner scope: keep real-time portfolio reads and account operations read-only, with phone access without Tailscale. Trading Strategies is a separate, authenticated and CSRF-protected Paper-only capability; the current release supports configuration and virtual capital records, not broker order submission. Live Trading remains disabled. Website POST actions also include strategy configuration and capital-ledger operations. The old manual trading engine/journal are excluded from releases. Real broker permissions/market data remain separate acceptance gates.
 
 Normal relevant master pushes use Rad Trader CI to test, package and deploy through the existing private forced-command SSH transport. Unrelated monorepo commits are permitted only when the exact Rad Trader directory tree and CI workflow blob still match the tested commit. New project/workflow content rejects obsolete artifacts. No deployment secrets are sent to PRs.
 
