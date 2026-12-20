@@ -132,7 +132,7 @@ function recalculate() {
       input.placeholder=displayInputValue(key,effective[key],effective,views.baseCurrency);
     }else input.removeAttribute("placeholder");
   }
-  const { years } = parameters;
+  const { start, years } = parameters;
   const slider=document.getElementById("chinaSaleSlider");
   const maxYear=Math.max(years??100,parameters.chinaSellYear??0);
   slider.max=String(maxYear);slider.value=String(parameters.chinaSellYear??0);slider.disabled=!years;
