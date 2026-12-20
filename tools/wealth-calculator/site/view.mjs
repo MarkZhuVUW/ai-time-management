@@ -276,7 +276,7 @@ function cashAnalytics(target,results,year,parameters,views){
  target.querySelectorAll(".analytic-card")[1].querySelector(".analytics-legend").remove();
  target.querySelectorAll(".analytic-card")[1].insertAdjacentHTML("beforeend",'<div class="analytics-legend">'+sources.map(s=>'<span><i style="background:'+s.color+'"></i>'+s.name+'</span>').join("")+'</div>');
 }
-function assetAnalytics(target,route,parameters,views){
+export function renderAssetAnalytics(target,route,parameters,views){
  if(!target)return;const scale=moneyScale(parameters,views.currency,views.real),unit="万 "+views.currency+(views.real?" · 今天购买力":""),labels=route.annual.map(a=>a.year),i=views.snapshotYear??parameters.years,row=route.annual[i];
  const make=(name,key,color)=>series(name,color,route.annual.map(a=>scale(a[key]??0,a.year,10000)));
  const assets=[["IBKR / 股票","stock",0],["KiwiSaver","ks",1],["AU Super","au",3],["当地房产","home",4],["中国资产","china",5]].map(([name,key,j])=>make(name,key,palette[j]));
@@ -356,33 +356,6 @@ export function renderCash(elements, results, year, years, parameters, {currency
   updateContent(elements.mortgage, table(
     ["金额 · "+currency+basis, ...routeIds],
     mortgageItems.map(([label, value]) => [label, ...results.map(value)]),
-  ));
-}
-
-export function renderDetails(element, route, start, parameters, views) {
-  const {currency,real}=views;
-  assetAnalytics(element.ownerDocument?.getElementById("assetVisuals"),route,parameters,views);
-  const discount=moneyScale(parameters,currency,real);
-  const categories = [
-    ["股票", "stock"],
-    ["KiwiSaver", "ks"],
-    ["AU Super", "au"],
-    ["房产", "home"],
-    ["房贷", "debt"],
-    ["中国资产", "china"],
-    ["资金缺口", "short"],
-    ["可动用金融资产", "liquid"],
-    ["累计投资税", "cumInvestmentTax"],
-    ["累计税后 Super 供款", "cumNcc"],
-    ["总净资产", "total"],
-  ];
-  updateContent(element, table(
-    ["年份 · 万 "+currency+(real?" · 今天购买力":""), ...categories.map(([label]) => label), "月均定投（"+currency+"/月）"],
-    route.annual.map((row) => [
-      start + row.year,
-      ...categories.map(([, key]) => format(discount(row[key],row.year) / 10000, 1)),
-      row.year ? format(discount(row.avgDca,row.year)) : "—",
-    ]),
   ));
 }
 

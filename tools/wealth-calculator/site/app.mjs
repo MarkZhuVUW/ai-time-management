@@ -20,7 +20,7 @@ import {
   monthlyCsv,
   renderCash,
   renderChart,
-  renderDetails,
+  renderAssetAnalytics,
   renderOverview,
 } from "./view.mjs";
 
@@ -132,7 +132,7 @@ function recalculate() {
       input.placeholder=displayInputValue(key,effective[key],effective,views.baseCurrency);
     }else input.removeAttribute("placeholder");
   }
-  const { start, years } = parameters;
+  const { years } = parameters;
   const slider=document.getElementById("chinaSaleSlider");
   const maxYear=Math.max(years??100,parameters.chinaSellYear??0);
   slider.max=String(maxYear);slider.value=String(parameters.chinaSellYear??0);slider.disabled=!years;
@@ -155,10 +155,10 @@ function recalculate() {
   for(const control of ["real","metric","detailRoute","exportCsv"])elements[control].disabled=!readiness.ready;
   if(!readiness.ready){
     results=[];calculated=null;lastSimulationKey=null;sensitivityKey=null;sensitivityData=null;elements.sensitivityResults.replaceChildren();elements.abComparison.replaceChildren();renderSensitivity();
-    for(const key of ["kpis","chart","summaryChart","summaryUnit","comparison","cashflow","mortgage","details","cashVisuals","assetVisuals","chartUnit","detailRoute"])elements[key].replaceChildren();
+    for(const key of ["kpis","chart","summaryChart","summaryUnit","comparison","cashflow","mortgage","cashVisuals","assetVisuals","chartUnit","detailRoute"])elements[key].replaceChildren();
     document.getElementById("nzAutoTaxHelp").textContent="";
     const help="在「模型参数」中填写必填项后，这里会自动显示计算结果。";
-    for(const key of ["cashflow","mortgage","details"]){const note=document.createElement("p");note.className="muted";note.textContent=help;elements[key].append(note);}
+    for(const key of ["cashflow","mortgage"]){const note=document.createElement("p");note.className="muted";note.textContent=help;elements[key].append(note);}
     elements.horizon.textContent="所选年份资产快照";report(elements.modelStatus,"");return;
   }
   calculated=readiness.parameters;
@@ -186,11 +186,7 @@ function recalculate() {
   report(elements.modelStatus, warnings.join(" "));
   renderOverview(elements, results, calculated, renderOptions());renderAB();renderSensitivity();
   renderCash(elements, results, Number(elements.cashYear.value), years,calculated,views);
-  renderDetails(
-    elements.details,
-    results[Number(elements.detailRoute.value)],
-    start,calculated,views,
-  );
+  renderAssetAnalytics(elements.assetVisuals,results[views.detailRoute],calculated,views);
 }
 
 function syncInputs() {
@@ -316,14 +312,14 @@ function init() {
       const value=control==="real"?elements.real.checked:elements[control].value;
       views=normalizeViews({[control]:value},parameters,views);
       showSaveStatus();
-      if(results.length){renderOverview(elements,results,calculated,renderOptions());if(control!=="metric"){renderAB();renderSensitivity();renderCash(elements,results,views.cashYear,parameters.years,calculated,views);renderDetails(elements.details,results[views.detailRoute],parameters.start,calculated,views);}}
+      if(results.length){renderOverview(elements,results,calculated,renderOptions());if(control!=="metric"){renderAB();renderSensitivity();renderCash(elements,results,views.cashYear,parameters.years,calculated,views);renderAssetAnalytics(elements.assetVisuals,results[views.detailRoute],calculated,views);}}
     });
   }
   bindYearSlider(elements.snapshotYear, year => {
     views=normalizeViews({snapshotYear:year===parameters.years?null:year},parameters,views);
     renderOverview(elements,results,calculated,renderOptions());
     renderAB();renderSensitivity();
-    renderDetails(elements.details,results[views.detailRoute],parameters.start,calculated,views);
+    renderAssetAnalytics(elements.assetVisuals,results[views.detailRoute],calculated,views);
   }, showSaveStatus);
   bindYearSlider(elements.cashYear, year => {
     views=normalizeViews({cashYear:year},parameters,views);
@@ -331,7 +327,7 @@ function init() {
   }, showSaveStatus);
   elements.detailRoute.addEventListener("change",()=>{
     views=normalizeViews({detailRoute:Number(elements.detailRoute.value)},parameters,views);
-    showSaveStatus();if(results.length)renderDetails(elements.details,results[views.detailRoute],parameters.start,calculated,views);
+    showSaveStatus();if(results.length)renderAssetAnalytics(elements.assetVisuals,results[views.detailRoute],calculated,views);
   });
   window.addEventListener("wealth-theme-change",e=>{views=normalizeViews({theme:e.detail},parameters,views);showSaveStatus();});
   const reload=()=>{({parameters,baseline,views,baselineViews}=loadSettings());syncInputs();showBaseline();recalculate();};

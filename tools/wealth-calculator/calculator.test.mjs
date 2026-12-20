@@ -90,8 +90,8 @@ test("automatic tax cannot be disabled by saved manual settings and follows publ
  }
 });
 
-test("cash flow and annual detail tables contain every route and finite numeric results for short and long horizons",async()=>{
- const {renderCash,renderDetails}=await import("./site/view.mjs");
+test("cash flows and annual asset charts cover every route and horizon with finite values",async()=>{
+ const {renderCash,renderAssetAnalytics}=await import("./site/view.mjs");
  for(const years of [1,6,30]){
   const p=calculationReadiness({...defaults,years}).parameters,results=routeDefs.map(r=>simulateModel(p,r));
   for(const currency of ["NZD","AUD","RMB","USD"])for(const real of [false,true]){
@@ -103,10 +103,12 @@ test("cash flow and annual detail tables contain every route and finite numeric 
     assert.ok(!/NaN|Infinity|undefined/.test(e.cashflow.innerHTML+e.mortgage.innerHTML));
    }
    for(const r of results){
-    const detail={};renderDetails(detail,r,p.start,p,{currency,real});
-    assert.equal((detail.innerHTML.match(/<th scope="row">/g)??[]).length,years+1);
-    assert.ok(detail.innerHTML.includes(String(p.start+years)));
-    assert.ok(!/NaN|Infinity|undefined/.test(detail.innerHTML));
+    const charts={};renderAssetAnalytics(charts,r,p,{currency,real});
+    assert.equal((charts.innerHTML.match(/<svg /g)??[]).length,7);
+    const curve=charts.innerHTML.match(/<polyline[^>]* points="([^"]+)"/)?.[1];
+    assert.equal(curve?.split(" ").length,years+1);
+    assert.match(charts.innerHTML,/KiwiSaver.*AU Super/);
+    assert.ok(!/NaN|Infinity|undefined/.test(charts.innerHTML));
    }
   }
  }
@@ -851,17 +853,19 @@ test("shared display settings migrate old aliases, preserve zero and use canonic
  });
 
 test("money views and nominal exports share FX, preserve dates/flags and convert native AUD contribution limits once",async()=>{
- const {moneyScale,renderCash,renderDetails}=await import("./site/view.mjs");
+ const {moneyScale,renderCash,renderAssetAnalytics}=await import("./site/view.mjs");
  const p={...defaults,years:2,fx:1.2,rmbfx:4,usdfx:.5,move:0,sellAU:0};
  const results=routeDefs.map(r=>simulateModel(p,r));
  for(const [currency,factor] of [["NZD",1],["AUD",1/p.fx],["RMB",4],["USD",.5]]){
   assert.ok(Math.abs(moneyScale(p,currency,true)(120000,5,10000)-12*factor/1.02**5)<1e-10);
   const e={cashflow:{},mortgage:{}},detail={};
   renderCash(e,results,1,2,p,{currency,real:false});
-  renderDetails(detail,results[0],p.start,p,{currency,real:false});
+  renderAssetAnalytics(detail,results[0],p,{currency,real:false,snapshotYear:0});
   assert.ok(e.cashflow.innerHTML.includes("月均 · "+currency));
   assert.ok(e.mortgage.innerHTML.includes("金额 · "+currency));
-  assert.ok(detail.innerHTML.includes("年份 · 万 "+currency));
+  assert.ok(detail.innerHTML.includes("万 "+currency));
+  const initial=new Intl.NumberFormat("en-NZ",{minimumFractionDigits:1,maximumFractionDigits:1}).format(p.stock*factor/10000);
+  assert.ok(detail.innerHTML.includes("IBKR / 股票 <b>"+initial+" · "));
   const [header,line]=monthlyCsv(results,p,currency).split("\n"),keys=header.split(","),values=line.split(",");
   const row=results[0].months[0];
   const val=k=>Number(values[keys.indexOf(k)]);
