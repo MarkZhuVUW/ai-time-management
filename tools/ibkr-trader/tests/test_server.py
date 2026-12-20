@@ -15,6 +15,7 @@ from rad.journal import Journal
 from rad.risk import Rejected
 from rad.gateway_login import response as gateway_response
 from fakes import FakeBroker, ORDER, CONTRACTS, history_fixture
+from rad.strategy_store import StrategyStore
 
 PASSWORD='test-pass'  # Synthetic and deliberately below the former length gates.
 
@@ -57,8 +58,8 @@ class HTTPTests(unittest.TestCase):
 
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
-        self.b=FakeBroker();self.e=Engine(self.b,Journal(Path(self.tmp.name)/'state'),{'USD':'2'})
-        self.app=App(self.e,PASSWORD,'http://127.0.0.1')
+        self.b=FakeBroker();self.b.account='DU123';self.e=Engine(self.b,Journal(Path(self.tmp.name)/'state'),{'USD':'2'})
+        self.app=App(self.e,PASSWORD,'http://127.0.0.1',strategy_store=StrategyStore(Path(self.tmp.name)/'strategies.sqlite3'))
         self.server=ThreadingHTTPServer(('127.0.0.1',0),handler(self.app))
         self.origin=f'http://127.0.0.1:{self.server.server_port}';self.app.origin=self.origin
         self.thread=threading.Thread(target=self.server.serve_forever,daemon=True);self.thread.start()
@@ -300,6 +301,31 @@ class HTTPTests(unittest.TestCase):
         with patch('rad.server.Transport.__call__',return_value={'ok':True}):
             self.assertEqual(broker.request('GET','/iserver/accounts'),{'ok':True})
 
+    def test_strategy_api_requires_session_csrf_and_scopes_records_to_account(self):
+        self.assertEqual(self.request('/api/strategies')[0],401)
+        self.login()
+        self.assertEqual(self.request('/api/strategies')[0],200)
+        create={'name':'MU Overnight','symbol':'MU'}
+        self.assertEqual(self.request('/api/strategies',create,headers={'X-CSRF-Token':'bad'})[0],403)
+        status,_,item=self.request('/api/strategies',create)
+        self.assertEqual(status,201)
+        self.assertEqual(item['status'],'DISABLED')
+        self.assertEqual(item['trading_mode'],'PAPER')
+        self.assertEqual(self.request('/api/strategies')[2]['count'],1)
+        self.assertEqual(self.request('/api/strategies/'+item['id']+'/capital-events')[2]['events'],
+                         [{'type':'ALLOCATION','amount':'1000'}])
+        self.assertEqual(self.request('/api/strategies/'+item['id']+'/capital-events',
+                                      {'type':'ALLOCATION','amount':'250'})[0],201)
+        self.assertEqual(len(self.request('/api/strategies/'+item['id']+'/capital-events')[2]['events']),2)
+        self.assertEqual(self.request('/api/strategies')[2]['strategies'][0]['net_allocated_capital'],'1250')
+        self.assertEqual(self.request('/api/strategies/'+item['id'],{'name':'Edited','symbol':'NVDA'})[2]['name'],'Edited')
+        changed_capital=self.request('/api/strategies/'+item['id'],{'name':'Edited','symbol':'NVDA','allocated_capital':'1500'})
+        self.assertEqual(changed_capital[0],409)
+        self.b.account='DU999'
+        self.assertEqual(self.request('/api/strategies/'+item['id'])[0],404)
+        self.b.account='DU123'
+        self.assertEqual(self.request('/api/strategies/'+item['id']+'/archive',{})[2]['status'],'ARCHIVED')
+        self.assertEqual(self.request('/api/strategies')[2]['count'],0)
 
 
     def test_resident_lock_http_proof_and_disconnect(self):

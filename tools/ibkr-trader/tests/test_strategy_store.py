@@ -1,5 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
+import os
 from pathlib import Path
+import sqlite3
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -68,10 +70,75 @@ class StrategyStoreTests(unittest.TestCase):
         self.assertEqual(updated["name"], "Changed")
         self.assertEqual(updated["symbol"], "NVDA")
 
+    def test_capital_events_and_transfers_are_atomic_and_currency_scoped(self):
+        source = self.store.create("owner", config(1))
+        target = self.store.create("owner", config(2))
+        transfer = self.store.record_capital_event(
+            "owner", source["id"], "TRANSFER", "125.50", target["id"]
+        )
+        self.assertEqual(transfer["type"], "TRANSFER")
+        source_events = self.store.capital_events("owner", source["id"])
+        target_events = self.store.capital_events("owner", target["id"])
+        self.assertEqual(source_events[-1]["type"], "TRANSFER_OUT")
+        self.assertEqual(target_events[-1]["type"], "TRANSFER_IN")
+        self.assertEqual(source_events[-1]["transfer_id"], target_events[-1]["transfer_id"])
+
+        self.store.record_capital_event("owner", source["id"], "WITHDRAWAL", "874.50")
+        with self.assertRaises(Rejected):
+            self.store.record_capital_event("owner", source["id"], "WITHDRAWAL", "0.01")
+        with self.assertRaises(Rejected):
+            self.store.record_capital_event("owner", source["id"], "TRANSFER", "1", target["id"])
+        with self.assertRaises(Rejected):
+            self.store.record_capital_event("other-owner", source["id"], "ALLOCATION", "10")
+
+        euro = self.store.create("owner", {**config(3), "currency": "EUR"})
+        with self.assertRaises(Rejected):
+            self.store.record_capital_event("owner", source["id"], "TRANSFER", "1", euro["id"])
+
+    def test_capital_changes_require_disabled_flat_strategy_and_cent_precision(self):
+        item = self.store.create("owner", config(1))
+        with self.assertRaises(Rejected):
+            self.store.record_capital_event("owner", item["id"], "ALLOCATION", "0.001")
+        with self.assertRaises(Rejected):
+            self.store.record_capital_event("owner", item["id"], "MYSTERY", "1")
+        with self.assertRaises(Rejected):
+            self.store.record_capital_event("owner", item["id"], "ALLOCATION", "10", item["id"])
+        with self.assertRaises(Rejected):
+            self.store.record_capital_event("owner", item["id"], "TRANSFER", "10")
+
     def test_refuses_symlink_database(self):
         with patch("rad.strategy_store.Path.is_symlink", return_value=True):
             with self.assertRaises(Rejected):
                 StrategyStore(self.path)
+
+    def test_existing_database_is_migrated_for_transfer_pairs(self):
+        legacy_path = Path(self.temp.name) / "legacy.sqlite3"
+        connection = sqlite3.connect(legacy_path)
+        try:
+            connection.executescript("""
+                CREATE TABLE strategies (
+                    id TEXT PRIMARY KEY, scope_hash TEXT NOT NULL, config TEXT NOT NULL,
+                    status TEXT NOT NULL, position_quantity TEXT NOT NULL DEFAULT '0',
+                    unresolved_orders INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL, archived_at REAL
+                );
+                CREATE TABLE capital_events (
+                    id TEXT PRIMARY KEY, strategy_id TEXT NOT NULL REFERENCES strategies(id),
+                    scope_hash TEXT NOT NULL, type TEXT NOT NULL, amount TEXT NOT NULL,
+                    created_at REAL NOT NULL
+                );
+            """)
+        finally:
+            connection.close()
+        if os.name == "posix":
+            os.chmod(legacy_path, 0o600)
+        StrategyStore(legacy_path)
+        connection = sqlite3.connect(legacy_path)
+        try:
+            columns = {row[1] for row in connection.execute("PRAGMA table_info(capital_events)")}
+        finally:
+            connection.close()
+        self.assertIn("transfer_id", columns)
 
 
 if __name__ == "__main__":

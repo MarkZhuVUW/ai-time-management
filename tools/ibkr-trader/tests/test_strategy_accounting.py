@@ -28,7 +28,7 @@ class StrategyAccountingTests(unittest.TestCase):
         for changes in (
             {"symbol": "mu"}, {"symbol": "MU;DROP"}, {"entry_order": "LMT"},
             {"exit_order": "MOC"}, {"allow_margin": True}, {"trading_mode": "LIVE"},
-            {"enabled": 1}, {"unknown": "value"}, {"allocated_capital": "1.001"},
+            {"enabled": 1}, {"enabled": True}, {"unknown": "value"}, {"allocated_capital": "1.001"},
             {"trading_days": [["MONDAY"]]},
         ):
             with self.subTest(changes=changes), self.assertRaises(Rejected):

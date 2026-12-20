@@ -22,15 +22,19 @@ explicit review.
 
 ## Delivery gates and progress
 
-1. **Deterministic strategy domain — In progress.** Independent configuration,
-   10-strategy limit, capital ledger, equity, and weighted-return calculations.
-2. **Persistence and API — Not started.** Transactional create limit, owner
-   isolation, lifecycle controls, archival, capital events, and snapshots.
+1. **Deterministic strategy domain — Complete.** Validated Paper-only
+   configuration, 10-strategy limit, capital-event calculations, equity, and
+   weighted-return calculations.
+2. **Persistence, API, and initial UI — In progress.** Private SQLite storage,
+   atomic create limit, account scope, authenticated/CSRF-protected strategy
+   CRUD, archival, capital-event APIs, responsive tab, and configuration
+   dialog. Lifecycle controls, execution ledgers, and snapshots remain.
 3. **Paper order execution — Not started.** Verify exchange-specific MOC/MOO
    rules, add idempotent order tracking and reconciliation, and use an
    exchange calendar with `America/New_York`.
-4. **UI and charts — Not started.** Add a separate responsive tab, cards,
-   details, trade history, and individual/combined performance history.
+4. **UI and charts — In progress.** Strategy tab and configuration cards are
+   present; lifecycle controls, actual metrics, trade history, charts, and
+   export remain unavailable.
 5. **Recovery and acceptance — Not started.** Crash/reconnect recovery,
    targeted browser tests, full CI, and owner-verified Paper Trading checks.
 

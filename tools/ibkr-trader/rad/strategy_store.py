@@ -7,9 +7,10 @@ import secrets
 import sqlite3
 import time
 from contextlib import contextmanager
+from decimal import Decimal
 
 from .risk import Rejected, number, positive
-from .strategy_accounting import MAX_SAVED_STRATEGIES, validate_strategy_config
+from .strategy_accounting import MAX_SAVED_STRATEGIES, net_allocated_capital, validate_strategy_config
 
 
 class StrategyStore:
@@ -50,11 +51,15 @@ class StrategyStore:
                     scope_hash TEXT NOT NULL,
                     type TEXT NOT NULL,
                     amount TEXT NOT NULL,
+                    transfer_id TEXT,
                     created_at REAL NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS capital_events_scope_strategy
                     ON capital_events(scope_hash, strategy_id, created_at, id);
             """)
+            columns = {row["name"] for row in connection.execute("PRAGMA table_info(capital_events)")}
+            if "transfer_id" not in columns:
+                connection.execute("ALTER TABLE capital_events ADD COLUMN transfer_id TEXT")
 
     @contextmanager
     def _connection(self):
@@ -186,8 +191,88 @@ class StrategyStore:
             if exists is None:
                 raise Rejected("找不到策略")
             rows = connection.execute(
-                "SELECT type, amount FROM capital_events WHERE strategy_id = ? AND scope_hash = ? "
-                "ORDER BY created_at, id",
+                "SELECT type, amount, transfer_id FROM capital_events WHERE strategy_id = ? AND scope_hash = ? "
+                "ORDER BY created_at, rowid",
                 (strategy_id, scope_hash),
             ).fetchall()
-        return [{"type": row["type"], "amount": row["amount"]} for row in rows]
+        return [
+            {"type": row["type"], "amount": row["amount"], **({"transfer_id": row["transfer_id"]} if row["transfer_id"] else {})}
+            for row in rows
+        ]
+
+    def record_capital_event(self, scope, strategy_id, event_type, amount, peer_strategy_id=None):
+        scope_hash = self._scope(scope)
+        value = positive(amount)
+        if value != value.quantize(Decimal(".01")):
+            raise Rejected("资金流水最多支持两位小数")
+        if not isinstance(event_type, str) or event_type not in {"ALLOCATION", "WITHDRAWAL", "TRANSFER"}:
+            raise Rejected("资金流水类型无效")
+        if peer_strategy_id is not None and not isinstance(peer_strategy_id, str):
+            raise Rejected("资金转账目标无效")
+        if (event_type == "TRANSFER") != (peer_strategy_id is not None):
+            raise Rejected("资金转账目标无效")
+        now = float(self.clock())
+        with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            source = connection.execute(
+                "SELECT config, status, position_quantity, unresolved_orders FROM strategies "
+                "WHERE id = ? AND scope_hash = ?",
+                (strategy_id, scope_hash),
+            ).fetchone()
+            if source is None or source["status"] == "ARCHIVED":
+                raise Rejected("找不到可调整资金的策略")
+            if source["status"] != "DISABLED" or number(source["position_quantity"]) != 0 or source["unresolved_orders"]:
+                raise Rejected("仅无持仓、无未解决订单的关闭策略可调整资金")
+            source_config = json.loads(source["config"])
+            events = connection.execute(
+                "SELECT type, amount FROM capital_events WHERE strategy_id = ? AND scope_hash = ?",
+                (strategy_id, scope_hash),
+            ).fetchall()
+            current_capital = net_allocated_capital([dict(row) for row in events])
+            if event_type in {"WITHDRAWAL", "TRANSFER"} and value > current_capital:
+                raise Rejected("资金流水不能超过策略净投入资本")
+
+            transfer_id = secrets.token_urlsafe(18) if event_type == "TRANSFER" else None
+            entries = []
+            if event_type == "TRANSFER":
+                peer = connection.execute(
+                    "SELECT config, status, position_quantity, unresolved_orders FROM strategies "
+                    "WHERE id = ? AND scope_hash = ?",
+                    (peer_strategy_id, scope_hash),
+                ).fetchone()
+                if peer is None or peer_strategy_id == strategy_id or peer["status"] != "DISABLED":
+                    raise Rejected("找不到可接收转账的策略")
+                if number(peer["position_quantity"]) != 0 or peer["unresolved_orders"]:
+                    raise Rejected("目标策略存在持仓或未解决订单")
+                peer_config = json.loads(peer["config"])
+                if (peer_config["currency"], peer_config["trading_mode"]) != (
+                    source_config["currency"], source_config["trading_mode"]
+                ):
+                    raise Rejected("转账策略必须使用相同币种和交易模式")
+                peer_events = connection.execute(
+                    "SELECT type, amount FROM capital_events WHERE strategy_id = ? AND scope_hash = ?",
+                    (peer_strategy_id, scope_hash),
+                ).fetchall()
+                net_allocated_capital([dict(row) for row in peer_events])
+                entries = [
+                    (strategy_id, "TRANSFER_OUT", transfer_id),
+                    (peer_strategy_id, "TRANSFER_IN", transfer_id),
+                ]
+            else:
+                entries = [(strategy_id, event_type, None)]
+
+            for target_id, kind, event_id in entries:
+                connection.execute(
+                    "INSERT INTO capital_events(id, strategy_id, scope_hash, type, amount, transfer_id, created_at) "
+                    "VALUES(?, ?, ?, ?, ?, ?, ?)",
+                    (secrets.token_urlsafe(18), target_id, scope_hash, kind, str(value), event_id, now),
+                )
+            target_ids = tuple(dict.fromkeys(item[0] for item in entries))
+            connection.execute(
+                "UPDATE strategies SET updated_at = ? WHERE id IN (%s) AND scope_hash = ?" % (
+                    ",".join("?" for _ in target_ids)
+                ),
+                (now, *target_ids, scope_hash),
+            )
+            connection.commit()
+        return {"type": event_type, "amount": str(value), **({"transfer_id": transfer_id} if transfer_id else {})}

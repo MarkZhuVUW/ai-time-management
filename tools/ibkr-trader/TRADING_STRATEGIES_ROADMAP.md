@@ -4,12 +4,14 @@ Last reviewed: 2026-12-20
 
 ## Status
 
-**In progress — deterministic domain foundation.** The owner has explicitly
+**In progress — strategy configuration management.** The owner has explicitly
 authorized the separate Trading Strategies feature. The existing portfolio
 remains read-only and its behavior must remain unchanged.
 
-Initial implementation is Paper Trading only. No broker order API, scheduler,
-or deployment change has been made. Live Trading remains disabled and is not
+Strategy configuration is Paper Trading only. Authenticated, CSRF-protected
+CRUD, capital-event recording, and a responsive management view are
+implemented. Broker order execution, lifecycle controls, performance history,
+and a scheduler are not implemented. Live Trading remains disabled and is not
 authorized by this roadmap.
 
 The existing portfolio and account API retain their read-only behavior:
@@ -22,13 +24,15 @@ The existing portfolio and account API retain their read-only behavior:
 | Capture requested scope and acceptance areas | Done | Based on the supplied Trading Strategies requirements |
 | Confirm existing architecture and read-only boundary | Done | Existing project roadmap and instructions prohibit broker writes |
 | Resolve product-scope conflict | Done | Owner authorized a separate feature; existing portfolio stays read-only |
-| Deterministic config and capital calculations | In progress | Pure functions and focused regression tests added |
-| Persist strategies, enforce concurrent limit, and add APIs | In progress | Private SQLite store and concurrent create-limit tests; HTTP API not wired |
+| Deterministic config and capital calculations | Done | Pure functions and focused regression tests added |
+| Persist strategies, enforce concurrent limit, and add APIs | In progress | Private SQLite store, account-scoped CRUD, capital-event/transfer APIs, and concurrent create-limit tests |
 | Paper order integration and market scheduler | Not started | No order submission or scheduler exists |
-| UI, history, charts, recovery, and acceptance | Not started | No strategy UI or production integration exists |
+| Strategy configuration UI | In progress | Responsive tab, create/edit, and archive controls; browser test added |
+| Performance, history, charts, recovery, and acceptance | Not started | No verified strategy executions or performance snapshots exist |
 
 Progress is recorded only when work is implemented and verified. Do not infer
-completion from a planned milestone or from a running gateway.
+completion from a planned milestone or from a running gateway. Strategy
+configuration CRUD does not mean automated trading is complete.
 
 ## Roadmap
 
@@ -49,19 +53,22 @@ submission, trading permissions, or a scheduler.
 
 - [x] Add validated strategy configuration and enforce the 10-saved-strategy
   limit in domain logic.
-- [x] Implement independent capital ledger, equity, fees, realized/unrealized
-  P&L, and simple net-capital return calculations.
-- [x] Implement weighted combined return, transfer invariants, archived
-  history, and Paper/Live separation.
-- [x] Add focused unit tests for limits, zero/negative capital, reinvestment,
-  fees, transfers, archival, and combined calculations.
+- [x] Implement capital-event summation, equity, net P&L, and simple
+  net-capital return calculations.
+- [ ] Complete fee-aware realized/unrealized P&L.
+- [x] Enforce paired transfers that preserve combined net allocated capital.
+- [x] Implement net-capital return calculations and mode/currency-isolated
+  weighted aggregation.
+- [x] Add focused tests for transfer boundaries and currency isolation.
+- [ ] Add focused tests for fees and realized/unrealized P&L.
 
 **Progress note:** strategy configuration, a ten-strategy capacity guard,
 capital-event accounting, equity/net-P&L/return calculations, and
 mode/currency-isolated weighted aggregation are implemented as deterministic
-functions. Focused unit tests pass without network, broker, database, or
-real-time clock dependencies. Persistence and API-level concurrency are not
-implemented yet.
+functions. The ledger records initial capital, transactional allocations,
+withdrawals, and paired transfers; it does not yet provide fill-based
+performance or fees. Focused unit tests pass without network, broker, or
+real-time clock dependencies.
 
 ### 2. Persistence, API, and lifecycle — In progress
 
@@ -69,18 +76,18 @@ implemented yet.
   archival, owner scoping, and database permission checks.
 - [x] Enforce the strategy limit transactionally under
   concurrent create requests.
-- [ ] Wire the store through authenticated, CSRF-protected strategy API routes.
+- [x] Wire the store through authenticated, CSRF-protected strategy API routes.
 - [ ] Add lifecycle transitions, capital reservations, and order/position
   ledgers without changing existing portfolio calculations or API contracts.
-- [ ] Add component tests for concurrency, ownership, persistence, and
-  strategy isolation.
+- [x] Add component tests for concurrency, ownership, persistence, and
+  account isolation.
 
 **Exit gate:** existing read-only behavior and historical portfolio results
 remain unchanged; negative authorization tests pass.
 
 ### 3. Paper execution and market scheduling
 
-- [x] Verify that the IBKR TWS API documents MOC and MOO/OPG order types.
+- [x] Verify the IBKR Web API MOC and MOO/OPG payload formats.
 - [ ] Verify exchange-specific eligibility, submission cutoffs, early-close
   handling, and order constraints before implementing submission.
 - [ ] Implement a paper-only adapter, idempotency, order reconciliation,
@@ -93,15 +100,18 @@ remain unchanged; negative authorization tests pass.
 **Exit gate:** deterministic fake-broker tests pass, followed by explicitly
 approved Paper Trading integration checks. Never blindly retry unknown orders.
 
-IBKR's documentation describes MOC as an order type and MOO as a market order
-with OPG time-in-force:
-[MOC](https://www.interactivebrokers.com/docs/tws-api/order-types/market-on-close),
-[MOO](https://www.interactivebrokers.com/docs/tws-api/order-types/market-on-open).
-This does not establish support or cutoffs for every exchange or contract.
+IBKR's Web API documentation specifies MOC with `orderType: "MOC"` and
+`tif: "DAY"`; MOO uses `orderType: "MKT"` and `tif: "OPG"`:
+[MOC](https://www.interactivebrokers.com/docs/web-api/order-types/market-on-close.md),
+[MOO](https://www.interactivebrokers.com/docs/web-api/order-types/market-on-open.md).
+These payload examples do not establish eligibility, submission cutoffs, or
+early-close handling for every exchange or contract.
 
-### 4. Strategy UI and management
+### 4. Strategy UI and management — In progress
 
-- [ ] Add a separate responsive Trading Strategies tab and strategy cards.
+- [x] Add a separate responsive Trading Strategies tab and strategy cards.
+- [x] Add strategy configuration create/edit, capital-event recording, and
+  archive controls.
 - [ ] Add configuration, lifecycle controls, details, trade history, and
   individual/global emergency stops with confirmations.
 - [ ] Show strategy and combined capital returns as distinct from account,
@@ -113,8 +123,9 @@ controls and reject unauthorized actions.
 
 ### 5. History, recovery, and acceptance
 
-- [ ] Persist capital events and actual equity/P&L snapshots without
-  fabricating missing history or backtesting.
+- [x] Persist capital events without fabricating missing history or
+  backtesting.
+- [ ] Persist actual equity/P&L snapshots from verified executions.
 - [ ] Add individual and combined performance charts, activity/order history,
   and CSV export.
 - [ ] Verify restart and gateway-reconnection reconciliation before resuming.

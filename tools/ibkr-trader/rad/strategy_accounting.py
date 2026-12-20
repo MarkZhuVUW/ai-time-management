@@ -62,6 +62,8 @@ def validate_strategy_config(value):
         raise Rejected("交易日无效")
     if any(type(config[key]) is not bool for key in ("reinvest_profits", "hold_over_weekend", "allow_margin", "enabled")):
         raise Rejected("策略开关必须为布尔值")
+    if config["enabled"]:
+        raise Rejected("保存策略不会启动执行；策略目前必须保持关闭")
     if config["allow_margin"]:
         raise Rejected("当前策略版本不支持保证金")
     if config["trading_mode"] != "PAPER":
