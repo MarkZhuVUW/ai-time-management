@@ -850,7 +850,7 @@ const percentFormat=new Intl.NumberFormat('en-NZ',{minimumFractionDigits:2,maxim
 const pnlPercent=n=>n==null?'—':sign(n)+percentFormat.format(Math.abs(n))+'%';
 function strategyMoney(value,currency){
   if(value==null||!Number.isFinite(Number(value)))return'—';
-  return new Intl.NumberFormat('en-US',{style:'currency',currency,maximumFractionDigits:2}).format(Number(value));
+  return currency+' '+new Intl.NumberFormat('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}).format(Number(value));
 }
 function renderStrategies(){
   const rows=strategyRows.filter(item=>item.status!=='ARCHIVED');
