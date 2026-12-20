@@ -4,6 +4,7 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+from decimal import Decimal
 from unittest.mock import patch
 
 from rad.risk import Rejected
@@ -20,6 +21,10 @@ class StrategyStoreTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.path = Path(self.temp.name) / "private" / "strategies.sqlite3"
         self.store = StrategyStore(self.path, clock=lambda: 100)
+
+    def enable_strategy(self, scope, strategy_id):
+        self.store.set_global_halt(scope, False, "RESUME PAPER STRATEGIES")
+        self.store.transition_strategy(scope, strategy_id, "ENABLE")
 
     def test_create_persists_disabled_config_and_initial_capital(self):
         item = self.store.create("synthetic-owner", config(1))
@@ -139,6 +144,165 @@ class StrategyStoreTests(unittest.TestCase):
         finally:
             connection.close()
         self.assertIn("transfer_id", columns)
+
+    def test_strategy_order_intent_is_idempotent_and_fills_are_fee_aware(self):
+        item = self.store.create("owner", config(1))
+        with self.assertRaises(Rejected):
+            self.store.begin_order("owner", item["id"], "2026-12-21", "ENTRY", "100", "NASDAQ.NMS", 10)
+        self.enable_strategy("owner", item["id"])
+
+        entry = self.store.begin_order("owner", item["id"], "2026-12-21", "ENTRY", "100", "NASDAQ.NMS", 10)
+        self.assertTrue(entry["created"])
+        self.assertEqual(
+            (entry["order"]["side"], entry["order"]["order_type"], entry["order"]["tif"],
+             entry["order"]["status"]),
+            ("BUY", "MOC", "DAY", "INTENT"),
+        )
+        self.assertEqual(self.store.begin_order(
+            "owner", item["id"], "2026-12-21", "ENTRY", "100", "NASDAQ.NMS", 10
+        )["created"], False)
+        with self.assertRaises(Rejected):
+            self.store.begin_order("owner", item["id"], "2026-12-21", "ENTRY", "100", "NASDAQ.NMS", 11)
+        with self.assertRaises(Rejected):
+            self.store.update_order("different-owner", entry["order"]["order_ref"], "ACCEPTED", "123")
+
+        self.store.update_order("owner", entry["order"]["order_ref"], "ACCEPTED", "123")
+        first_fill = self.store.record_fill(
+            "owner", entry["order"]["order_ref"], "exec-1", "100", "BUY", 4, "100", "1", "USD", 90
+        )
+        self.assertEqual(first_fill, {
+            "duplicate": False, "quantity": 4, "average_cost": "100.25",
+            "realized_pnl": "0", "total_fees": "1",
+        })
+        self.assertTrue(self.store.record_fill(
+            "owner", entry["order"]["order_ref"], "exec-1", "100", "BUY", 4, "100", "1", "USD", 90
+        )["duplicate"])
+        with self.assertRaises(Rejected):
+            self.store.record_fill(
+                "owner", entry["order"]["order_ref"], "exec-1", "100", "BUY", 4, "101", "1", "USD", 90
+            )
+        completed_entry = self.store.record_fill(
+            "owner", entry["order"]["order_ref"], "exec-2", "100", "BUY", 6, "110", "1", "USD", 91
+        )
+        self.assertEqual(Decimal(completed_entry["average_cost"]), Decimal("106.2"))
+        self.assertEqual(self.store.position("owner", item["id"])["quantity"], 10)
+        entry_record = self.store.order_history("owner", item["id"])[0]
+        self.assertEqual((entry_record["filled_quantity"], entry_record["average_fill_price"], entry_record["status"]),
+                         (10, "106", "FILLED"))
+        with self.assertRaises(Rejected):
+            self.store.update_order("owner", entry["order"]["order_ref"], "ACCEPTED", "123")
+
+        exit_order = self.store.begin_order("owner", item["id"], "2026-12-22", "EXIT", "100", "NASDAQ.NMS", 10)
+        self.assertEqual(
+            (exit_order["order"]["side"], exit_order["order"]["order_type"], exit_order["order"]["tif"]),
+            ("SELL", "MKT", "OPG"),
+        )
+        with self.assertRaises(Rejected):
+            self.store.begin_order("owner", item["id"], "2026-12-22", "EXIT", "100", "NASDAQ.NMS", 11)
+        self.store.update_order("owner", exit_order["order"]["order_ref"], "ACCEPTED", "124")
+        closed = self.store.record_fill(
+            "owner", exit_order["order"]["order_ref"], "exec-3", "100", "SELL", 10, "120", "1", "USD", 92
+        )
+        self.assertEqual(closed["quantity"], 0)
+        self.assertEqual(Decimal(closed["realized_pnl"]), Decimal("137"))
+        self.assertEqual(closed["total_fees"], "3")
+        self.assertEqual(self.store.position("owner", item["id"])["average_cost"], "0")
+
+    def test_unknown_order_cannot_be_resubmitted_and_late_cancel_fill_is_recorded_once(self):
+        item = self.store.create("owner", config(1))
+        self.enable_strategy("owner", item["id"])
+        intent = self.store.begin_order("owner", item["id"], "2026-12-21", "ENTRY", "100", "NASDAQ.NMS", 2)
+        ref = intent["order"]["order_ref"]
+        self.store.update_order("owner", ref, "SUBMISSION_UNKNOWN")
+        replay = self.store.begin_order("owner", item["id"], "2026-12-21", "ENTRY", "100", "NASDAQ.NMS", 2)
+        self.assertFalse(replay["created"])
+        self.assertEqual(replay["order"]["status"], "SUBMISSION_UNKNOWN")
+        self.store.update_order("owner", ref, "ACCEPTED", "123")
+        self.store.update_order("owner", ref, "CANCEL_PENDING", "123")
+        self.store.record_fill("owner", ref, "exec-1", "100", "BUY", 1, "100", "0", "USD", 90)
+        self.assertEqual(self.store.order_history("owner", item["id"])[0]["status"], "CANCEL_PENDING")
+        self.store.update_order("owner", ref, "CANCELLED", "123")
+        self.store.record_fill("owner", ref, "exec-2", "100", "BUY", 1, "101", "0", "USD", 91)
+        self.assertEqual(self.store.order_history("owner", item["id"])[0]["status"], "CANCELLED")
+        self.assertEqual(self.store.position("owner", item["id"])["quantity"], 2)
+        with self.assertRaises(Rejected):
+            self.store.record_fill("owner", ref, "exec-3", "100", "SELL", 1, "99", "0", "USD", 92)
+
+    def test_cash_balance_includes_capital_events_and_realized_fees(self):
+        item = self.store.create("owner", config(1))
+        self.enable_strategy("owner", item["id"])
+        order = self.store.begin_order(
+            "owner", item["id"], "2026-03-02", "ENTRY", "123", "NASDAQ.NMS", 2
+        )["order"]
+        self.store.update_order("owner", order["order_ref"], "ACCEPTED", "12345")
+        self.store.record_fill(
+            "owner", order["order_ref"], "execution-buy", "123", "BUY", 2,
+            "100", "1", "USD", "1000",
+        )
+        self.assertEqual(self.store.cash_balance("owner", item["id"]), "799")
+        financial = self.store.financial_state("owner", item["id"])
+        self.assertEqual(financial["cash_balance"], "799")
+        self.assertEqual(financial["position"]["quantity"], 2)
+        self.assertEqual(financial["capital_events"], [{"type": "ALLOCATION", "amount": "1000"}])
+
+    def test_performance_snapshots_are_consistent_deduplicated_and_owner_scoped(self):
+        item = self.store.create("owner", config(1))
+        snapshot = {
+            "date": "2026-03-02", "as_of": "1000", "cash_balance": "1000",
+            "position_market_value": "0", "equity": "1000",
+            "net_allocated_capital": "1000", "net_pnl": "0",
+            "capital_return": "0", "mark_price": None,
+        }
+        self.store.record_performance_snapshot("owner", item["id"], snapshot)
+        updated = {**snapshot, "as_of": "1001", "cash_balance": "990",
+                   "equity": "990", "net_pnl": "-10", "capital_return": "-1"}
+        self.store.record_performance_snapshot("owner", item["id"], updated)
+        self.assertEqual(len(self.store.performance_history("owner", item["id"])), 1)
+        with self.assertRaises(Rejected):
+            self.store.performance_history("other-owner", item["id"])
+        with self.assertRaises(Rejected):
+            self.store.record_performance_snapshot(
+                "owner", item["id"], {**snapshot, "equity": "999"}
+            )
+
+    def test_strategy_lifecycle_global_emergency_stop_and_audit(self):
+        item = self.store.create("owner", config(1))
+        with self.assertRaises(Rejected):
+            self.store.transition_strategy("owner", item["id"], "ENABLE")
+        with self.assertRaises(Rejected):
+            self.store.set_global_halt("owner", False, "yes")
+        self.store.set_global_halt("owner", False, "RESUME PAPER STRATEGIES")
+        self.assertEqual(self.store.transition_strategy("owner", item["id"], "ENABLE")["status"], "ENABLED")
+        with self.assertRaises(Rejected):
+            self.store.archive("owner", item["id"])
+        self.assertEqual(self.store.transition_strategy("owner", item["id"], "PAUSE")["status"], "PAUSED")
+        with self.assertRaises(Rejected):
+            self.store.begin_order("owner", item["id"], "2026-12-21", "ENTRY", "100", "NASDAQ.NMS", 1)
+        self.assertEqual(self.store.transition_strategy("owner", item["id"], "RESUME")["status"], "ENABLED")
+        intent = self.store.begin_order(
+            "owner", item["id"], "2026-12-21", "ENTRY", "100", "NASDAQ.NMS", 1
+        )["order"]
+        self.store.set_global_halt("owner", True)
+        self.assertEqual(self.store.control_state("owner")["global_halt"], True)
+        self.assertEqual(self.store.list("owner")[0]["status"], "HALTED")
+        with self.assertRaises(Rejected):
+            self.store.transition_strategy("owner", item["id"], "RESUME")
+        with self.assertRaises(Rejected):
+            self.store.begin_order("owner", item["id"], "2026-12-22", "ENTRY", "100", "NASDAQ.NMS", 1)
+        self.store.update_order("owner", intent["order_ref"], "ACCEPTED", "123")
+        self.store.update_order("owner", intent["order_ref"], "CANCEL_PENDING", "123")
+        self.store.update_order("owner", intent["order_ref"], "CANCELLED", "123")
+        with self.assertRaises(Rejected):
+            self.store.transition_strategy("owner", item["id"], "RESUME")
+        self.store.set_global_halt("owner", False, "RESUME PAPER STRATEGIES")
+        self.assertEqual(self.store.list("owner")[0]["status"], "HALTED")
+        self.assertEqual(self.store.transition_strategy("owner", item["id"], "RESUME")["status"], "ENABLED")
+        self.assertEqual(self.store.transition_strategy("owner", item["id"], "DISABLE")["status"], "DISABLED")
+        self.assertEqual(self.store.archive("owner", item["id"])["status"], "ARCHIVED")
+        audit = self.store.audit_history("owner", item["id"])
+        self.assertEqual([event["event"] for event in audit].count("LIFECYCLE"), 5)
+        with self.assertRaises(Rejected):
+            self.store.audit_history("other-owner", item["id"])
 
 
 if __name__ == "__main__":

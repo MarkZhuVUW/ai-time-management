@@ -25,18 +25,16 @@ explicit review.
 1. **Deterministic strategy domain — Complete.** Validated Paper-only
    configuration, 10-strategy limit, capital-event calculations, equity, and
    weighted-return calculations.
-2. **Persistence, API, and initial UI — In progress.** Private SQLite storage,
-   atomic create limit, account scope, authenticated/CSRF-protected strategy
-   CRUD, archival, capital-event APIs, responsive tab, and configuration
-   dialog. Lifecycle controls, execution ledgers, and snapshots remain.
-3. **Paper order execution — Not started.** Verify exchange-specific MOC/MOO
-   rules, add idempotent order tracking and reconciliation, and use an
-   exchange calendar with `America/New_York`.
-4. **UI and charts — In progress.** Strategy tab and configuration cards are
-   present; lifecycle controls, actual metrics, trade history, charts, and
-   export remain unavailable.
-5. **Recovery and acceptance — Not started.** Crash/reconnect recovery,
-   targeted browser tests, full CI, and owner-verified Paper Trading checks.
+2. **Persistence, API, and lifecycle — Implemented.** Private SQLite storage,
+   account scope, authenticated/CSRF-protected CRUD, order/fill/position
+   ledgers, lifecycle transitions, emergency stops, and audit history.
+3. **Paper order execution — Implemented; integration pending.** An explicit
+   private opt-in enables the Paper Web API scheduler, restricted MOC/MOO
+   orders, fill reconciliation, and a fail-closed `America/New_York` calendar.
+4. **UI and charts — Implemented.** Strategy controls, capital/order/fill
+   history, on-demand equity snapshots and chart, and CSV export are available.
+5. **Acceptance — Pending.** Targeted synthetic tests and local browser smoke
+   checks pass; Linux CI and owner-verified Paper-account acceptance remain.
 
 Detailed progress and acceptance gates are in
 [TRADING_STRATEGIES_ROADMAP.md](TRADING_STRATEGIES_ROADMAP.md). No actual

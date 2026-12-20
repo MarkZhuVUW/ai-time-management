@@ -303,6 +303,12 @@ def run():
                 expect(card).to_contain_text('1,250')
                 page.get_by_role('button',name='Capital History').click()
                 expect(card.locator('.strategy-history-row')).to_have_count(2)
+                page.get_by_role('button',name='Performance').click()
+                expect(card.locator('.strategy-history')).to_contain_text('Strategy Equity')
+                expect(card.locator('.strategy-history')).to_contain_text('ZZZ 1,250.00')
+                with page.expect_download() as exported:
+                    page.get_by_role('button',name='CSV Export').click()
+                assert exported.value.suggested_filename=='mu-strategy.csv'
                 page.get_by_role('button',name='Edit').click()
                 expect(page.locator('#strategy-capital')).to_be_disabled()
                 page.locator('#strategy-symbol').fill('NVDA')

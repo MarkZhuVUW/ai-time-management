@@ -191,14 +191,17 @@ nav button{display:flex;align-items:center;gap:8px;min-height:48px;border:1px so
 .strategy-card .strategy-return strong{font-size:26px;color:var(--muted)}
 .strategy-card dl{margin:12px 0}
 .strategy-card dl>div{padding:9px 0}
-.strategy-card .strategy-actions{display:flex;gap:10px}
-.strategy-card .strategy-actions button{margin:0}
+.strategy-card .strategy-actions{display:flex;flex-wrap:wrap;gap:10px}
+.strategy-card .strategy-actions button{margin:0;width:auto}
 .strategy-card .strategy-history{border-top:1px solid var(--line);margin:14px 0;padding-top:8px}
 .strategy-card .strategy-history-row{display:flex;align-items:center;gap:8px;padding:7px 0;font-size:12px}
 .strategy-card .strategy-history-row strong{margin-left:auto}
 .strategy-card .strategy-history-row small{color:var(--muted);max-width:45%;overflow:hidden;text-overflow:ellipsis}
 .strategy-card .strategy-state{display:inline-flex;align-items:center;gap:7px;font-size:11px;color:var(--muted)}
 .strategy-card .strategy-state::before{content:"";width:7px;height:7px;border-radius:50%;background:#7f8c91}
+.strategy-safety{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-bottom:16px;border-color:#785c35}
+.strategy-safety p{margin:0 auto 0 0}
+.strategy-safety .secondary,.strategy-safety .danger{width:auto;margin:0}
 .strategy-dialog{width:min(520px,calc(100% - 28px));max-height:calc(100dvh - 32px);overflow:auto}
 .strategy-dialog .strategy-heading{align-items:center}
 .strategy-dialog .strategy-heading .eyebrow{margin-bottom:8px}

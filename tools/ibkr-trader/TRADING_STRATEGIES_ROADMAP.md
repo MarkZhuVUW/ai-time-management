@@ -4,15 +4,15 @@ Last reviewed: 2026-12-20
 
 ## Status
 
-**In progress — strategy configuration management.** The owner has explicitly
-authorized the separate Trading Strategies feature. The existing portfolio
-remains read-only and its behavior must remain unchanged.
-
-Strategy configuration is Paper Trading only. Authenticated, CSRF-protected
-CRUD, capital-event recording, and a responsive management view are
-implemented. Broker order execution, lifecycle controls, performance history,
-and a scheduler are not implemented. Live Trading remains disabled and is not
-authorized by this roadmap.
+**Implemented, acceptance pending.** The separate Trading Strategies feature
+now includes authenticated configuration, Paper-only order scheduling,
+reconciliation, lifecycle controls, emergency stops, fills, valuation
+snapshots, history, charts, and CSV export. Execution is disabled unless a
+private runtime explicitly enables it; new strategies and the global stop
+default to disabled/stopped. No broker account was connected and no orders
+were sent during development. Live Trading is not implemented or authorized.
+The existing portfolio remains read-only and its behavior must remain
+unchanged.
 
 The existing portfolio and account API retain their read-only behavior:
 [current Rad Trader roadmap](ROADMAP.md) and [project instructions](AGENTS.md).
@@ -25,14 +25,15 @@ The existing portfolio and account API retain their read-only behavior:
 | Confirm existing architecture and read-only boundary | Done | Existing project roadmap and instructions prohibit broker writes |
 | Resolve product-scope conflict | Done | Owner authorized a separate feature; existing portfolio stays read-only |
 | Deterministic config and capital calculations | Done | Pure functions and focused regression tests added |
-| Persist strategies, enforce concurrent limit, and add APIs | In progress | Private SQLite store, account-scoped CRUD, capital-event/transfer APIs, and concurrent create-limit tests |
-| Paper order integration and market scheduler | Not started | No order submission or scheduler exists |
-| Strategy configuration UI | In progress | Responsive tab, create/edit, and archive controls; browser test added |
-| Performance, history, charts, recovery, and acceptance | Not started | No verified strategy executions or performance snapshots exist |
+| Persist strategies, enforce concurrent limit, and add APIs | Done | Private SQLite store, account-scoped CRUD, lifecycle, audit, order/fill/position ledgers, and snapshots |
+| Paper order integration and market scheduler | Implemented | Opt-in Paper Web API runner, MOC/MOO constraints, idempotent intents, reconciliation, and fail-closed calendar windows |
+| Strategy management UI | Done | Responsive configuration, lifecycle and emergency-stop controls, history, valuation chart, and CSV export |
+| Acceptance and integration | Pending | Targeted synthetic tests and browser smoke checks pass; Linux CI and broker-owner Paper acceptance remain |
 
-Progress is recorded only when work is implemented and verified. Do not infer
-completion from a planned milestone or from a running gateway. Strategy
-configuration CRUD does not mean automated trading is complete.
+Progress is recorded only when work is implemented and verified. Synthetic
+tests do not prove an owner-configured IBKR Paper account will accept orders.
+Do not enable broker writes, deploy this feature, or claim production
+acceptance until the pending checks are complete.
 
 ## Roadmap
 
@@ -40,44 +41,41 @@ configuration CRUD does not mean automated trading is complete.
 
 - [x] Decide that Trading Strategies is a separately authorized product
   capability while the existing portfolio remains read-only.
-- [ ] Implement the broker account, strategy ownership, and authorization
+- [x] Implement the broker account, strategy ownership, and authorization
   boundary without weakening existing authentication or read-only routes.
 - [x] Confirm Paper Trading is the only initial execution mode; keep Live
   Trading disabled unless separately approved.
-- [ ] Implement emergency-stop behavior and an audit trail.
+- [x] Implement emergency-stop behavior and an audit trail.
 
 **Exit gate:** reviewed server-side authorization design before adding order
 submission, trading permissions, or a scheduler.
 
-### 1. Deterministic strategy domain — In progress
+### 1. Deterministic strategy domain — Done
 
 - [x] Add validated strategy configuration and enforce the 10-saved-strategy
   limit in domain logic.
 - [x] Implement capital-event summation, equity, net P&L, and simple
   net-capital return calculations.
-- [ ] Complete fee-aware realized/unrealized P&L.
+- [x] Complete fee-aware realized P&L and mark-based unrealized P&L.
 - [x] Enforce paired transfers that preserve combined net allocated capital.
 - [x] Implement net-capital return calculations and mode/currency-isolated
   weighted aggregation.
 - [x] Add focused tests for transfer boundaries and currency isolation.
-- [ ] Add focused tests for fees and realized/unrealized P&L.
+- [x] Add focused tests for fees, fills, realized P&L, and snapshot consistency.
 
-**Progress note:** strategy configuration, a ten-strategy capacity guard,
-capital-event accounting, equity/net-P&L/return calculations, and
-mode/currency-isolated weighted aggregation are implemented as deterministic
-functions. The ledger records initial capital, transactional allocations,
-withdrawals, and paired transfers; it does not yet provide fill-based
-performance or fees. Focused unit tests pass without network, broker, or
-real-time clock dependencies.
+**Progress note:** fill-level commissions are included in strategy cash,
+average cost, realized P&L, and fees. Fresh verified bid marks support
+unrealized value snapshots; unavailable marks remain unavailable rather than
+being replaced with estimates.
 
-### 2. Persistence, API, and lifecycle — In progress
+### 2. Persistence, API, and lifecycle — Done
 
 - [x] Add private SQLite strategy/config storage, capital ledger initialization,
   archival, owner scoping, and database permission checks.
 - [x] Enforce the strategy limit transactionally under
   concurrent create requests.
 - [x] Wire the store through authenticated, CSRF-protected strategy API routes.
-- [ ] Add lifecycle transitions, capital reservations, and order/position
+- [x] Add lifecycle transitions, a global stop, and durable order/fill/position
   ledgers without changing existing portfolio calculations or API contracts.
 - [x] Add component tests for concurrency, ownership, persistence, and
   account isolation.
@@ -85,50 +83,58 @@ real-time clock dependencies.
 **Exit gate:** existing read-only behavior and historical portfolio results
 remain unchanged; negative authorization tests pass.
 
-### 3. Paper execution and market scheduling
+### 3. Paper execution and market scheduling — Implemented; integration pending
 
 - [x] Verify the IBKR Web API MOC and MOO/OPG payload formats.
-- [ ] Verify exchange-specific eligibility, submission cutoffs, early-close
-  handling, and order constraints before implementing submission.
-- [ ] Implement a paper-only adapter, idempotency, order reconciliation,
-  partial-fill handling, and conservative position sizing.
-- [ ] Use an exchange calendar and `America/New_York`; cover holidays, early
-  closes, daylight-saving changes, halts, and missed windows.
-- [ ] Never sell holdings outside the strategy-specific position ledger; stop
-  affected strategies when broker and ledger state disagree.
+- [x] Verify Nasdaq NMS listing eligibility and MOC/MOO order-shape constraints.
+- [x] Implement a Paper-only adapter, idempotent order intents, reconciliation,
+  partial-fill handling, and cash-bounded position sizing.
+- [x] Use the published exchange calendar and `America/New_York`; fail closed
+  for holidays, early-close MOC entries, DST changes, and missed windows.
+- [x] Never sell holdings outside the strategy-specific position ledger; halt
+  automation when broker and ledger state disagree.
 
-**Exit gate:** deterministic fake-broker tests pass, followed by explicitly
-approved Paper Trading integration checks. Never blindly retry unknown orders.
+**Exit gate:** deterministic fake-broker tests pass. A live Paper integration
+check still requires the account owner, verified market-data permissions, and
+explicit review. Unknown orders are never blindly retried.
 
 IBKR's Web API documentation specifies MOC with `orderType: "MOC"` and
 `tif: "DAY"`; MOO uses `orderType: "MKT"` and `tif: "OPG"`:
 [MOC](https://www.interactivebrokers.com/docs/web-api/order-types/market-on-close.md),
 [MOO](https://www.interactivebrokers.com/docs/web-api/order-types/market-on-open.md).
-These payload examples do not establish eligibility, submission cutoffs, or
-early-close handling for every exchange or contract.
+Only verified Nasdaq NMS common stocks are eligible. The scheduler uses a
+15:30–15:40 ET MOC submission window and a 09:00–09:10 ET MOO window, leaving
+buffer before exchange cutoffs. MOC entries are skipped on early-close days
+because a separate early-close submission cutoff is not verified. The published
+[NYSE holiday calendar](https://www.nyse.com/trade/hours-calendars) currently
+covers 2026–2028; the scheduler refuses new entries that cannot be exited
+within that verified horizon. Extend and test the calendar before it expires.
+Sizing uses settled cash, the strategy's ledger cash, the configured order cap,
+and a 5% gap reserve; the reserve cannot eliminate market-order slippage risk.
 
-### 4. Strategy UI and management — In progress
+### 4. Strategy UI and management — Done
 
 - [x] Add a separate responsive Trading Strategies tab and strategy cards.
 - [x] Add strategy configuration create/edit, capital-event recording, and
   archive controls.
-- [ ] Add configuration, lifecycle controls, details, trade history, and
+- [x] Add configuration, lifecycle controls, order/fill/audit history, and
   individual/global emergency stops with confirmations.
-- [ ] Show strategy and combined capital returns as distinct from account,
-  daily, trade, and annualized returns.
+- [x] Show strategy cash, realized P&L, fees, capital return, and separate
+  combined totals; do not merge virtual strategy balances into account data.
 - [ ] Cover loading, empty, error, disconnected, and stale-data states.
 
 **Exit gate:** accessible desktop/mobile browser tests exercise actual user
 controls and reject unauthorized actions.
 
-### 5. History, recovery, and acceptance
+### 5. History, recovery, and acceptance — Pending final CI and Paper review
 
 - [x] Persist capital events without fabricating missing history or
   backtesting.
-- [ ] Persist actual equity/P&L snapshots from verified executions.
-- [ ] Add individual and combined performance charts, activity/order history,
-  and CSV export.
-- [ ] Verify restart and gateway-reconnection reconciliation before resuming.
+- [x] Persist daily equity/P&L snapshots from strategy ledger data and fresh
+  broker marks; repeated same-day snapshots update rather than duplicate.
+- [x] Add individual equity history charts, activity/order history, and CSV
+  export. Combined performance is unavailable if any position lacks a mark.
+- [x] Reconcile open order intents and recent fills before resuming after restart.
 - [ ] Run required tests and CI; review existing portfolio calculations and
   security boundaries for regressions.
 

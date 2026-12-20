@@ -28,6 +28,9 @@ class Protocol:
             '/iserver/account/orders': {'snapshot':True,'orders':[]},
             '/iserver/marketdata/snapshot?conids=100&fields=31%2C84%2C86%2C6509': [{'conid':100,'_updated':100000,'84':'99','86':'101','6509':'RpB'}],
             '/iserver/contract/100/info': {'con_id':100,'instrument_type':'STK','symbol':'TEST','currency':'USD','valid_exchanges':'SMART,NASDAQ'},
+            '/iserver/secdef/search?symbol=TEST': [{'conid':100}],
+            '/iserver/secdef/info?conid=100&sectype=STK': [
+                {'conid':100,'ticker':'TEST','secType':'STK','listingExchange':'NASDAQ.NMS','currency':'USD'}],
             '/iserver/account/DU123/orders/whatif': {'amount':{'commission':'1 USD'}},
             '/iserver/account/DU123/orders':[{'order_id':'123','order_status':'Submitted'}],
             '/iserver/account/DU123/order/123':{'msg':'Request was submitted'},
@@ -128,6 +131,98 @@ class BrokerTests(unittest.TestCase):
             self.assertEqual(self.b.search('TEST'),[])
         self.p.data[search]=[{'conid':'bad'}]
         self.assertEqual(self.b.search('TEST'),[])
+
+    def test_strategy_tickets_are_paper_only_moc_entries_or_moo_exits(self):
+        order_ref = "rad-strat-" + "a" * 40
+        enabled = Broker(self.p, "DU123", copy.deepcopy(CONTRACTS), clock=lambda:100,
+                         strategy_execution_enabled=True)
+        entry = {
+            "order_ref": order_ref, "conid": "100", "symbol": "TEST", "currency": "USD",
+            "listing_exchange": "NASDAQ.NMS",
+            "side": "BUY", "order_type": "MOC", "tif": "DAY", "quantity": 2,
+        }
+        response = enabled.submit_strategy_order(entry)
+        self.assertEqual(response[0]["order_id"], "123")
+        ticket = self.p.calls[-1][2]["orders"][0]
+        self.assertEqual(
+            (ticket["acctId"], ticket["orderType"], ticket["side"], ticket["tif"], ticket["cOID"]),
+            ("DU123", "MOC", "BUY", "DAY", order_ref),
+        )
+        self.assertEqual(ticket["quantity"], 2)
+        self.assertNotIn("price", ticket)
+        self.assertEqual(ticket["listingExchange"], "NASDAQ.NMS")
+
+        exit_order = {**entry, "side": "SELL", "order_type": "MKT", "tif": "OPG"}
+        self.assertEqual(enabled.strategy_ticket(exit_order)["orderType"], "MKT")
+        for invalid in (
+            {**entry, "order_type": "LMT"},
+            {**entry, "side": "SELL"},
+            {**entry, "tif": "GTC"},
+            {**entry, "quantity": 0},
+            {**entry, "conid": "404"},
+            {**entry, "order_ref": "rad-manual"},
+            {**entry, "symbol": "OTHER"},
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(Rejected):
+                enabled.strategy_ticket(invalid)
+        with self.assertRaises(Rejected):
+            self.b.submit_strategy_order(entry)
+        with self.assertRaises(Rejected):
+            Broker(self.p, "U123", CONTRACTS, strategy_execution_enabled=True)
+
+    def test_strategy_contract_requires_unique_nasdaq_nms_listing(self):
+        enabled = Broker(self.p, "DU123", {}, clock=lambda:100,
+                         strategy_execution_enabled=True)
+        contract = enabled.strategy_contract("TEST", "USD")
+        self.assertEqual(
+            (contract["conid"], contract["listing_exchange"], contract["currency"]),
+            ("100", "NASDAQ.NMS", "USD"),
+        )
+        self.p.data["/iserver/secdef/info?conid=100&sectype=STK"] = [
+            {'conid':100,'ticker':'TEST','secType':'STK','listingExchange':'NYSE','currency':'USD'}]
+        with self.assertRaises(Rejected):
+            enabled.strategy_contract("TEST", "USD")
+
+    def test_strategy_trade_history_requires_account_owned_verified_fills(self):
+        order_ref = "rad-strat-" + "b" * 40
+        path = "/iserver/account/trades?days=7"
+        row = {
+            "execution_id": "0000e0d5.6576fd38.01.01",
+            "order_ref": order_ref,
+            "account": "DU123",
+            "accountCode": "DU123",
+            "conid": 100,
+            "symbol": "TEST",
+            "sec_type": "STK",
+            "side": "B",
+            "size": 2,
+            "price": "100.25",
+            "commission": "1.01",
+            "trade_time_r": 90_000,
+        }
+        self.p.data[path] = [row]
+        enabled = Broker(self.p, "DU123", copy.deepcopy(CONTRACTS), clock=lambda:100,
+                         strategy_execution_enabled=True)
+        self.assertEqual(enabled.strategy_trades(), [{
+            "execution_id": row["execution_id"], "order_ref": order_ref, "conid": "100",
+            "side": "BUY", "quantity": 2, "price": "100.25", "commission": "1.01",
+            "currency": "USD", "executed_at": "90",
+        }])
+        for invalid in (
+            {**row, "account": "DU999"},
+            {**row, "accountCode": "DU999"},
+            {**row, "conid": 404},
+            {**row, "side": "X"},
+            {**row, "commission": "-1"},
+            {**row, "trade_time_r": 200_000},
+        ):
+            self.p.data[path] = [invalid]
+            with self.subTest(invalid=invalid), self.assertRaises(Rejected):
+                enabled.strategy_trades()
+        self.p.data[path] = [{"order_ref": "rad-manual", "account": "DU123", "accountCode": "DU123"}]
+        self.assertEqual(enabled.strategy_trades(), [])
+        with self.assertRaises(Rejected):
+            self.b.strategy_trades()
 
 
 class TransportTests(unittest.TestCase):

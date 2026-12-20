@@ -301,6 +301,40 @@ class HTTPTests(unittest.TestCase):
         with patch('rad.server.Transport.__call__',return_value={'ok':True}):
             self.assertEqual(broker.request('GET','/iserver/accounts'),{'ok':True})
 
+    def test_strategy_write_transport_requires_explicit_paper_configuration_and_exact_moc_moo_orders(self):
+        settings={'account':'DU123','contracts':CONTRACTS,'max_order_nzd':'1000',
+                  'broker_url':'https://localhost:5000/v1/api','strategy_execution_enabled':True}
+        with self.assertRaises(Rejected):
+            configured_broker({**settings,'account':'U123'})
+        with self.assertRaises(Rejected):
+            configured_broker({**settings,'broker_kind':'tws'})
+        with self.assertRaises(Rejected):
+            configured_broker({**settings,'account':None})
+        with self.assertRaises(Rejected):
+            configured_broker({**settings,'strategy_execution_enabled':'true'})
+        broker=configured_broker(settings)
+        self.assertTrue(broker.strategy_execution_enabled)
+        order={'order_ref':'rad-strat-'+'a'*40,'conid':'100','symbol':'TEST','currency':'USD',
+               'listing_exchange':'NASDAQ.NMS',
+               'side':'BUY','order_type':'MOC','tif':'DAY','quantity':2}
+        with patch('rad.server.Transport.__call__',return_value=[{'order_id':'123','order_status':'Submitted'}]) as call:
+            broker.submit_strategy_order(order)
+        call.assert_called_once()
+        self.assertEqual(call.call_args.args[1],'/iserver/account/DU123/orders')
+        ticket=call.call_args.args[2]['orders'][0]
+        self.assertEqual((ticket['orderType'],ticket['side'],ticket['tif']),('MOC','BUY','DAY'))
+        with self.assertRaises(Rejected):
+            broker.request('POST','/iserver/account/DU123/orders',{'orders':[{
+                **ticket,'orderType':'LMT','price':100,
+            }]})
+        with patch('rad.server.Transport.__call__',return_value={'msg':'Request was submitted'}) as call:
+            broker.cancel_strategy_order('123')
+        call.assert_called_once()
+        with self.assertRaises(Rejected):
+            broker.request('DELETE','/iserver/account/DU123/order/abc')
+        with self.assertRaises(Rejected):
+            broker.request('POST','/iserver/account/DU123/orders/whatif',{'orders':[ticket]})
+
     def test_strategy_api_requires_session_csrf_and_scopes_records_to_account(self):
         self.assertEqual(self.request('/api/strategies')[0],401)
         self.login()
@@ -312,8 +346,20 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(item['status'],'DISABLED')
         self.assertEqual(item['trading_mode'],'PAPER')
         self.assertEqual(self.request('/api/strategies')[2]['count'],1)
+        self.assertTrue(self.request('/api/strategies')[2]['control']['global_halt'])
+        self.assertFalse(self.request('/api/strategies')[2]['execution_enabled'])
+        self.assertEqual(self.request('/api/strategies/'+item['id']+'/lifecycle',{'action':'ENABLE'})[0],409)
+        self.assertEqual(self.request('/api/strategy-control',{'halted':False,'confirmation':'RESUME PAPER STRATEGIES'})[0],409)
+        self.assertEqual(self.request('/api/strategy-control',{'halted':True})[0],200)
         self.assertEqual(self.request('/api/strategies/'+item['id']+'/capital-events')[2]['events'],
                          [{'type':'ALLOCATION','amount':'1000'}])
+        performance=self.request('/api/strategies/'+item['id']+'/performance')
+        self.assertEqual(performance[0],200)
+        self.assertEqual(performance[2]['current']['equity'],'1000')
+        self.assertEqual(len(performance[2]['history']),1)
+        export=self.request('/api/strategies/'+item['id']+'/export.csv')
+        self.assertEqual(export[0],200)
+        self.assertIn(b'record_type,date,action',export[2])
         self.assertEqual(self.request('/api/strategies/'+item['id']+'/capital-events',
                                       {'type':'ALLOCATION','amount':'250'})[0],201)
         self.assertEqual(len(self.request('/api/strategies/'+item['id']+'/capital-events')[2]['events']),2)
