@@ -460,7 +460,7 @@ class HTTPTests(unittest.TestCase):
     def test_resident_lock_http_proof_and_disconnect(self):
         from rad.tenant import ResidentPool,Slot
         from test_tenant import fixture
-        prepare=Mock(side_effect=lambda:fixture()[0]);release=Mock()
+        prepare=Mock(side_effect=lambda:fixture()[0]);released=threading.Event();release=Mock(side_effect=released.set)
         pool=ResidentPool([Slot("primary",prepare,release)],Path(self.tmp.name)/"resident.json")
         self.app.owner_key=b'x'*32;self.app.tenant_pool=pool;pool.warm()
         _,h,_=self.request('/api/owner/unlock',{'password':PASSWORD})
@@ -493,9 +493,10 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(self.request('/api/disconnect',{},headers={'X-CSRF-Token':'wrong'})[0],403)
         self.assertEqual(self.request('/api/disconnect',{},headers={'Origin':'https://evil.example'})[0],403)
         self.assertEqual(self.request('/api/disconnect',{})[0],200)
-        release.assert_called_once()
         self.assertEqual(self.request('/api/session')[0],401)
         self.assertFalse(pool.state.exists())
+        self.assertTrue(released.wait(5),"Revoked Gateway must be released once its HTTP request drains")
+        release.assert_called_once()
 
     def test_turnstile_saturation_rejects_without_remote_request(self):
         from rad.captcha import Turnstile

@@ -39,6 +39,32 @@ default-off behind separate private-config opt-ins plus the global halt.
   execution opt-in, broker order, exposure of public ports or real login
   is part of that approval.
 
+## Continuation checkpoint · 2026-12-21
+
+- Verified the exact handover commit `104876e` in hosted run
+  [50658171146](https://github.com/MarkZhuVUW/ai-time-management/actions/runs/50658171146):
+  81 JS checks, 330 Python tests (91% branch-inclusive coverage; legacy
+  risk/engine/journal 100%), 88 deploy tests, all five Chromium/WebKit
+  suites, Java bridge, infrastructure/network and privacy checks passed.
+  Oracle deployed with its health/rollback gate. The ordinary hosted
+  production browser probe cannot reach the private-only HTTPS route;
+  never restore public ingress to make that check green.
+- Reproduced a resident Gateway logout/rewarm race locally. Revoking a
+  lease no longer allows native prewarming until its in-flight requests
+  and release complete. Ownership persistence is revoked in the same
+  locked operation as the lease, expired parked sessions drain safely,
+  and the HTTP test waits for the actual release while still asserting
+  immediate cookie revocation and exactly one cleanup. Final strategy
+  dispatch/cancellation also checks the bound account under the same lock
+  as close/reset; revocation happens before joining the scheduler, avoiding
+  a lock inversion. Three deterministic regression cases cover release,
+  parked expiry and close while a stale strategy worker drains.
+- Local validation after the fix: 68 focused tenant/server/strategy tests
+  passed; 326 of 333 full Python tests passed, with seven Unix-domain-socket
+  component setups blocked by the local sandbox. The full hosted suite
+  remains mandatory. No broker login, order or configuration change was
+  performed by these tests.
+
 ## Product
 
 - Keep the responsive account overview, NZD totals, holdings, quotes, history,

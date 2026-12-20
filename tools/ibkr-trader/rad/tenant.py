@@ -80,9 +80,14 @@ class BoundBroker:
     def strategy_snapshot(self):
         return self._strategy_broker().strategy_snapshot()
     def submit_strategy_order(self,order):
-        return self._strategy_broker().submit_strategy_order(order)
+        # Serialize the final account/session check and dispatch with reset
+        # and close. Slow market-data reads deliberately remain outside this
+        # lock so they cannot delay a stop or a revoked session.
+        with self.lock:
+            return self._strategy_broker().submit_strategy_order(order)
     def cancel_strategy_order(self,order_id):
-        return self._strategy_broker().cancel_strategy_order(order_id)
+        with self.lock:
+            return self._strategy_broker().cancel_strategy_order(order_id)
     def login_info(self):
         # Only a tracked, attended LOGIN can start the phone approval clock.
         # A resumed account pin and a disabled native form are not proof.
@@ -277,12 +282,16 @@ class BoundBroker:
         with self.lock:
             self.account=None
             self.login_paper=None
-            if self.on_close is not None:
-                try:self.on_close()
-                except Exception as exc:event("strategy_runner",outcome="stop_failed",error_type=type(exc).__name__)
             self._form_ready({})
-            close=getattr(self.broker,"close",None)
-            if close:close()
+            broker,on_close=self.broker,self.on_close
+        # The session is already invalid, so new strategy dispatches fail
+        # closed. Never join the scheduler while holding the broker lock:
+        # a previous tick may be waiting for that lock to observe revocation.
+        if on_close is not None:
+            try:on_close()
+            except Exception as exc:event("strategy_runner",outcome="stop_failed",error_type=type(exc).__name__)
+        close=getattr(broker,"close",None)
+        if close:close()
 
 @dataclass
 class Slot:
@@ -324,27 +333,32 @@ class TenantPool:
             lease.target.engine.broker.close()
             lease.slot.release()
         except Exception:
-            lease.slot.quarantined=True
+            with self.lock:lease.slot.quarantined=True
             event("tenant_slot",outcome="quarantined")
-        finally:lease.slot.occupied=False
+        finally:
+            with self.lock:lease.slot.occupied=False
+
+    def _detach_lease(self,token):
+        """Called with the pool lock held; return only a lease ready to close."""
+        lease=self.leases.pop(token,None)
+        if lease is None:return None
+        lease.releasing=True
+        return lease if lease.refs==0 else None
+
     def _release(self,token):
         # Detach under the pool lock; close outside it. In-flight requests
         # hold a refcount, so release completes when the last one finishes
         # instead of blocking (or being blocked by) slow broker reads.
-        with self.lock:
-            lease=self.leases.pop(token,None)
-            if lease is None:return
-            lease.releasing=True
-            close_now=lease.refs==0
-        if close_now:self._close_lease(lease)
+        with self.lock:lease=self._detach_lease(token)
+        if lease is not None:self._close_lease(lease)
     def reap(self):
         with self.lock:
             expired=[token for token,lease in list(self.leases.items())
                      if self.expired(lease)]
         for token in expired:self._release(token)
     def start(self):
+        self.reap()
         with self.lock:
-            self.reap()
             slot=next((s for s in self.slots if not s.occupied and not s.quarantined),None)
             if slot is None:raise TenantError("tenant_capacity","所有独立 IBKR 实例正在使用，请稍后重试；不会连接其他人的账户")
             now=self.clock()
@@ -525,8 +539,14 @@ class ResidentPool(TenantPool):
     def warm(self):
         self.restore()
         with self.lock:
-            if self.restoring or self.leases or self.parked is not None or self.warmed is not None or self.warming or self.clock()<self.warm_retry_at:return
-            slot=self.slots[0];self.warming=True
+            slot=self.slots[0]
+            # A revoked lease disappears from self.leases immediately but
+            # still owns the Gateway until all requests and native cleanup
+            # have finished. Never rewarm the same listener during release.
+            if (self.restoring or self.leases or self.parked is not None
+                    or self.warmed is not None or self.warming or slot.occupied
+                    or self.clock()<self.warm_retry_at):return
+            self.warming=True
         # Never hold the lease lock while waiting for the clean native form.
         # start() remains fail-closed until a verified target is published.
         started=self.clock()
@@ -545,8 +565,8 @@ class ResidentPool(TenantPool):
         finally:
             with self.lock:self.warming=False
     def start(self,reauthenticated=False):
+        self.reap()
         with self.lock:
-            self.reap()
             if self.parked is not None:
                 if self.expired(self.parked):
                     self.wake.set()
@@ -602,10 +622,13 @@ class ResidentPool(TenantPool):
             try:yield lease
             finally:
                 if self.leases.get(key) is lease:self.persist(key,lease)
-    def _release(self,key):
-        with self.lock:
-            if key in self.leases:self.state.unlink(missing_ok=True)
-        super()._release(key)
+    def _detach_lease(self,key):
+        # Persisted ownership and in-memory membership must be revoked
+        # together. A simultaneous owner reclaim must not be erased by an
+        # old browser's logout after its cookie is rotated.
+        if key in self.leases:self.state.unlink(missing_ok=True)
+        return super()._detach_lease(key)
+
     def lock_session(self,token):
         with self.lock:
             key=self.key(token);lease=self.leases.get(key)
@@ -613,12 +636,16 @@ class ResidentPool(TenantPool):
             bound=lease.target.engine.broker
             if not (bound.account and bound.submitted and bound.verified_session):
                 # Pending or unverified login is never parked.
-                self._release(key);self.wake.set();return False
-            atomic_json(self.state,{"locked":True,"account":bound.account,"expires":self.wall()+self.cookie_age})
-            self.leases.pop(key);lease.csrf="";lease.touched=self.clock()
-            self.parked=lease
-            event("tenant_slot",outcome="parked")
-            return True
+                closing=self._detach_lease(key)
+            else:
+                atomic_json(self.state,{"locked":True,"account":bound.account,"expires":self.wall()+self.cookie_age})
+                self.leases.pop(key);lease.csrf="";lease.touched=self.clock()
+                self.parked=lease
+                event("tenant_slot",outcome="parked")
+                return True
+        if closing is not None:self._close_lease(closing)
+        self.wake.set()
+        return False
 
     def logout(self,token):
         self._release(self.key(token))
@@ -630,14 +657,15 @@ class ResidentPool(TenantPool):
             try:
                 self.reap()
                 self.warm()
+                closing=None
                 with self.lock:
                     if self.parked is not None and self.expired(self.parked):
-                        lease=self.parked;self.parked=None;self.state.unlink(missing_ok=True)
-                        try:lease.target.engine.broker.close();lease.slot.release()
-                        except Exception:lease.slot.quarantined=True
-                        finally:lease.slot.occupied=False
+                        self.state.unlink(missing_ok=True)
+                        lease=self.parked;self.parked=None;lease.releasing=True
+                        if lease.refs==0:closing=lease
                     resident=list(self.leases.values())
                     if self.parked is not None:resident.append(self.parked)
+                if closing is not None:self._close_lease(closing)
                 for lease in resident:
                     now=self.clock()
                     if lease.target.engine.broker.account and now-lease.touched>30 and now>=self.background_read_at:

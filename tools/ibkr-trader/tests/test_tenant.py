@@ -53,6 +53,31 @@ class TenantTests(unittest.TestCase):
         b.close()
         broker.close.assert_called_once()
         self.assertIsNone(b.account)
+    def test_close_revokes_before_joining_strategy_worker_without_holding_broker_lock(self):
+        target,broker,_=fixture()
+        bound=target.engine.broker;bound.login({});bound.snapshot()
+        broker.account="U123";broker.execution_enabled.return_value=True
+        finished=threading.Event()
+        observed=[]
+        def late_tick():
+            # Simulate a runner exiting after the owner has disconnected.
+            observed.append(bound.login_info()["broker_submitted"])
+            for action in (lambda:bound.submit_strategy_order({"synthetic":True}),
+                           lambda:bound.cancel_strategy_order("123")):
+                try:action()
+                except Rejected:observed.append("denied")
+            finished.set()
+        def join_worker():
+            worker=threading.Thread(target=late_tick);worker.start()
+            self.assertTrue(finished.wait(5))
+            worker.join(5)
+        bound.on_close=join_worker
+        bound.close()
+        self.assertEqual(observed,[False,"denied","denied"])
+        broker.submit_strategy_order.assert_not_called()
+        broker.cancel_strategy_order.assert_not_called()
+        broker.close.assert_called_once()
+
     def test_position_observer_only_receives_verified_account(self):
         target,broker,_=fixture()
         bound=target.engine.broker;observer=Mock()
@@ -343,6 +368,60 @@ class TenantTests(unittest.TestCase):
             finally:finish.set();worker.join(5)
             self.assertFalse(worker.is_alive())
             self.assertIsNotNone(pool.warmed)
+    def test_resident_rewarm_waits_for_revoked_requests_and_native_release(self):
+        from rad.tenant import TenantError
+        with tempfile.TemporaryDirectory() as folder:
+            prepare=Mock(side_effect=lambda:fixture()[0])
+            entered=threading.Event();finish=threading.Event()
+            def release():
+                entered.set()
+                if not finish.wait(5):raise RuntimeError("test release blocked")
+            slot=Slot("primary",prepare,Mock(side_effect=release))
+            pool=ResidentPool([slot],Path(folder)/"resident.json")
+            pool.warm();old,_=pool.start()
+            reading=threading.Event();drain=threading.Event()
+            def active_request():
+                with pool.access(old):
+                    reading.set()
+                    if not drain.wait(5):raise RuntimeError("test request blocked")
+            worker=threading.Thread(target=active_request);worker.start()
+            try:
+                self.assertTrue(reading.wait(5))
+                pool.logout(old)
+                with self.assertRaises(PermissionError):
+                    with pool.access(old):pass
+                pool.warm();prepare.assert_called_once();slot.release.assert_not_called()
+                self.assertIsNone(pool.warmed);self.assertTrue(slot.occupied)
+                with self.assertRaises(TenantError) as error:pool.start()
+                self.assertEqual(error.exception.code,"tenant_starting")
+                drain.set();self.assertTrue(entered.wait(5))
+                pool.warm();prepare.assert_called_once()
+                self.assertIsNone(pool.warmed);self.assertTrue(slot.occupied)
+            finally:
+                drain.set();finish.set();worker.join(5)
+            self.assertFalse(worker.is_alive())
+            slot.release.assert_called_once();self.assertFalse(slot.occupied)
+            pool.warm();self.assertEqual(prepare.call_count,2)
+            new,_=pool.start();self.assertNotEqual(new,old)
+
+    def test_expired_parked_gateway_waits_for_old_request_before_rewarm(self):
+        with tempfile.TemporaryDirectory() as folder:
+            now=[1000];prepare=Mock(side_effect=lambda:fixture()[0]);release=Mock()
+            pool=ResidentPool([Slot("primary",prepare,release)],Path(folder)/"resident.json",
+                              clock=lambda:now[0],wall=lambda:now[0])
+            pool.warm();token,_=pool.start()
+            with pool.access(token) as lease:
+                lease.target.engine.broker.login({});lease.target.engine.broker.snapshot()
+                self.assertTrue(pool.lock_session(token))
+                now[0]+=pool.cookie_age+1
+                stop=Mock();stop.is_set.side_effect=[False,True]
+                pool.worker(stop)
+                self.assertIsNone(pool.parked);self.assertFalse(pool.state.exists())
+                self.assertTrue(lease.releasing);release.assert_not_called()
+                pool.warm();prepare.assert_called_once()
+            release.assert_called_once();pool.warm()
+            self.assertEqual(prepare.call_count,2)
+
     def test_resident_warm_is_nondestructive_and_retries_after_cooldown(self):
         with tempfile.TemporaryDirectory() as tmp:
             now=[0]
