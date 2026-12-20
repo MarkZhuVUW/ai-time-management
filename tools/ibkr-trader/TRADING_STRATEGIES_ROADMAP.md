@@ -72,7 +72,7 @@ their read-only behavior:
 | Paper/Live order integration and market scheduler | Implemented | Opt-in per-mode runner (Gateway TWS path for both modes, Paper Web API retained), MOC/MOO constraints, idempotent intents, reconciliation, and fail-closed calendar windows |
 | Strategy management UI | Done | Responsive configuration, lifecycle and emergency-stop controls, history, valuation chart, and CSV export |
 | Paper parity for existing functionality | Implemented | Dashboard, history, calendar/ranking (full-history totals), benchmarks and diagnostics follow the logged-in account; live/paper isolated (section 6) |
-| Acceptance and integration | Pending | GitHub CI verify (incl. Chromium/WebKit) and Oracle deploy succeeded for the strategy and Paper-toggle releases; broker-owner Paper/Live acceptance, bridge-jar refresh and Paper Flex configuration remain |
+| Acceptance and integration | Automated gates complete; owner acceptance pending | Release `8a62805`, run [50660590153](https://github.com/MarkZhuVUW/ai-time-management/actions/runs/50660590153), passed hosted CI, Oracle deployment, and private production read-only HTTPS acceptance; the bridge refresh passed in run 50658519342. Real account and separate Paper Flex configuration remain owner gates. |
 
 Progress is recorded only when work is implemented and verified. Synthetic
 tests do not prove an owner-configured IBKR Paper account will accept orders.
@@ -193,7 +193,7 @@ and a 5% gap reserve; the reserve cannot eliminate market-order slippage risk.
 **Exit gate:** accessible desktop/mobile browser tests exercise actual user
 controls and reject unauthorized actions.
 
-### 5. History, recovery, and acceptance — Pending final CI and owner review
+### 5. History, recovery, and acceptance — Automated gates complete; owner review pending
 
 - [x] Persist capital events without fabricating missing history or
   backtesting.
@@ -225,6 +225,11 @@ controls and reject unauthorized actions.
 - [x] Refresh the native login bridge jar once through the owner-authorized
   private `refresh_bridge` dispatch: run 50658519342 completed the tested
   bridge replacement and Gateway restart with native readiness confirmed.
+- [x] Verify the current release `8a62805` in hosted CI (333 Python, 81 JS,
+  97 deploy tests, Chromium/WebKit fixture suites and security checks),
+  deploy to Oracle, and pass the restricted HTTPS-only production
+  read-only Playwright probe in run 50660590153. No public ingress was
+  restored and execution stayed default-off.
 - [ ] Owner acceptance: log in with the Paper toggle and verify Paper/Live
   account identity and displayed data. Actual broker order execution is
   not part of automated acceptance; the owner must control any real

@@ -83,13 +83,21 @@ default-off behind separate private-config opt-ins plus the global halt.
   checks the exact tested release over verified TLS. Six mocked boundary
   checks, real local binary relay and rollback tests raised the deployment
   suite to 97 passing. Verified actual Caddy adapter parity for private
-  and shared listeners. One-time protected `setup_https_check` dispatch
-  and production proof are still pending. The actual TLS ingress is
+  and shared listeners. The one-time protected `setup_https_check` dispatch
+  succeeded, and the second attempt of [50660590153](https://github.com/MarkZhuVUW/ai-time-management/actions/runs/50660590153)
+  passed the routine HTTPS-only production Playwright probe. The actual TLS ingress is
   the existing edge host when the deployment uses a private ARM jump;
   the restricted check account stays on that ingress and the existing
   owner-access audit now verifies its exact forced command, sole CI key,
   locked password, dedicated group and root-owned relay digest. No
   general SSH access to the ARM backend is added.
+- Release `8a62805` was verified and deployed in the same run: 333 Python
+  tests (91% branch-inclusive coverage; legacy risk/engine/journal 100%),
+  81 JS checks, 97 deploy tests, all five Chromium/WebKit fixture suites,
+  native bridge, infrastructure/network and privacy checks passed. The
+  production probe confirmed the released anonymous/read-only HTTPS path;
+  the real owner account, Paper Flex setup and actual execution were not
+  exercised. Paper and Live execution opt-ins remain disabled.
 
 ## Product
 
@@ -126,17 +134,16 @@ default-off behind separate private-config opt-ins plus the global halt.
    Flex token/query with Change in NAV fields. (A Trade History view
    shipped briefly was removed 2026-12-21 per owner correction; it was
    never requested.)
-6. **Acceptance — Pending.** GitHub CI verify (including Chromium/WebKit
-   browser suites) and Oracle deploy succeeded for the strategy and
-   Paper-toggle releases with execution default-off. Owner-verified
-   Paper/Live acceptance, the one-time bridge-jar refresh dispatch, and
-   Paper Flex configuration remain.
+6. **Acceptance — Automated gates complete; owner acceptance pending.**
+   GitHub CI, Oracle deploy, native bridge refresh and private read-only
+   production Playwright passed with execution default-off. Owner-verified
+   Paper/Live account data and separate Paper Flex configuration remain.
 7. **Review shipment — Live (master 79a3cf8, 2026-12-21).** Full-project
    review fixes (money path, security/concurrency, UI, deploy), Trade
    History removal per owner correction, calendar top mover/loser.
-   CI verify/privacy/connection-diagnostics/Oracle deploy green; only the
-   known stale production-acceptance probe red (private-route area,
-   untouched).
+   CI verify/privacy/connection-diagnostics/Oracle deploy green; the
+   previously stale production-acceptance probe was repaired and passed
+   in the continuation checkpoint.
 8. **Pass-2 review + owner bug fixes — Implemented 2026-12-21.**
    Headline return is now IBKR-methodology TWR (was simple return, the
    cause of the Since-Inception mismatch vs IBKR); displayed Net Liq,
