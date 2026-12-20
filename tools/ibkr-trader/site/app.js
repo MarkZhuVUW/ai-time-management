@@ -862,17 +862,10 @@ function renderChart(keepSelection=false) {
   $('chart').setAttribute('tabindex','0');
 }
 function showPoint(fraction){const p=nearest(plotted,fraction);if(!p)return;selectedPoint=plotted.indexOf(p);selectedChartDate=p.date;$('chart-tooltip').textContent=`${p.date} · ${indexOnly?'Benchmark':'Portfolio'} ${p.value===undefined?'—':fmt.format(p.value)+'%'}${p.benchmark===undefined?'':` · Benchmark ${fmt.format(p.benchmark)}%`}`;const x=20+selectedPoint*860/Math.max(1,plotted.length-1);$('crosshair').setAttribute('x1',x);$('crosshair').setAttribute('x2',x);$('crosshair').removeAttribute('hidden');}
-<<<<<<< HEAD
 $('chart').addEventListener('pointerdown',event=>{keyboardChartNav=false;$('chart').setPointerCapture(event.pointerId);const r=$('chart').getBoundingClientRect();showPoint(((event.clientX-r.left)/r.width*900-20)/860);});
 let lastPointer=null,keyboardChartNav=false;
 $('chart').addEventListener('pointermove',event=>{const moved=!lastPointer||Math.abs(lastPointer[0]-event.clientX)>10||Math.abs(lastPointer[1]-event.clientY)>10;if(moved)keyboardChartNav=false;lastPointer=[event.clientX,event.clientY];if(!keyboardChartNav&&(event.pointerType==='mouse'||event.buttons)){const r=$('chart').getBoundingClientRect();showPoint(((event.clientX-r.left)/r.width*900-20)/860);}});
 $('chart').addEventListener('keydown',event=>{if(['ArrowLeft','ArrowRight'].includes(event.key)){event.preventDefault();keyboardChartNav=true;const current=plotted.findIndex(p=>p.date===selectedChartDate);const base=current>=0?current:selectedPoint;showPoint((base+(event.key==='ArrowRight'?1:-1))/Math.max(1,plotted.length-1));}});
-=======
-$('chart').addEventListener('pointerdown',event=>{$('chart').setPointerCapture(event.pointerId);const r=$('chart').getBoundingClientRect();showPoint(((event.clientX-r.left)/r.width*900-20)/860);});
-let lastPointer=null;
-$('chart').addEventListener('pointermove',event=>{const moved=!lastPointer||lastPointer[0]!==event.clientX||lastPointer[1]!==event.clientY;lastPointer=[event.clientX,event.clientY];if(moved&&(event.pointerType==='mouse'||event.buttons)){const r=$('chart').getBoundingClientRect();showPoint(((event.clientX-r.left)/r.width*900-20)/860);}});
-$('chart').addEventListener('keydown',event=>{if(['ArrowLeft','ArrowRight'].includes(event.key)){event.preventDefault();const current=plotted.findIndex(p=>p.date===selectedChartDate);const base=current>=0?current:selectedPoint;showPoint((base+(event.key==='ArrowRight'?1:-1))/Math.max(1,plotted.length-1));}});
->>>>>>> origin/master
 $('benchmark').addEventListener('change',()=>{remember('benchmark',$('benchmark').value);renderChart();reveal($('chart'));});
 document.querySelectorAll('[data-range]').forEach(button=>button.addEventListener('click',()=>{currentRange=button.dataset.range;remember('range',currentRange);document.querySelectorAll('[data-range]').forEach(b=>b.classList.toggle('selected',b===button));renderChart();reveal($('chart'));}));
 
