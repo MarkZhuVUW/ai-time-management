@@ -19,7 +19,7 @@ from rad.gateway_login import response
 from fakes import FakeBroker
 from test_sources import XML as BASE_XML
 
-XML=BASE_XML.replace('</FlexStatement>','<MTMPerformanceSummaryInBase><MTMPerformanceSummaryUnderlying accountId="U123" assetCategory="STK" conid="100" symbol="TEST" total="20"/></MTMPerformanceSummaryInBase></FlexStatement>')
+XML=BASE_XML.replace('</FlexStatement>','<Trades><Trade accountId="U123" assetCategory="STK" symbol="TEST" conid="100" currency="USD" ibExecID="e1" tradeDate="20260102" dateTime="20260102;100000" buySell="BUY" quantity="1" tradePrice="10" proceeds="-10" ibCommission="-1" fifoPnlRealized="0" openCloseIndicator="O" exchange="NASDAQ" ibOrderID="42"/></Trades><MTMPerformanceSummaryInBase><MTMPerformanceSummaryUnderlying accountId="U123" assetCategory="STK" conid="100" symbol="TEST" total="20"/></MTMPerformanceSummaryInBase></FlexStatement>')
 
 # The second report adds a new confirmed contribution and NAV day.
 NEXT_XML=XML.replace('toDate="20260103"','toDate="20260104"').replace(
@@ -187,6 +187,8 @@ def run():
                     page.locator('[data-range="ALL"]').click()
                     expect(page.locator("#performance-title")).to_have_text("Investment P&L — Since Inception")
                     expect(page.locator("#flex-status")).to_contain_text("自动同步正常")
+                    expect(page.locator("#trades")).to_contain_text("TEST")
+                    expect(page.locator("#trade-count")).to_have_text("1")
                     page.reload()
                     expect(page.locator("#flex-status")).to_contain_text("设置已保存")
                     expect(page.locator("#flex-query")).to_have_value("1234")
@@ -280,6 +282,8 @@ def run():
                     assert calls==["SendRequest","GetStatement"]*3
                     page.reload()
                     expect(page.locator("#flex-status")).to_contain_text("自动同步正常")
+                    expect(page.locator("#trades")).to_contain_text("TEST")
+                    expect(page.locator("#trade-count")).to_have_text("1")
                     expect(page.locator("#profit")).to_have_text("NZ$ 35")
                     expect(page.locator("#daily-pnl-amount")).to_have_text("NZ$ +15.00")
                     expect(page.locator("#daily-pnl-return")).to_have_text("+6.00%")
