@@ -3,6 +3,7 @@ import argparse
 import csv
 import datetime as dt
 import io
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -13,7 +14,7 @@ from zoneinfo import ZoneInfo
 
 URL = "https://gtfs.at.govt.nz/gtfs.zip"
 ROUTES = {"HOBS", "WSTH"}
-FILES = ("index.html", "style.css", "model.mjs", "holidays.mjs", "app.mjs", "gtfs.mjs", "gtfs-worker.mjs", "realtime.mjs", "realtime-config.mjs", "manifest.webmanifest", "icon.svg", "sw.js")
+FILES = ("index.html", "style.css", "model.mjs", "holidays.mjs", "app.mjs", "pwa.mjs", "gtfs.mjs", "gtfs-worker.mjs", "realtime.mjs", "realtime-config.mjs", "manifest.webmanifest", "icon.svg", "sw.js")
 
 def read(z, name):
     if name not in z.namelist():
@@ -99,6 +100,14 @@ def stage(dest):
     if endpoint and not endpoint.startswith("https://"):
         raise ValueError("FERRY_REALTIME_URL must be HTTPS")
     (dest/"realtime-config.mjs").write_text("export const endpoint="+json.dumps(endpoint)+";\n",encoding="utf-8")
+    # Only Ferry app assets determine the app release; fresh timetables do not.
+    digest = hashlib.sha256()
+    for name in FILES:
+        digest.update(name.encode() + b"\0")
+        digest.update(hashlib.sha256((dest/name).read_bytes()).digest())
+    worker = dest/"sw.js"
+    worker.write_text(worker.read_text(encoding="utf-8").replace(
+        "ferry-dev-v11", digest.hexdigest()[:16]), encoding="utf-8")
     data=dest/"schedule.json"
     try:
         req=urllib.request.Request(URL,headers={"User-Agent":"FerryExpress/1.0 (AT open data consumer)"})

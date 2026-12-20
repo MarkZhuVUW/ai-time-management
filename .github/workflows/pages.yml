@@ -52,6 +52,7 @@ jobs:
       ferry: ${{ steps.select.outputs.ferry }}
       needed: ${{ steps.select.outputs.needed }}
       revision: ${{ steps.select.outputs.revision }}
+      baseline_run: ${{ steps.select.outputs.baseline_run }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -89,9 +90,11 @@ jobs:
                 fi
                 if [[ "$deployed" == "deploy" ]]; then
                   baseline="$run_sha"
+                  echo "baseline_run=$run_id" >> "$GITHUB_OUTPUT"
                   break
                 elif [[ "$deployed" =~ ^Deploy\ /\ ([0-9a-f]{40})$ ]]; then
                   baseline="${BASH_REMATCH[1]}"
+                  echo "baseline_run=$run_id" >> "$GITHUB_OUTPUT"
                   break
                 fi
               done <<< "$runs"
@@ -127,6 +130,7 @@ jobs:
       options: --ipc=host
     permissions:
       contents: read
+      actions: read
     defaults:
       run:
         shell: bash
@@ -139,6 +143,7 @@ jobs:
           ref: ${{ needs.plan.outputs.revision }}
           persist-credentials: false
           sparse-checkout: |
+            .github/scripts
             tools/wealth-calculator
             tools/portfolio
             tools/ferry-dashboard
@@ -156,14 +161,14 @@ jobs:
           if [[ "$NEED_WEALTH" == true ]]; then
             npm install --prefix tools/wealth-calculator --no-save --no-package-lock --no-audit --no-fund --ignore-scripts playwright@1.58.0
           fi
-          if [[ "$NEED_PORTFOLIO" == true || "$NEED_FERRY" == true || "$GITHUB_EVENT_NAME" != pull_request ]]; then
+          if [[ "$NEED_PORTFOLIO" == true || "$NEED_FERRY" == true ]]; then
             python -m pip install --disable-pip-version-check playwright==1.58.0
           fi
-      # Update public tax tables for every production artifact without granting the CI bot
+      # Update public tax tables only when Wealth is selected without granting the CI bot
       # write access to master. If an official source is unavailable, retain the
       # existing verified snapshot with its original date; never invent a refresh.
       - name: Refresh official tax tables (no repository write)
-        if: github.repository_id == '1493607562' && github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+        if: needs.plan.outputs.wealth == 'true' && github.repository_id == '1493607562' && github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
         run: |
           set -euo pipefail
           if ! /usr/bin/python3 -c 'import lxml' || ! command -v pdftotext >/dev/null; then
@@ -178,17 +183,17 @@ jobs:
           fi
           node --test tools/wealth-calculator/calculator.test.mjs tools/wealth-calculator/sensitivity.unit.test.mjs tools/wealth-calculator/sensitivity.integration.test.mjs
       - name: Restore explicitly published portfolio content from protected configuration
-        if: github.repository_id == '1493607562' && github.event_name != 'pull_request' && github.ref == 'refs/heads/master' && vars.PAGES_CONTENT_READY == 'true'
+        if: needs.plan.outputs.portfolio == 'true' && github.repository_id == '1493607562' && github.event_name != 'pull_request' && github.ref == 'refs/heads/master' && vars.PAGES_CONTENT_READY == 'true'
         env:
           PORTFOLIO_INDEX: ${{ secrets.PORTFOLIO_INDEX }}
           PORTFOLIO_RESUME: ${{ secrets.PORTFOLIO_RESUME }}
           PORTFOLIO_FAVICON: ${{ secrets.PORTFOLIO_FAVICON }}
         run: python3 tools/portfolio/scripts/restore_published.py
-      - name: Stage calculator (required for shared production artifact)
-        if: needs.plan.outputs.wealth == 'true' || github.event_name != 'pull_request'
+      - name: Stage calculator
+        if: needs.plan.outputs.wealth == 'true'
         run: python3 tools/wealth-calculator/scripts/stage.py dist/wealth-calculator
-      - name: Stage portfolio and generate PDF (required for shared production artifact)
-        if: needs.plan.outputs.portfolio == 'true' || github.event_name != 'pull_request'
+      - name: Stage portfolio and generate PDF
+        if: needs.plan.outputs.portfolio == 'true'
         run: python tools/portfolio/scripts/stage.py dist/portfolio
       - name: Ferry — schedule regressions
         if: needs.plan.outputs.ferry == 'true'
@@ -199,8 +204,11 @@ jobs:
       - name: Ferry — real AT or mirror browser fetch
         if: needs.plan.outputs.ferry == 'true'
         run: python tools/ferry-dashboard/tests/browser.py --live
-      - name: Stage Ferry Express (required for shared production artifact)
-        if: needs.plan.outputs.ferry == 'true' || github.event_name != 'pull_request'
+      - name: Ferry — staged offline release contract
+        if: needs.plan.outputs.ferry == 'true'
+        run: python3 tools/ferry-dashboard/tests/test_stage.py
+      - name: Stage Ferry Express
+        if: needs.plan.outputs.ferry == 'true'
         env:
           FERRY_REALTIME_URL: ${{ secrets.FERRY_REALTIME_URL || vars.FERRY_REALTIME_URL }}
         run: python3 tools/ferry-dashboard/scripts/stage.py dist/ferry-dashboard
@@ -217,11 +225,34 @@ jobs:
           WEALTH_BROWSER=chromium WEALTH_MOBILE=0 node --test tools/wealth-calculator/browser.test.mjs
           WEALTH_BROWSER=webkit WEALTH_MOBILE=1 node --test tools/wealth-calculator/browser.test.mjs
       - name: Portfolio — static, Chromium and WebKit regression
-        if: needs.plan.outputs.portfolio == 'true' || github.event_name != 'pull_request'
+        if: needs.plan.outputs.portfolio == 'true'
         run: |
           node --check tools/portfolio/site/main.js
           python tools/portfolio/tests/check_static.py
           python tools/portfolio/tests/browser.py --engine all
+      - name: Download previous successful Pages release
+        if: github.event_name != 'pull_request' && (needs.plan.outputs.wealth != 'true' || needs.plan.outputs.portfolio != 'true' || needs.plan.outputs.ferry != 'true')
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: github-pages
+          path: previous-pages
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.plan.outputs.baseline_run }}
+      - name: Preserve unselected published projects
+        if: github.event_name != 'pull_request' && (needs.plan.outputs.wealth != 'true' || needs.plan.outputs.portfolio != 'true' || needs.plan.outputs.ferry != 'true')
+        env:
+          NEED_WEALTH: ${{ needs.plan.outputs.wealth }}
+          NEED_PORTFOLIO: ${{ needs.plan.outputs.portfolio }}
+          NEED_FERRY: ${{ needs.plan.outputs.ferry }}
+          BASELINE_RUN: ${{ needs.plan.outputs.baseline_run }}
+        run: |
+          set -euo pipefail
+          [[ "$BASELINE_RUN" =~ ^[0-9]+$ ]]
+          projects=()
+          [[ "$NEED_WEALTH" == true ]] || projects+=(wealth-calculator)
+          [[ "$NEED_PORTFOLIO" == true ]] || projects+=(portfolio)
+          [[ "$NEED_FERRY" == true ]] || projects+=(ferry-dashboard)
+          python3 .github/scripts/pages_plan.py --restore previous-pages/artifact.tar --projects "${projects[@]}"
       - name: Assemble and verify shared public release
         if: github.event_name != 'pull_request'
         run: |
@@ -243,6 +274,7 @@ jobs:
         if: github.event_name != 'pull_request'
         with:
           path: dist
+          retention-days: 14
 
   deploy:
     name: Deploy / ${{ needs.plan.outputs.revision }}
