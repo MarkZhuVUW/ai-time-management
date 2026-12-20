@@ -308,16 +308,16 @@ export function renderChart(target, results, parameters, options) {
    const add=(route,label,month)=>{
     if(month==null||!Number.isFinite(month))return;
     const year=month/12-offset;if(year<0||year>parameters.years)return;
-    const at=Math.round(year),name=route.id+" "+label+"（第"+(Math.floor(month/12)+1)+"年）";
+    const at=Math.round(year),name=route.id+" "+label+"（起点后 "+Math.round(month*10)/10+" 个月）";
     const found=events.get(at)??[];if(!found.includes(name))found.push(name);events.set(at,found);
    };
    for(const route of results){
-    add(route,"卖房",route.sale?.month);add(route,"赴澳",route.moveMonth);
-    add(route,"购房",route.purchase?.month);add(route,"还清房贷",route.cleared==null?null:route.cleared*12);
+    if(route.sale?.home>0)add(route,"卖房",route.sale.month);add(route,"赴澳",route.moveMonth);
+    add(route,"购房",route.purchase?.month);if(parameters.loan>0)add(route,"还清房贷",route.cleared==null?null:route.cleared*12);
     add(route,"辞职",route.retirementMonth);
     const age=parameters.currentAge??30;
     if(route.annual.some(row=>row.ks>0||row.auLockedNZ>0))add(route,"NZ退休金65岁解锁",Math.max(0,(65-age)*12));
-    if(route.retirementMonth!=null&&route.annual.some(row=>row.au>row.auLockedNZ))add(route,"AU退休金达到领取条件",Math.max(route.retirementMonth,(60-age)*12,0));
+    if(route.annual.some(row=>row.au>(row.auLockedNZ??0)))add(route,"AU退休金达到领取条件",Math.max(0,Math.min((65-age)*12,route.retirementMonth==null?Infinity:Math.max(route.retirementMonth,(60-age)*12))));
    }
   }
   const markers=[...events].map(([year,names])=>`<path data-event-marker d="M ${x(year)} ${top} v 7" stroke="var(--muted)" stroke-width="2"><title>${attribute(names.join("、"))}</title></path>`).join("");

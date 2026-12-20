@@ -1093,6 +1093,7 @@ test("editable CPI and current-plan decision table through real controls",{timeo
   const number=Number((await p.locator("#kpis article strong").first().textContent()).replaceAll(",",""));
   assert.ok(Math.abs(number-11/1.05**3)<=.051);
   assert.ok(await p.locator("#summaryChart [data-event-marker]").count()>0);
+  assert.doesNotMatch(await p.locator("#summaryChart").innerHTML(),/还清房贷/); // No debt was present in this fixture.
   await p.locator("#taxComparison summary").click();assert.equal(await p.locator("#taxComparison table tbody tr").count(),4);
   await p.locator("#real").uncheck();
   await p.locator('nav a[href="./retirement.html"]').click();
