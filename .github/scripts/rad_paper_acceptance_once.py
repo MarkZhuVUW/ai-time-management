@@ -203,16 +203,17 @@ def change_read_only(desktop,guard):
         time.sleep(.35)
         capture()
     if hash_region(380,343,900,390)==warning:raise UIError("warning_still_open")
+    unchecked="80b099acfeafb96fac49df002f98bfb4e536be1accee5ddafbe5d7a41e00cc01"
     checked=hash_region(477,177,587,196)
-    if checked not in checked_states:raise UIError("verified_checked_readonly_not_found")
-    desktop.click(486,186)
-    desktop.move(10,desktop.height-10)
-    time.sleep(.4)
-    capture()
-    # Require the checked focus region to change and the exact setting
-    # label and dialog's OK button to remain visible before committing.
+    if checked in checked_states:
+        desktop.click(486,186)
+        desktop.move(10,desktop.height-10)
+        time.sleep(.4)
+        capture()
+    # The preceding attempt did uncheck the setting but had left the
+    # configuration dialog open. Never toggle it back on.
     save_encrypted_screen(desktop,"after_checkbox")
-    if hash_region(477,177,587,196) in checked_states:raise UIError("checkbox_unchanged")
+    if hash_region(477,177,587,196)!=unchecked:raise UIError("verified_unchecked_readonly_not_found")
     label=norm(ocr_region(495,177,587,196))
     button=norm(ocr_region(530,660,595,688))
     print("PAPER_API_SETTING_CHECK="+json.dumps({"read_only_label":label=="readonlyapi","ok_button":button=="ok"}),flush=True)
