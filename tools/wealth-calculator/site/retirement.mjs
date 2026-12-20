@@ -1,4 +1,3 @@
-import {mountDecision} from "./decision.mjs";
 import {connectFx} from "./fx.mjs";
 import {routeDefs,simulateRetirement} from "./model.mjs";
 import {loadSettings,storeSettings,retirementFields,fieldChoices,validValue,normalizeViews,storageKey,calculationReadiness,monetaryInputs,refreshMoneyInput,parseInputValue,recordMoneyEdit,displayInputValue} from "./parameters.mjs";
@@ -8,13 +7,9 @@ let state=loadSettings(),result=null,routeResults=[];
 const fmt=new Intl.NumberFormat("zh-CN",{maximumFractionDigits:1,minimumFractionDigits:1});
 const fields=$("fiFields");
 const yearSlider=$("fiSnapshotYear");
-const decision=mountDecision($("decision-analysis"));
-let effectiveFi=null;
-function updateDecision(){decision.update(effectiveFi,{currency:state.views.currency,real:state.views.real,pensionFollowsStocks:state.parameters.pensionReturn==null});}
 fields.innerHTML=retirementFields.map(([key,label,_,min,step,max=1e12])=>`<label class="field"><span class="field-label">${label}</span>${fieldChoices[key]?`<select data-key="${key}"><option value="">请选择</option>${fieldChoices[key].map(([v,n])=>`<option value="${v}">${n}</option>`).join("")}</select>`:`<input data-key="${key}" type="number" ${key==="fiLife"?'placeholder="沿用所在国预算"':""} min="${min}" max="${max}" step="${step}" inputmode="decimal">`}<span class="field-help">${monetaryInputs[key]?'<small class="muted money-input-help" hidden></small>':""}</span></label>`).join("");
 function sync(){for(const input of fields.querySelectorAll("[data-key]")){const key=input.dataset.key;if(monetaryInputs[key])refreshMoneyInput(input,key,state.parameters,state.views.baseCurrency);else input.value=input.type==="number"?displayInputValue(key,state.parameters[key],state.parameters,state.views.baseCurrency):state.parameters[key]??"";}$("fiCurrency").value=state.views.currency;$("fiReal").checked=state.views.real;}
 function draw(){
- updateDecision();
  if(!result)return;
  const p=state.parameters,cur=$("fiCurrency").value,real=$("fiReal").checked;
  const scale=moneyScale(p,cur,real);
@@ -47,8 +42,7 @@ let lastKey=null;function recalc(){
  const ready=calculationReadiness(state.parameters,{retirement:true});
  $("fiInflationLabel").textContent="以今天购买力显示（"+ready.parameters.inflation+"% 通胀）";
  setYearSlider(yearSlider,state.parameters,state.views.snapshotYear,ready.ready);
- effectiveFi=ready.ready?ready.parameters:null;
- if(!ready.ready){updateDecision();result=null;routeResults=[];lastKey=null;$("fiPeriod").textContent="请先填写基础及本页退休参数（尚缺 "+ready.missing.length+" 项）。";for(const id of ["fiCards","fiChart","fiVisuals","fiStatus","fiSnapshot","fiChartUnit","fiCompareChart","fiCompareUnit"])$(id).replaceChildren();return;}
+ if(!ready.ready){result=null;routeResults=[];lastKey=null;$("fiPeriod").textContent="请先填写基础及本页退休参数（尚缺 "+ready.missing.length+" 项）。";for(const id of ["fiCards","fiChart","fiVisuals","fiStatus","fiSnapshot","fiChartUnit","fiCompareChart","fiCompareUnit"])$(id).replaceChildren();return;}
  const {fiRoute,...shared}=ready.parameters,key=JSON.stringify(shared);
  if(key!==lastKey){routeResults=routeDefs.map((_,i)=>simulateRetirement({...shared,fiRoute:i}));lastKey=key;}
  result=routeResults[fiRoute];

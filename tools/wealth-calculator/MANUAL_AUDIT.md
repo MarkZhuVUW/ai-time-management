@@ -77,3 +77,6 @@ Eight additional actual-page profiles (each in Chromium and mobile WebKit): CPI 
 
 ### Retirement chart removal
 The monthly retirement income, share-sale and investment-tax chart was removed at the owner's request. The calculation engine, first-month summary, decision analysis and three other retirement charts are unchanged. The prior chart-specific rendering assertions are superseded; financial ledger checks, independent monthly spending and pension-access checks remain, with browser regressions for absence, first-month summary and remaining liquid/gap values.
+
+### Simplified dashboard
+The requested decision and break-even module has been removed, including its obsolete crossing search and release asset. Independent financial model tests are retained. Tax comparison moved directly after the four-route net-wealth chart and before the asset composition controls. The generic partial-route gap banner was removed; exact per-route amounts and other distinct funding warnings remain.

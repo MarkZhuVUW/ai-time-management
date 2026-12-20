@@ -1,18 +1,15 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {simple} from "./financial.mock.mjs";
+import {simple,fictional} from "./financial.mock.mjs";
 import {simulate,simulateRetirement,routeDefs} from "./site/model.mjs";
 import {calculationReadiness} from "./site/parameters.mjs";
 import {moneyScale,taxComparisonData} from "./site/view.mjs";
-import {decisionReport,crossings,decisionMarkup} from "./site/decision.mjs";
 
 const approx=(v,e,label,t=1e-7)=>assert.ok(Number.isFinite(v)&&Math.abs(v-e)<=Math.max(t,Math.abs(e)*1e-9),label+" "+v+" != "+e);
 const ready=patch=>{
  const r=calculationReadiness({...simple,...patch},{retirement:true});
  assert.equal(r.ready,true,r.missing.join(","));return r.parameters;
 };
-const fast={yieldControl:async()=>{}};
-const cmp=async p=>decisionReport(p,fast);
 
 // All profiles are invented. Closed-form budget arithmetic, not a second run of
 // the same algorithm, is the oracle. Check every month, every route and display.
@@ -82,30 +79,18 @@ for(const profile of [
  if(realGross>0)approx(realTax/realGross,real/realGross,"real ratio");
 });
 
-test("sale price exact break-even including fixed and proportional costs",async()=>{
+test("sale proceeds include fixed and proportional costs",()=>{
  const p=ready({home:125000,stock:0,housegrowth:0,saleFixed:4200,salePct:4,return:0,pensionReturn:0,fiWorkYears:0,fiYears:2,fiLife:0,years:2,fx:1,inflation:0});
- const r=await cmp(p),expected=(125000+4200)/.96;
- assert.equal(r.thresholds[0].roots.length,1);
- approx(r.thresholds[0].roots[0],expected,"gross sale price",25);
- approx(r.rows[0].net,125000,"A net");
- approx(r.rows[1].net,125000*.96-4200,"B net");
- assert.equal(r.thresholds[1].ties,true); // salary zero in all routes
+ const held=simulateRetirement({...p,fiRoute:0}),sold=simulateRetirement({...p,fiRoute:1});
+ approx(held.annual.at(-1).total,125000,"A net");
+ approx(sold.annual.at(-1).total,125000*.96-4200,"B net");
 });
-test("sale delayed outside 50-year horizon, work beyond year 50; current plan retained",async()=>{
+test("sale delayed beyond year 50 and work continues for 55 years",()=>{
  const p=ready({home:140000,stock:0,housegrowth:0,return:0,pensionReturn:0,sellNZ:600,sellAU:601,move:601,fiWorkYears:55,fiYears:2,fiLife:500,years:60,inflation:0,fx:1});
- const r=await cmp(p);
- assert.equal(r.work,55);assert.equal(r.retirement,2);assert.equal(r.thresholds[0].unavailable,true);
- approx(r.rows[1].net,140000,"50-year home remains");
- assert.doesNotMatch(decisionMarkup(r,p,{currency:"NZD",real:false}),/NaN|undefined/);
+ const r=simulateRetirement({...p,fiRoute:1});
+ assert.equal(r.workYears,55);assert.equal(r.retirementYears,2);
+ approx(r.fullAnnual[50].total,140000,"50-year home remains");
 });
-test("crossings: distinct roots, no roots, all ties, nonfinite rejected",async()=>{
- const r=await crossings([-4,-2,0,2,4],x=>100*(x+1)*(x-1),fast);
- assert.equal(r.roots.length,2);approx(r.roots[0],-1,"root1",.001);approx(r.roots[1],1,"root2",.001);
- assert.deepEqual((await crossings([-1,0,1],x=>1+x*x,fast)).roots,[]);
- assert.equal((await crossings([-1,0,1],()=>0,fast)).ties,true);
- await assert.rejects(crossings([0,1,2],()=>NaN,fast),/nonfinite/);
-});
-
 for(const cpi of [-5,0,5,20])test("CGT CPI index after actual 48-month AU residency change "+cpi,()=>{
  const p=ready({start:2025,stock:100000,return:12,pensionReturn:0,fiRoute:2,fiWorkYears:5,fiYears:1,fiLife:500,fx:1,inflation:cpi});
  const s=simulateRetirement(p),m=s.months[0],value=100000*1.12**(61/12);
@@ -136,30 +121,56 @@ test("AU accumulation/pension gross return excludes payouts and dividends are no
  approx(retired.ibkrTax+retired.div296+retired.superTax,0,"tax-free pension earnings in this scenario");
 });
 
-test("salary threshold independent low-income wage/Super arithmetic",async()=>{
+test("independent low-income wage/Super arithmetic",()=>{
  const p=ready({start:2025,base:12000,bonus:0,auuplift:0,ksEmp:0,ksEmployer:0,fx:1,
   fiWorkYears:1,fiYears:2,fiLife:0,return:0,pensionReturn:0,inflation:0});
  const nz=12000*(1-.105-(.0167*3+.0175*9)/12);
- // AU income below 18,200 and Medicare low-income threshold, employer SG net of 15%.
- const targetPct=100*(nz/(12000*(1+.12*.85))-1);
- const r=await cmp(p);
- approx(r.rows[1].net,nz,"NZ low-income wages",.001);
- approx(r.rows[2].net,12000*1.102,"AU wages plus net SG",.001);
- assert.ok(r.thresholds[1].roots.some(x=>Math.abs(x-targetPct)<.01),"salary crossing "+targetPct+" vs "+r.thresholds[1].roots);
+ approx(simulateRetirement({...p,fiRoute:1}).annual.at(-1).total,nz,"NZ low-income wages",.001);
+ approx(simulateRetirement({...p,fiRoute:2}).annual.at(-1).total,12000*1.102,"AU wages plus net SG",.001);
 });
-test("house and stock parity agree at equal tax-free 1% return on a small portfolio",async()=>{
+test("house and stock agree at equal tax-free 1% return on a small portfolio",()=>{
  const p=ready({home:20000,stock:0,saleFixed:0,salePct:0,return:1,pensionReturn:0,housegrowth:1,
-  fiWorkYears:0,fiYears:3,fiLife:0,fx:1,inflation:0});
- const r=await cmp(p),future=20000*1.01**50;
- approx(r.rows[0].net,future,"held property");
- approx(r.rows[1].net,future,"sold and invested");
- assert.ok(r.thresholds[2].roots.some(x=>Math.abs(x-1)<.005));
- assert.ok(r.thresholds[3].roots.some(x=>Math.abs(x-1)<.005));
+  fiWorkYears:0,fiYears:50,fiLife:0,fx:1,inflation:0});
+ const future=20000*1.01**50;
+ approx(simulateRetirement({...p,fiRoute:0}).annual.at(-1).total,future,"held property");
+ approx(simulateRetirement({...p,fiRoute:1}).annual.at(-1).total,future,"sold and invested");
 });
-test("opening retirement deficit is not mislabeled as a later month",async()=>{
+test("opening retirement deficit remains in the actual asset ledger",()=>{
  const p=ready({stock:0,auLife:100,fx:1,fiWorkYears:1,fiYears:1,fiLife:200,inflation:0,return:0,pensionReturn:0});
- const r=await cmp(p);
- assert.equal(r.rows[2].initialGap,true);assert.equal(r.rows[2].first,0);
- approx(r.rows[2].gap,3600,"opening plus retirement spending");
- assert.match(decisionMarkup(r,p,{currency:"NZD",real:false}),/辞职时已存在/);
+ const r=simulateRetirement({...p,fiRoute:2});
+ approx(r.annual[0].short,1200,"opening deficit");
+ approx(r.annual.at(-1).short,3600,"opening plus retirement spending");
+});
+test("four retirement routes do not mutate shared inputs; long horizons preserve prior year results",()=>{
+ const p={...fictional,fiWorkYears:2,fiYears:4,return:2,pensionReturn:2,inflation:3},before=structuredClone(p);
+ for(const [i] of routeDefs.entries()){
+  const short=simulateRetirement({...p,fiRoute:i}),long=simulateRetirement({...p,fiRoute:i,fiYears:48});
+  assert.deepEqual(short.annual,long.annual.slice(0,5));
+  assert.deepEqual(short.months,long.months.slice(0,48));
+  assert.equal(long.fullAnnual.length,51);
+ }
+ assert.deepEqual(p,before);
+});
+test("empty home and zero flows remain zero in all retirement routes",()=>{
+ const p=ready({fiWorkYears:0,fiYears:1,fiLife:0});
+ for(const [i] of routeDefs.entries()){
+  const r=simulateRetirement({...p,fiRoute:i});
+  assert.ok(r.annual.every(x=>x.total===0&&x.short===0));
+ }
+});
+test("tax denominator contains pre-tax returns, not asset sales or contributions",()=>{
+ const p={...simple,stock:20000,home:100000,housegrowth:10,return:10,fiWorkYears:0,fiYears:1,fiRoute:0,fiLife:0};
+ const r=simulateRetirement(p);
+ approx(r.annual[1].cumGrossReturn,2000,"gross return",.0001);
+ approx(r.annual[1].total,132000,"net worth",.0001);
+});
+
+test("mixed route funding gaps remain exact despite removing the aggregate banner",()=>{
+ const p=ready({stock:12000,auLife:1000,nzLife:0,fx:1,years:1,fiYears:1});
+ for(const [i,route] of routeDefs.entries()){
+  const row=simulate(p,route).annual.at(-1);
+  approx(row.stock,12000,"stock remains invested");
+  approx(row.short,i<2?0:12000,"route specific gap");
+  approx(row.total,i<2?12000:0,"route net worth");
+ }
 });

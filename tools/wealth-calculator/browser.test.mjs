@@ -1058,7 +1058,7 @@ test("signed NZ house growth can be typed, rejects invalid drafts, and survives 
 });
 
 
-test("editable CPI and current-plan decision table through real controls",{timeout:90000},async()=>{
+test("editable CPI and streamlined retirement controls",{timeout:90000},async()=>{
  const server=createServer(async(req,res)=>{
   try{const u=new URL(req.url,"http://localhost"),path=resolve(root,"."+(u.pathname==="/" ? "/index.html":u.pathname));
    if(!path.startsWith(root+sep)){res.writeHead(403).end();return;}
@@ -1095,17 +1095,16 @@ test("editable CPI and current-plan decision table through real controls",{timeo
   const {calculationReadiness}=await import("./site/parameters.mjs");
   const retirement=simulateRetirement(calculationReadiness((await saved(p)).parameters,{retirement:true}).parameters);
   assert.equal(retirement.months[0].life+retirement.months[0].ownRent+retirement.months[0].propertyCost+retirement.months[0].mortgage,525);
-  const decision=p.locator("#decision-analysis");
-  await decision.locator("summary").click();await decision.getByRole("button",{name:"计算当前计划"}).click();
-  await decision.getByText("已计算当前方案。").waitFor();
-  assert.equal(await decision.locator("table").count(),2);
-  assert.equal(await decision.locator("table").first().locator("tbody tr").count(),4);
-  assert.equal(await decision.locator("table").last().locator("tbody tr").count(),4);
-  assert.doesNotMatch(await decision.innerText(),/NaN|undefined/);
+  assert.equal(await p.locator("#decision-analysis").count(),0);
+  assert.equal(await p.getByText("路线决策与盈亏平衡点",{exact:true}).count(),0);
   assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);
-  if(process.env.WEALTH_AUDIT_SCREENSHOTS){await mkdir(process.env.WEALTH_AUDIT_SCREENSHOTS,{recursive:true});await decision.screenshot({path:resolve(process.env.WEALTH_AUDIT_SCREENSHOTS,"decision-"+process.env.WEALTH_BROWSER+".png")});}
-  await p.locator('[data-key="fiLife"]').fill("600");await decision.getByText("点击计算；参数修改后需重新计算。").waitFor();
-  assert.equal(await decision.locator("table").count(),0);
+  const previous=await p.locator("#fiCards article strong").last().innerText();
+  await p.locator('[data-key="fiLife"]').fill("600");
+  await p.waitForFunction(k=>JSON.parse(localStorage.getItem(k))?.parameters.fiLife===600,key);
+  assert.notEqual(await p.locator("#fiCards article strong").last().innerText(),previous);
+  await p.reload();await dismissBoot(p);
+  assert.equal(await p.locator("#decision-analysis").count(),0);
+  assert.equal(await p.locator('[data-key="fiLife"]').inputValue(),"600");
   assert.deepEqual(errors,[]);
  }finally{await browser?.close();await new Promise(r=>server.close(r));}
 });

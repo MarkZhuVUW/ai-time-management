@@ -6,7 +6,6 @@ import {resolve,extname,sep} from "node:path";
 import {chromium,webkit,devices} from "playwright";
 import {simple} from "./financial.mock.mjs";
 import {routeDefs,simulate,simulateRetirement} from "./site/model.mjs";
-import {decisionReport} from "./site/decision.mjs";
 import {calculationReadiness,storageKey,viewDefaults} from "./site/parameters.mjs";
 
 const root=resolve("dist/wealth-calculator");
@@ -38,16 +37,7 @@ const waitUi=async page=>{
 };
 const scrub=async (page,label)=>page.locator(`svg[aria-label="${label}"]`).locator("..").evaluate(el=>JSON.parse(el.dataset.scrub));
 const rawCell=async (row,selector)=>await row.locator(selector).allTextContents();
-const round=new Intl.NumberFormat("zh-CN",{maximumFractionDigits:1});
 const routeCards=page=>page.locator("#kpis .kpi strong");
-const decision=page=>page.locator("#decision-analysis");
-async function runDecision(page){
-  await decision(page).locator("summary").click();
-  await decision(page).getByRole("button",{name:"计算当前计划"}).click();
-  await decision(page).getByText("已计算当前方案。",{exact:true}).waitFor();
-  return decision(page).locator("table");
-}
-
 test("P2 financial projections with independent synthetic UI oracles",{timeout:180000},async t=>{
   const server=createServer(async(req,res)=>{
     try{
@@ -180,42 +170,16 @@ test("P2 financial projections with independent synthetic UI oracles",{timeout:1
         scale(end.total,p.fiWorkYears+p.fiYears),scale(end.liquid,p.fiWorkYears+p.fiYears)]
         .forEach((expected,j)=>near(number(cards[j]),expected));
       await save(page.locator("#fiCards"),i+"-retirement-cards");
-      const results=await runDecision(page);
-      const report=await decisionReport(effective,{yieldControl:()=>Promise.resolve(),pensionFollowsStocks:p.pensionReturn==null});
-      const routes=results.nth(0).locator("tbody tr"),thresholds=results.nth(1).locator("tbody tr");
-      assert.equal(await routes.count(),4);assert.equal(await thresholds.count(),4);
-      for(const [j,r] of report.rows.entries()){
-        const [label,liquid,first,gap,net]=await rawCell(routes.nth(j),"th,td");
-        assert.equal(label,r.id+(r.purchaseGap>0?"*":""));
-        near(number(liquid),scale(r.liquid,report.work));near(number(gap),scale(r.gap,r.gapYear));near(number(net),scale(r.net,report.horizon));
-        assert.equal(first,r.initialGap?"辞职时已存在":r.first<0?"未出现":`第${Math.floor(r.first/12)+1}年${r.first%12+1}月`);
+      assert.equal(await page.locator("#decision-analysis").count(),0);
+      assert.equal(await page.getByText("路线决策与盈亏平衡点",{exact:true}).count(),0);
+      const four=await scrub(page,"财务自由四条路线长期净资产");
+      for(const [j,route] of routeDefs.entries()){
+        const r=simulateRetirement({...effective,fiRoute:j});
+        for(const [y,row] of r.annual.entries())near(Object.fromEntries(four.points[y][2])[route.id],scale(row.total,y+p.fiWorkYears),1e-6);
       }
-      for(const [j,r] of report.thresholds.entries()){
-        const [label,value,bounds]=await rawCell(thresholds.nth(j),"th,td");
-        const formatted=n=>r.kind==="price"?round.format(scale(n,p.sellNZ/12))+" 万 NZD":round.format(n)+"%";
-        assert.equal(label,r.label);
-        assert.equal(value,r.unavailable?"未在期内卖房":r.ties?"采样值均打平":r.roots.length?r.roots.map(formatted).join(" / "):"未找到交点");
-        assert.equal(bounds,r.bounds.length?r.bounds.map(formatted).join("–"):"—");
-      }
-      await save(decision(page),i+"-decision");
-      if(i===0||i===1||i===2){
-        const a=results.nth(0).locator("tbody tr").first(),b=results.nth(0).locator("tbody tr").nth(1);
-        assert.equal(await results.nth(0).locator("tbody tr").count(),4);
-        const breakEven=results.nth(1).locator("tbody tr").first();
-        if(i===0)near(number(await cellText(a,3)),2*1.015**50);
-        if(i===1){
-          near(number(await cellText(a,3)),5/.95**50);
-          assert.equal((await cellText(breakEven,0)).trim(),"未在期内卖房");
-        }
-        if(i===2){
-          near(number(await cellText(a,3)),10);
-          near(number(await cellText(b,3)),9/1.05**50);
-          near(number(await cellText(breakEven,0)),(100000*1.05**50+10000)/10000,.061);
-
-        }
-        assert.match(await cellText(a,1),/未出现/);
-        await inView(page);
-      }
+      if(i===0)near(number(cards[2]),2*1.015);
+      if(i===1)near(number(cards[2]),5/.95);
+      if(i===2)near(number(cards[2]),10);
       if(i===3){
         // Nonhousing budget with 20% CPI plus NZ rent indexed separately at 1%.
         const expectedNominal=100*1.2+120*52/12*1.01;

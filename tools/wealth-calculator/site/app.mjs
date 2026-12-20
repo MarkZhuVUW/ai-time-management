@@ -173,16 +173,12 @@ function recalculate() {
   );
   elements.detailRoute.value = selectedRoute;
 
-  const hasShortfall = results.some(({ months }) =>
-    months.some(({ short }) => short > 0),
-  );
   const lowPayment =
     parameters.loan > 0 &&
     calculated.pay <=
       (calculated.loan * calculated.rate) / 100 / calculated.freq;
   const warnings = [];
   if(results.some(r=>r.months.some(x=>x.kiwiOverflow>0))) warnings.push("KiwiSaver 超出可用 NCC / bring-forward 额度时暂留 NZ，等待可全额转移。");
-  if (hasShortfall) warnings.push("部分路线出现未融资缺口。");
   if(results.some(r=>r.purchaseFundingGap>0)) warnings.push("墨尔本全款购房资金不足：模拟不会卖股票补差额，仍按租房计算。");
   if (lowPayment) warnings.push("长期每期还款可能不足以覆盖利息。");
   report(elements.modelStatus, warnings.join(" "));

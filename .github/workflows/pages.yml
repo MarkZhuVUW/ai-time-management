@@ -200,7 +200,7 @@ jobs:
         run: node --test tools/wealth-calculator/calculator.test.mjs tools/wealth-calculator/sensitivity.unit.test.mjs
       - name: Wealth L2 — engine integration and offline release contract
         if: needs.plan.outputs.wealth == 'true'
-        run: node --test tools/wealth-calculator/financial.integration.test.mjs tools/wealth-calculator/decision.test.mjs tools/wealth-calculator/p2.integration.test.mjs tools/wealth-calculator/sensitivity.integration.test.mjs tools/wealth-calculator/offline.test.mjs
+        run: node --test tools/wealth-calculator/financial.integration.test.mjs tools/wealth-calculator/p2.integration.test.mjs tools/wealth-calculator/sensitivity.integration.test.mjs tools/wealth-calculator/offline.test.mjs
       - name: Wealth L3 — Chromium and mobile WebKit user journeys
         if: needs.plan.outputs.wealth == 'true'
         run: |

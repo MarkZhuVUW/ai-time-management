@@ -26,6 +26,8 @@ const taxes=[
 // Reference calculations independent of the engine. All scenarios use invented numbers.
 // No salaries, stock, balances, or other fields from the user's uploaded file.
 const referenceCases=[
+ ["manual: only AU routes have unfunded cash flow despite stock", {...simple,stock:12000,auLife:1000,nzLife:0,fx:1,years:1,fiYears:1},
+  [0,1,2,3].map(i=>({total:i<2?12000:0,stock:12000,pension:0,property:0,short:i<2?0:12000,tax:0}))],
  ["manual: zero resources and fixed living expenses",{...simple,nzLife:500,auLife:500,fx:1,fiLife:500,years:1,fiYears:1},
   Array.from({length:4},()=>({total:-6000,stock:0,pension:0,property:0,short:6000,tax:0}))],
  ["manual: three zero-interest installments repay the mortgage",{...simple,home:50000,housegrowth:0,loan:1200,pay:500,freq:12,stock:10000,fx:1,years:1,fiYears:1},
@@ -99,6 +101,13 @@ test("each independent mock profile through rendered UI: all route cards, asset/
     close(fmt(card.total),accounted,name+" displayed accounting",.35);
     if(manual){const a=manual[i];for(const [key,v] of Object.entries({total:a.total,stock:a.stock,pension:a.pension,property:a.property,short:a.short})){const actual=key==="total"?fmt(card.total):fmt(card.fields[{stock:"股票",pension:"退休金",property:"当地房产净值",short:"资金缺口"}[key]]??0);close(actual,sc(v,p.years),name+" independent "+key,.0500001);}}
    }
+   assert.doesNotMatch(await page.locator("#modelStatus").textContent(),/部分路线出现未融资缺口/);
+   assert.ok(await page.evaluate(()=>{
+    const net=document.querySelector("#summaryChart").getBoundingClientRect();
+    const tax=document.querySelector("#taxComparison").getBoundingClientRect();
+    const assets=document.querySelector("#detailRoute").getBoundingClientRect();
+    return net.bottom<=tax.top&&tax.bottom<=assets.top;
+   }),"tax charts follow long-term net wealth and precede asset composition");
    const s=await chart(page,"#summaryChart","四条路线净资产走势");
    assert.equal(s.points.length,p.years+1);
    for(let y=0;y<=p.years;y++)for(const [i,r] of records.entries())close(point(s,y)[r.id],sc(r.annual[y].total,y),name+" year "+y+" route "+i);
@@ -141,6 +150,7 @@ test("each independent mock profile through rendered UI: all route cards, asset/
    await page.locator('nav a[href="./retirement.html"]').click();
    await page.waitForURL(u=>u.pathname.endsWith("/retirement.html"));
    await dismiss();await page.locator("#fiCompareChart svg").waitFor();
+   assert.equal(await page.locator("#decision-analysis").count(),0);
    const four=await chart(page,"#fiCompareChart","财务自由四条路线长期净资产");
    assert.equal(four.points.length,p.fiYears+1);
    for(const [i,r] of retired.entries())for(const [y,row] of r.annual.entries())close(point(four,y)[routeDefs[i].id],sc(row.total,y+r.workYears),name+" retirement compare");
