@@ -1237,3 +1237,41 @@ test("only IBKR provides capital for early retirement; eligible Super covers add
  assert.ok(Math.abs(growth.superPension-2200000)<1e-6);
  assert.ok(Math.abs(growth.au-(3000000*1.12**(1/12)-growth.superPension-growth.superTax))<1e-6);
 });
+
+test("optional Super dividend yield follows IBKR, accepts zero, and changes only Super tax and basis",async()=>{
+ const p={...defaults,years:1,move:0,sellAU:0,fx:1,stock:300000,ks:0,ausuper:100000,
+  home:0,loan:0,base:0,bonus:0,gift:0,auRent:0,auLife:0,return:8,pensionReturn:8,dividendYield:2,investmentTax:1};
+ const ready=calculationReadiness(p);
+ assert.equal(ready.ready,true);
+ assert.equal(ready.parameters.superDividendYield,2);
+ assert.equal(calculationReadiness({...p,dividendYield:3}).parameters.superDividendYield,3);
+ assert.equal(calculationReadiness({...p,superDividendYield:0}).parameters.superDividendYield,0);
+ assert.equal(validValue("superDividendYield",-1),false);
+ assert.equal(validValue("superDividendYield",31),false);
+ for(const route of routeDefs.slice(2)){
+  const follow=simulateModel(p,route).months[0];
+  const zero=simulateModel({...p,superDividendYield:0},route).months[0];
+  const high=simulateModel({...p,superDividendYield:4},route).months[0];
+  assert.ok(Math.abs(follow.superTax-25)<1e-7);
+  assert.equal(zero.superTax,0);
+  assert.ok(Math.abs(high.superTax-50)<1e-7);
+  assert.equal(zero.ibkrTax,follow.ibkrTax);
+  assert.equal(high.ibkrTax,follow.ibkrTax);
+  assert.ok(Math.abs(zero.au-high.au-50)<1e-7);
+ }
+ for(const route of routeDefs.slice(0,2)){
+  // No Australian Super in a NZ-only route fixture.
+  const nz={...p,ausuper:0,ks:100000};
+  assert.deepEqual(simulateModel(nz,route),simulateModel({...nz,superDividendYield:4},route));
+ }
+ const {simulateRetirement}=await import("./site/model.mjs");
+ const fi={...p,fiRoute:2,fiWorkYears:0,fiYears:1,fiLife:0,currentAge:65};
+ assert.equal(simulateRetirement({...fi,superDividendYield:4}).months[0].superTax,0);
+ const old={...p};delete old.superDividendYield;
+ const oldState=importSettings(old,{parameters:blankDefaults,baseline:null,views:viewDefaults});
+ assert.equal(oldState.parameters.superDividendYield,null);
+ for(const value of [0,4,null]){
+  const state={...oldState,parameters:mergeParameters({superDividendYield:value},oldState.parameters)};
+  assert.equal(importSettings(serializeSettings(state),oldState).parameters.superDividendYield,value);
+ }
+});

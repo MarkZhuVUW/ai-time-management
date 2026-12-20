@@ -67,7 +67,7 @@ export const groups = [
     `IBKR 与 KiwiSaver／澳洲 Super 的收益率可分别调整，留空时 IBKR 采用历史参考，退休金跟随 IBKR。参考标普500历史复合年化 ${sp500HistoricalReturn.toFixed(1)}%（1928年初至2025年底，共98年；NYU Stern 数据：100美元增至1,157,599.0美元，含股息再投资，税前、美元名义收益，不代表未来保证收益）。长期通胀固定2%。澳洲路径定投买入并持有，不自动换仓或卖股补工作期缺口。购房资金先从新西兰卖房回款留出，不够则不买。财务自由先用股息及可领取的 Super，缺口才卖股；总回报已含股息。财务自由路径在60岁且已退休后才首次转入澳洲退休收入账户（默认起始年龄30，可改），免税转入上限以2026年 A$210万按 CPI 估算，超额留积累账户按15%计股息税。法定最低养老金按月领，缺口再从解锁的Super取；积累账户必要卖出按长期利得估算税。默认抵澳第48个月结束临时居民待遇（满4年即获批的最早情景，并非法律上的自动入籍）；新西兰 FIF 不变。`,
     [
       ["return", "IBKR 税前年化总回报（含股息，%）", null, -95, 0.01, 100],
-      ["dividendYield", "投资组合税前股息率 (%)", null, 0, 0.1, 30],
+      ["dividendYield", "IBKR 税前股息率 (%)", null, 0, 0.1, 30],
     ],
   ],
   [
@@ -86,6 +86,7 @@ export const groups = [
       ["sellAU", "C、D 卖奥克兰房时间（从现在起月数）", null, 0, 1, 1200],
       ["salePct", "额外出售成本 (% 房价)", null, 0, 0.1, 100],
       ["pensionReturn", "KiwiSaver / 澳洲 Super 税前年化总回报（含股息，%）", null, -95, 0.01, 100],
+      ["superDividendYield", "澳洲 Super 税前股息率 (%)", null, 0, 0.1, 30],
     ],
   ],
 
@@ -150,7 +151,7 @@ export function calculationReadiness(parameters,{retirement=false}={}){
    cash:0,ks:0,ausuper:0,bonus:0,other:0,gift:0,rentIn:0,relocate:0,salePct:0,
    chinaAsset:0,chinaSellYear:0,return:sp500HistoricalReturn,
    currentAge:defaultCurrentAge,
-   pensionReturn:parameters.return??sp500HistoricalReturn,sellNZ:parameters.move,sellAU:parameters.move,
+   superDividendYield:parameters.dividendYield,pensionReturn:parameters.return??sp500HistoricalReturn,sellNZ:parameters.move,sellAU:parameters.move,
  };
  for(const [key,value] of Object.entries(fallback))effective[key]??=value;
  const inactive=[];
@@ -161,6 +162,7 @@ export function calculationReadiness(parameters,{retirement=false}={}){
    effective.holdingCost=legacyCosts.reduce((total,k)=>total+parameters[k],0);
  const manual=active.filter(k=>{
    if(k==="fiLife"&&effective.fiLife==null)return false;
+   if(k==="superDividendYield"&&effective[k]==null)return false;
    if((k==="sellNZ"||k==="sellAU")&&effective[k]==null&&parameters.move==null)return false;
    return true;
  });

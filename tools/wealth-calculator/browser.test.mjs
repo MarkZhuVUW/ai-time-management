@@ -120,6 +120,20 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
   await ring.press("Home");
   assert.match(await ring.getAttribute("aria-valuetext"),/金额.*占比/);
 
+  await taxTrend.press("End");
+  const inheritedTax=await taxTrend.getAttribute("aria-valuetext");
+  await selectView(page,"compare");
+  await page.locator('[data-key="superDividendYield"]').evaluate(el=>el.closest("details").open=true);
+  await page.locator('[data-key="superDividendYield"]').fill("0");
+  await selectView(page,"annual");
+  await taxTrend.press("End");
+  assert.notEqual(await taxTrend.getAttribute("aria-valuetext"),inheritedTax);
+  await selectView(page,"compare");
+  await page.locator('[data-key="superDividendYield"]').fill("");
+  await selectView(page,"annual");
+  await taxTrend.press("End");
+  assert.equal(await taxTrend.getAttribute("aria-valuetext"),inheritedTax);
+
   const checkTaxCharts=await rememberChartNodes(page,'[aria-label="税务负担对比"]');
   await selectView(page,"compare");
   for(const key of Object.keys(automaticParameters))assert.equal(await page.locator(`[data-key="${key}"]`).count(),0,key);
@@ -241,6 +255,21 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
   await bonus.fill("300");
   assert.equal((await saved(page)).parameters.nzBonusBasis,100);
   assert.match(await page.locator('[data-key="pensionReturn"]').locator("..").innerText(),/股息率跟随 IBKR/);
+  const superYield=page.locator('[data-key="superDividendYield"]');
+  const ibkrYield=page.locator('[data-key="dividendYield"]');
+  assert.equal(await superYield.inputValue(),"");
+  assert.equal(await superYield.getAttribute("placeholder"),await ibkrYield.inputValue());
+  await superYield.fill("0");
+  assert.equal((await saved(page)).parameters.superDividendYield,0);
+  await superYield.fill("31");
+  assert.equal(await superYield.getAttribute("aria-invalid"),"true");
+  assert.equal((await saved(page)).parameters.superDividendYield,0);
+  await superYield.fill("4");
+  assert.equal((await saved(page)).parameters.superDividendYield,4);
+  await superYield.fill("");
+  assert.equal((await saved(page)).parameters.superDividendYield,null);
+  await ibkrYield.fill("2");
+  assert.equal(await superYield.getAttribute("placeholder"),"2");
   await page.locator('nav a[href="./retirement.html"]').click();
   assert.deepEqual(await page.locator("nav.page-tabs a").allTextContents(),["年度资产构成","财务自由","参数修改"]);
   assert.equal(await page.locator('nav a[href$="#cash"],nav a[href$="#sensitivity"]').count(),0);

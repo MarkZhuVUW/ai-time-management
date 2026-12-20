@@ -56,6 +56,7 @@ export const testParameters=Object.freeze({
   return:sp500HistoricalReturn,
   pensionReturn:sp500HistoricalReturn,
   dividendYield:1.5,
+  superDividendYield:null,
   ksEmp:3,
   ksEmployer:3,
   nzBonusBasis:100,

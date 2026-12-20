@@ -68,3 +68,5 @@ AU buy-and-hold regression: neither the working nor standard AU paths liquidate 
 Retirement cash and pension regression: dividends are carved out of total investment return, spent before principal, and surplus is reinvested after tax. Model tests cover a zero-sale dividend-funded month, a taxable shortfall, age 60 retirement, working routes retain accumulation, taxable excess over the pension transfer cap, and age-based minimum payouts. Browser tests cover the age input and outside-tap dismissal with a transparent chart cursor; offline bundle tests still compare exact release bytes and enforce the same byte cap.
 
 Fixed parameters now reject old resident-timing and bonus-ratio overrides; browser verifies absent controls and retained age input. Early retirement sells IBKR only when cash dividends are insufficient, and eligible Super may supply extra cash beyond mandatory pension minimums.
+
+Super dividend override: model and browser regressions cover blank inheritance, explicit zero, independent taxation, pension-phase exemption, validation and saved settings.

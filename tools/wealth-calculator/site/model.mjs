@@ -201,6 +201,7 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
   let firstRetirementShortfall=null;
   const chinaInitial=Math.max(0,p.chinaAsset??0), chinaSellYear=p.chinaSellYear??0;
   let china=chinaInitial/p.rmbfx, chinaSale=null;
+  const superDividendYield = p.superDividendYield ?? p.dividendYield;
   const pensionRate = p.pensionReturn ?? sp500HistoricalReturn;
   const pensionMonthlyFactor = (1+pensionRate/100)**(1/12);
   const buyMonth = Math.max(p.move, p.sellAU) + p.aptWait;
@@ -328,11 +329,11 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
       if(startPension&&m%12===5)pensionMinimum=0;
     }
     const accumulationStart=au-pensionBalance;
-    const pensionDividend=pensionBalance*p.dividendYield/100/12;
+    const pensionDividend=pensionBalance*superDividendYield/100/12;
     pensionBalance*=pensionMonthlyFactor;
     let superPension=Math.min(pensionBalance,pensionMinimum);
     pensionBalance-=superPension;
-    const sr=investmentStep({balance:Math.max(0,accumulationStart),basis:auBasis,oldGain:0,rate:pensionRate,dividend:p.dividendYield,turnover:0,inflation:0,reform:false,previousReform:false});
+    const sr=investmentStep({balance:Math.max(0,accumulationStart),basis:auBasis,oldGain:0,rate:pensionRate,dividend:superDividendYield,turnover:0,inflation:0,reform:false,previousReform:false});
     const dividendTax=p.investmentTax?sr.dividends*.15:0;
     const accCash=Math.max(0,sr.balance-dividendTax), accBasis=sr.balance>0?sr.basis*accCash/sr.balance:0;
     const gainRatio=accCash>0?(accCash-accBasis)/accCash:0;
