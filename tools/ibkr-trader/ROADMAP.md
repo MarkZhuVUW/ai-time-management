@@ -65,6 +65,27 @@ default-off behind separate private-config opt-ins plus the global halt.
   remains mandatory. No broker login, order or configuration change was
   performed by these tests.
 
+- The prior owner-approved Gateway-only maintenance
+  [50658519342](https://github.com/MarkZhuVUW/ai-time-management/actions/runs/50658519342)
+  passed hosted verification, deployed the tested revision, replaced the
+  installed Paper-capable login agent, restarted Gateway and verified the
+  native login form. The separate private production Playwright
+  read-only acceptance succeeded as well; the maintenance run is green.
+  Real owner login and Paper Flex configuration remain separate gates;
+  any actual trading is owner-controlled.
+- Owner approved Rad Trader-only routine HTTPS acceptance. Implemented a
+  dedicated loopback-only Caddy vhost with the same certificate name and
+  exact broker-only route, validated existing servers unchanged and
+  rejected other hosts; a fixed forced SSH command uses only the existing
+  deployment key and can reach only that vhost. No remote forwarding,
+  shell, operator key for ordinary runs, public ingress or paid resource.
+  The proxy uses root-only temporary SSH keys on disposable CI and
+  checks the exact tested release over verified TLS. Six mocked boundary
+  checks, real local binary relay and rollback tests raised the deployment
+  suite to 97 passing. Verified actual Caddy adapter parity for private
+  and shared listeners. One-time protected `setup_https_check` dispatch
+  and production proof are still pending.
+
 ## Product
 
 - Keep the responsive account overview, NZD totals, holdings, quotes, history,

@@ -4,6 +4,13 @@ import os
 from playwright.sync_api import sync_playwright,expect
 import time
 
+def captcha_expectation(health, configured):
+    actual=health.get("captcha_sitekey")
+    if configured and actual!=configured:
+        raise ValueError("Configured CAPTCHA does not match production")
+    return actual or None
+
+
 def run(origin):
     stage="start"
     result={"login_mode":"broker","actual_broker_login":"requires_user_approval"}
@@ -19,24 +26,24 @@ def run(origin):
                         assert context.request.get(origin+"/api/"+route).status==401
                     assert context.request.post(origin+"/api/login",data={"password":"synthetic-only"},headers={"Origin":origin}).status==405
                 health=a.request.get(origin+"/health").json()
-                expected=os.environ.get("RAD_TURNSTILE_SITEKEY")
+                expected=captcha_expectation(health,os.environ.get("RAD_TURNSTILE_SITEKEY"))
                 stage="entry_widget"
                 for screen in (page,guest):
                     screen.goto(origin,wait_until="domcontentloaded")
-                    if expected and health.get("owner_gate"):
+                    if health.get("owner_gate"):
                         expect(screen.locator("#password")).to_be_visible(timeout=20000)
-                        expect(screen.locator("#captcha-box")).to_be_visible()
-                        # Real Cloudflare script/iframe, not a stub. Automation
-                        # may be challenged; no human-success token is assumed.
                         expect(screen.locator("#entry-button")).not_to_have_text("登录 IBKR")
-                        # Third-party iframe rendering can be blocked by CI browser
-                        # challenges. Verify the gate below, and report widget
-                        # availability independently of the server security checks.
-                        try:
-                            expect(screen.locator("#captcha-widget iframe")).to_be_visible(timeout=12000)
-                            result.setdefault("turnstile_widget_observations",[]).append("visible")
-                        except AssertionError:
-                            result.setdefault("turnstile_widget_observations",[]).append("external_render_unverified")
+                        if expected:
+                            expect(screen.locator("#captcha-box")).to_be_visible()
+                            # Real Cloudflare script/iframe, not a stub. Automation
+                            # may be challenged; no human-success token is assumed.
+                            try:
+                                expect(screen.locator("#captcha-widget iframe")).to_be_visible(timeout=12000)
+                                result.setdefault("turnstile_widget_observations",[]).append("visible")
+                            except AssertionError:
+                                result.setdefault("turnstile_widget_observations",[]).append("external_render_unverified")
+                        else:
+                            expect(screen.locator("#captcha-box")).to_be_hidden()
                     else:
                         expect(screen.locator("#password")).to_be_hidden()
                         expect(screen.locator("#entry-button")).to_have_text("登录 IBKR",timeout=30000)
@@ -53,7 +60,6 @@ def run(origin):
                         denied=context.request.post(origin+"/api/start",data={},headers={"Origin":origin})
                         assert denied.status==403 and denied.json()["code"]=="owner_required"
                     result["untrusted_device_denied"]=True
-                    expected=os.environ.get("RAD_TURNSTILE_SITEKEY")
                     if expected:
                         stage="captcha_enforcement"
                         assert health.get("captcha_sitekey")==expected

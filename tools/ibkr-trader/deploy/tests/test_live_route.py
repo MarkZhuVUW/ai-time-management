@@ -22,6 +22,16 @@ class LiveRouteTests(unittest.TestCase):
             acceptance_origin("127.0.0.1", False)
 
 
+    def test_relay_preserves_original_tls_name_and_captcha_security(self):
+        from live_tenants import captcha_expectation
+        resolve=Mock(return_value=[(None,None,None,None,("127.0.0.1",443))])
+        self.assertEqual(acceptance_origin("8.8.8.8","relay",resolve),"https://rad-trader.8-8-8-8.sslip.io")
+        self.assertEqual(captcha_expectation({"captcha_sitekey":"synthetic-public-sitekey"},None),"synthetic-public-sitekey")
+        for health in ({},{"captcha_sitekey":"other"}):
+            with self.assertRaises(ValueError):captcha_expectation(health,"expected-key")
+        self.assertIsNone(captcha_expectation({},None))
+
+
 class MaintenanceRouteTests(unittest.TestCase):
     def test_reject_automatic_and_non_disposable_operators(self):
         import os

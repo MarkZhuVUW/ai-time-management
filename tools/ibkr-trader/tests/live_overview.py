@@ -15,7 +15,7 @@ def acceptance_origin(address, private_route, resolve=socket.getaddrinfo):
     if private_route:
         # Only accept the existing private HTTPS route, including dual-stack DNS.
         addresses = {row[4][0] for row in resolve(name, 443, type=socket.SOCK_STREAM)}
-        expected = "127.0.0.1" if private_route == "maintenance" else "10.250.251.1"
+        expected = "127.0.0.1" if private_route in ("maintenance","relay") else "10.250.251.1"
         if addresses != {expected}:
             raise ValueError("Private HTTPS route is not ready")
     return "https://" + name
@@ -26,15 +26,22 @@ def main():
     summary={}
     try:
         route=os.environ.get("RAD_CHECK_PRIVATE_ROUTE","false")
-        if route not in ("true", "false", "maintenance"):raise ValueError()
+        if route not in ("true", "false", "maintenance", "relay"):raise ValueError()
         stage="private_https_route" if route!="false" else "https_route"
         origin=acceptance_origin(os.environ["RAD_OCI_PUBLIC_HOST"], route if route!="false" else False)
         stage="https_health"
         with urlopen(origin+"/health",timeout=15) as response:
+            expected_release=os.environ.get("RAD_EXPECTED_RELEASE")
+            if expected_release:
+                if not re.fullmatch(r"[a-f0-9]{40}",expected_release) or response.headers.get("X-Rad-Release")!=expected_release:
+                    raise ValueError("Production release does not match tested revision")
+                summary["release_verified"]=True
             mode=json.load(response).get("login_mode")
         if mode=="broker":
             from live_tenants import run
             return run(origin)
+        if route=="relay":
+            raise ValueError("Restricted CI only supports anonymous broker-only acceptance")
         password=os.environ["RAD_VIEW_PASSWORD"]
         if not password:raise ValueError()
         with sync_playwright() as p:

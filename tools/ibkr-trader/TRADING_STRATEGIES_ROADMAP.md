@@ -222,11 +222,14 @@ controls and reject unauthorized actions.
   connection-diagnostics and Oracle deploy succeeded for both the initial
   strategy release and the Paper-toggle/live-paper release; execution
   shipped default-off both times.
-- [ ] Owner acceptance: refresh the native login bridge jar once via the
-  private `refresh_bridge` dispatch (Paper login needs it),
-  log in with the Paper toggle, and verify Paper/Live execution with the
-  real accounts only under separate authorization for execution.
-  Private browser acceptance never substitutes for owner broker verification.
+- [x] Refresh the native login bridge jar once through the owner-authorized
+  private `refresh_bridge` dispatch: run 50658519342 completed the tested
+  bridge replacement and Gateway restart with native readiness confirmed.
+- [ ] Owner acceptance: log in with the Paper toggle and verify Paper/Live
+  account identity and displayed data. Actual broker order execution is
+  not part of automated acceptance; the owner must control any real
+  trading. Private browser acceptance never substitutes for owner broker
+  verification.
 
 **Exit gate:** all required checks pass. Deployment ships execution
 default-off; opening Paper or Live execution remains the owner's separate

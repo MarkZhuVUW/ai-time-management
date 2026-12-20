@@ -4,6 +4,7 @@ Only the owner-dispatched operator job can use this route. No remote command,
 remote listeners, ingress edits, broker credentials or TLS exceptions.
 """
 import ipaddress
+import json
 import os
 from pathlib import Path
 import socket
@@ -31,7 +32,7 @@ def run():
     # Only the browser process receives the viewer settings. Keep SSH secrets
     # out of its environment and remove key files before launching Chromium.
     browser_env = {k: v for k, v in os.environ.items() if not k.startswith(("RAD_", "GITHUB_", "ACTIONS_"))}
-    for key in ("RAD_OCI_PUBLIC_HOST", "RAD_VIEW_PASSWORD", "RAD_TURNSTILE_SITEKEY"):
+    for key in ("RAD_OCI_PUBLIC_HOST", "RAD_VIEW_PASSWORD", "RAD_TURNSTILE_SITEKEY", "RAD_EXPECTED_RELEASE"):
         browser_env[key] = os.environ.get(key, "")
     browser_env["RAD_CHECK_PRIVATE_ROUTE"] = "maintenance"
     browser_env["NO_PROXY"] = browser_env["no_proxy"] = name
@@ -62,6 +63,37 @@ def run():
                 link.terminate()
 
 
+def run_ci():
+    """Ordinary CI uses only the previously installed HTTPS-only identity."""
+    if (os.environ.get("GITHUB_EVENT_NAME") not in {"push","schedule","workflow_dispatch"}
+            or os.environ.get("GITHUB_REF") != "refs/heads/master"
+            or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"):
+        raise ValueError("Expected a disposable master CI runner")
+    public = ipaddress.IPv4Address(os.environ["RAD_OCI_PUBLIC_HOST"])
+    if not public.is_global:
+        raise ValueError("Unexpected TLS name")
+    name = "rad-trader." + str(public).replace(".", "-") + ".sslip.io"
+    host,jump=private_target(os.environ["RAD_DEPLOY_HOST"],os.environ.get("RAD_DEPLOY_JUMP_HOST"))
+    payload=json.dumps({"host":host,"jump":jump,"key":os.environ["RAD_DEPLOY_SSH_KEY"],
+                        "known":os.environ["RAD_DEPLOY_KNOWN_HOSTS"]}).encode()
+    browser_env={k:v for k,v in os.environ.items() if not k.startswith(("RAD_","GITHUB_","ACTIONS_"))}
+    for key in ("RAD_OCI_PUBLIC_HOST","RAD_TURNSTILE_SITEKEY","RAD_EXPECTED_RELEASE"):
+        browser_env[key]=os.environ.get(key,"")
+    browser_env["RAD_CHECK_PRIVATE_ROUTE"]="relay"  # exact TLS name at loopback
+    browser_env["NO_PROXY"]=browser_env["no_proxy"]=name
+    # One root-owned endpoint, no admin key and no SSH forwarding to target.
+    command=["sudo","-n","/usr/bin/python3","-I",str(Path(__file__).with_name("https_check_proxy.py"))]
+    with subprocess.Popen(command,stdin=subprocess.PIPE,stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL) as link:
+        try:
+            link.stdin.write(payload);link.stdin.close()
+            wait_ready(link,name)
+            script=Path(__file__).resolve().parents[1]/"tests"/"live_overview.py"
+            subprocess.run([sys.executable,str(script)],env=browser_env,check=True,timeout=355)
+        finally:
+            link.terminate()
+
+
 def wait_ready(link, name):
     import ssl
     deadline = time.monotonic() + 40
@@ -86,4 +118,6 @@ def wait_ready(link, name):
 
 
 if __name__ == "__main__":
-    run()
+    if sys.argv[1:]==["--ci"]:run_ci()
+    elif not sys.argv[1:]:run()
+    else:raise SystemExit(2)

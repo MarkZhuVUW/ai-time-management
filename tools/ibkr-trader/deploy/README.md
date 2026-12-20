@@ -17,11 +17,23 @@ The maintenance run verifies the original TLS name with Playwright through
 a temporary loopback-only connection on its disposable hosted runner. The
 existing restricted jump and operator keys are separate. No keys reach
 the browser process. Nothing changes on the host's HTTPS or SSH listeners.
-For routine checks, `RAD_LIVE_CHECK_RUNNER` can designate a trusted isolated
-ephemeral runner with Chromium system dependencies and the existing private
-DNS route. It receives no operator keys. Absent that label the ordinary
-hosted runner retains the HTTPS gate and cannot reach a private-only site.
-Do not restore public ingress to pass acceptance.
+For routine checks, the owner authorized the dedicated Rad Trader-only
+HTTPS CI route. Dispatch master with only `setup_https_check` selected
+and review the protected maintenance job. It compares the Caddy adapter
+output to ensure the existing HTTPS servers (including Ferry) do not change,
+adds one loopback-only TLS listener with the identical Rad Trader route
+and certificate name, validates rollback and anonymous/wrong-host denial,
+then installs a root-owned forced-command relay account using the existing
+deploy public key. The key forbids shell, arbitrary commands, PTY and all
+SSH forwarding. On routine master CI, the disposable runner uses that
+identity only, connects its local browser using the actual hostname and
+certificate, and checks the exact tested release. The operator key never
+reaches routine acceptance. No cloud or public listener is created.
+`RAD_LIVE_CHECK_RUNNER` may still designate a trusted private runner;
+otherwise a failed or missing relay fails acceptance rather than bypassing
+it. Do not restore public ingress to pass acceptance. Removing the
+dedicated relay authorization and marked Caddy block reverses the setup
+without affecting the regular deploy identity or broker runtime.
 
 ## Historical public setup (inapplicable to the private host)
 
