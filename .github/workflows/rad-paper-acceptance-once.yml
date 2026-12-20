@@ -12,7 +12,7 @@ jobs:
     if: github.repository_id == '1493607562' && github.ref == 'refs/heads/master' && (github.event_name == 'workflow_dispatch' || github.event_name == 'push')
     environment: rad-operator
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 12
     concurrency:
       group: rad-trader-oracle-production
       cancel-in-progress: false
@@ -30,7 +30,9 @@ jobs:
           tags: tag:rad-deploy
           log-mode: quiet
           use-cache: false
-      - name: Check actual Paper identity and integration with isolated ledger
+      - name: Install OCR on disposable runner only
+        run: command -v tesseract >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends tesseract-ocr)
+      - name: Check actual Paper and resolve verified native read-only setting
         env:
           RAD_DEPLOY_HOST: ${{ secrets.RAD_DEPLOY_HOST }}
           RAD_DEPLOY_JUMP_HOST: ${{ secrets.RAD_DEPLOY_JUMP_HOST }}
