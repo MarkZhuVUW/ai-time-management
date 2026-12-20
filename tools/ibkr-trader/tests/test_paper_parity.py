@@ -114,3 +114,139 @@ class PaperParityTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PaperParityScenarioTests(unittest.TestCase):
+    """Scenario matrix: unit (parse/merge), component (App history/Flex
+    boundary), integration (FlexSync worker with mocked Flex fetch)."""
+
+    # --- unit: parse variants ---
+    def test_empty_trades_section_is_available_with_zero_rows(self):
+        xml = statement("DU123").replace(
+            statement("DU123")[statement("DU123").index("<Trades>"):statement("DU123").index("</Trades>") + 9],
+            "<Trades></Trades>")
+        data = parse_flex(xml, "DU123")
+        self.assertEqual(data["trades"], [])
+        self.assertEqual(data["trades_windows"], [["2026-01-01", "2026-01-03"]])
+
+    def test_summary_rows_skipped_and_short_side_codes_normalized(self):
+        xml = statement("DU123").replace('buySell="BUY"', 'buySell="B"').replace(
+            "</Trades>", '<Trade accountId="DU123" symbol="TEST" levelOfDetail="SUMMARY"/></Trades>')
+        data = parse_flex(xml, "DU123")
+        self.assertEqual([t["side"] for t in data["trades"]], ["BUY", "SELL"])
+
+    def test_missing_execution_id_gets_stable_hash_and_dedupes(self):
+        xml = statement("DU123").replace(' ibExecID="e1"', "").replace(' tradeID="t1"', "")
+        with tempfile.TemporaryDirectory() as tmp:
+            store = PrivateHistory(tmp)
+            store.write("DU123", xml)
+            store.write("DU123", xml)
+            self.assertEqual(len(store.read("DU123")["trades"]), 2)
+
+    def test_conflicting_duplicate_trade_rejected_on_merge(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = PrivateHistory(tmp)
+            store.write("DU123", statement("DU123"))
+            changed = statement("DU123").replace('tradePrice="20"', 'tradePrice="21"')
+            with self.assertRaises(Rejected):
+                store.write("DU123", changed)
+
+    def test_partial_history_windows_coalesce_and_gap_remains_visible(self):
+        from rad.history_import import coalesce_windows
+        self.assertEqual(
+            coalesce_windows([["2026-01-01", "2026-01-03"], ["2026-01-04", "2026-01-05"],
+                              ["2026-02-01", "2026-02-02"]]),
+            [["2026-01-01", "2026-01-05"], ["2026-02-01", "2026-02-02"]])
+
+    # --- component: App history boundary, paper vs live switch ---
+    def test_app_history_mode_and_flex_isolation_on_account_switch(self):
+        from types import SimpleNamespace
+        from rad.server import App
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store = PrivateHistory(root / "history")
+            store.write("U123", statement("U123", symbol="LIVE"))
+            store.write("DU123", statement("DU123", symbol="PAPER"))
+            registry = AccountFlex(root / "flex", store)
+            broker = SimpleNamespace(account="DU123", paper=True,
+                                     history_identity=lambda: broker.account)
+            app = App(SimpleNamespace(broker=broker), "pw", "http://127.0.0.1",
+                      history_store=store, flex_sync=registry)
+            paper = app.history()
+            self.assertEqual(paper["mode"], "PAPER")
+            self.assertTrue(paper["paper"])
+            self.assertEqual({t["symbol"] for t in paper["trades"]}, {"PAPER"})
+            self.assertEqual(paper["flex_sync"]["status"], "not_configured")
+            app.configure_flex({"token": "paper-token-1", "query": "22"})
+            # Switch to live (logout/login): no paper trades or Flex config leak.
+            broker.account, broker.paper = "U123", False
+            live = app.history()
+            self.assertEqual(live["mode"], "LIVE")
+            self.assertEqual({t["symbol"] for t in live["trades"]}, {"LIVE"})
+            self.assertEqual(live["flex_sync"]["status"], "not_configured")
+            app.configure_flex({"token": "live-token-1", "query": "11"})
+            broker.account, broker.paper = "DU123", True
+            self.assertEqual(app.history()["flex_sync"]["query_id"], "22")
+
+    def test_app_history_without_login_is_empty_and_modeless(self):
+        from types import SimpleNamespace
+        from rad.server import App
+        with tempfile.TemporaryDirectory() as tmp:
+            store = PrivateHistory(Path(tmp) / "history")
+            broker = SimpleNamespace(account=None, paper=False,
+                                     history_identity=lambda: None)
+            app = App(SimpleNamespace(broker=broker), "pw", "http://127.0.0.1",
+                      history_store=store, flex_sync=AccountFlex(Path(tmp) / "f", store))
+            result = app.history()
+            self.assertIsNone(result["mode"])
+            self.assertEqual(result["trades"], [])
+            self.assertFalse(result["sync_enabled"])
+            with self.assertRaises(Rejected):
+                app.configure_flex({"token": "x-token-123", "query": "1"})
+
+    # --- integration: FlexSync worker with mocked Flex fetch ---
+    def test_worker_backfills_trades_after_recent_sync(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            xml = statement("DU123")
+            sync, store = PaperParityTests._sync(self, tmp, "DU123", xml)
+            sync.save({**sync.config, "next_due": 9999999999})
+            sync.run_work_once()
+            self.assertEqual(sync.config["trades_status"], "complete")
+            self.assertEqual(len(store.read("DU123")["trades"]), 2)
+
+    def test_trades_backfill_rate_limit_and_error_retry(self):
+        from rad.flex_sync import FlexFailure
+        with tempfile.TemporaryDirectory() as tmp:
+            sync, _ = PaperParityTests._sync(self, tmp, "DU123", statement("DU123"))
+            sync.fetch = Mock(side_effect=FlexFailure("flex_1018"))
+            self.assertFalse(sync.run_trades_once())
+            self.assertEqual(sync.config["trades_status"], "rate_limited")
+            sync.save({**sync.config, "trades_next_due": 0, "ranking_error": None})
+            sync.fetch = Mock(side_effect=OSError("down"))
+            self.assertFalse(sync.run_trades_once())
+            self.assertEqual(sync.config["trades_status"], "retry_pending")
+            sync.save({**sync.config, "trades_next_due": 0})
+            sync.fetch = Mock(return_value=statement("DU123"))
+            self.assertTrue(sync.run_trades_once())
+            self.assertEqual(sync.config["trades_status"], "complete")
+
+    def test_trades_backfill_multi_window_gap_scan(self):
+        # Account opened long before the latest statement: cursor walks back
+        # in bounded windows instead of one unbounded request.
+        with tempfile.TemporaryDirectory() as tmp:
+            xml = statement("DU123").replace('dateOpened="20260101"', 'dateOpened="20250101"')
+            sync, _ = PaperParityTests._sync(self, tmp, "DU123", xml)
+            calls = []
+            def fetch(token, query, **kw):
+                calls.append((kw.get("fd"), kw.get("td")))
+                return xml
+            sync.fetch = fetch
+            for _ in range(20):
+                sync.save({**sync.config, "trades_next_due": 0})
+                if not sync.run_trades_once():
+                    break
+                if sync.config["trades_status"] == "complete":
+                    break
+            self.assertEqual(sync.config["trades_status"], "complete")
+            self.assertGreater(len(calls), 1)
+            self.assertTrue(all(fd and td for fd, td in calls))

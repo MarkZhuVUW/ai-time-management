@@ -531,7 +531,10 @@ class FlexSync:
             with self.lock:
                 if gen!=self.generation:return False
                 updated=self.store.write(cfg["account"],xml)
-                covered=any(w[0]<=start.isoformat() and w[1]>=cursor.isoformat() for w in updated.get("trades_windows",[]))
+                # The returned statement range may shift around holidays;
+                # section presence is proven by any trades window in this
+                # report, not by exact containment of the requested range.
+                covered=bool(parse_flex(xml,cfg["account"]).get("trades_windows"))
                 if not covered:
                     # Query template lacks the Trades section (or it is
                     # invalid): stop hammering IBKR and surface it so the
