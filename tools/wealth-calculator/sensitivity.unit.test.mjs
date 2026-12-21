@@ -44,7 +44,7 @@ test("retirement alternatives preserve parameters, skip work years above 100",()
  assert.equal(p.fiWorkYears,98);
 });
 
-import {amountScale,plotColors} from "./site/chart-colors.mjs";
+import {amountScale,plotColors,seriesColor,signedColor} from "./site/chart-colors.mjs";
 
 test("same-side shades span the ramp even with a tie, close neighbours and an outlier",()=>{
  const amounts=[0,10,10,10.01,1000000,-10,-10.01,-1000000];
@@ -54,11 +54,18 @@ test("same-side shades span the ramp even with a tie, close neighbours and an ou
  assert.equal(new Set(amounts.map(color)).size,7);
  assert.equal(color(10.01),amountScale([10,10.01,1000000])(10.01));
  assert.notEqual(color(10),color(-10));
- const rows=plotColors([{values:[1,4,-3]},{values:[4,1,-3]}],true);
- assert.deepEqual(rows[0],rows[1].slice().reverse());
- assert.equal(rows[2][0],rows[2][1]);
+});
+test("categorical series keep their identity when ranks, signs and years change",()=>{
+ const sets=[{name:"A",values:[1,4,-3]},{name:"B",values:[4,1,-3]}];
+ const rows=plotColors(sets);
+ assert.deepEqual(rows,Array.from({length:3},()=>[seriesColor("A"),seriesColor("B")]));
+ assert.notEqual(rows[0][0],rows[0][1]);
+ assert.equal(new Set(["A","B","C","D"].map(name=>seriesColor(name))).size,4);
+ assert.deepEqual(plotColors([...sets].reverse()),rows.map(row=>[...row].reverse()));
  const crossing=sparkline([3,-1]);
- assert.match(crossing,/data-zero="" offset="0\.75"/);
- const tax=plotColors([{values:[0,10,11,-2],direction:-1}]);
- assert.deepEqual(tax.flat(),[0,-10,-11,2].map(amountScale([0,-10,-11,2])));
+ assert.doesNotMatch(crossing,/linearGradient|data-zero/);
+ assert.match(crossing,/stroke="light-dark\(/);
+ assert.equal(signedColor(1),signedColor(1000));
+ assert.notEqual(signedColor(1),signedColor(-1));
+ assert.equal(signedColor(0),amountScale([0])(0));
 });

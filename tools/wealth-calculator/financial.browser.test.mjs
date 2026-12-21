@@ -126,6 +126,8 @@ test("each independent mock profile through rendered UI: all route cards, asset/
     }
     await page.locator("#detailRoute").selectOption(String(i));
     const patterns=[0,1,2,3].map(j=>String(j===i?0:j===0?i:j));
+    assert.equal(await page.locator("#kpis .kpi[data-selected-route] .route-code").innerText(),routeDefs[i].id);
+    assert.equal(await page.locator("#kpis .kpi[data-selected-route]").count(),1);
     for(const container of ["#summaryChart","#taxComparison .tax-charts article:first-child","#kpis"]){
      const curves=await page.locator(container+" polyline").evaluateAll(nodes=>nodes.map(n=>[n.dataset.pattern,n.hasAttribute("stroke-dasharray")]));
      assert.deepEqual(curves,patterns.map(pattern=>[pattern,pattern!=="0"]),name+" selected route line patterns");
@@ -145,6 +147,10 @@ test("each independent mock profile through rendered UI: all route cards, asset/
     }
     const [asset,net,tax]=await Promise.all([chart(page,"#assetVisuals","年度正资产构成"),chart(page,"#assetVisuals","净资产与可动用金融资产"),chart(page,"#assetVisuals","累计投资税及税后 Super 供款")]);
     const ring=await chart(page,"#assetVisuals","正资产配置比例");
+    assert.equal(new Set(asset.colors[0]).size,asset.colors[0].length);
+    assert.ok(asset.colors.every(row=>JSON.stringify(row)===JSON.stringify(asset.colors[0])));
+    const assetColors=Object.fromEntries(asset.points.at(-1)[2].map(([label],j)=>[label,asset.colors.at(-1)[j]]));
+    if(Object.keys(point(asset,p.years)).some(k=>point(asset,p.years)[k]>0))assert.deepEqual(ring.colors,ring.points.map(([,label])=>assetColors[label]));
     const end=r.annual.at(-1);
     assert.equal(await page.locator("#kpis .kpi").nth(i).locator("[data-purchase-unfunded]").count(),end.purchaseFundingGap>0?1:0);
     for(const [y,row] of r.annual.entries()){

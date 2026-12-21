@@ -1,7 +1,7 @@
 import { power, annualInflation } from "./model.mjs";
 import { ticks as axisTicks, stack, stackOffsetDiverging, area, arc, pie } from "./d3-charts.mjs";
 import { scrubPlot } from "./chart-interaction.mjs";
-import { amountScale, plotColors, gradients } from "./chart-colors.mjs";
+import { signedColor, seriesColor, plotColors } from "./chart-colors.mjs";
 export { scrubPlot };
 
 const formatters = [0, 1].map(
@@ -176,7 +176,7 @@ export function renderChart(target, results, parameters, options) {
   const y = (value) => top + ((bottom - top) * (max - value)) / (max - min);
   const grid = axisTicks(min,max,4).map(value => {
     const position = y(value);
-    return `<line x1="${left}" x2="${width - right}" y1="${position}" y2="${position}" stroke="var(--line)"/>
+    return `<line x1="${left}" x2="${width - right}" y1="${position}" y2="${position}" stroke="${value===0?"var(--muted)":"var(--line)"}" stroke-width="${value===0?1.2:1}"/>
       <text x="${left - 7}" y="${position + 4}" text-anchor="end">${axisFormat.format(value)}</text>`;
   });
   const yearSpacing = Math.max(5, 5 * Math.ceil(40 / (x(5) - x(0))));
@@ -192,13 +192,12 @@ export function renderChart(target, results, parameters, options) {
         `<text x="${x(year)}" y="${height - 7}" text-anchor="middle">${year}年</text>`,
     );
   const colors = plotColors(sets);
-  const {defs,paint} = gradients(target.id,colors,x,sets);
   const lines = results.map((_, index) => {
     const series = values[index];
     const points = series
       .map((value, year) => `${x(year)},${y(value)}`)
       .join(" ");
-    return `<polyline ${dashAttribute(routePattern(index,selectedRoute))} points="${points}" fill="none" stroke="${paint(index)}" stroke-width="2.8"
+    return `<polyline ${dashAttribute(routePattern(index,selectedRoute))} points="${points}" fill="none" stroke="${colors[0][index]}" stroke-width="${index===selectedRoute?3.5:2.4}"
       stroke-linecap="round" stroke-linejoin="round"/>
       <circle data-snapshot-marker cx="${x(markerYear)}" cy="${y(series[markerYear])}" r="4"
       fill="${colors[markerYear][index]}" stroke="var(--surface)" stroke-width="1.5" visibility="${markerVisibility}"/>`;
@@ -224,7 +223,7 @@ export function renderChart(target, results, parameters, options) {
   const eventText=at=>[...events.get(at)].map(([name,ids])=>ids.join("/")+" "+name).join("、");
   const markers=[...events].map(([year])=>`<path data-event-marker d="M ${x(year)} ${top} v 7" stroke="var(--muted)" stroke-width="2"><title>${attribute(eventText(year))}</title></path>`).join("");
   const svg=`<svg viewBox="0 0 ${width} ${height}" fill="var(--muted)" font-size="11">
-    ${defs}<g>${grid.join("")}</g><g>${labels.join("")}</g><g>${markers}</g>
+    <g>${grid.join("")}</g><g>${labels.join("")}</g><g>${markers}</g>
     <path data-snapshot-marker d="M ${x(markerYear)} ${top} V ${bottom}" stroke="var(--muted)" stroke-dasharray="4 4" visibility="${markerVisibility}"/>
     <g>${lines.join("")}</g>${ends.draw(width-right,y,bottom)}</svg>`;
   const entries=plotEntries(sets);
@@ -255,7 +254,7 @@ export function renderOverview(elements, results, parameters, options) {
   updateContent(elements.kpis, results
     .map((route,j) => {
       const row = route.annual[year];
-      return `<article class="kpi" style="--route:${colors[year][j]}">
+      return `<article class="kpi" ${j===selectedRoute?'data-selected-route="true" aria-current="true"':""} style="--route:${colors[year][j]}">
       <h3><span class="route-code">${route.id}</span>${route.name}</h3>
       ${row.purchaseFundingGap>0?'<small class="muted" data-purchase-unfunded>购房款不足，仍按租房计算</small>':""}<strong>${display(row.total)}</strong>${sparkline(balances[j].values.slice(0,year+1),colors.slice(0,year+1).map(row=>[row[j]]),"万 "+currency,route.id,routePattern(j,selectedRoute))}
       <dl><div><dt>股票</dt><dd>${display(row.stock)}</dd></div>${row.housingCash>0?`<div><dt>购房预留现金</dt><dd>${display(row.housingCash)}</dd></div>`:""}
@@ -269,8 +268,7 @@ export function renderOverview(elements, results, parameters, options) {
 
 export function sparkline(values,colors=plotColors([{values}]),unit="",name="",index=0){
   const min=Math.min(...values),span=Math.max(1,Math.max(...values)-min),x=i=>2+116*i/Math.max(1,values.length-1);
-  const {defs,paint}=gradients("spark"+name,colors,x,[{values}]);
-  const svg=`<svg class="sparkline" viewBox="0 0 120 28">${defs}<polyline ${dashAttribute(index)} fill="none" stroke="${paint(0)}" stroke-width="2" points="${values.map((v,i)=>x(i)+","+(26-24*(v-min)/span)).join(" ")}"/></svg>`;
+  const svg=`<svg class="sparkline" viewBox="0 0 120 28"><polyline ${dashAttribute(index)} fill="none" stroke="${colors[0][0]}" stroke-width="2" points="${values.map((v,i)=>x(i)+","+(26-24*(v-min)/span)).join(" ")}"/></svg>`;
   return scrubPlot(name+" 净资产走势",unit,svg,seriesPoints(values.map((_,i)=>i),[["净资产",values]],x),{start:2,end:26,initial:values.length-1,colors,line:true,patternKey:index});
 }
 
@@ -296,7 +294,7 @@ function routeEnds(sets,font){
       rows[i].pos=Math.min(rows[i].pos,i===rows.length-1?bottom:rows[i+1].pos-font*1.25);
     }
     return rows.map(({pos,at,label})=>
-      `<path d="M${x+1} ${at} L${x+5} ${pos}" stroke="var(--muted)" /><text x="${x+6}" y="${pos+font*.35}" font-weight="700">${label}</text>`).join("");
+      `<path d="M${x+1} ${at} L${x+5} ${pos}" stroke="${label.length===1?seriesColor(label):"var(--muted)"}" /><text x="${x+6}" y="${pos+font*.35}" fill="${label.length===1?seriesColor(label):"var(--muted)"}" font-weight="700">${label}</text>`).join("");
   }
   return {margin,draw};
 }
@@ -312,14 +310,14 @@ function legend(names,colors,line=false,amounts=null,selectedRoute=0){
 }
 const frame=(name,unit,body)=>'<article class="analytic-card"><h3>'+name+'</h3><small>'+unit+'</small>'+body+'</article>';
 const series=(name,values,direction=1)=>({name,values,direction});
-export function analyticPlot(name,unit,sets,labels,selected,kind="line",{positions=null,compact=false,colors=plotColors(sets),routeKey=false,selectedRoute=0}={}){
+export function analyticPlot(name,unit,sets,labels,selected,kind="line",{positions=null,compact=true,colors=plotColors(sets),routeKey=false,selectedRoute=0}={}){
  const font=compact?14:11,ends=routeEnds(sets,font);
  const w=compact?360:480,h=225,l=compact?55:49,r=ends.margin,t=15,b=188,n=labels.length;
  const sum=(i,positive)=>sets.reduce((v,s)=>v+(positive?Math.max(0,s.values[i]):Math.min(0,s.values[i])),0);
  const vals=kind==="line"?sets.flatMap(s=>s.values):labels.flatMap((_,i)=>[sum(i,true),sum(i,false)]);
  const min=Math.min(0,...vals),max=Math.max(1,...vals),y=v=>t+(b-t)*(max-v)/(max-min);
  const continuous=kind==="line"||kind==="area",step=(w-l-r)/Math.max(1,n-(continuous?1:0)),x=i=>positions&&positions.at(-1)>positions[0]?l+(w-l-r)*(positions[i]-positions[0])/(positions.at(-1)-positions[0]):l+step*(i+(continuous?0:.5));
- const grid=axisTicks(min,max,4).map(v=>{return '<line x1="'+l+'" x2="'+(w-r)+'" y1="'+y(v)+'" y2="'+y(v)+'" stroke="var(--line)"/><text x="'+(l-5)+'" y="'+(y(v)+4)+'" text-anchor="end">'+axisNumber.format(v)+'</text>';}).join("");
+ const grid=axisTicks(min,max,4).map(v=>{return '<line x1="'+l+'" x2="'+(w-r)+'" y1="'+y(v)+'" y2="'+y(v)+'" stroke="'+(v===0?"var(--muted)":"var(--line)") +'" stroke-width="'+(v===0?1.2:1)+'"/><text x="'+(l-5)+'" y="'+(y(v)+4)+'" text-anchor="end">'+axisNumber.format(v)+'</text>';}).join("");
  const stride=compact?[1,2,5,10,20,25,50].find(step=>step>=(n-1)/5):Math.ceil(n/6);
  // Reserve the actual estimated label widths, including the end-aligned last label.
  const width=v=>[...String(v)].reduce((a,c)=>a+font*(c.charCodeAt(0)>255?1:.65),0);
@@ -331,22 +329,20 @@ export function analyticPlot(name,unit,sets,labels,selected,kind="line",{positio
  const ticks=labels.map((v,i)=>show(i)?'<text x="'+x(i)+'" y="207" text-anchor="'+(i===n-1?'end':'middle')+'">'+v+'</text>':"").join("");
  const cursor='<line data-snapshot-marker x1="'+x(selected)+'" x2="'+x(selected)+'" y1="'+t+'" y2="'+b+'" stroke="var(--muted)" stroke-dasharray="3 4"/>';
  const layers=kind==="line"?[]:stack().keys(sets.map((_,j)=>j)).value((i,j)=>kind==="area"?Math.max(0,sets[j].values[i]):sets[j].values[i]).offset(stackOffsetDiverging)(labels.map((_,i)=>i));
- const {defs,paint}=continuous?gradients(name,colors,x,sets):{defs:""};
  const areas=()=>layers.map((layer,j)=>{
    const path=area().x((_,i)=>x(i)).y0(v=>y(v[0])).y1(v=>y(v[1]))(layer);
-   return `<path class="segment" d="${path}" fill="${paint(j)}"><title>${sets[j].name}</title></path>`;
+   return `<path class="segment" d="${path}" fill="${colors[0][j]}"><title>${sets[j].name}</title></path>`;
  }).join("");
- const lines=()=>sets.map((s,j)=>`<polyline ${dashAttribute(routePattern(j,selectedRoute))} fill="none" stroke="${paint(j)}" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" points="${s.values.map((v,i)=>x(i)+','+y(v)).join(" ")}"/><circle class="segment" data-snapshot-marker cx="${x(selected)}" cy="${y(s.values[selected])}" r="4" fill="${colors[selected][j]}"><title>${s.name} ${format(s.values[selected],1)}</title></circle>`).join("");
+ const lines=()=>sets.map((s,j)=>`<polyline ${dashAttribute(routePattern(j,selectedRoute))} fill="none" stroke="${colors[0][j]}" stroke-width="${j===selectedRoute?3.5:2.4}" stroke-linecap="round" stroke-linejoin="round" points="${s.values.map((v,i)=>x(i)+','+y(v)).join(" ")}"/><circle class="segment" data-snapshot-marker cx="${x(selected)}" cy="${y(s.values[selected])}" r="4" fill="${colors[selected][j]}"><title>${s.name} ${format(s.values[selected],1)}</title></circle>`).join("");
  const bars=()=>labels.map((label,i)=>layers.map((layer,j)=>{
    const v=sets[j].values[i],[low,high]=layer[i],half=Math.min(16,step*.35);
    return `<rect class="segment" x="${x(i)-half}" y="${y(high)}" width="${half*2}" height="${Math.abs(y(low)-y(high))}" rx="1" fill="${colors[i][j]}"><title>${label} ${sets[j].name} ${format(v,1)}</title></rect>`;
  }).join("")).join("");
  const marks=kind==="area"?areas():kind==="line"?lines():bars();
- const svg='<svg viewBox="0 0 '+w+' '+h+'" fill="var(--muted)" font-size="'+(compact?14:11)+'">'+defs+'<g>'+grid+'</g><g>'+ticks+'</g>'+cursor+'<g>'+marks+'</g>'+(kind==='line'?ends.draw(w-r,y,b):'')+'</svg>';
+ const svg='<svg viewBox="0 0 '+w+' '+h+'" fill="var(--muted)" font-size="'+(compact?14:11)+'">'+'<g>'+grid+'</g><g>'+ticks+'</g>'+cursor+'<g>'+marks+'</g>'+(kind==='line'?ends.draw(w-r,y,b):'')+'</svg>';
  const key=!routeKey?legend(sets.map(s=>s.name),colors[selected],kind==="line",sets.map(s=>s.values[selected]),selectedRoute)
-  :'<div class="analytics-legend tax-key">'+sets.map((s,j)=>'<span><span>'+colors.map((row,i)=>
-    `<i title="${labels[i]}" style="background:${row[j]}"></i>`).join("")+'</span>'+s.name+'</span>').join("")+'</div>';
- return frame(name,unit+(routeKey?" · 色块从左至右为 "+labels.join("、"):""),scrubPlot(name,unit,svg,seriesPoints(labels,plotEntries(sets),x),{start:t,end:b,initial:selected,colors,line:kind==="line",patternKey:selectedRoute})+key);
+  :legend(sets.map(s=>s.name),colors[0]);
+ return frame(name,unit,scrubPlot(name,unit,svg,seriesPoints(labels,plotEntries(sets),x),{start:t,end:b,initial:selected,colors,line:kind==="line",patternKey:selectedRoute})+key);
 }
 function allocationRing(sets,colors,i,unit,label,centre,empty,compact=false){
  const vals=sets.map(s=>Math.max(0,s.values[i])),total=vals.reduce((a,b)=>a+b,0);
@@ -376,7 +372,7 @@ export function renderAssetAnalytics(target,route,parameters,views){
    return series(name,values,direction);
  };
 
- const colors=plotColors(assets,true);
+ const colors=plotColors(assets);
  updateContent(target, allocation(assets,colors[i],i,unit,value("total"),value("debt"),value("short"))
   +analyticPlot("年度正资产构成",unit,assets,labels,i,"area",{colors})
   +analyticPlot("净资产与可动用金融资产",unit,[make("净资产","total"),make("可动用金融资产","liquid")],labels,i)
@@ -434,7 +430,7 @@ export function renderCash(elements,results,year,parameters,views){
    const debit=series(cashUse(name,i),data.spent.map(row=>-row[i]||0),retained(i)?-1:1);
    return i===gap?[credit,...(debit.values.some(Boolean)?[debit]:[])]:[...(credit.values.some(Boolean)?[credit]:[]),debit];
  });
- const colors=plotColors(trend,true);
+ const colors=plotColors(trend);
  const uses=trend.filter(s=>s.values[year]<0);
  const sources=trend.filter((s,i)=>i<4||s.values[year]>0&&s.direction!==0);
  const selected=items=>items.map(item=>colors[year][trend.indexOf(item)]);
@@ -493,7 +489,7 @@ export function monthlyCsv(results, parameters, currency="NZD") {
 export function waterfallSteps(pairs){let running=0;const rows=pairs.map(([name,value])=>{const start=running;running+=value;return {name,value,start,end:running};});return [...rows,{name:"B−A 合计",value:running,start:0,end:running}];}
 export function waterfall(pairs,unit){
   const rows=waterfallSteps(pairs),max=Math.max(1,...rows.flatMap(r=>[Math.abs(r.start),Math.abs(r.end)])),x=v=>260+150*v/max;
-  const color=amountScale(rows.map(r=>r.value));
+  const color=signedColor;
   const svg='<svg viewBox="0 0 480 '+(rows.length*31+12)+'" fill="var(--muted)" font-size="11"><path d="M260 0 V'+rows.length*31+'" stroke="var(--line)"/>'+rows.map((r,i)=>'<text x="4" y="'+(i*31+19)+'">'+r.name+'</text><rect x="'+Math.min(x(r.start),x(r.end))+'" y="'+(i*31+5)+'" width="'+Math.abs(x(r.end)-x(r.start))+'" height="17" fill="'+color(r.value)+'"><title>'+format(r.value,1)+'</title></rect><text x="476" y="'+(i*31+19)+'" text-anchor="end">'+format(r.value,1)+'</text>').join("")+'</svg>';
   return frame("A/B 净资产差额瀑布图",unit,scrubPlot("A/B 差额归因瀑布图",unit,svg,
     rows.map((r,i)=>[i*31+13.5,r.name,[["差额",r.value],["累积",r.end]]]),{axis:"y",start:0,end:480,colors:rows.map(r=>[color(r.value)])}));

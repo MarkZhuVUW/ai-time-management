@@ -64,27 +64,24 @@ async function checkHeatmapContrast(page) {
  }
  assert.deepEqual([...themes].sort(),["dark","light"]);
 }
-async function checkLineColors(locator,direction){
- const report=await locator.evaluate((svg,direction)=>{
+async function checkLineColors(locator){
+ const report=await locator.evaluate(svg=>{
   const plot=svg.parentElement,data=JSON.parse(plot.dataset.scrub),curves=[...svg.querySelectorAll("polyline")];
   const legend=plot.nextElementSibling??plot.parentElement.nextElementSibling;
   const keys=legend.querySelectorAll("i[data-line]");
   const labels=[...svg.querySelectorAll("text[font-weight]")].map(t=>t.textContent);
   const matches=curves.every((line,j)=>{
-   const id=line.getAttribute("stroke").slice(5,-1);
-   const stops=svg.getElementById(id).querySelectorAll("stop:not([data-zero])");
-   const i=Number(svg.getAttribute("aria-valuenow"));
-   return stops.length===data.points.length && keys[j].dataset.line===String(j)
-    && getComputedStyle(keys[j]).backgroundColor===getComputedStyle(stops[i]).stopColor
-    && [...stops].every((stop,k)=>{
-      const [r,g,b]=getComputedStyle(stop).stopColor.match(/\d+/g).map(Number);
-      const v=direction*data.points[k][2][j][1];
-      return v>0?g>r&&g>b:v<0?r>g&&r>b:r===g&&g===b;
-    });
+   const color=line.getAttribute("stroke");
+   return keys[j].dataset.line===line.dataset.pattern
+    && data.colors.every(row=>row[j]===color)
+    && getComputedStyle(keys[j]).backgroundColor===getComputedStyle(line).stroke;
   });
-  return {matches,labels:labels.join("/").split("/").sort(),patterns:new Set(curves.map(line=>line.getAttribute("stroke-dasharray"))).size};
- },direction);
- assert.deepEqual(report,{matches:true,labels:["A","B","C","D"],patterns:4});
+  const solid=curves.filter(line=>!line.hasAttribute("stroke-dasharray"));
+  return {matches,distinct:new Set(curves.map(line=>getComputedStyle(line).stroke)).size,
+   labels:labels.join("/").split("/").sort(),patterns:new Set(curves.map(line=>line.getAttribute("stroke-dasharray"))).size,
+   selected:solid.length===1&&curves.every(line=>line===solid[0]||Number(line.getAttribute("stroke-width"))<Number(solid[0].getAttribute("stroke-width")))};
+ });
+ assert.deepEqual(report,{matches:true,distinct:4,labels:["A","B","C","D"],patterns:4,selected:true});
 }
 
 const cashPoints=(page,index=0)=>page.locator("#cashVisuals [data-scrub]").nth(index).evaluate(el=>JSON.parse(el.dataset.scrub).points);
@@ -271,14 +268,13 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
   assert.equal(new Set(summaryStyle.map(v=>v[1])).size,4);
   const taxStyle=await routeStyle(taxTrend.locator("polyline"));
   assert.equal(new Set(taxStyle.map(v=>v[0])).size,4);
-  assert.deepEqual(taxStyle.map(v=>v[1]),summaryStyle.map(v=>v[1]),"route patterns stay the same on red tax and green balance lines");
-  assert.notDeepEqual(taxStyle.map(v=>v[0]),summaryStyle.map(v=>v[0]));
-  await checkLineColors(page.locator("#summaryChart svg"),1);
-  await checkLineColors(taxTrend,-1);
+  assert.deepEqual(taxStyle,summaryStyle,"route colours and patterns stay consistent between net worth and tax");
+  await checkLineColors(page.locator("#summaryChart svg"));
+  await checkLineColors(taxTrend);
   assert.equal(await breakdown.evaluate(svg=>{
-    const marks=[...svg.querySelectorAll("rect")],keys=[...svg.closest("article").querySelectorAll(".tax-key i")];
-    return marks.length===28&&keys.length===28&&marks.every((mark,i)=>
-      getComputedStyle(mark).fill===getComputedStyle(keys[(i%7)*4+Math.floor(i/7)]).backgroundColor);
+    const marks=[...svg.querySelectorAll("rect")],keys=[...svg.closest("article").querySelectorAll(".analytics-legend i")];
+    return marks.length===28&&keys.length===7&&new Set(keys.map(key=>getComputedStyle(key).backgroundColor)).size===7&&marks.every((mark,i)=>
+      getComputedStyle(mark).fill===getComputedStyle(keys[i%7]).backgroundColor);
   }),true,"tax key represents each individual route and category");
 
   const initialMarker=await page.locator("#summaryChart circle").first().getAttribute("cx");
@@ -346,10 +342,7 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
     const values=data.points.at(-1)[2],rects=[...svg.querySelectorAll("rect")].slice(-values.length);
     return values.every(([name,value],i)=>{
       const rect=rects[i],actual=getComputedStyle(rect).fill;
-      const [r,g,b]=actual.match(/\d+/g).map(Number);
-      const neutral=!value||name.includes("非收入"),invest=/IBKR 定投|KiwiSaver|AU Super/.test(name);
-      const direction=neutral?r===g&&g===b:value>0||invest?g>r&&g>b:r>g&&r>b;
-      return direction&&rect.getAttribute("fill")===data.colors.at(-1)[i]
+      return rect.getAttribute("fill")===data.colors.at(-1)[i]
         &&getComputedStyle(plot.querySelectorAll(".plot-tip-row i")[i]).backgroundColor===actual;
     });
   }),true);
@@ -375,24 +368,16 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
    await page.locator("#themeToggle").click();
    themes.add(await page.locator("html").getAttribute("data-theme"));
    assert.equal(await focusedCash.evaluate(svg=>{
-     const parse=style=>style.match(/\d+/g).map(Number);
      const data=JSON.parse(svg.parentElement.dataset.scrub),rects=[...svg.querySelectorAll("rect")];
      const keys=[...svg.closest("article").querySelectorAll(".analytics-legend i")];
-     const at=Number(document.querySelector("#cashYear").value);
-     return data.points.every((point,i)=>{
-       const groups=[[],[]];
-       for(const [j,[name,value]] of point[2].entries()){
-         const mark=rects[i*keys.length+j],style=getComputedStyle(mark);
-         if(i===at&&getComputedStyle(keys[j]).backgroundColor!==style.fill)return false;
-         if(!value||name.includes("非收入"))continue;
-         const [r,g,b]=parse(style.fill),positive=value>0||/IBKR 定投|KiwiSaver|AU Super/.test(name);
-         if(!(positive?g>r&&g>b:r>g&&r>b)||parseFloat(style.strokeWidth)<1)return false;
-         groups[Number(positive)].push([Math.abs(value),r+g+b]);
-       }
-       return groups.every(group=>group.sort((a,b)=>a[0]-b[0]).every(([v,l],j,all)=>
-         j===0||(v===all[j-1][0]?l===all[j-1][1]:l<all[j-1][1])));
-     });
-   }),true,"larger flows are darker and every key matches its selected segment");
+     const expected=keys.map(key=>getComputedStyle(key).backgroundColor);
+     return new Set(expected).size===expected.length&&data.points.every((point,i)=>
+       point[2].every(([name,value],j)=>{
+        const mark=rects[i*keys.length+j],style=getComputedStyle(mark);
+        return style.fill===expected[j]&&mark.getAttribute("fill")===data.colors[i][j]
+         &&data.colors[i][j]===data.colors[0][j]&&parseFloat(style.strokeWidth)>=1;
+       }));
+   }),true,"fixed category colours match every bar segment and legend through theme changes");
   }
   assert.deepEqual([...themes].sort(),["dark","light"]);
 
@@ -755,8 +740,8 @@ test("staged UI: refresh, cross-tab state, full JSON export/import, personal def
   assert.equal(await fi.locator("#fiSnapshotYear").inputValue(),"5");assert.equal(await fi.locator("#fiCurrency").inputValue(),"USD");
   assert.match(await fi.locator("#fiSnapshot").innerText(),/第 5 年.*工作阶段/);
   const fiSlider=fi.getByRole("slider",{name:"对比年份"});
-  await checkLineColors(fi.locator("#fiCompareChart svg"),1);
-  await checkLineColors(fi.locator('#fiTaxComparison svg[aria-label="累计投资税走势"]'),-1);
+  await checkLineColors(fi.locator("#fiCompareChart svg"));
+  await checkLineColors(fi.locator('#fiTaxComparison svg[aria-label="累计投资税走势"]'));
   const assertRetirementCharts=await rememberChartNodes(fi,"#fiCompareChart, #fiChart, #fiVisuals, #fiTaxComparison");
   assert.equal(await fiSlider.getAttribute("max"),"12");
   await fiSlider.press("Home");assert.match(await fi.locator("#fiSnapshot").innerText(),/当前.*工作阶段/);

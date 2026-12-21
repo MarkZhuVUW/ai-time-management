@@ -1,6 +1,6 @@
 import {routeDefs,simulate} from "./model.mjs";
 import {updateContent,moneyScale,analyticPlot,scrubPlot} from "./view.mjs";
-import {amountScale,plotColors} from "./chart-colors.mjs";
+import {amountScale,plotColors,signedColor} from "./chart-colors.mjs";
 export const factors=[
  ["return","股票收益率",2,-95,100,"%"],
  ["housegrowth","新西兰房价增长",1,-30,30,"%"],
@@ -41,7 +41,7 @@ export function impactRanges(data,reference=1){return data.sweeps.map(s=>{const 
 function tornado(data,scale,unit,reference){
  const ranges=impactRanges(data,reference),extent=Math.max(1,...ranges.flatMap(r=>[Math.abs(scale(r.low)),Math.abs(scale(r.high))]));
  const x=v=>270+145*scale(v)/extent,name="龙卷风图 · "+routeDefs[reference].id+"−A";
- const color=amountScale(ranges.flatMap(r=>[r.low,r.high]));
+ const color=signedColor;
  const svg='<svg viewBox="0 0 480 180" font-size="11" fill="var(--muted)"><path d="M270 0 V175" stroke="var(--line)"/>'+ranges.map((r,i)=>'<text x="4" y="'+(i*34+21)+'">'+r.label+'</text><rect x="'+x(r.low)+'" y="'+(i*34+5)+'" width="'+(270-x(r.low))+'" height="20" fill="'+color(r.low)+'"><title>'+scale(r.low).toFixed(1)+'</title></rect><rect x="270" y="'+(i*34+5)+'" width="'+(x(r.high)-270)+'" height="20" fill="'+color(r.high)+'"><title>'+scale(r.high).toFixed(1)+'</title></rect><text x="475" y="'+(i*34+21)+'" text-anchor="end">'+(scale(r.high-r.low)).toFixed(1)+'</text>').join("")+'</svg>';
  const points=ranges.map((r,i)=>[i*34+15,r.label,[["下限",scale(r.low)],["上限",scale(r.high)],["区间宽度",scale(r.high-r.low)]]]);
  return '<article class="analytic-card"><h3>'+name+' 差额变化</h3><small>'+unit+' · 相对于基准的变动，范围为所有离散测试点</small>'
@@ -58,11 +58,11 @@ export function drawSensitivity(target,analysis,p,views,year){
  const charts='<div class="analytics-grid stress-charts">'+data.sweeps.map(s=>{
   const sets=routeDefs.map((r,i)=>({name:r.id,values:s.rows.map(row=>sc(row.totals[i]))}));
   const colors=plotColors(sets);
-  const plot=analyticPlot(s.label+" · 四路线净资产",unit,sets,s.rows.map(r=>num(r.value,s.unit)),s.rows.findIndex(r=>r.value===s.base),"line",{positions:s.rows.map(r=>r.value),colors});
+  const plot=analyticPlot(s.label+" · 四路线净资产",unit,sets,s.rows.map(r=>num(r.value,s.unit)),s.rows.findIndex(r=>r.value===s.base),"line",{positions:s.rows.map(r=>r.value),colors,selectedRoute:views.detailRoute??0});
   const winners=s.rows.map((r,i)=>'<span style="border-color:'+colors[i][r.totals.indexOf(Math.max(...r.totals))]+'">'+num(r.value,s.unit)+'<b>'+r.winner+'</b></span>').join("");
   return plot.replace("</article>",'<div class="winner-strip" aria-label="离散测试点领先路线">'+winners+'</div></article>');
  }).join("")+[1,2,3].map(i=>tornado(data,sc,unit,i)).join("")+'</div>';
- updateContent(target, '<p class="muted">第 '+year+' 年 · 万 '+views.currency+(views.real?' · 今天购买力':' · 名义金额')+'。独立改变单项；联合矩阵同时改变两项。绿为正值，红为负值，金额绝对值越大颜色越深。矩阵显示各路线相对 A 的净资产差额。</p>'+charts+heat("股票 × 房价 · B−A",data.housing,data.returns,data.matrix,"%","%",p.housegrowth,p.return)+[0,1].map(i=>heat("澳洲薪资提升 × 待业 · "+routeDefs[i+2].id+"−A",data.uplift,data.gaps,data.auMatrix.map(row=>row.map(c=>c[i])),"%","个月",p.auuplift,p.gap)).join("")+'<h3>单因素压力测试</h3><p class="muted">领先方案变化表示测试点发生排名反转；不保证区间内只有一个交点。</p>'+rank.map((s,i)=>{
+ updateContent(target, '<p class="muted">第 '+year+' 年 · 万 '+views.currency+(views.real?' · 今天购买力':' · 名义金额')+'。独立改变单项；联合矩阵同时改变两项。路线颜色固定；矩阵采用绿正红负、深浅表示差额大小，数值为相对 A 的净资产差额。</p>'+charts+heat("股票 × 房价 · B−A",data.housing,data.returns,data.matrix,"%","%",p.housegrowth,p.return)+[0,1].map(i=>heat("澳洲薪资提升 × 待业 · "+routeDefs[i+2].id+"−A",data.uplift,data.gaps,data.auMatrix.map(row=>row.map(c=>c[i])),"%","个月",p.auuplift,p.gap)).join("")+'<h3>单因素压力测试</h3><p class="muted">领先方案变化表示测试点发生排名反转；不保证区间内只有一个交点。</p>'+rank.map((s,i)=>{
  const spread=Math.max(...s.changes)-Math.min(...s.changes);
  return '<details class="data-disclosure sensitivity-factor"'+(expanded[i]?' open':'')+'><summary>'+s.label+' · 领先 '+s.winners.join(' → ')+' · B−A 变动范围 '+value(spread)+'</summary><div class="table-scroll"><table><thead><tr><th>假设</th><th>A</th><th>B</th><th>C</th><th>D</th><th>领先</th></tr></thead><tbody>'+s.rows.map(r=>'<tr '+(Math.abs(r.value-s.base)<1e-8?'data-baseline="true"':'')+'><th>'+num(r.value,s.unit)+'</th>'+r.totals.map(v=>'<td>'+value(v)+'</td>').join('')+'<td>'+r.winner+'</td></tr>').join('')+'</tbody></table></div></details>';
  }).join(''));

@@ -1,4 +1,4 @@
-// Signed display amounts only. The ledger and the values read out by the plots stay unchanged.
+// Diverging scale for signed sensitivity matrices only. Values are unchanged.
 // Each ramp runs from small to large. Both ends clear 3:1 against their theme's surface.
 const neutral = "#767676";
 const ramps = [
@@ -24,29 +24,53 @@ export function amountScale(values) {
   return value => colors.get(value);
 }
 
-// Composition charts compare parts at one date. Trends compare every plotted date.
-export function plotColors(sets, composition=false) {
-  const rows = sets[0].values.map((_,i) => sets.map(s => s.values[i]*(s.direction??1)));
-  const scale = composition ? null : amountScale(rows.flat());
-  return rows.map(row => row.map(scale ?? amountScale(row)));
-}
 
-// User-space coordinates also work for a horizontal line and irregular sample spacing.
-export function gradients(name, colors, x, sets) {
-  const key = "shade-" + name.replace(/[^\p{L}\d]/gu,"");
-  const last = colors.length-1, span=x(last)-x(0);
-  const defs = colors[0].map((_,j) => {
-    const offset = i => span ? (x(i)-x(0))/span : 0;
-    const values = sets[j].values;
-    const stops = colors.map((row,i) => {
-      const start=values[i-1], end=values[i];
-      // Change hue where the segment actually crosses zero, even on a steep loss.
-      const zero = start*end<0
-        ? `<stop data-zero="" offset="${offset(i-1)+(offset(i)-offset(i-1))*start/(start-end)}" stop-color="${neutral}"/>`
-        : "";
-      return zero+`<stop offset="${offset(i)}" stop-color="${row[j]}"/>`;
-    }).join("");
-    return `<linearGradient id="${key}-${j}" gradientUnits="userSpaceOnUse" x1="${x(0)}" x2="${x(0)+(span||1)}">${stops}</linearGradient>`;
-  });
-  return {defs:"<defs>"+defs.join("")+"</defs>", paint:j => `url(#${key}-${j})`};
+// Categorical colours never change with year, magnitude, rank, sign or selection.
+// A darker ink on light surfaces and a brighter ink on dark surfaces meet 3:1.
+const palette = [
+ ["#2458B8","#80B4FF"], // blue
+ ["#A75504","#FFB45B"], // amber
+ ["#007F79","#5BDAC8"], // teal
+ ["#7243BA","#BD9BFF"], // violet
+ ["#287A3E","#7EDB8F"], // green
+ ["#AD3156","#FF8FAE"], // rose
+ ["#52657B","#A6B8D0"], // slate
+ ["#B22B2D","#FF8B86"], // red
+ ["#00779B","#79D6F3"], // cyan
+ ["#707817","#C8D771"], // olive
+ ["#9D5C27","#E4AD80"], // ochre
+ ["#B14612","#FFA178"], // orange
+ ["#844184","#E6A0E3"], // plum
+ ["#526389","#B2AFFF"], // periwinkle
+ ["#016D49","#60D7A0"], // jade
+ ["#705627","#E2CA8C"], // sand
+];
+const category = [
+ [["A","IBKR / 股票","IBKR 定投","股票投资税（FIF / CGT / 股息）","净资产"],0],
+ [["B","当地房产","房贷还款","AU Super 供款税"],1],
+ [["C","KiwiSaver","NZ 退休金投资税","可动用金融资产","可动用资产"],2],
+ [["D","AU Super","AU Super 投资税"],3],
+ [["税前工资","税后供款"],4],
+ [["中国资产","生活及一次性支出","Division 293"],5],
+ [["购房预留现金","未融资缺口（非收入）"],6],
+ [["税费","工资税及 ACC","投资税","未融资缺口"],7],
+ [["房租收入"],8],
+ [["其他收入"],9],
+ [["Division 296"],10],
+ [["房租及持房成本"],11],
+ [["回补缺口"],12],
+ [["IBKR 提款"],13],
+ [["雇主退休金供款"],14],
+ [["税费退回"],15],
+];
+const indices = new Map(category.flatMap(([names,index])=>names.map(name=>[name,index])));
+export function seriesColor(name,index=0) {
+ const [light,dark]=palette[indices.get(name)??index%palette.length];
+ return `light-dark(${light},${dark})`;
 }
+export function plotColors(sets) {
+ const colors=sets.map((s,i)=>seriesColor(s.name,i));
+ return sets[0].values.map(()=>colors);
+}
+// For a waterfall or tornado, length encodes size; hue encodes only direction.
+export const signedColor=value=>value===0?neutral:seriesColor(value>0?"税前工资":"投资税");
