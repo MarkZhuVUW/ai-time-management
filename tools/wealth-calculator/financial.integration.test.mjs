@@ -299,17 +299,24 @@ test("monthly cash allocation separates deposits, withdrawals and unfunded bills
  close(flows.spent[1][10],100,"six monthly deposits spread across the full year");
  close(flows.received[1][10],50,"six monthly withdrawals remain visible as income source");
  close(flows.annual[1][10],-50,"signed net is available but never used for pie");
+ const {monthlyInvestmentData}=await import("./site/view.mjs");
  const target={cashVisuals:{}};
- renderCash(target,[mixed],1,p,{currency:"NZD",real:false,detailRoute:0});
- assert.match(target.cashVisuals.innerHTML,/IBKR 定投 <b>100\.0 · 50\.0%/);
- assert.match(target.cashVisuals.innerHTML,/IBKR 提款 <b>50\.0/);
- assert.match(target.cashVisuals.innerHTML,/支出及投入合计 <b>200\.0/);
- assert.match(target.cashVisuals.innerHTML,/收入及提款合计 <b>200\.0/);
- const {seriesColor}=await import("./site/chart-colors.mjs");
- for(const name of ["IBKR 定投","IBKR 提款","生活及一次性支出"]){
-  assert.ok(target.cashVisuals.innerHTML.includes('background:'+seriesColor(name)+'"></i>'+name));
- }
- assert.equal(new Set(["IBKR 定投","IBKR 提款","生活及一次性支出"].map(name=>seriesColor(name))).size,3);
+ const pos={...mixed,months:mixed.months.map((m,i)=>({...m,kiwiIn:20,auIn:30,kiwiPension:i===11?10:0,superPension:i===11?50:0}))};
+ const series=monthlyInvestmentData(pos,p,{currency:"NZD",real:false});
+ assert.deepEqual(series.accounts.map(s=>s.values[1]),[200,20,30]);
+ assert.equal(series.total.values[1],250);
+ assert.deepEqual(series.accounts.map(s=>s.values[12]),[-100,10,-20]);
+ assert.equal(series.total.values[12],-110);
+ assert.equal(series.total.values[0],0);
+ renderCash(target,[pos],1,p,{currency:"NZD",real:false,detailRoute:0,cashMonth:1});
+ assert.match(target.cashVisuals.innerHTML,/净投资合计 <strong>250\.0/);
+ assert.match(target.cashVisuals.innerHTML,/IBKR <b>200\.0 · 80\.0%/);
+ assert.match(target.cashVisuals.innerHTML,/data-axis="ring"/);
+ renderCash(target,[pos],1,p,{currency:"NZD",real:false,detailRoute:0,cashMonth:12});
+ assert.match(target.cashVisuals.innerHTML,/净投资合计 <strong>-110\.0/);
+ assert.match(target.cashVisuals.innerHTML,/data-axis="y"/);
+ assert.match(target.cashVisuals.innerHTML,/负值表示净提款/);
+ assert.doesNotMatch(target.cashVisuals.innerHTML,/税前工资|生活及一次性支出/);
 });
 
 test("categorical chart palette separates all cash, asset, route and tax categories with 3:1 contrast in both themes",async()=>{
@@ -326,7 +333,7 @@ test("categorical chart palette separates all cash, asset, route and tax categor
  const [tax,breakdown]=plots(taxComparisonMarkup([route],{years:1},options));
  const colors=Object.fromEntries(trend.points[1][2].map(([name],j)=>[name,trend.colors[1][j]]));
  const neutral=amountScale([0])(0);
- assert.equal(colors["未融资缺口（非收入）"],seriesColor("未融资缺口（非收入）"));
+ assert.deepEqual(Object.keys(colors),["净投资合计","IBKR","KiwiSaver","AU Super"]);
  assert.equal(new Set(Object.values(colors)).size,Object.keys(colors).length);
  assert.deepEqual(trend.colors[0],trend.colors[1]);
  assert.deepEqual(ring.colors,ring.points.map(([,name])=>colors[name]));
@@ -351,6 +358,24 @@ test("categorical chart palette separates all cash, asset, route and tax categor
    assert.ok(contrast(shades[0],shades.at(-1))>=3,mode+" small vs large");
    for(const color of [...shades,...[...categorical,neutral].map(themed)]){
     for(const surface of surfaces)assert.ok(contrast(color,surface)>=3,[color,surface,contrast(color,surface)].join(" "));
+   }
+  }
+ }
+});
+
+test("monthly net investment series reconcile real engine deposits and withdrawals for every route and currency",async()=>{
+ const {monthlyInvestmentData}=await import("./site/view.mjs");
+ const p=ready({years:3,move:6,sellAU:6,sellNZ:6},fictional);
+ for(const route of routeDefs){
+  const r=simulate(p,route);
+  for(const real of [false,true])for(const [currency,factor] of [["NZD",1],["AUD",1/p.fx],["USD",p.usdfx],["RMB",p.rmbfx]]){
+   const {accounts,total}=monthlyInvestmentData(r,p,{currency,real});
+   assert.equal(total.values.length,p.years*12+1);
+   for(const [i,m] of r.months.entries()){
+    const f=factor/(real?(1+(p.inflation??2)/100)**m.year:1);
+    const expected=[m.dca,m.kiwiIn-m.kiwiPension,m.auIn-m.superPension];
+    for(const [j,v] of expected.entries())close(accounts[j].values[i+1],v*f,"month/account "+i+"/"+j);
+    close(total.values[i+1],expected.reduce((s,v)=>s+v,0)*f,"monthly total");
    }
   }
  }

@@ -247,6 +247,7 @@
               </div>
               <input type="range" id="cashYear" min="0" max="0" step="1" value="0" disabled />
               <div class="year-slider-endpoints"><span>第 0 年（当前）</span><span data-year-max>—</span></div>
+              <label class="control cash-month-control" for="cashMonth">月份<select id="cashMonth" disabled></select></label>
             </div>
             <label class="control" for="currency"
               >全局币种
@@ -270,7 +271,7 @@
         <div class="section-heading"><div><h2 id="cash-heading">现金流</h2></div>
           <label class="control" for="cashRoute">查看路线<select id="cashRoute"></select></label>
         </div>
-        <p class="muted">按所选年份实际月度现金流合计后除以 12。环图仅展示支出及投入占比。每项类别使用固定颜色，不随金额或年份改变。环图按类别占比显示，逐年图零线上方是现金来源，下方是支出与投入；未融资缺口不是收入，回补缺口为支出。税费包含工资、IBKR 及供款税；退休账户内部投资税仍在年度资产税图中。卖房回款、购房本金及 KiwiSaver 转 AU Super 等资产内部划转不重复计入。</p>
+        <p class="muted">每月净投资额 = IBKR 实际净投入 + KiwiSaver 净供款 + AU Super 净供款（含雇主和个人供款，扣除实际提款）。使用模型当月已扣相关现金税费后的资金流；不计市场涨跌、未实现收益及资产内部划转。选年份和月份查看当月分配，下面显示整个模拟期逐月变化。</p>
         <div id="cashVisuals" class="analytics-grid"></div>
       </section>
 

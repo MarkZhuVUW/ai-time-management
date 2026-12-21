@@ -1,6 +1,8 @@
 import {testParameters} from "./test-fixtures.mjs";
 import {simple} from "./financial.mock.mjs";
 import {automaticParameters} from "./site/parameters.mjs";
+import {simulate as investmentSimulation,routeDefs as investmentRoutes} from "./site/model.mjs";
+import {calculationReadiness as investmentReadiness} from "./site/parameters.mjs";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {createServer} from "node:http";
@@ -85,6 +87,21 @@ async function checkLineColors(locator){
 }
 
 const cashPoints=(page,index=0)=>page.locator("#cashVisuals [data-scrub]").nth(index).evaluate(el=>JSON.parse(el.dataset.scrub).points);
+async function verifyInvestmentMonth(page){
+ const state=await saved(page),p=investmentReadiness(state.parameters).parameters,views=state.views;
+ const month=views.cashYear===0?0:(views.cashYear-1)*12+views.cashMonth;
+ const rows=investmentSimulation(p,investmentRoutes[views.detailRoute]).months;
+ const m=rows[month-1],factor=({NZD:1,AUD:1/p.fx,RMB:p.rmbfx,USD:p.usdfx})[views.currency]/(views.real&&m?(1+(p.inflation??2)/100)**m.year:1);
+ const components=m?[m.dca,m.kiwiIn-m.kiwiPension,m.auIn-m.superPension]:[0,0,0];
+ const amounts=components.map(v=>v*factor),total=amounts.reduce((a,b)=>a+b,0);
+ const actual=Object.fromEntries((await cashPoints(page,1))[month][2]);
+ for(const [name,value] of [["净投资合计",total],...["IBKR","KiwiSaver","AU Super"].map((name,j)=>[name,amounts[j]])]){
+  assert.ok(Math.abs(actual[name]-value)<1e-7*Math.max(1,Math.abs(value)),name+" actual monthly net investment");
+ }
+ const headline=Number((await page.locator("#cashVisuals .investment-total strong").textContent()).replaceAll(",",""));
+ assert.ok(Math.abs(headline-total)<=.0500001);
+ return actual;
+}
 const upload=async(page,value)=>{await selectView(page,"compare");await page.locator("#load").setInputFiles({name:"settings.json",mimeType:"application/json",buffer:Buffer.from(JSON.stringify(value))});};
 
 test("automatic assumptions and visible cash flow/details survive editing, legacy import, navigation and reload",{timeout:120000},async()=>{
@@ -241,7 +258,7 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
    assert.equal(await allocation.locator("span").filter({hasText:"KiwiSaver"}).count(),1);
    assert.equal(await allocation.locator("span").filter({hasText:"AU Super"}).count(),1);assert.doesNotMatch(await page.locator("#assetVisuals").innerHTML(),/NaN|Infinity|undefined/);assert.equal(await page.locator("#fxHeading").isVisible(),true);assert.equal(await page.locator("#currency").isVisible(),true);
    assert.equal((await page.locator("#assetVisuals svg polyline").first().getAttribute("points")).split(" ").length,years+1);
-   assert.deepEqual(await page.locator("#cashRoute option").evaluateAll(xs=>xs.map(x=>x.textContent[0])),["A","B","C","D"]);assert.equal(await page.locator("#cashVisuals [data-axis=ring]").count(),1);assert.equal((await cashPoints(page,1)).length,years+1);assert.equal(await page.locator("#cash table").count(),0);
+   assert.deepEqual(await page.locator("#cashRoute option").evaluateAll(xs=>xs.map(x=>x.textContent[0])),["A","B","C","D"]);assert.equal(await page.locator("#cashVisuals [data-axis=ring],#cashVisuals [data-axis=y]").count(),1);assert.equal((await cashPoints(page,1)).length,years*12+1);assert.equal(await page.locator("#cash table").count(),0);
    assert.ok(!/NaN|undefined|Infinity/.test(await page.locator("#cashVisuals").innerText()+await page.locator("#assetVisuals").innerText()));
    await selectView(page,"compare");
   };
@@ -309,40 +326,41 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
   await inflation.fill("21");assert.equal(await inflation.getAttribute("aria-invalid"),"true");
   assert.equal((await saved(page)).parameters.inflation,3);
   await inflation.fill(previousInflation);
-  // Ring inspection exposes only the selected month's spending slices and
-  // shares, never salary, withdrawal or newly unfunded costs in its denominator.
+  // Actual month investment allocation; positive-only data use a donut and
+  // negative net withdrawals use a signed bar. Both share the original cursor UX.
   const firstCash=page.locator("#cashVisuals svg").first(),ringPoints=await cashPoints(page);
-  assert.ok(ringPoints.length>0&&ringPoints.every(([,name])=>!/税前工资|工资收入|提款|非收入/.test(name)));
+  const isRing=await firstCash.locator("..").getAttribute("data-axis")==="ring";
+  assert.ok(ringPoints.length>0&&ringPoints.every(([,name])=>/IBKR|KiwiSaver|AU Super|当月无净投入/.test(name)));
   await firstCash.press("End");
   assert.ok((await firstCash.getAttribute("aria-valuetext")).startsWith(ringPoints.at(-1)[1]));
   const cashRingTip=firstCash.locator("..").locator(".plot-scrub-tip");assert.equal(await cashRingTip.isVisible(),true);
   assert.equal(await firstCash.evaluate(svg=>{
     const plot=svg.closest("[data-scrub]"),data=JSON.parse(plot.dataset.scrub);
-    const paths=[...svg.querySelectorAll("path[transform]")];
-    const match=paths.every((path,i)=>path.getAttribute("fill")===data.colors[i]&&path.querySelector("title").textContent===data.points[i][1]);
+    const sample=document.createElement("i");
+    sample.style.background=data.axis==="ring"?data.colors.at(-1):data.colors.at(-1)[0];
     const tipColor=plot.querySelector(".plot-tip-row i").style.backgroundColor;
-    const sample=document.createElement("i");sample.style.background=data.colors.at(-1);
-    return match&&tipColor===sample.style.backgroundColor;
+    return tipColor===sample.style.backgroundColor;
   }),true);
-
-  assert.equal(await cashRingTip.locator(".plot-tip-row").count(),2);
-  assert.equal(await firstCash.evaluate(svg=>{
+  if(isRing&&await firstCash.locator("path.segment").count()){
+   assert.equal(await cashRingTip.locator(".plot-tip-row").count(),2);
+   assert.equal(await firstCash.evaluate(svg=>{
     const marker=svg.querySelector(".plot-scrub-dots circle"),slice=[...svg.querySelectorAll("path.segment")].at(-1);
     return slice.isPointInFill(new DOMPoint(marker.cx.baseVal.value-80,marker.cy.baseVal.value-80));
-  }),true,"keyboard marker identifies the exact ring slice even when categories are omitted");
-  await firstCash.press("Escape");
-  assert.equal(await firstCash.locator(".plot-scrub-dots").getAttribute("visibility"),"hidden");
+   }),true,"keyboard marker identifies the exact investment ring slice");
+  }else assert.equal(await cashRingTip.locator(".plot-tip-row").count(),1);
+  await firstCash.press("Escape");assert.equal(await firstCash.locator(".plot-scrub-dots").getAttribute("visibility"),"hidden");
+  await verifyInvestmentMonth(page);
   // Retain the many-series keyboard/scroll regression on the monthly timeline.
   const focusedCash=page.locator("#cashVisuals svg").nth(1);
-  await focusedCash.press("End");assert.match(await focusedCash.getAttribute("aria-valuetext"),/^6年.*税费/);
+  await focusedCash.press("End");assert.match(await focusedCash.getAttribute("aria-valuetext"),/^第 6 年.*净投资合计/);
   const tip=focusedCash.locator("..").locator(".plot-scrub-tip");assert.equal(await tip.isVisible(),true);
   assert.equal(await tip.locator(".plot-tip-row").count(),(await cashPoints(page,1)).at(-1)[2].length);
   assert.equal(await focusedCash.evaluate(svg=>{
     const plot=svg.closest("[data-scrub]"),data=JSON.parse(plot.dataset.scrub);
-    const values=data.points.at(-1)[2],rects=[...svg.querySelectorAll("rect")].slice(-values.length);
+    const values=data.points.at(-1)[2],curves=[...svg.querySelectorAll("polyline")];
     return values.every(([name,value],i)=>{
-      const rect=rects[i],actual=getComputedStyle(rect).fill;
-      return rect.getAttribute("fill")===data.colors.at(-1)[i]
+      const curve=curves[i],actual=getComputedStyle(curve).stroke;
+      return curve.getAttribute("stroke")===data.colors.at(-1)[i]
         &&getComputedStyle(plot.querySelectorAll(".plot-tip-row i")[i]).backgroundColor===actual;
     });
   }),true);
@@ -354,7 +372,7 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
     svg.dispatchEvent(new PointerEvent("pointerout",{bubbles:true,pointerType:"mouse",relatedTarget:document.body}));
   });
   assert.equal(await tip.isVisible(),true);
-  assert.match(await focusedCash.getAttribute("aria-valuetext"),/^6年.*税费/);
+  assert.match(await focusedCash.getAttribute("aria-valuetext"),/^第 6 年.*净投资合计/);
   assert.equal(await tip.evaluate(el=>{const r=el.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth+1&&r.top>=0&&r.bottom<=innerHeight+1;}),true);
   assert.equal(await page.locator("#cashVisuals").evaluate(el=>document.documentElement.scrollWidth<=innerWidth+1&&[...el.querySelectorAll("svg")].every(svg=>svg.getBoundingClientRect().right<=el.getBoundingClientRect().right+1)),true);
   if(process.env.WEALTH_AUDIT_SCREENSHOTS)await page.screenshot({path:process.env.WEALTH_AUDIT_SCREENSHOTS+"/cash-chart-touch.png"});
@@ -368,22 +386,18 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
    await page.locator("#themeToggle").click();
    themes.add(await page.locator("html").getAttribute("data-theme"));
    assert.equal(await focusedCash.evaluate(svg=>{
-     const data=JSON.parse(svg.parentElement.dataset.scrub),rects=[...svg.querySelectorAll("rect")];
+     const data=JSON.parse(svg.parentElement.dataset.scrub),curves=[...svg.querySelectorAll("polyline")];
      const keys=[...svg.closest("article").querySelectorAll(".analytics-legend i")];
      const expected=keys.map(key=>getComputedStyle(key).backgroundColor);
-     return new Set(expected).size===expected.length&&data.points.every((point,i)=>
-       point[2].every(([name,value],j)=>{
-        const mark=rects[i*keys.length+j],style=getComputedStyle(mark);
-        return style.fill===expected[j]&&mark.getAttribute("fill")===data.colors[i][j]
-         &&data.colors[i][j]===data.colors[0][j]&&parseFloat(style.strokeWidth)>=1;
-       }));
-   }),true,"fixed category colours match every bar segment and legend through theme changes");
+     return new Set(expected).size===4&&expected.length===4&&curves.every((curve,j)=>
+      getComputedStyle(curve).stroke===expected[j]&&data.colors.every(row=>row[j]===curve.getAttribute("stroke")));
+   }),true,"fixed category colours match every net investment line and legend through theme changes");
   }
   assert.deepEqual([...themes].sort(),["dark","light"]);
 
   await cashSlider.press("Home");
   assert.match(await page.locator("#cashVisuals").innerText(),/第 0 年/);assert.ok((await cashPoints(page)).every(p=>p[2].every(([,v])=>v===0)));
-  await waitSaved(page,"cashYear",0);
+  await waitSaved(page,"cashYear",0);assert.equal(await page.locator("#cashMonth").isDisabled(),true);
   await cashSlider.press("End");
   assert.equal(await cashSlider.inputValue(),"6");
   assert.equal(await page.locator("#cashVisuals svg").first().isVisible(),true);
@@ -391,16 +405,23 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
   await page.locator("#cashRoute").selectOption("1");
   await waitSaved(page,"detailRoute",1);
   assert.match(await page.locator("#cashVisuals .analytic-card h3").first().innerText(),/· B · 第 2 年/);
-  const timeline=Object.fromEntries((await cashPoints(page,1))[2][2]),allocation=await cashPoints(page);
-  for(const [,name,entries] of allocation)assert.ok(Math.abs(Object.fromEntries(entries).金额+timeline[name])<1e-8);
-  const sum=allocation.reduce((a,p)=>a+Object.fromEntries(p[2]).金额,0);
-  for(const [,name,entries] of allocation){const value=Object.fromEntries(entries);assert.equal(value.占比,(100*value.金额/sum).toFixed(1)+"%");}
+  await page.locator("#cashMonth").selectOption("3");
+  await waitSaved(page,"cashMonth",3);
+  const timeline=await verifyInvestmentMonth(page),allocation=await cashPoints(page);
+  assert.match(await page.locator("#cashVisuals .analytic-card h3").first().innerText(),/第 2 年 · 第 3 月/);
+  const sum=timeline["净投资合计"];
+  for(const [,name,entries] of allocation){
+   if(!Object.hasOwn(timeline,name))continue;
+   const values=Object.fromEntries(entries);
+   assert.ok(Math.abs((values.金额??values.净投入)-timeline[name])<1e-8);
+   if(sum>0&&values.占比!==undefined)assert.equal(values.占比,(100*timeline[name]/sum).toFixed(1)+"%");
+  }
   assert.match(await page.locator("#cashVisuals .analytic-card h3").nth(1).innerText(),/· B$/);
   const cashTrend=page.locator("#cashVisuals svg").nth(1);
   await cashTrend.press("Home");
-  assert.match(await cashTrend.getAttribute("aria-valuetext"),/^0年.*KiwiSaver/);
+  assert.match(await cashTrend.getAttribute("aria-valuetext"),/^第 0 年.*KiwiSaver/);
   await cashTrend.evaluate(svg=>{const box=svg.getBoundingClientRect();for(const [type,f] of [["pointerdown",.2],["pointermove",.97],["pointerup",.97]])svg.dispatchEvent(new PointerEvent(type,{bubbles:true,pointerType:"touch",pointerId:25,clientX:box.left+box.width*f,clientY:box.top+box.height/2}));});
-  assert.match(await cashTrend.getAttribute("aria-valuetext"),/^6年/);
+  assert.match(await cashTrend.getAttribute("aria-valuetext"),/^第 6 年/);
   await cashTrend.press("Escape");
   await page.locator("#cashRoute").selectOption("0");
   await assertCashCharts();
@@ -411,9 +432,8 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
    await selectView(page,"cash");
    const factor={NZD:1,AUD:1/testParameters.fx,USD:testParameters.usdfx,RMB:testParameters.rmbfx}[currency];
    assert.equal(await page.locator("#cashRoute").inputValue(),"3");await page.locator("#cashRoute").selectOption("0");
-   const salary=Object.fromEntries((await cashPoints(page,1))[2][2])["税前工资"];
-   assert.ok(Math.abs(salary-(legacy.base+legacy.bonus)*1.0339*factor/12)<1e-8);
-   assert.match(await page.locator("#cashVisuals .analytic-card").first().innerText(),/月均收入及提款/);
+   await verifyInvestmentMonth(page);
+   assert.match(await page.locator("#cashVisuals .analytic-card").first().innerText(),/净投资合计/);
    await page.locator("#cashRoute").selectOption("3");
    assert.match(await page.locator("#cashVisuals .analytic-card h3").nth(1).innerText(),/· D$/);
   }
@@ -421,7 +441,7 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
   const assertAssetCharts=await rememberChartNodes(page,"#assetVisuals");
   await slideTo(page.locator("#snapshotYear"),0);const assetsBefore=await page.locator("#assetVisuals").innerHTML();await slideTo(page.locator("#snapshotYear"),5);assert.notEqual(await page.locator("#assetVisuals").innerHTML(),assetsBefore);await assertAssetCharts();await setRealDisplay(page);await checkTables();
   await page.reload();await ready(page);await checkTables();
-  assert.equal(await page.locator("#cashYear").inputValue(),"2");assert.equal(await page.locator("#detailRoute").inputValue(),"3");
+  assert.equal(await page.locator("#cashYear").inputValue(),"2");assert.equal(await page.locator("#cashMonth").inputValue(),"3");assert.equal(await page.locator("#detailRoute").inputValue(),"3");
   await selectView(page,"compare");assert.equal(await page.locator('nav a[href="./overview.html"]').count(),0);
   assert.equal(await page.locator("#summaryChart").isVisible(),false);assert.equal(await page.locator("#kpis").isVisible(),false);assert.equal(await page.locator("#snapshotYear").isVisible(),false);assert.equal(await page.locator("#parameters").isVisible(),true);await selectView(page,"annual");assert.equal(await page.locator("#summaryChart svg").count(),1);assert.equal(await page.locator("#kpis .sparkline").count(),4);assert.equal(await page.locator("#sensitivity").isVisible(),false);assert.equal(await page.locator("#metric,#crossRouteAnalysis,#comparison").count(),0);const beforeStress=await saved(page);await selectView(page,"sensitivity");assert.equal(await page.locator("#parameters").isVisible(),false);assert.equal(await page.locator("#fxHeading").isVisible(),true);assert.equal(await page.locator("#snapshotYear").isVisible(),true);await page.locator("#sensitivityResults .heat-cell").first().waitFor();
   await checkHeatmapContrast(page);
@@ -655,9 +675,7 @@ test("staged UI: refresh, cross-tab state, full JSON export/import, personal def
     const chartStock=page.locator("#assetVisuals .allocation .analytics-legend span").filter({hasText:"IBKR / 股票"}).locator("b");
     assert.equal((await chartStock.innerText()).split(" · ")[0],await quotedStock.innerText());
     await selectView(page,"cash");await page.locator("#cashRoute").selectOption("0");
-    const yr=Number(await page.locator("#cashYear").inputValue()),cash=Object.fromEntries((await cashPoints(page,1))[yr][2])["税前工资"];
-    const gross=(123456+4321)*1.0339**(yr-1)/12;
-    assert.ok(Math.abs(cash-gross*factor)<1e-8);await page.locator("#cashRoute").selectOption(String(route));await selectView(page,"compare");
+    await verifyInvestmentMonth(page);await page.locator("#cashRoute").selectOption(String(route));await selectView(page,"compare");
   }
   const uplift=page.locator('[data-key="auuplift"]');
   await uplift.evaluate(el=>el.closest("details").open=true);

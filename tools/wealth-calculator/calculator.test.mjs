@@ -99,9 +99,9 @@ test("cash flows and annual asset charts cover every route and horizon with fini
    const e={cashVisuals:{}};
    for(const year of [1,years]){
     renderCash(e,results,year,p,{currency,real});
-    assert.match(e.cashVisuals.innerHTML,/税前工资/);assert.match(e.cashVisuals.innerHTML,/税费/);
+    assert.match(e.cashVisuals.innerHTML,/IBKR/);assert.match(e.cashVisuals.innerHTML,/净投资合计/);
     assert.equal((e.cashVisuals.innerHTML.match(/<svg /g)??[]).length,2);
-    assert.match(e.cashVisuals.innerHTML,/data-axis="ring"/);assert.match(e.cashVisuals.innerHTML,/月均收入及提款/);
+    assert.match(e.cashVisuals.innerHTML,/data-axis="(ring|y)"/);assert.match(e.cashVisuals.innerHTML,/逐月净投资额走势/);
     assert.ok(!/NaN|Infinity|undefined/.test(e.cashVisuals.innerHTML));
    }
    for(const r of results){
@@ -703,7 +703,7 @@ test("USD display uses the saved fixed exchange rate without changing NZD asset 
 test("complete backup round-trips every parameter, view, and personal baseline",()=>{
  const parameters={...defaults,years:50,fiRoute:0,fiWorkYears:10,fiYears:40,fiLife:0,usdfx:.58,return:7,pensionReturn:8};
  const baseline={...defaults,years:20,stock:0};
- const views={currency:"USD",baseCurrency:"NZD",real:true,metric:"stock",snapshotYear:15,cashYear:7,detailRoute:3,overviewYear:15,fiCurrency:"USD",fiReal:true,theme:"dark"};
+ const views={currency:"USD",baseCurrency:"NZD",real:true,metric:"stock",snapshotYear:15,cashYear:7,cashMonth:4,detailRoute:3,overviewYear:15,fiCurrency:"USD",fiReal:true,theme:"dark"};
  const baselineViews={...viewDefaults,currency:"AUD",fiCurrency:"AUD",snapshotYear:5,overviewYear:5,real:true,fiReal:true};
  const original={parameters,baseline,views,baselineViews};
  const json=JSON.parse(JSON.stringify(serializeSettings(original)));
@@ -729,6 +729,9 @@ test("view settings validate zero, false, year range and follow-end semantics",(
  assert.equal(normalizeViews({snapshotYear:11},p).snapshotYear,11);
  assert.equal(normalizeViews({snapshotYear:13},p).snapshotYear,null);
  assert.equal(normalizeViews({cashYear:0},p,viewDefaults,{strict:true}).cashYear,0);
+ assert.equal(normalizeViews({cashYear:3},p).cashMonth,12);
+ assert.equal(normalizeViews({cashMonth:1},p,viewDefaults,{strict:true}).cashMonth,1);
+ assert.throws(()=>normalizeViews({cashMonth:13},p,viewDefaults,{strict:true}));
  assert.equal(normalizeViews({snapshotYear:null},{...p,years:50}).snapshotYear,null);
  assert.equal(normalizeViews({currency:"bad"},p).currency,"NZD");
  assert.throws(()=>normalizeViews({detailRoute:4},p,viewDefaults,{strict:true}));

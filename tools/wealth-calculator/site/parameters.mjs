@@ -296,7 +296,7 @@ export const fieldChoices = {
 
 // null year = follow the last year of the current simulation.
 export const viewDefaults=Object.freeze({
-  currency:"NZD",baseCurrency:"NZD",real:false,metric:"total",snapshotYear:null,cashYear:2,detailRoute:0,
+  currency:"NZD",baseCurrency:"NZD",real:false,metric:"total",snapshotYear:null,cashYear:2,cashMonth:12,detailRoute:0,
   overviewYear:null,fiCurrency:"NZD",fiReal:false,theme:"system"
 });
 const currencies=["NZD","AUD","RMB","USD"];
@@ -310,6 +310,7 @@ export function normalizeViews(input,parameters=defaults,previous=viewDefaults,{
       key==="real"||key==="fiReal"?typeof x==="boolean":
       key==="snapshotYear"||key==="overviewYear"?x===null||Number.isInteger(x)&&x>=0&&x<=100:
       key==="cashYear"?Number.isInteger(x)&&x>=0&&x<=100:
+      key==="cashMonth"?Number.isInteger(x)&&x>=1&&x<=12:
       Number.isInteger(x)&&x>=0&&x<=3;
     if(valid(previous?.[key]))merged[key]=previous[key];
     if(Object.hasOwn(input??{},key)){

@@ -310,7 +310,7 @@ function legend(names,colors,line=false,amounts=null,selectedRoute=0){
 }
 const frame=(name,unit,body)=>'<article class="analytic-card"><h3>'+name+'</h3><small>'+unit+'</small>'+body+'</article>';
 const series=(name,values,direction=1)=>({name,values,direction});
-export function analyticPlot(name,unit,sets,labels,selected,kind="line",{positions=null,compact=true,colors=plotColors(sets),routeKey=false,selectedRoute=0}={}){
+export function analyticPlot(name,unit,sets,labels,selected,kind="line",{positions=null,compact=true,colors=plotColors(sets),routeKey=false,selectedRoute=0,axisLabels=labels,tickEvery=null}={}){
  const font=compact?14:11,ends=routeEnds(sets,font);
  const w=compact?360:480,h=225,l=compact?55:49,r=ends.margin,t=15,b=188,n=labels.length;
  const sum=(i,positive)=>sets.reduce((v,s)=>v+(positive?Math.max(0,s.values[i]):Math.min(0,s.values[i])),0);
@@ -318,15 +318,15 @@ export function analyticPlot(name,unit,sets,labels,selected,kind="line",{positio
  const min=Math.min(0,...vals),max=Math.max(1,...vals),y=v=>t+(b-t)*(max-v)/(max-min);
  const continuous=kind==="line"||kind==="area",step=(w-l-r)/Math.max(1,n-(continuous?1:0)),x=i=>positions&&positions.at(-1)>positions[0]?l+(w-l-r)*(positions[i]-positions[0])/(positions.at(-1)-positions[0]):l+step*(i+(continuous?0:.5));
  const grid=axisTicks(min,max,4).map(v=>{return '<line x1="'+l+'" x2="'+(w-r)+'" y1="'+y(v)+'" y2="'+y(v)+'" stroke="'+(v===0?"var(--muted)":"var(--line)") +'" stroke-width="'+(v===0?1.2:1)+'"/><text x="'+(l-5)+'" y="'+(y(v)+4)+'" text-anchor="end">'+axisNumber.format(v)+'</text>';}).join("");
- const stride=compact?[1,2,5,10,20,25,50].find(step=>step>=(n-1)/5):Math.ceil(n/6);
+ const stride=tickEvery??(compact?([1,2,5,10,20,25,50].find(step=>step>=(n-1)/5)??Math.ceil(n/6)):Math.ceil(n/6));
  // Reserve the actual estimated label widths, including the end-aligned last label.
  const width=v=>[...String(v)].reduce((a,c)=>a+font*(c.charCodeAt(0)>255?1:.65),0);
- const endLeft=x(n-1)-width(labels.at(-1));let lastRight=x(0)+width(labels[0])/2;
+ const endLeft=x(n-1)-width(axisLabels.at(-1));let lastRight=x(0)+width(axisLabels[0])/2;
  const show=i=>{if(i===0||i===n-1)return true;if(i%stride!==0)return false;
-  const half=width(labels[i])/2,centre=x(i);
+  const half=width(axisLabels[i])/2,centre=x(i);
   if(centre-half<lastRight+4||centre+half>endLeft-4)return false;
   lastRight=centre+half;return true;};
- const ticks=labels.map((v,i)=>show(i)?'<text x="'+x(i)+'" y="207" text-anchor="'+(i===n-1?'end':'middle')+'">'+v+'</text>':"").join("");
+ const ticks=axisLabels.map((v,i)=>show(i)?'<text x="'+x(i)+'" y="207" text-anchor="'+(i===n-1?'end':'middle')+'">'+v+'</text>':"").join("");
  const cursor='<line data-snapshot-marker x1="'+x(selected)+'" x2="'+x(selected)+'" y1="'+t+'" y2="'+b+'" stroke="var(--muted)" stroke-dasharray="3 4"/>';
  const layers=kind==="line"?[]:stack().keys(sets.map((_,j)=>j)).value((i,j)=>kind==="area"?Math.max(0,sets[j].values[i]):sets[j].values[i]).offset(stackOffsetDiverging)(labels.map((_,i)=>i));
  const areas=()=>layers.map((layer,j)=>{
@@ -413,33 +413,37 @@ export function cashAllocationData(results,parameters,{currency,real}){
    return {id,annual,received,spent};
  });
 }
-const cashSource=(name,i)=>i===4?"税费退回":i===10?"IBKR 提款":i===11?"未融资缺口（非收入）":name;
-const cashUse=(name,i)=>i===10?"IBKR 定投":i===11?"回补缺口":name;
-const cashTotal=values=>values.reduce((a,b)=>a+b,0);
+// Actual monthly fresh cash flows, excluding balance growth and asset transfers.
+export function monthlyInvestmentData(route,parameters,views) {
+ const scale=moneyScale(parameters,views.currency,views.real);
+ const names=["IBKR","KiwiSaver","AU Super"];
+ const rows=[[0,0,0],...route.months.map(m=>[
+  m.dca??0,(m.kiwiIn??0)-(m.kiwiPension??0),(m.auIn??0)-(m.superPension??0)
+ ].map(v=>scale(v,m.year)))];
+ const accounts=names.map((name,j)=>series(name,rows.map(row=>row[j])));
+ return {accounts,total:series("净投资合计",rows.map(row=>row.reduce((a,b)=>a+b,0)))};
+}
+const monthLabel=i=>i===0?"第 0 年（当前）":"第 "+Math.ceil(i/12)+" 年 · 第 "+((i-1)%12+1)+" 月";
+function signedInvestmentBars(sets,colors,unit){
+ const values=sets.map(s=>s.values[0]),bound=Math.max(1,...values.map(Math.abs)),x=v=>175+110*v/bound;
+ const svg='<svg viewBox="0 0 360 116" fill="var(--muted)" font-size="12"><line x1="175" x2="175" y1="0" y2="116" stroke="var(--muted)"/>'+sets.map((s,i)=>'<text x="4" y="'+(i*38+18)+'">'+s.name+'</text><rect x="'+Math.min(x(values[i]),175)+'" y="'+(i*38+22)+'" width="'+Math.abs(x(values[i])-175)+'" height="12" rx="2" fill="'+colors[i]+'"/><text x="356" y="'+(i*38+18)+'" text-anchor="end" fill="var(--ink)">'+format(values[i],1)+'</text>').join("")+'</svg>';
+ return '<div class="allocation investment-signed">'+scrubPlot("当月净投资账户分配",unit,svg,sets.map((s,i)=>[i*38+23,s.name,[["净投入",values[i]]]]),{axis:"y",start:0,end:360,colors:colors.map(c=>[c])})+'</div>';
+}
 
 export function renderCash(elements,results,year,parameters,views){
- const data=cashAllocationData(results,parameters,views)[views.detailRoute??0];
- const labels=results[0].annual.map(a=>a.year+"年"),unit=views.currency+"/月"+(views.real?" · 今天购买力":"");
- const incoming=data.received[year],outgoing=data.spent[year],gap=cashCategories.length-1;
- // Contributions leave cash and credit the investment account. Unfunded bills
- // are not receipts. Keep every signed plotted value and total unchanged.
- const retained=i=>[8,9,10].includes(i);
- const trend=cashCategories.flatMap(([name],i)=>{
-   if(![4,10,gap].includes(i))return [series(name,data.annual.map(row=>row[i]),retained(i)?-1:1)];
-   const credit=series(cashSource(name,i),data.received.map(row=>row[i]),i===gap?0:1);
-   const debit=series(cashUse(name,i),data.spent.map(row=>-row[i]||0),retained(i)?-1:1);
-   return i===gap?[credit,...(debit.values.some(Boolean)?[debit]:[])]:[...(credit.values.some(Boolean)?[credit]:[]),debit];
- });
- const colors=plotColors(trend);
- const uses=trend.filter(s=>s.values[year]<0);
- const sources=trend.filter((s,i)=>i<4||s.values[year]>0&&s.direction!==0);
- const selected=items=>items.map(item=>colors[year][trend.indexOf(item)]);
- const totals=[["收入及提款合计",cashTotal(incoming.slice(0,gap))],["支出及投入合计",cashTotal(outgoing)],["未融资缺口（非收入）",incoming[gap]]];
- const summary='<div class="analytics-legend cash-totals">'+totals.map(([name,value])=>'<span>'+name+' <b>'+format(value,1)+'</b></span>').join("")+'</div>';
- const compare=frame("所选年份月均现金流分配 · "+data.id+" · 第 "+year+" 年",unit,
-   allocationRing(uses.map(s=>series(s.name,[-s.values[year]])),selected(uses),0,unit,"月均现金支出去向","月均资金去向","无月均支出",true)
-   +'<h4>月均收入及提款</h4>'+legend(sources.map(s=>s.name),selected(sources),false,sources.map(s=>s.values[year]))+summary+(year===0?'<p class="muted">第 0 年为模拟起点，尚无现金流。</p>':""));
- updateContent(elements.cashVisuals,compare+analyticPlot("逐年月均现金流构成 · "+data.id,unit,trend,labels,year,"stack",{compact:true,colors}));
+ const route=results[views.detailRoute??0];
+ const {accounts,total}=monthlyInvestmentData(route,parameters,views);
+ const unit=views.currency+"/月"+(views.real?" · 今天购买力":""),last=route.months.length;
+ const i=year===0?0:Math.min(last,(year-1)*12+(views.cashMonth??12));
+ const month=accounts.map(s=>series(s.name,[s.values[i]])),colors=plotColors(month)[0];
+ const hasWithdrawal=month.some(s=>s.values[0]<0);
+ const selected=hasWithdrawal?signedInvestmentBars(month,colors,unit)
+   :allocationRing(month,colors,0,unit,"当月净投资账户分配","净投资合计","当月无净投入",true);
+ const exact='<div class="investment-total">净投资合计 <strong>'+format(total.values[i],1)+'</strong> <span>'+views.currency+'</span></div>';
+ const compare=frame("当月净投资分配 · "+route.id+" · "+monthLabel(i),unit,exact+selected+(hasWithdrawal?'<p class="muted">负值表示净提款，因此使用正负柱而不是饼图。</p>':"")+(year===0?'<p class="muted">第 0 年为模拟起点，尚无净投入。</p>':""));
+ const labels=total.values.map((_,j)=>monthLabel(j));
+ const axisLabels=labels.map((_,j)=>j===0?"0年":j%12===0?j/12+"年":(j/12).toFixed(1)+"年");
+ updateContent(elements.cashVisuals,compare+analyticPlot("逐月净投资额走势 · "+route.id,unit,[total,...accounts],labels,i,"line",{axisLabels,tickEvery:12*Math.max(1,Math.ceil(parameters.years/5))}));
 }
 
 export function monthlyCsv(results, parameters, currency="NZD") {
