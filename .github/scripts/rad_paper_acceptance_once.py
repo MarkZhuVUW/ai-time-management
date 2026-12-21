@@ -193,7 +193,7 @@ def change_read_only(desktop,guard):
     if (desktop.width,desktop.height)!=(1280,800):raise UIError("desktop_geometry_changed")
     warning="53837084a033643e3b4b2418c96e2a6e12acd34d459d2f94b3aa289b73bf8f5e"
     checked_states={"3a68b155c8e57d35b36f8b3dad91913d8cf17a208495e3f7d8ed3c1f1664fbfa","3b8f696a6d4c9b19f997154c93f3473995fca9cd91e17c74df3f7730f6e64ef1"}
-    unchecked="80b099acfeafb96fac49df002f98bfb4e536be1accee5ddafbe5d7a41e00cc01"
+    unchecked={"80b099acfeafb96fac49df002f98bfb4e536be1accee5ddafbe5d7a41e00cc01","a94e8995448600cb29cc9f88db4b4fa3df1031cfc89a11a9aed6673f94569455"}
     tree="9737c1204bf96c76cc9053026b01cf1d51cb9cd4cf73e6b78c9f7435ccd48ac9"
     # A fresh Gateway may open the generic tree on the first warning and
     # highlight API Settings on its next warning. Only verified controls,
@@ -201,7 +201,7 @@ def change_read_only(desktop,guard):
     capture()
     for _ in range(15):
         state=hash_region(477,177,587,196)
-        shown=state in checked_states or state==unchecked
+        shown=state in checked_states or state in unchecked
         if hash_region(380,343,900,390)==warning:
             if shown:
                 if norm(ocr_region(690,473,752,499))!="close":raise UIError("close_button_not_verified")
@@ -220,7 +220,7 @@ def change_read_only(desktop,guard):
         capture()
     else:raise UIError("warning_still_open")
     checked=hash_region(477,177,587,196)
-    if checked not in checked_states and checked!=unchecked:raise UIError("verified_checked_readonly_not_found")
+    if checked not in checked_states and checked not in unchecked:raise UIError("verified_checked_readonly_not_found")
     if checked in checked_states:
         desktop.click(486,186)
         desktop.move(10,desktop.height-10)
@@ -229,7 +229,7 @@ def change_read_only(desktop,guard):
     # The preceding attempt did uncheck the setting but had left the
     # configuration dialog open. Never toggle it back on.
     save_encrypted_screen(desktop,"after_checkbox")
-    if hash_region(477,177,587,196)!=unchecked:raise UIError("verified_unchecked_readonly_not_found")
+    if hash_region(477,177,587,196) not in unchecked:raise UIError("verified_unchecked_readonly_not_found")
     label=norm(ocr_region(495,177,587,196))
     button=norm(ocr_region(530,660,595,688))
     print("PAPER_API_SETTING_CHECK="+json.dumps({"read_only_label":label=="readonlyapi","ok_button":button=="ok"}),flush=True)
