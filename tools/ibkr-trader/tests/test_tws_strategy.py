@@ -187,6 +187,21 @@ class TwsStrategyPathTests(unittest.TestCase):
         self.assertEqual(snapshot["cash"]["USD"]["settled"], "5000")
         self.assertEqual(snapshot["max_order_nzd"], "10000")
 
+    def test_confirmed_island_nms_alias_and_explicit_primary_exchange(self):
+        reader, session, client = make_reader(paper_execution_enabled=True)
+        def details(req_id, requested):
+            self.assertEqual(requested.primaryExchange, "NASDAQ")
+            row = contract(primary="ISLAND")
+            row.tradingClass = "NMS"
+            session.contractDetails(req_id, SimpleNamespace(contract=row))
+            session.contractDetailsEnd(req_id)
+        with patch.object(client, "reqContractDetails", side_effect=details):
+            self.assertEqual(reader.strategy_contract("TEST", "USD")["listing_exchange"], "NASDAQ.NMS")
+        reader2, _, client2 = make_reader(paper_execution_enabled=True)
+        client2.primary = "ISLAND"
+        with self.assertRaises(Rejected):
+            reader2.strategy_contract("TEST", "USD")
+
     def test_read_only_order_window_rejection_is_not_a_disconnect_or_empty_result(self):
         reader, session, client = make_reader(paper_execution_enabled=True)
         # A real Gateway 321 read-only denial does not emit normal end markers.

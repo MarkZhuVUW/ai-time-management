@@ -204,25 +204,36 @@ def native_timeout_metadata(runtime):
 
 
 def verify_cap(targets, strategy):
-    # An intentionally impossible quantity tests the actual cash/risk path
-    # without placing an order. Missing/stale inputs must fail closed too,
-    # but are reported distinctly rather than claimed as a numeric CAP pass.
+    # Account and contract must both be verified by the real Paper Gateway.
+    # Test a mathematically impossible order without actual order writes.
     runner = targets[-1].strategy_runner
     check(runner is not None and runner.mode == "PAPER", "Expected verified Paper runner")
-    contract = runner.broker.strategy_contract(strategy["symbol"], strategy["currency"])
+    stage("paper_cap_contract_resolving")
+    try:
+        contract = runner.broker.strategy_contract(strategy["symbol"], strategy["currency"])
+    except Rejected as exc:
+        stage("paper_cap_contract_unavailable" if "Nasdaq NMS" in str(exc) else "paper_cap_contract_request_rejected")
+        raise
+    stage("paper_cap_contract_verified")
+    snapshot = runner.broker.strategy_snapshot()
+    check(snapshot.get("authenticated") is True and bool(snapshot.get("timestamp")),
+          "Actual Paper cash/positions snapshot not verified")
+    stage("paper_cap_broker_snapshot_verified")
+    check(runner.store.control_state(runner.scope)["global_halt"] is False,
+          "CAP must trigger a new global halt, not inherit one")
     try:
         with runner.serialized():
             runner._pre_trade_check(strategy, "ENTRY", contract, 10**9)
     except Rejected as exc:
-        message = str(exc)
-        if "超过可用现金/分配资本" in message:
-            stage("paper_cap_numeric_limit_verified")
-        elif any(word in message for word in ("无法核实", "已过期", "数据缺失", "无法刷新")):
-            stage("paper_cap_failed_closed_missing_broker_data")
-        else:
+        if "超过可用现金/分配资本" not in str(exc):
+            stage("paper_cap_unexpected_rejection")
             raise
     else:
         raise RuntimeError("Impossible order was not blocked")
+    control = runner.store.control_state(runner.scope)
+    check(control["global_halt"] is True and "No margin or leverage" in control.get("alert",""),
+          "CAP halt and alert did not persist")
+    stage("paper_cap_numeric_limit_verified")
 
 
 def run_browser(origin, owner, credentials, runtime, targets):
@@ -314,8 +325,19 @@ def run_browser(origin, owner, credentials, runtime, targets):
               "Emergency stop not restored")
         check(not errors, "UI emitted a runtime error")
         stage("paper_emergency_stop_verified")
+        # Clear through the actual UI once more, with no active strategy, so
+        # the separate CAP test must transition from armed to halted itself.
+        expect(clear).to_be_enabled(timeout=45000)
+        clear.click()
+        expect(page.locator("#strategy-resume-phrase")).to_have_text("RESUME PAPER STRATEGIES")
+        page.locator("#strategy-resume-input").fill("RESUME PAPER STRATEGIES")
+        page.locator("#strategy-resume-dialog").get_by_role("button", name="Confirm").click()
+        expect(page.locator("#strategy-safety")).to_contain_text("PAPER strategy execution is armed", timeout=85000)
         stage("paper_cap_probe")
         verify_cap(targets, rows["strategies"][0])
+        page.reload(wait_until="domcontentloaded")
+        page.locator('[data-page="strategies"]').click()
+        expect(page.locator("#strategy-safety")).to_contain_text("Global emergency stop is active", timeout=45000)
         context.close()
         browser.close()
 

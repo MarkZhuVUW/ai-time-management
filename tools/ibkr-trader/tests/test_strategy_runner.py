@@ -103,6 +103,21 @@ class StrategyRunnerTests(unittest.TestCase):
         self.runner.run_once()
         self.assertEqual(len(self.broker.rows), 1)
 
+    def test_commission_alone_exceeds_allocation_even_with_no_quote(self):
+        with patch.object(self.broker, "quote", side_effect=Rejected("No market data")) as quote:
+            with self.assertRaisesRegex(Rejected, "超过可用现金/分配资本"):
+                self.runner._pre_trade_check(self.strategy, "ENTRY", {"conid": "100"}, 10**9)
+            quote.assert_not_called()
+        self.assertTrue(self.store.control_state(self.scope)["global_halt"])
+        self.assertEqual(self.store.list(self.scope)[0]["status"], "HALTED")
+        self.assertEqual(self.broker.rows, [])
+
+    def test_missing_quote_still_blocks_normal_order(self):
+        with patch.object(self.broker, "quote", side_effect=Rejected("No market data")):
+            with self.assertRaisesRegex(Rejected, "No market data"):
+                self.runner._pre_trade_check(self.strategy, "ENTRY", {"conid": "100"}, 1)
+        self.assertEqual(self.broker.rows, [])
+
     def test_uncertain_submission_is_halted_and_never_blindly_retried(self):
         self.broker.fail_submission = True
         self.runner.run_once()  # isolated per strategy; state assertions below

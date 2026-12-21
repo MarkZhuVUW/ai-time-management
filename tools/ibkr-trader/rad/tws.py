@@ -1358,6 +1358,9 @@ class TWSReader:
             contract = self._sdk_object("ibapi.contract", "Contract")
             contract.symbol, contract.secType = symbol, "STK"
             contract.currency, contract.exchange = currency, "SMART"
+            # The official API recommends the primary listing exchange to
+            # disambiguate same-symbol contracts (NASDAQ is the requested venue).
+            contract.primaryExchange = "NASDAQ"
             req_id = self.session.quote_sequence
             self.session.quote_sequence += 1
             request = {"event": threading.Event(), "rows": [], "error": None}
@@ -1372,7 +1375,9 @@ class TWSReader:
                 if (getattr(row, "secType", None) == "STK"
                         and getattr(row, "currency", None) == currency
                         and symbol in (getattr(row, "symbol", None), getattr(row, "localSymbol", None))
-                        and getattr(row, "primaryExchange", None) == "NASDAQ"
+                        and (getattr(row, "primaryExchange", None) == "NASDAQ"
+                             or (getattr(row, "primaryExchange", None) == "ISLAND"
+                                 and getattr(row, "tradingClass", None) == "NMS"))
                         and isinstance(getattr(row, "conId", None), int) and row.conId > 0):
                     matches.append(row)
             if len(matches) != 1:

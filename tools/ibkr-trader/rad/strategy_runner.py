@@ -384,6 +384,14 @@ class StrategyRunner:
         quantity = int(quantity)
         if quantity < 1:
             raise Rejected("策略订单数量无效")
+        if action == "ENTRY":
+            # Fees alone are a conservative lower bound on any buy's cost.
+            # An impossible allocation must trip the CAP even if the exchange
+            # is closed or a quote is temporarily unavailable.
+            strategy_cash = number(self.store.cash_balance(self.scope, strategy["id"]))
+            allocation = self._allocation(strategy, strategy_cash)
+            if self._commission_reserve(quantity) >= allocation:
+                self._terminate_all("cash_limit_exceeded")
         snapshot = self._snapshot()
         self._fresh(snapshot.get("timestamp"), "账户现金")
         if action == "EXIT":
