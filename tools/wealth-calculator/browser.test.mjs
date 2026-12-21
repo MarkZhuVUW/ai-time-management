@@ -26,7 +26,7 @@ async function dismissBoot(page){
  if(await panel.isVisible())await panel.locator(".pip-skip").click();
 }
 const ready=async page=>{await page.locator("#startup").waitFor({state:"hidden"});await dismissBoot(page);};
-const selectView=async(page,view)=>{if(view==="sensitivity"){assert.equal(await page.locator(`nav a[href$="#${view}"]`).count(),0);await page.evaluate(v=>{location.hash=v;},view);}else await page.locator(`nav [data-view="${view}"]`).click();const panel=view==="compare"?"#parameters":"#"+view;await page.locator(panel).waitFor({state:"visible"});if(view!=="sensitivity")assert.equal(await page.locator(`nav [data-view="${view}"]`).getAttribute("aria-current"),"page");for(const other of ["compare","cash","annual","sensitivity"].filter(v=>v!==view))assert.equal(await page.locator(other==="compare"?"#parameters":"#"+other).isVisible(),false);};
+const selectView=async(page,view)=>{if(view==="sensitivity"||view==="cash"){assert.equal(await page.locator(`nav [data-view="${view}"]`).count(),0);await page.evaluate(v=>{location.hash=v==="cash"?"model-cash":v;},view);}else await page.locator(`nav [data-view="${view}"]`).click();const panel=view==="compare"?"#parameters":"#"+view;await page.locator(panel).waitFor({state:"visible"});if(view!=="sensitivity"&&view!=="cash")assert.equal(await page.locator(`nav [data-view="${view}"]`).getAttribute("aria-current"),"page");for(const other of ["compare","cash","annual","sensitivity"].filter(v=>v!==view))assert.equal(await page.locator(other==="compare"?"#parameters":"#"+other).isVisible(),false);};
 async function slideTo(slider, year) {
  const current=Number(await slider.inputValue());
  const key=year>current?"ArrowRight":"ArrowLeft";
@@ -316,7 +316,7 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
   await waitSaved(page,"snapshotYear",3);
   await selectView(page,"annual");
   assert.equal(await yearSlider.inputValue(),"3");
-  await selectView(page,"cash");assert.equal(new URL(page.url()).hash,"#cash");
+  await selectView(page,"cash");assert.equal(new URL(page.url()).hash,"#model-cash");
   const cashSlider=page.getByRole("slider",{name:"现金流年份"});
   assert.equal(await page.locator("#cashYearControl input[type=range]:visible").count(),1);
   assert.equal(await page.locator("#cashVisuals").getByRole("slider").count(),2);

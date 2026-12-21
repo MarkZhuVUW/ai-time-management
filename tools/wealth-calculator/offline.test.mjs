@@ -12,7 +12,9 @@ assert.equal(await readFile(new URL(manifest.worker,root),"utf8"),source);
 const scope="https://example.test/project/wealth-calculator/";
 const prefix="wealth-offline:"+scope+":";
 const cacheName=prefix+version;
-const localFiles=(await readdir(site)).filter(n=>/\.(html|mjs|js|css)$/.test(n)&&n!=="sw.js");
+const onlineOnly=["expense-model.mjs","expenses.css","expenses.html","expenses.mjs"];
+const allSiteFiles=(await readdir(site)).filter(n=>/\.(html|mjs|js|css)$/.test(n)&&n!=="sw.js");
+const localFiles=allSiteFiles.filter(n=>!onlineOnly.includes(n));
 function harness({requested=version,failAfter=Infinity,existing=new Map(),network}={}){
  const events=new Map(),storage=existing;let puts=0,skipped=false,claimed=false,net=0;
  const caches={keys:async()=>[...storage.keys()],delete:async k=>storage.delete(k),open:async k=>{
@@ -26,7 +28,7 @@ function harness({requested=version,failAfter=Infinity,existing=new Map(),networ
  const message=async data=>{let result,task;events.get("message")({data,ports:[{postMessage:value=>{result=value;}}],waitUntil:promise=>{task=promise;}});await task;return result;};
  return {storage,lifecycle,request,message,get skipped(){return skipped;},get claimed(){return claimed;},get net(){return net;}};
 }
-test("offline bundle includes every site page/module/style and contains exact staged contents",async()=>{
+test("offline bundle includes every offline-capable page/module/style and contains exact staged contents",async()=>{
  const h=harness();await h.lifecycle("install");assert.equal(h.skipped,true);assert.equal(h.net,0);
  const cached=h.storage.get(cacheName);
  assert.deepEqual([...cached.keys()].map(k=>k.split("/").at(-1)).sort(),localFiles.sort());
@@ -50,6 +52,19 @@ test("offline bundle includes every site page/module/style and contains exact st
 
  assert.equal(await h.request("https://elsewhere.test/", "navigate"),undefined);
  assert.equal(h.net,0);
+});
+test("actual bank report and online-only shell are never placed in offline caches",async()=>{
+ const h=harness();await h.lifecycle("install");const cached=h.storage.get(cacheName);
+ assert.equal(await h.request(scope+"expenses.html"),undefined);
+ assert.equal(await h.request(scope+"api/expenses?year=2026","cors"),undefined);
+ for(const name of onlineOnly){
+  assert.ok(![...cached.keys()].some(key=>key.endsWith("/"+name)));
+  const path=name.endsWith(".html")?name:"assets/"+version+"/"+name;
+  const actual=await readFile(new URL(path,root),"utf8");
+  assert.ok(actual.length>0);
+  assert.ok(!/user_token_[a-z0-9]{12,}|app_token_[a-z0-9]{12,}|Authorization: Bearer [A-Za-z0-9]{12,}/i.test(actual));
+ }
+ assert.ok(![...cached.keys()].some(key=>key.includes("/api/expenses")));
 });
 test("release manifest is fetched fresh and reports unavailable offline, never a cached version",async()=>{
  const url=scope+"release.json?t=123";

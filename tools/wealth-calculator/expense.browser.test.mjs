@@ -1,0 +1,69 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {createServer} from "node:http";
+import {readFile} from "node:fs/promises";
+import {extname,resolve,sep} from "node:path";
+import {chromium,webkit,devices} from "playwright";
+const browserType=process.env.WEALTH_BROWSER==="webkit"?webkit:chromium;
+const {defaultBrowserType:ignored,...iphone}=devices["iPhone 13"];
+const root=resolve("dist/wealth-calculator");
+const mime={".html":"text/html",".js":"text/javascript",".mjs":"text/javascript",".css":"text/css",".json":"application/json"};
+const launch={headless:true,...(browserType===chromium&&process.env.WEALTH_CHROMIUM_EXECUTABLE?{executablePath:process.env.WEALTH_CHROMIUM_EXECUTABLE,args:["--no-sandbox","--disable-dev-shm-usage"]}:{})};
+
+test("actual expense tab: real navigation, all-month and per-month drilldown, shared FX, private data not persisted", {timeout:60000},async()=>{
+ let requests=0,fail=false;
+ const server=createServer(async(req,res)=>{
+  const url=new URL(req.url,"http://localhost");
+  if(url.pathname==="/api/expenses"){
+   requests++;
+   if(fail){res.writeHead(503,{"Content-Type":"application/json","Cache-Control":"no-store"});res.end("{}");return;}
+   const year=Number(url.searchParams.get("year"));
+   res.writeHead(200,{"Content-Type":"application/json","Cache-Control":"no-store"});
+   res.end(JSON.stringify({year,accounts:3,transactionAccounts:2,excludedTransfers:1,firstDate:year+"-01-01",items:[
+    {date:year+"-01-01",category:"Mock food",merchant:"Mock shop <script>",amount:30,currency:"NZD"},
+    {date:year+"-01-05",category:"Mock food",merchant:"Mock refund",amount:-5,currency:"NZD",refund:true},
+    {date:year+"-02-01",category:"Mock travel",merchant:"Mock bus",amount:20,currency:"NZD"}]}));return;
+  }
+  try{const p=resolve(root,"."+url.pathname);if(!p.startsWith(root+sep))throw Error("path");
+   const file=await readFile(p);res.writeHead(200,{"Content-Type":mime[extname(p)]??"text/plain"});res.end(file);
+  }catch{res.writeHead(404);res.end();}
+ });
+ await new Promise(r=>server.listen(0,"127.0.0.1",r));
+ const browser=await browserType.launch(launch);
+ try{
+  const c=await browser.newContext(process.env.WEALTH_MOBILE==="1"?iphone:{});
+  const p=await c.newPage();
+  await p.route("https://**/*",route=>route.abort());
+  await p.goto("http://127.0.0.1:"+server.address().port+"/index.html");
+  await p.locator("#startup").waitFor({state:"hidden"});
+  const animation=p.locator(".pip-startup .pip-skip");
+  if(await animation.isVisible())await animation.click();
+  assert.deepEqual(await p.locator("nav.page-tabs a").allTextContents(),["年度资产构成","现金流","财务自由","参数修改"]);
+  await p.getByRole("link",{name:"现金流"}).click();
+  await p.locator("#expenseReport").waitFor({state:"visible"});
+  await p.locator("#expenseAll").click();
+  assert.match(await p.locator("#expenseAnnual").textContent(),/45.00/);
+  assert.match(await p.locator("#expenseStatus").textContent(),/3 个账户/);
+  await p.locator('[data-month="1"]').click();
+  assert.match(await p.locator("#expenseMonthTotal").textContent(),/25.00/);
+  await p.locator(".expense-category summary").click();
+  await p.locator(".expense-transaction").first().waitFor({state:"visible"});
+  assert.equal(await p.locator(".expense-transaction").count(),2);
+  assert.equal(await p.locator(".expense-transaction script").count(),0);
+  assert.ok((await p.locator(".expense-transaction").allTextContents()).join("").includes("Mock shop <script>"));
+  await p.locator("#expenseCurrency").selectOption("NZD");
+  assert.match(await p.locator("#expenseMonthTotal").textContent(),/25.00/);
+  const wide=await p.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+2);assert.equal(wide,true);
+  const stored=await p.evaluate(()=>JSON.stringify({...localStorage,...sessionStorage}));assert.ok(!stored.includes("Mock shop"));
+  const oldYear=Number(await p.locator("#expenseYear").inputValue())-1;
+  await p.locator("#expenseYear").selectOption(String(oldYear));
+  await p.locator("#expensePeriod").filter({hasText:String(oldYear)}).waitFor({state:"visible"});
+  assert.ok(requests>=2);
+  fail=true;await p.locator("#expenseRefresh").click();
+  await p.locator("#expenseStatus").filter({hasText:"暂不可用"}).waitFor();
+  assert.equal(await p.locator("#expenseReport").isVisible(),false);
+  await p.locator('nav a[href="./index.html"]').click();await p.locator("#startup").waitFor({state:"hidden"});
+  assert.equal(await p.locator("#currency").inputValue(),"NZD");
+  await p.evaluate(()=>{location.hash="cash"});await p.waitForURL(u=>u.pathname.endsWith("/expenses.html"));
+ }finally{await browser.close();await new Promise(r=>server.close(r));}
+});

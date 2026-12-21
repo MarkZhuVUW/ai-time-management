@@ -1,0 +1,28 @@
+# Monorepo test coverage and feature acceptance
+Baseline review: 2026-12-22 (NZ). Target: 100% line/statement, branch and function coverage of testable first-party code **and** complete meaningful workflow acceptance. Do not count generated/vendor code as first-party logic, or present covered lines as proof of correct outcomes. Missing metrics are **unmeasured**, not zero or 100%. Keep test fixtures fictional and never include credentials, personal transactions or private service details.
+
+The inventory is from the current master source tree (baseline 8a7ad00). Test files indicate intended coverage; only newly executed suites below are measured in this review. Existing CI gates remain in force and must not be lowered.
+
+| Project / area | Feature families | Unit / component / contract | Integration / E2E acceptance | Next coverage gaps |
+|---|---|---|---|---|
+| Wealth calculator | NZ/AU tax, wages, housing, pension, investment, retirement, FX/CPI, cash allocation, settings, charts, releases, actual expense reports | Model, tax, parameters, sensitivity, expense aggregation, Akahu pagination/transfer contracts | Independent fictional scenarios, browser workflows Chromium + WebKit, offline physical origin shutdown, real HTTP expense proxy | Browser-only modules instrumented coverage; missing chart and tax branches; live Akahu deployment is separate from synthetic tests |
+| Ferry dashboard | GTFS, timetable, holiday overrides, next departures, realtime predictions, offline and updates | model/GTFS/holiday/realtime/refresh tests | staging/install contracts, browser and live feed journeys | Measure source coverage including service worker, network failures, clock boundaries and real mobile |
+| RadTrader | broker auth, dashboard, portfolio metrics, Flex, positions, quotes, strategies, accounting, cap, stop/recovery, tenants, API, security and deployment | JS model/reconciliation/ranking/strategy tests; Python broker/risk/engine/history/tenant/component tests | browser, mock IBKR component, isolated real Paper login/strategy workflows, private access / deployment checks | Collect exact JS/Python metrics and verify every workflow; distinguish Paper controls vs simulated order fills; no real securities orders |
+| VPN | account/API, onboarding, product lifecycle, gateway, access/security, metering, billing, backup/restore, reliability, deployment | control/account/product/security/billing/registry tests | server and browser acceptance, real external gateway/restore tests | Measure current branch-inclusive control; actual native device and unavailable deployment scenarios remain separate |
+| Airport SaaS | roadmap/feasibility and architecture | No independent executable implementation in this directory at baseline; related VPN tests classified above | Roadmap is documentation, not evidence of live deployment | Track future executable features independently |
+| Insider cronjob | feed ingest, holdings-change rendering, formatting, monitoring and scheduled release | Java formatter and dependency compatibility tests | Scheduled integration/Discord delivery | Measure JaCoCo coverage, add isolated fixture end-to-end and failure/duplicate handling before any real send |
+| Portfolio | static profile/site, navigation, resume build, deployment | static checks and staged asset verification | Chromium/WebKit browser | Instrument interactions, error cases and accessibility, no private content in fixtures |
+| Oracle free-resource guards | billing/limits, inventory, provisioning guards | Python guard tests | existing infrastructure/authorization verification | Failure injection, idempotence, limits and actual safety verification without provisioning paid services |
+| Root audit/report and shared CI | report, compact/history/routines/opportunities/economics/archive, release routing, publication privacy, owner access and cost guards | Python audit tests, release-routing self-tests, publication audit tests, security guard tests | verified workflow/artifact and selected deploy checks | Add full source coverage metrics for audit and shared CI; fail-closed incomplete/invalid inputs |
+
+## Current measured slice
+- Wealth production modules that were **loaded by the Node unit/integration run**: **83.84% lines, 88.93% branches, 83.52% functions**; 179 tests passed. This is not whole-project coverage: the browser entry points/FX/theme/expense UI are not instrumented by Node. `expense-model.mjs`: 95.00/82.22/91.67; `model.mjs`: 100/94.39/100; `tax.mjs`: 100/87.04/100.
+- Wealth Akahu service and private deployment component tests: 8 passed (including real loopback HTTP no-store / same-origin enforcement, transfer/refund/deduplication, pagination, route validation). Private live acceptance is not established by these tests.
+- RadTrader owner-only HTTPS guard changes: focused existing and regression tests run; complete production metrics to be collected via its CI, whose existing Python gate is 90% total (95% selected core modules). Other projects' precise current metrics are unmeasured in this review; no percentages inferred from test counts.
+- Next: extend test coverage metrics to each project's first-party executable files; collect independently verifiable E2E evidence. Use the least expensive test level that proves the behavior; preserve existing integration and browser contracts.
+
+Reproduce Wealth metrics from repository root after staging:
+```sh
+node --experimental-test-coverage --test-coverage-include='tools/wealth-calculator/site/*.mjs' --test tools/wealth-calculator/{calculator,expense-model,sensitivity.unit,financial.integration,p2.integration,sensitivity.integration,offline}.test.mjs
+python3 -m unittest discover -s tools/wealth-calculator/akahu-service -p 'test_*.py'
+```

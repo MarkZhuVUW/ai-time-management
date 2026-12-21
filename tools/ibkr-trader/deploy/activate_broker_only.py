@@ -74,6 +74,18 @@ def proxy(host):
   }
 }
 """
+WEALTH_ROUTE = """  # BEGIN WEALTH AKAHU OWNER ONLY
+  handle_path /wealth-calculator/* {
+    @wealth_outside not remote_ip 10.250.251.1/32
+    respond @wealth_outside 403
+    reverse_proxy 127.0.0.1:8098 {
+      header_up -Cookie
+      header_up -Authorization
+    }
+  }
+  # END WEALTH AKAHU OWNER ONLY
+"""
+
 def proxy_fence_matches(actual,host):
     """Allow the exact Rad fence, optionally with the reviewed Ferry vhost.
 
@@ -81,6 +93,13 @@ def proxy_fence_matches(actual,host):
     duplicate hosts or altered proxy/authentication rules must fail closed.
     This is a read-only check; it never rewrites the shared Caddyfile.
     """
+    # The exact owner-only Wealth subpath is separate from the broker. Only
+    # that reviewed block may be removed when checking the existing fence.
+    wealth=WEALTH_ROUTE.encode()
+    if b"WEALTH AKAHU OWNER ONLY" in actual:
+        expected=proxy(host).split("\n",1)[0].encode()+b"\n"+wealth
+        if actual.count(wealth)!=1 or expected not in actual:return False
+        actual=actual.replace(wealth,b"",1)
     desired=proxy(host).encode().strip()
     if actual.strip()==desired:return True
     # Ferry's installer derives its hostname from the same public IPv4 address

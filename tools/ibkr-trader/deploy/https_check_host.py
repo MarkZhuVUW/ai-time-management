@@ -40,9 +40,26 @@ def hostname(address):
     return "rad-trader." + str(ip).replace(".", "-") + ".sslip.io"
 
 
+WEALTH_ROUTE = """  # BEGIN WEALTH AKAHU OWNER ONLY
+  handle_path /wealth-calculator/* {
+    @wealth_outside not remote_ip 10.250.251.1/32
+    respond @wealth_outside 403
+    reverse_proxy 127.0.0.1:8098 {
+      header_up -Cookie
+      header_up -Authorization
+    }
+  }
+  # END WEALTH AKAHU OWNER ONLY
+"""
+
 def site_block(original, host):
     # Copy the actual host's broker-only routes, including the existing
     # private backend destination. The TLS ingress may be a separate host.
+    # Privacy: never copy the personal expenses route onto the CI relay.
+    if "WEALTH AKAHU OWNER ONLY" in original:
+        if original.count(WEALTH_ROUTE)!=1:
+            raise ValueError("Unexpected Wealth route")
+        original=original.replace(WEALTH_ROUTE,"",1)
     lines=original.splitlines()
     header=re.compile(r"^\s*(?:https://)?"+re.escape(host)+r"\s*\{\s*$")
     starts=[i for i,line in enumerate(lines) if header.fullmatch(line)]
@@ -101,6 +118,23 @@ def canonical_route(value, candidate_path=None, original_path=None):
     return normalize(value)
 
 
+def broker_only_route(route):
+    # The source config has already been checked against the exact private
+    # Wealth block. Remove only that path from the expected CI route; the
+    # new relay must have no corresponding route. Preserve other matches.
+    import copy
+    result=copy.deepcopy(route)
+    found=0
+    for handler in result.get("handle",[]):
+        rules=handler.get("routes",[])
+        for rule in list(rules):
+            if rule.get("match")==[{"path":["/wealth-calculator/*"]}]:
+                if "127.0.0.1:8098" not in json.dumps(rule) or found:
+                    raise ValueError("Unexpected private expense route")
+                found+=1
+                rules.remove(rule)
+    return result
+
 def verify_adaptation(before, after, host, candidate_path=None, original_path=None):
     """Prove no other site or route changed and the new listener is loopback-only."""
     old = servers(before)
@@ -117,7 +151,7 @@ def verify_adaptation(before, after, host, candidate_path=None, original_path=No
         raise ValueError("Existing HTTPS servers would change")
     routes = check.get("routes", [])
     reviewed = [r for s in original for r in for_host(s, host)]
-    if len(routes) != 1 or len(reviewed) != 1 or canonical_route(routes[0]) != canonical_route(reviewed[0]):
+    if len(routes) != 1 or len(reviewed) != 1 or canonical_route(routes[0]) != canonical_route(broker_only_route(reviewed[0])):
         raise ValueError("CI vhost differs from the actual broker-only route")
 
 

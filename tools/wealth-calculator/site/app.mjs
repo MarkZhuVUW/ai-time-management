@@ -62,7 +62,10 @@ function showBaseline() {
 
 function showView(){
   const hash=location.hash.slice(1);
-  const active=hash==="parameters"||hash==="compare"?"compare":["cash","sensitivity"].includes(hash)?hash:"annual";
+  // Legacy bookmarks open the replacement, actual-spending tab. The model
+  // cash detail remains a non-menu diagnostic deep link for regression audits.
+  if(hash==="cash"){location.replace(new URL("./expenses.html",location.href));return;}
+  const active=hash==="parameters"||hash==="compare"?"compare":hash==="model-cash"?"cash":hash==="sensitivity"?"sensitivity":"annual";
   const yearSlot=active==="sensitivity"?elements.sensitivityYearSlot:elements.snapshotYearSlot;
   if(elements.snapshotYearControl.parentElement!==yearSlot)yearSlot.append(elements.snapshotYearControl);
   const inflation=inputs.get("inflation")?.closest("label");
@@ -311,7 +314,6 @@ function init() {
   window.addEventListener("hashchange",showView);
   window.addEventListener("pageshow",showView);
   document.querySelector("nav [data-view=annual]").addEventListener("click",event=>{if(event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;event.preventDefault();location.hash="annual";showView();});
-  document.querySelector("nav [data-view=cash]").addEventListener("click",event=>{if(event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;event.preventDefault();if(location.hash!=="#cash")history.pushState(null,"","#cash");showView();window.scrollTo(0,0);});
   elements.nextMissing.addEventListener("click",()=>{
     const input=inputs.get(calculationReadiness(parameters).missing.find(key=>inputs.has(key)));
     if(input){if(elements.parameters.hidden){location.hash="parameters";showView();}input.closest("details").open=true;input.focus();}

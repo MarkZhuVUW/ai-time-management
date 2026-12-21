@@ -1,0 +1,107 @@
+import json
+import tempfile
+import threading
+import unittest
+from datetime import datetime
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+from http.server import ThreadingHTTPServer
+from expense_service import Akahu, Reports, FeedError, NZ, date_range, normalized_expenses, handler_for
+
+YEAR = 2026
+def account(id_, currency="NZD", **kwargs):
+    return {"_id": id_, "balance": {"currency": currency}, "attributes": ["TRANSACTIONS"],
+            "status": "ACTIVE", "refreshed": {"transactions": "2026-12-04T00:00:00Z"}, **kwargs}
+
+def txn(id_, account_id, amount, name="Groceries", **kwargs):
+    return {"_id": id_, "_account": account_id, "amount": amount, "description": "Example Market",
+            "date": "2026-01-01T00:01:00+13:00", "type": "EFTPOS", "category": {"name": name}, **kwargs}
+
+class Tests(unittest.TestCase):
+    def test_calendar_boundary(self):
+        bounds = date_range(YEAR)
+        self.assertEqual(bounds["start"], "2025-12-31T23:59:59.999+13:00")
+        self.assertEqual(bounds["end"], "2026-12-31T23:59:59.999+13:00")
+
+    def test_merged_accounts_transfers_refunds_migration(self):
+        aa = [account("a", formatted_account="12-4567-1234567-00"), account("b"), account("c","JPY")]
+        a = txn("a1","a",-50)
+        data = [a,a,txn("b1","b",-20,"Transport"),txn("old","b",-10),
+                txn("new","b",-11,_migrated="old"),txn("boundary","a",-999,date="2025-12-31T10:59:59Z"),
+                txn("refund","a",5,description="Purchase refund"),txn("income","b",200,"Salary"),
+                txn("own","b",-100,meta={"other_account":"12-4567-1234567-00"}),
+                txn("transfer","a",-500,type="TRANSFER"),txn("paid","a",-70,type="CREDIT CARD",description="Credit card payment"),
+                txn("received","b",70,type="CREDIT CARD",description="Payment received"),
+                txn("real","a",-70,"Dining"),txn("unknown","c",-250),txn("unclassified","a",-6,category=None)]
+        result=normalized_expenses(aa,data,YEAR)
+        self.assertAlmostEqual(sum(x["amount"] for x in result["items"]),152)
+        self.assertEqual(result["accounts"],3)
+        self.assertEqual(result["unsupportedAccounts"],1)
+        self.assertEqual(result["excludedTransfers"],3)
+        self.assertEqual(result["firstDate"],"2026-01-01")
+        self.assertNotIn("_account",json.dumps(result))
+        self.assertNotIn("12-4567",json.dumps(result))
+        self.assertTrue(any(x["category"]=="未分类" for x in result["items"]))
+        self.assertTrue(any(x["refund"] for x in result["items"]))
+
+    def test_only_evidenced_card_repayment_and_invalid(self):
+        aa=[account("a"),account("b")]
+        data=[txn("first","a",-25),txn("credit","b",25,type="CREDIT CARD"),txn("unmatched","a",-30,type="CREDIT CARD")]
+        self.assertEqual(sum(x["amount"] for x in normalized_expenses(aa,data,YEAR)["items"]),55)
+        for value in [float("nan"), True, "bad"]:
+            with self.assertRaises(FeedError):
+                normalized_expenses(aa,[txn("invalid","a",value)],YEAR)
+        with self.assertRaises(FeedError):
+            normalized_expenses(aa,[txn("bad","unknown",12)],YEAR)
+
+    def test_pagination_full_and_repeat_cursor(self):
+        class Fixture(Akahu):
+            def __init__(self, repeat=False): self.calls=[]; self.repeat=repeat
+            def get(self,name,query=None):
+                self.calls.append((name,query))
+                if name=="accounts":
+                    return {"items":[account("a")]}
+                if "cursor" not in query:
+                    return {"items":[txn("a1","a",-10)],"cursor":{"next":"page2"}}
+                return {"items":[txn("a2","a",-20)],"cursor":{"next":"page2" if self.repeat else None}}
+        fixture=Fixture()
+        result=fixture.report(YEAR)
+        self.assertEqual(sum(x["amount"] for x in result["items"]),30)
+        self.assertEqual(fixture.calls[2][1]["start"],fixture.calls[1][1]["start"])
+        with self.assertRaises(FeedError):
+            Fixture(True).report(YEAR)
+
+    def test_cache_and_real_http_no_store_no_cors(self):
+        class Client:
+            calls=0
+            def report(self,year):
+                self.calls+=1
+                return {"year":year,"items":[{"date":"2026-01-01","amount":9}]}
+        client=Client()
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder,"index.html").write_text("safe")
+            server=ThreadingHTTPServer(("127.0.0.1",0),handler_for(Reports(client),folder,"https://private.example"))
+            thread=threading.Thread(target=server.serve_forever,daemon=True)
+            thread.start()
+            base=f"http://127.0.0.1:{server.server_port}"
+            try:
+                year=datetime.now(NZ).year
+                for _ in range(2):
+                    with urlopen(base+f"/api/expenses?year={year}") as response:
+                        self.assertEqual(json.load(response)["year"],year)
+                        self.assertIn("no-store",response.headers["Cache-Control"])
+                        self.assertNotIn("Access-Control-Allow-Origin",response.headers)
+                self.assertEqual(client.calls,1)
+                for url,headers,status in [(f"/api/expenses?year={year}",{"Origin":"https://evil.example"},403),
+                                          (f"/api/expenses?year={year}",{"Sec-Fetch-Site":"cross-site"},403),
+                                          ("/api/expenses?year=9999",{},400),("/api/expenses?year=2025&year=2026",{},400)]:
+                    with self.assertRaises(HTTPError) as failure:
+                        urlopen(Request(base+url,headers=headers))
+                    self.assertEqual(failure.exception.code,status)
+                with urlopen(base+"/index.html") as response:
+                    self.assertEqual(response.read(),b"safe")
+            finally:
+                server.shutdown();server.server_close();thread.join()
+
+if __name__=="__main__": unittest.main()

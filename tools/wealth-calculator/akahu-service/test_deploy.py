@@ -1,0 +1,40 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from remote_install import config_with_route, verify_report, ROUTE
+from deploy import package
+
+HOST="rad-trader.192-0-2-1.sslip.io"
+class Deployment(unittest.TestCase):
+    def test_route_only_exact_host_and_idempotent(self):
+        base=HOST+" {\n  handle {\n    reverse_proxy 127.0.0.1:8787\n  }\n}\nother.example {\n respond 404\n}\n"
+        changed=config_with_route(base,HOST)
+        self.assertEqual(changed.replace(ROUTE,""),base)
+        self.assertEqual(config_with_route(changed,HOST),changed)
+        self.assertIn("not remote_ip",changed)
+        self.assertIn("header_up -Cookie",changed)
+        self.assertIn("header_up -Authorization",changed)
+        for bad in (base+base,changed.replace("403","200"),base.replace(HOST,"wrong.example")):
+            with self.assertRaises(ValueError):config_with_route(bad,HOST)
+
+    def test_live_verification_requires_nonempty_valid_data_and_no_store(self):
+        sample={"year":2026,"accounts":2,"transactionAccounts":2,"items":[{"amount":12,"date":"2026-01-01","merchant":"Mock","category":"Mock","group":"","currency":"NZD","refund":False}]}
+        body=json.dumps(sample).encode()
+        verify_report(200,"application/json","private, no-store",body,2026)
+        for args in [(200,"application/json","public",body,2026),(200,"text/html","no-store",body,2026),
+                     (200,"application/json","no-store",b'{}',2026), (401,"application/json","no-store",body,2026)]:
+            with self.assertRaises(ValueError):verify_report(*args)
+
+    def test_stage_rejects_missing_private_or_unrelated_files(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder);version="a"*12
+            (root/"release.json").write_text(json.dumps({"version":version,"worker":"sw-"+version+".js"}))
+            with self.assertRaises(ValueError):package(root)
+            paths=["index.html","retirement.html","expenses.html","overview.html","sw.js","sw-"+version+".js","app.mjs",
+                   f"assets/{version}/expenses.mjs",f"assets/{version}/expense-model.mjs",f"assets/{version}/expenses.css"]
+            for name in paths:
+                p=root/name;p.parent.mkdir(parents=True,exist_ok=True);p.write_text("fixture")
+            files,actual=package(root);self.assertEqual(actual,version);self.assertEqual(len(files),11)
+            (root/"unexpected.json").write_text("fixture")
+            with self.assertRaises(ValueError):package(root)

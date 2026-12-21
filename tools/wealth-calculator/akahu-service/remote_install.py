@@ -1,0 +1,254 @@
+"""Owner-approved, fail-closed private deployment. This file never logs records."""
+import base64
+import http.client
+import json
+import os
+import re
+import socket
+import ssl
+import subprocess
+import tempfile
+import time
+from datetime import datetime
+from pathlib import Path
+from urllib.request import build_opener, ProxyHandler
+from zoneinfo import ZoneInfo
+
+DATA = None
+ALIASED = "10.250.251.1"
+SERVICE = "wealth-akahu.service"
+BASE = Path("/opt/wealth-akahu")
+CADDY = Path("/etc/caddy/Caddyfile")
+CRED = Path("/etc/wealth-akahu/credentials.env")
+UNIT = Path("/etc/systemd/system") / SERVICE
+START = "  # BEGIN WEALTH AKAHU OWNER ONLY"
+END = "  # END WEALTH AKAHU OWNER ONLY"
+ROUTE = """  # BEGIN WEALTH AKAHU OWNER ONLY
+  handle_path /wealth-calculator/* {
+    @wealth_outside not remote_ip 10.250.251.1/32
+    respond @wealth_outside 403
+    reverse_proxy 127.0.0.1:8098 {
+      header_up -Cookie
+      header_up -Authorization
+    }
+  }
+  # END WEALTH AKAHU OWNER ONLY
+"""
+stage = 21
+
+
+def run(*args, timeout=20):
+    return subprocess.check_output(args, stderr=subprocess.DEVNULL, timeout=timeout)
+
+
+def atomic(path, data, mode):
+    if path.is_symlink():
+        raise ValueError("Unsafe destination")
+    descriptor, name = tempfile.mkstemp(dir=path.parent, prefix=".wealth-")
+    try:
+        with os.fdopen(descriptor, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+            os.fchmod(f.fileno(), mode)
+        os.replace(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+def config_with_route(original, host):
+    if START in original or END in original:
+        if original.count(START) != 1 or original.count(END) != 1 or original.count(ROUTE) != 1:
+            raise ValueError("Unexpected Wealth route")
+        original = original.replace(ROUTE, "", 1)
+    if "/wealth-calculator" in original:
+        raise ValueError("Conflicting private route")
+    header = re.compile(r"(?m)^\s*(?:https://)?" + re.escape(host) + r"\s*\{[^\S\n]*\n")
+    matches = list(header.finditer(original))
+    if len(matches) != 1:
+        raise ValueError("Expected existing one HTTPS site")
+    end = matches[0].end()
+    return original[:end] + ROUTE + original[end:]
+
+
+def tls_get(host, path, port=443, address=ALIASED, limit=3_000_000):
+    with socket.create_connection((address, port), timeout=30) as raw:
+        with ssl.create_default_context().wrap_socket(raw, server_hostname=host) as tls:
+            tls.sendall(("GET " + path + " HTTP/1.1\r\nHost: " + host +
+                         "\r\nSec-Fetch-Site: same-origin\r\nConnection: close\r\n\r\n").encode())
+            response = http.client.HTTPResponse(tls)
+            response.begin()
+            data = response.read(limit + 1)
+            if len(data) > limit:
+                raise ValueError("Response too large")
+            return response.status, response.getheader("Content-Type",""), response.getheader("Cache-Control",""), data
+
+
+def existing_health(host):
+    suffix = host.removeprefix("rad-trader.")
+    status, _, _, _ = tls_get(host, "/api/dashboard")
+    if status not in (401, 403):
+        raise ValueError("Existing broker auth changed")
+    status, _, _, body = tls_get("ferry-" + suffix, "/", limit=100_000)
+    if status != 200 or b"Ferry Express" not in body:
+        raise ValueError("Existing Ferry unavailable")
+
+
+def verify_report(status, mime, cache, body, year):
+    if status != 200 or "json" not in mime or "no-store" not in cache:
+        raise ValueError("Expected uncached private report")
+    report = json.loads(body)
+    if report.get("year") != year or not isinstance(report.get("accounts"), int) or report["accounts"] < 1:
+        raise ValueError("Akahu not connected")
+    if not isinstance(report.get("transactionAccounts"), int) or report["transactionAccounts"] < 1:
+        raise ValueError("No transaction-capable connections")
+    if not report.get("items") or not isinstance(report["items"], list):
+        raise ValueError("No actual transactions to validate")
+    for row in report["items"]:
+        if set(row) != {"date", "category", "group", "merchant", "amount", "currency", "refund"}:
+            raise ValueError("Unexpected private report schema")
+
+
+def preflight(host):
+    if os.geteuid() != 0:
+        raise ValueError("Privileged operator required")
+    aliases = json.loads(run("/usr/sbin/ip","-j","-4","address","show","dev","lo"))
+    if not any(a.get("local") == ALIASED and a.get("prefixlen") == 32
+               for interface in aliases for a in interface.get("addr_info", [])):
+        raise ValueError("Private route absent")
+    existing_health(host)
+    original = CADDY.read_bytes()
+    candidate = config_with_route(original.decode(), host).encode()
+    return original, candidate
+
+
+def deploy(data):
+    global stage
+    stage = 22
+    host, version = data["host"], data["version"]
+    if not re.fullmatch(r"rad-trader\.[0-9-]+\.sslip\.io", host) or not re.fullmatch(r"[0-9a-f]{12}",version):
+        raise ValueError("Unexpected release or host")
+    if not re.fullmatch(r"app_token_[a-zA-Z0-9]+", data["app"]) or not re.fullmatch(r"user_token_[a-zA-Z0-9]+", data["user"]):
+        raise ValueError("Missing Akahu secrets")
+    original, candidate = preflight(host)
+    stage = 23
+    BASE.mkdir(mode=0o755,exist_ok=True)
+    if BASE.is_symlink() or BASE.stat().st_uid != 0:
+        raise ValueError("Unsafe installation root")
+    releases = BASE / "releases"
+    releases.mkdir(mode=0o755,exist_ok=True)
+    if releases.is_symlink():
+        raise ValueError("Unsafe releases")
+    release = releases / version
+    if release.exists():
+        if release.is_symlink() or not release.is_dir():
+            raise ValueError("Unsafe release")
+        for name, content in data["files"].items():
+            path = release / name
+            if path.is_symlink() or path.read_bytes() != base64.b64decode(content):
+                raise ValueError("Existing version differs")
+    else:
+        with tempfile.TemporaryDirectory(dir=releases,prefix=".candidate-") as folder:
+            pending = Path(folder) / "site"
+            pending.mkdir(mode=0o755)
+            for name, content in data["files"].items():
+                path = Path(name)
+                if path.is_absolute() or ".." in path.parts or any(p.startswith(".") for p in path.parts):
+                    raise ValueError("Unsafe release path")
+                target = pending / path
+                target.parent.mkdir(parents=True,exist_ok=True,mode=0o755)
+                target.write_bytes(base64.b64decode(content))
+                target.chmod(0o644)
+            pending.rename(release)
+    site = BASE / "site"
+    if site.exists() and not site.is_symlink():
+        raise ValueError("Unexpected prior site")
+    old_link = os.readlink(site) if site.is_symlink() else None
+    source = BASE / "expense_service.py"
+    CRED.parent.mkdir(mode=0o700,exist_ok=True)
+    if CRED.parent.is_symlink():
+        raise ValueError("Unsafe credentials")
+    for p in (CRED, source, UNIT, CADDY):
+        if p.is_symlink():
+            raise ValueError("Unexpected symlink")
+    saved = {p: (p.read_bytes(), p.stat().st_mode & 0o777) if p.exists() else None for p in (CRED,source,UNIT)}
+    was_active = subprocess.run(["systemctl","is-active","--quiet",SERVICE],check=False).returncode == 0
+    config_changed=False
+    year=datetime.now(ZoneInfo("Pacific/Auckland")).year
+    try:
+        stage=24
+        atomic(source,base64.b64decode(data["service"]),0o644)
+        atomic(UNIT,base64.b64decode(data["unit"]),0o644)
+        atomic(CRED,("AKAHU_APP_TOKEN="+data["app"]+"\nAKAHU_USER_TOKEN="+data["user"]+
+                     "\nWEALTH_PRIVATE_ORIGIN=https://"+host+"\n").encode(),0o600)
+        temporary=BASE / ".new-site"
+        temporary.unlink(missing_ok=True)
+        temporary.symlink_to(release)
+        os.replace(temporary,site)
+        run("systemctl","daemon-reload")
+        run("systemctl","restart",SERVICE)
+        stage=25
+        local=build_opener(ProxyHandler({}))
+        for _ in range(20):
+            try:
+                with local.open("http://127.0.0.1:8098/index.html",timeout=2) as r:
+                    if r.status==200:break
+            except OSError: time.sleep(1)
+        else:raise ValueError("Wealth process did not become ready")
+        bind=run("/usr/bin/ss","-Hln","-t","sport = :8098").decode().splitlines()
+        if not bind or any(line.split()[3]!="127.0.0.1:8098" for line in bind):
+            raise ValueError("Unexpected service listener")
+        stage=26
+        with local.open(f"http://127.0.0.1:8098/api/expenses?year={year}",timeout=100) as r:
+            verify_report(r.status,r.headers["Content-Type"],r.headers["Cache-Control"],r.read(3_000_001),year)
+        stage=27
+        if CADDY.read_bytes()!=original:
+            raise ValueError("Concurrent proxy change")
+        if candidate!=original:
+            with tempfile.NamedTemporaryFile(dir=CADDY.parent,prefix=".wealth-caddy-",delete=False) as f:
+                config_path=Path(f.name);f.write(candidate)
+            try:
+                run("caddy","validate","--adapter","caddyfile","--config",str(config_path))
+                atomic(CADDY,candidate,0o644)
+                config_changed=True
+                run("systemctl","reload","caddy")
+            finally:
+                config_path.unlink(missing_ok=True)
+        stage=28
+        existing_health(host)
+        status, _, _, body=tls_get(host,"/wealth-calculator/release.json")
+        if status!=200 or json.loads(body).get("version")!=version:
+            raise ValueError("Private frontend revision mismatch")
+        verify_report(*tls_get(host,f"/wealth-calculator/api/expenses?year={year}"),year)
+        status,mime,_,body=tls_get(host,"/wealth-calculator/expenses.html")
+        if status!=200 or "html" not in mime or b'expenseStatus' not in body:
+            raise ValueError("Private expense page missing")
+        # Existing CI HTTPS relay is not a personal-data route.
+        try:
+            status, mime, _, body=tls_get(host,f"/wealth-calculator/api/expenses?year={year}",17443,"127.0.0.1")
+        except (ConnectionRefusedError,TimeoutError):
+            pass
+        else:
+            if status==200 and ("json" in mime or b'"transactionAccounts"' in body):
+                raise ValueError("Private expense data leaked to CI relay")
+        run("systemctl","enable",SERVICE)
+    except Exception:
+        if config_changed:
+            atomic(CADDY,original,0o644)
+            run("systemctl","reload","caddy")
+        subprocess.run(["systemctl","stop",SERVICE],capture_output=True,check=False)
+        for p, old in saved.items():
+            if old is None:p.unlink(missing_ok=True)
+            else:atomic(p,*old)
+        site.unlink(missing_ok=True)
+        if old_link:site.symlink_to(old_link)
+        run("systemctl","daemon-reload")
+        if was_active: run("systemctl","restart",SERVICE)
+        raise
+
+
+if __name__=="__main__" and DATA is not None:
+    try:
+        deploy(DATA)
+    except Exception:
+        raise SystemExit(stage) from None

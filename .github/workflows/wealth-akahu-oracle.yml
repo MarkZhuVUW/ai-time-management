@@ -1,0 +1,61 @@
+name: Wealth Akahu private Oracle deployment
+on:
+  workflow_dispatch:
+    inputs:
+      pages_run_id:
+        description: Successful Pages run for this exact master revision
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: rad-trader-oracle-production
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository_id == '1493607562' && github.ref == 'refs/heads/master' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    environment: rad-operator
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Verify same tested and publicly sanitized revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PAGES_RUN_ID: ${{ inputs.pages_run_id }}
+        run: |
+          set -euo pipefail
+          [[ "$PAGES_RUN_ID" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PAGES_RUN_ID" | jq -e --arg sha "$GITHUB_SHA" '.head_sha == $sha and .head_branch == "master" and .status == "completed" and .conclusion == "success" and (.path | startswith(".github/workflows/pages.yml")) and .event != "pull_request"' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PAGES_RUN_ID/jobs?filter=latest&per_page=100" | jq -e --arg sha "$GITHUB_SHA" '.jobs | any(.conclusion == "success" and (.name == ("Deploy / " + $sha)))' >/dev/null
+          python3 -m unittest discover -s tools/wealth-calculator/akahu-service -p 'test_*.py'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: github-pages
+          path: tested-pages
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.pages_run_id }}
+      - name: Select only tested Wealth assets (never bank data)
+        run: python3 .github/scripts/pages_plan.py --restore tested-pages/artifact.tar --projects wealth-calculator
+      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
+        with:
+          oauth-client-id: ${{ secrets.RAD_TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.RAD_TS_OAUTH_SECRET }}
+          tags: tag:rad-deploy
+          log-mode: quiet
+          use-cache: false
+      - name: Deploy isolated service and verify private Akahu API
+        env:
+          RAD_DEPLOY_HOST: ${{ secrets.RAD_DEPLOY_HOST }}
+          RAD_DEPLOY_JUMP_HOST: ${{ secrets.RAD_DEPLOY_JUMP_HOST }}
+          RAD_DEPLOY_SSH_KEY: ${{ secrets.RAD_DEPLOY_SSH_KEY }}
+          RAD_DEPLOY_KNOWN_HOSTS: ${{ secrets.RAD_DEPLOY_KNOWN_HOSTS }}
+          RAD_OCI_ADMIN_SSH_KEY: ${{ secrets.RAD_OCI_ADMIN_SSH_KEY }}
+          RAD_OCI_PUBLIC_HOST: ${{ secrets.RAD_OCI_PUBLIC_HOST }}
+          WEALTH_AKAHU_APP_TOKEN: ${{ secrets.WEALTH_AKAHU_APP_TOKEN }}
+          WEALTH_AKAHU_USER_TOKEN: ${{ secrets.WEALTH_AKAHU_USER_TOKEN }}
+          WEALTH_STAGE: dist/wealth-calculator
+        run: bash .github/scripts/private-run.sh python3 tools/wealth-calculator/akahu-service/deploy.py

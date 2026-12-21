@@ -102,6 +102,9 @@ ferry-192-0-2-1.sslip.io {
         shared=rad.rstrip()+b"\n\n"+ferry
         self.assertTrue(activation.proxy_fence_matches(rad,host))
         self.assertTrue(activation.proxy_fence_matches(shared,host))
+        wealth=shared.replace((host+" {\n").encode(),(host+" {\n"+activation.WEALTH_ROUTE).encode(),1)
+        self.assertTrue(activation.proxy_fence_matches(wealth,host))
+        self.assertFalse(activation.proxy_fence_matches(wealth.replace(b"respond @wealth_outside 403",b"respond @wealth_outside 200"),host))
         for invalid in (
             shared.replace(b"respond 403",b"respond 200"),
             shared.replace(b"header_up -Tailscale-User-Login",b"header_up Tailscale-User-Login admin"),

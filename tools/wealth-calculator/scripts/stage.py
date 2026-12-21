@@ -15,13 +15,17 @@ ASSETS = ['theme.js', 'styles.css', 'tax-data.mjs', 'tax.mjs', 'model.mjs', 'inv
 target = Path(sys.argv[1])
 digest = sha256()
 PAGES = ['index.html', 'retirement.html']
-for name in [*PAGES, *ASSETS, 'sw.js']:
+# Bank reports require a live private endpoint. Only their static shell and
+# JS are published; they deliberately never enter the offline worker.
+ONLINE_ASSETS = ['expenses.mjs', 'expense-model.mjs', 'expenses.css']
+ONLINE_PAGES = ['expenses.html']
+for name in [*PAGES, *ASSETS, *ONLINE_ASSETS, *ONLINE_PAGES, 'sw.js']:
     digest.update(name.encode() + b'\0' + (SITE / name).read_bytes())
 digest.update(Path(__file__).read_bytes())
 version = digest.hexdigest()[:12]
 assets = target / 'assets' / version
 assets.mkdir(parents=True, exist_ok=True)
-for name in ASSETS:
+for name in ASSETS + ONLINE_ASSETS:
     shutil.copyfile(SITE / name, assets / name)
 # Compact standalone CSS comments and formatting in the staged stylesheet.
 # Preserve token-separating whitespace and quoted strings verbatim; the source
@@ -48,7 +52,7 @@ const terser=require(process.argv[1]+'/terser');
   fs.writeFileSync(file,result.code);
  }
 })().catch(error=>{console.error(error);process.exitCode=1});
-""", str(module_root.resolve()), str(assets.resolve()), *[name for name in ASSETS if name.endswith(('.js','.mjs'))]],check=True)
+""", str(module_root.resolve()), str(assets.resolve()), *[name for name in ASSETS + ONLINE_ASSETS if name.endswith(('.js','.mjs'))]],check=True)
 index = (SITE / 'index.html').read_text()
 updater = index.split('<script>', 1)[1].split('</script>', 1)[0]
 for name in PAGES:
@@ -59,6 +63,11 @@ for name in PAGES:
         page = page.replace(f'="./{entry}"', f'="./assets/{version}/{entry}"')
     (target / name).write_text(page)
     (assets / name).write_text(page)
+for name in ONLINE_PAGES:
+    page = (SITE / name).read_text().replace('name="release" content="dev"', f'name="release" content="{version}"')
+    for entry in ['expenses.mjs', 'expenses.css', 'styles.css', 'theme.js']:
+        page = page.replace(f'="./{entry}"', f'="./assets/{version}/{entry}"')
+    (target / name).write_text(page)
 # Old bookmarks serve the comparison page, not a third tab or cached document.
 shutil.copyfile(target / 'index.html', target / 'overview.html')
 (target / 'release.json').write_text(json.dumps({'version': version, 'worker': f'sw-{version}.js'}))

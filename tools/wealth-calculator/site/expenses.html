@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="release" content="dev"><title>实际支出 · 澳新复利计算器</title><link rel="stylesheet" href="./styles.css"><link rel="stylesheet" href="./expenses.css"><script src="./theme.js"></script><script type="module" src="./expenses.mjs"></script></head>
+<body>
+<button class="theme-toggle" id="themeToggle" type="button" aria-label="切换显示主题">主题</button>
+<header class="masthead"><div class="shell intro"><p class="eyebrow">财务规划 / NZ · AU</p><h1>实际支出</h1><p>合并已连接账户，了解钱花在哪里。</p><nav class="page-tabs" aria-label="页面导航"><a class="button secondary" href="./index.html">年度资产构成</a><a class="button secondary" href="./expenses.html" aria-current="page">现金流</a><a class="button secondary" href="./retirement.html">财务自由</a><a class="button secondary" href="./index.html#compare">参数修改</a></nav></div></header>
+<main class="shell dashboard">
+<section class="panel fx-panel" aria-labelledby="fxHeading">
+ <div class="section-heading"><h2 id="fxHeading">最新汇率</h2><p id="fxStatus" class="muted fx-status" role="status">正在读取汇率…</p></div>
+ <div class="fx-table-wrap"><table class="fx-table" aria-label="本币参考汇率"><caption id="fxBaseLabel">1 NZD 等于</caption><thead><tr><th scope="col">NZD</th><th scope="col">AUD</th><th scope="col">RMB</th><th scope="col">USD</th></tr></thead><tbody><tr><td data-fx-rate="NZD">—</td><td data-fx-rate="AUD">—</td><td data-fx-rate="RMB">—</td><td data-fx-rate="USD">—</td></tr></tbody></table></div>
+ <div class="shared-display controls"><label class="control">全局币种<select id="expenseCurrency"><option>NZD</option><option>AUD</option><option>RMB</option><option>USD</option></select></label><label class="toggle"><input type="checkbox" id="expenseReal"><span id="expenseInflationLabel">以今天购买力显示</span></label></div>
+ <p class="muted fx-note">与模拟器共用汇率及通胀参数。实际交易按银行入账币种金额，换算采用当前保存的参考汇率；购买力为按设定通胀估算。</p>
+</section>
+<section class="panel">
+ <div class="section-heading expense-heading"><div><p class="eyebrow">Akahu · 实际账本</p><h2>支出统计</h2></div><div class="expense-actions"><label class="control">年份<select id="expenseYear"></select></label><button id="expenseRefresh" class="secondary" type="button">刷新</button></div></div>
+ <p class="muted" id="expenseStatus" role="status">正在连接 Akahu…</p>
+ <div id="expenseReport" hidden>
+  <div class="expense-kpis"><div><span>年度净支出</span><strong id="expenseAnnual">—</strong></div><div><span id="expenseMonthLabel">所选月净支出</span><strong id="expenseMonthTotal">—</strong></div></div>
+  <h3>每月支出</h3><p class="muted expense-caption">点选月份可查看对应分类及交易；尚未发生或无法读取的月份不计为零。</p>
+  <div id="expenseMonths" class="expense-months" aria-label="每月支出图"></div>
+  <div class="expense-subheading"><h3>支出分类与交易</h3><button class="secondary" id="expenseAll" type="button">全年</button></div>
+  <p class="muted" id="expensePeriod"></p><div id="expenseCategories"></div>
+ </div>
+ <p class="muted expense-note">已入账交易，不包含待入账。已确认的账户互转、信用卡还款去重；识别到的分类退款冲减支出。无法识别的出账保留在未分类，不冒充消费分类。账户可能存在历史限制，年度统计仅代表已读记录。</p>
+</section>
+</main>
+</body></html>

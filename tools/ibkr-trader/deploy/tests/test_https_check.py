@@ -55,6 +55,25 @@ class HttpsCheckTests(unittest.TestCase):
         self.assertEqual(host.candidate_config(updated,NAME),updated)
         with self.assertRaises(ValueError):host.candidate_config(updated.replace("bind 127.0.0.1","bind 0.0.0.0"),NAME)
 
+    def test_owner_expenses_are_never_copied_to_ci_relays(self):
+        source=NAME+" {\n"+host.WEALTH_ROUTE+"  reverse_proxy 127.0.0.1:8787\n}\n"
+        cloned=host.site_block(source,NAME)
+        self.assertNotIn("/wealth-calculator",cloned)
+        self.assertNotIn("8098",cloned)
+        with self.assertRaises(ValueError):
+            host.site_block(source.replace("respond @wealth_outside 403","respond @wealth_outside 200"),NAME)
+        original=config("10.250.251.1:443")
+        private={"group":"group1","match":[{"path":["/wealth-calculator/*"]}],
+                 "handle":[{"handler":"subroute","routes":[{"handle":[{"handler":"reverse_proxy","upstreams":[{"dial":"127.0.0.1:8098"}]}]}]}]}
+        original["routes"][0]["handle"][0]["routes"].insert(0,private)
+        same=copy.deepcopy(original)
+        check=config("127.0.0.1:17443")
+        old={"apps":{"http":{"servers":{"a":original}}}}
+        new={"apps":{"http":{"servers":{"a":same,"b":check}}}}
+        host.verify_adaptation(old,new,NAME)
+        check["routes"][0]["handle"][0]["routes"].insert(0,private)
+        with self.assertRaises(ValueError):host.verify_adaptation(old,new,NAME)
+
     def test_wrong_vhost_and_anonymous_access_fail_closed(self):
         def response(name, port, path, **kw):
             if kw.get("http_host"):return (404,b"",REV)

@@ -1,0 +1,83 @@
+import {connectFx} from "./fx.mjs";
+import {loadSettings,storeSettings,normalizeViews,storageKey} from "./parameters.mjs";
+import {nzToday,summarizeExpenses,groupExpenses} from "./expense-model.mjs";
+
+const $=id=>document.getElementById(id),today=nzToday(),thisYear=Number(today.slice(0,4));
+const create=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==null)n.textContent=text;if(cls)n.className=cls;return n;};
+let settings=loadSettings(),report=null,month=null,request=null;
+const money=v=>new Intl.NumberFormat("zh-CN",{style:"currency",currency:settings.views.currency==="RMB"?"CNY":settings.views.currency,currencyDisplay:"code",minimumFractionDigits:2,maximumFractionDigits:2}).format(v);
+for(let y=thisYear;y>=thisYear-2;y--)$("expenseYear").append(new Option(String(y),String(y)));
+function reload(){
+ settings=loadSettings();$("expenseCurrency").value=settings.views.currency;$("expenseReal").checked=settings.views.real;
+ $("expenseInflationLabel").textContent="以今天购买力显示（"+(settings.parameters.inflation??2)+"% 通胀）";
+ render();
+}
+function updateViews(key,value){
+ settings.views=normalizeViews({[key]:value},settings.parameters,settings.views);storeSettings(settings);reload();
+}
+$("expenseCurrency").addEventListener("change",e=>updateViews("currency",e.target.value));
+$("expenseReal").addEventListener("change",e=>updateViews("real",e.target.checked));
+window.addEventListener("storage",e=>{if(e.key===storageKey||e.key===null)reload();});
+window.addEventListener("pageshow",e=>{if(e.persisted)reload();});
+window.addEventListener("wealth-theme-change",e=>{settings.views=normalizeViews({theme:e.detail},settings.parameters,settings.views);storeSettings(settings);});
+$("expenseAll").addEventListener("click",()=>{month=null;render();$("expenseAll").focus();});
+$("expenseYear").addEventListener("change",()=>{month=null;load();});
+$("expenseRefresh").addEventListener("click",load);
+function detail(group,denominator){
+ const d=create("details",null,"expense-category"),summary=create("summary",null),name=create("span",group.name),value=create("b",money(group.total)),note=create("small",group.rows.length+" 笔"+(group.total<0?" · 净退款":denominator>0?" · "+(100*Math.max(0,group.total)/denominator).toFixed(1)+"%":""));
+ const track=create("div",null,"expense-share"),fill=create("i",null);fill.style.width=(denominator>0?Math.min(100,100*Math.max(0,group.total)/denominator):0)+"%";track.append(fill);track.setAttribute("aria-hidden","true");summary.append(name,value,note,track);d.append(summary);
+ // Materialize category transactions only on demand; no full-year DOM explosion.
+ d.addEventListener("toggle",()=>{if(!d.open||d.dataset.rows)return;d.dataset.rows="loaded";for(const item of group.rows){
+  const row=create("div",null,"expense-transaction"),name=create("span",item.merchant),date=create("small",item.date+(item.refund?" · 退款":"")),amount=create("b",money(item.displayAmount),item.refund?"expense-refund":null);
+  row.append(name,date,amount);if(item.currency!==(settings.views.currency==="RMB"?"CNY":settings.views.currency))date.textContent+=" · "+item.currency+" "+item.amount.toFixed(2);d.append(row);
+ }});
+ return d;
+}
+function render(){
+ if(!report)return;
+ let summary;try{summary=summarizeExpenses(report,settings.parameters,settings.views,today)}catch{$("expenseReport").hidden=true;$("expenseStatus").textContent="交易数据格式异常，无法安全显示。";return;}
+ const displayed=month===null?summary.rows:summary.months[month-1].rows, groups=groupExpenses(displayed);
+ const total=month===null?summary.total:summary.months[month-1].total, active=month===null?null:summary.months[month-1];
+ const hasData=summary.rows.length>0||(!summary.missingFx&&summary.months.some(m=>m.known));
+ const knownMonths=summary.months.filter(m=>m.known).length;
+ const status=["已连接 "+report.accounts+" 个账户","交易可读 "+report.transactionAccounts+" 个","已排除 "+report.excludedTransfers+" 笔转账"];
+ if(report.oldestRefresh)status.push("最早同步 "+new Date(report.oldestRefresh).toLocaleString("zh-CN",{timeZone:"Pacific/Auckland"}));
+ if(report.inactiveAccounts||report.unreadyAccounts)status.push("⚠ "+(report.inactiveAccounts||0)+" 个失效，"+(report.unreadyAccounts||0)+" 个未同步");
+ if(report.unsupportedAccounts||summary.missingFx)status.push("⚠ 存在缺失汇率或不支持的币种，合计可能不完整");
+ if(report.firstDate)status.push("本年首笔可读记录 "+report.firstDate);else status.push("该年份暂无可读记录");
+ $("expenseStatus").textContent=status.join(" · ");
+ $("expenseAnnual").textContent=hasData?money(summary.total):"—";
+ $("expenseMonthLabel").textContent=month===null?"已读月份月均":month+"月净支出";
+ $("expenseMonthTotal").textContent=month===null?(hasData&&knownMonths?money(summary.total/knownMonths):"—"):(active.known&&hasData?money(total):"—");
+ $("expensePeriod").textContent=report.year+"年"+(month===null?"全年":month+"月")+" · "+displayed.length+" 笔已识别支出/退款";
+ const max=Math.max(1,...summary.months.map(m=>Math.abs(m.total))),bars=$("expenseMonths"),categories=$("expenseCategories");
+ const previousFocus=bars.contains(document.activeElement)?document.activeElement.dataset.month:null;
+ bars.replaceChildren();
+ for(const m of summary.months){
+  const b=create("button",null,"expense-month"),track=create("span",null,"expense-bar-track"),bar=create("span",null,"expense-bar");b.type="button";b.dataset.month=m.month;b.dataset.negative=String(m.total<0);b.disabled=!m.known;b.setAttribute("aria-pressed",String(month===m.month));b.setAttribute("aria-label",m.month+"月 "+(m.known?money(m.total):"暂无数据"));b.title=b.getAttribute("aria-label");bar.style.height=(m.known?100*Math.abs(m.total)/max:0)+"%";if(!m.known)bar.style.visibility="hidden";track.append(bar);b.append(track,create("small",m.month+"月"));
+  b.addEventListener("click",()=>{month=m.month;render();bars.querySelector('[data-month="'+month+'"]').focus();});bars.append(b);
+ }
+ if(previousFocus)bars.querySelector('[data-month="'+previousFocus+'"]')?.focus();
+ $("expenseAll").setAttribute("aria-pressed",String(month===null));
+ const opened=new Set([...categories.querySelectorAll("details[open] summary span")].map(n=>n.textContent));
+ categories.replaceChildren();
+ const denominator=groups.reduce((n,g)=>n+Math.max(0,g.total),0);
+ if(!groups.length)categories.append(create("p",hasData&&active?.known?"该月份没有可读支出。":"所选期间暂无可显示的支出记录。","muted"));
+ for(const group of groups){const d=detail(group,denominator);categories.append(d);if(opened.has(group.name))d.open=true;}
+ $("expenseReport").hidden=false;
+}
+async function load(){
+ request?.abort();const controller=new AbortController();request=controller;report=null;$("expenseReport").hidden=true;$("expenseStatus").textContent="正在读取 Akahu 已入账交易…";$("expenseRefresh").disabled=true;
+ const year=Number($("expenseYear").value),timer=setTimeout(()=>controller.abort(),60000);
+ try{
+  const u=new URL("./api/expenses",location.href);u.searchParams.set("year",year);
+  const r=await fetch(u,{signal:controller.signal,cache:"no-store",credentials:"same-origin",mode:"same-origin",redirect:"error",referrerPolicy:"no-referrer"});
+  if(r.status===404||!r.headers.get("content-type")?.includes("application/json"))throw Error("公开版不连接银行数据，请使用已授权的私网部署。");
+  if(!r.ok)throw Error("Akahu 数据暂不可用，请重试或检查账户授权。");
+  const value=await r.json();if(value.year!==year||!Array.isArray(value.items))throw Error("Akahu 数据格式不正确。");
+  if(request!==controller)return;
+  report=value;if(month===null&&year===thisYear&&value.items.some(r=>r.date?.slice(5,7)===today.slice(5,7)))month=Number(today.slice(5,7));render();
+ }catch(error){if(request===controller)$("expenseStatus").textContent=controller.signal.aborted?"读取超时，请重试。":error.message;}
+ finally{clearTimeout(timer);if(request===controller){request=null;$("expenseRefresh").disabled=false;}}
+}
+reload();connectFx(reload);load();

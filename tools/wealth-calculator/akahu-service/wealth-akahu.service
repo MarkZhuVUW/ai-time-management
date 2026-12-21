@@ -1,0 +1,31 @@
+[Unit]
+Description=Wealth calculator owner-only Akahu expense read service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+EnvironmentFile=/etc/wealth-akahu/credentials.env
+Environment=WEALTH_SITE=/opt/wealth-akahu/site
+Environment=WEALTH_PORT=8098
+ExecStart=/usr/bin/python3 -I /opt/wealth-akahu/expense_service.py
+Restart=on-failure
+RestartSec=8
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryMax=160M
+TasksMax=32
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
