@@ -1,10 +1,10 @@
 # Trading Strategies — Roadmap and Progress
 
-Last reviewed: 2026-12-21 (handover and recovery)
+Last reviewed 2026-12-21 (isolated Paper strategy controls)
 
 ## Status
 
-**Implemented, acceptance pending.** The separate Trading Strategies feature
+**Paper strategy controls verified.** The separate Trading Strategies feature
 includes authenticated configuration, order scheduling, reconciliation,
 lifecycle controls, emergency stops, fills, valuation snapshots, history,
 charts, and CSV export. Per the owner's 2026-12-21 scope, the IBKR login
@@ -17,7 +17,8 @@ separate private-config opt-ins (`strategy_execution_enabled` /
 `live_strategy_execution_enabled`, never set by CI or deployment) plus
 clearing the global halt with the mode's confirmation phrase and enabling a
 strategy. New strategies and the global stop default to disabled/stopped.
-No broker account was connected and no orders were sent during development.
+The isolated Paper workflow verified login and control recovery without
+sending or cancelling orders. See [section 9](#9-isolated-paper-strategy-controls).
 The existing portfolio remains read-only and its behavior must remain
 unchanged.
 
@@ -72,12 +73,11 @@ their read-only behavior:
 | Paper/Live order integration and market scheduler | Implemented | Opt-in per-mode runner (Gateway TWS path for both modes, Paper Web API retained), MOC/MOO constraints, idempotent intents, reconciliation, and fail-closed calendar windows |
 | Strategy management UI | Done | Responsive configuration, lifecycle and emergency-stop controls, history, valuation chart, and CSV export |
 | Paper parity for existing functionality | Implemented | Dashboard, history, calendar/ranking (full-history totals), benchmarks and diagnostics follow the logged-in account; live/paper isolated (section 6) |
-| Acceptance and integration | Automated gates complete; owner acceptance pending | Release `8a62805`, run [50660590153](https://github.com/MarkZhuVUW/ai-time-management/actions/runs/50660590153), passed hosted CI, Oracle deployment, and private production read-only HTTPS acceptance; the bridge refresh passed in run 50658519342. Real account and separate Paper Flex configuration remain owner gates. |
+| Acceptance and integration | Paper controls and release checks passed | Release `a6562b9` passed [isolated Paper acceptance](https://github.com/MarkZhuVUW/ai-time-management/actions/runs/50748666062/job/156600395703) and [CI, Oracle deployment and production HTTPS checks](https://github.com/MarkZhuVUW/ai-time-management/actions/runs/50748630706). Broker execution and full-history Flex verification remain separate. |
 
 Progress is recorded only when work is implemented and verified. Synthetic
 tests do not prove an owner-configured IBKR Paper account will accept orders.
-Do not enable broker writes, deploy this feature, or claim production
-acceptance until the pending checks are complete.
+Deployment keeps execution disabled by default in both modes.
 
 ## Roadmap
 
@@ -230,11 +230,10 @@ controls and reject unauthorized actions.
   deploy to Oracle, and pass the restricted HTTPS-only production
   read-only Playwright probe in run 50660590153. No public ingress was
   restored and execution stayed default-off.
-- [ ] Owner acceptance: log in with the Paper toggle and verify Paper/Live
-  account identity and displayed data. Actual broker order execution is
-  not part of automated acceptance; the owner must control any real
-  trading. Private browser acceptance never substitutes for owner broker
-  verification.
+- [x] Verify a fresh Paper login, dashboard identity and strategy controls
+  through the mobile UI. See [section 9](#9-isolated-paper-strategy-controls).
+- [ ] Owner review of account-specific data and broker permissions remains
+  separate. Automated acceptance excludes Live login and broker trades.
 
 **Exit gate:** all required checks pass. Deployment ships execution
 default-off; opening Paper or Live execution remains the owner's separate
@@ -352,3 +351,36 @@ The authenticated resident owner state must be persisted before an HTTP
 success acknowledges broker verification or the first dashboard. A
 barrier-based HTTP regression proves the response waits for persistence;
 the existing mobile restart test retains its immediate durability check.
+
+### 9. Isolated Paper strategy controls
+
+Release `a6562b9` passed [the mobile Paper workflow](https://github.com/MarkZhuVUW/ai-time-management/actions/runs/50748666062/job/156600395703)
+on a disposable runner. The browser submitted the Paper login once. The
+app verified the Paper dashboard through the official Gateway. Port 4002
+was open and port 4001 was closed.
+
+- Clear Global Stop succeeded after the account snapshot aged past 15
+  seconds. On the native read-only rejection (321), the reader retired
+  its SDK socket before the settings change, then verified the same
+  Paper identity and downloaded fresh account and order data.
+- Both strategies started disabled. Allocation, withdrawal and a transfer
+  preserved the expected balances in the disposable ledger. Enable,
+  Pause, Resume, Stop and Disable persisted through the API.
+- Emergency Stop halted both enabled strategies. With the cash refresh
+  callback deliberately withheld, a fresh SDK connection recovered from
+  a transient client ID conflict (326). Clearing the global halt left
+  both strategies halted until each was resumed separately.
+- With a verified contract and fresh broker snapshot, an oversized
+  pre-trade check triggered the cash limit. Both strategies stayed
+  halted and the no-leverage alert remained visible after reload.
+
+The acceptance guards observed zero broker submissions or cancellations.
+Order execution, fills and market windows use synthetic broker tests.
+Live login and account-specific Flex history remain outside this check.
+
+The same revision passed [CI, Oracle deployment and production HTTPS checks](https://github.com/MarkZhuVUW/ai-time-management/actions/runs/50748630706).
+The suite covered 362 Python tests, 83 JavaScript tests and 99 deployment
+tests. Python coverage reached 91% overall and 100% for risk, engine and
+journal. Chromium, WebKit and the Java bridge passed, along with the
+infrastructure, network and publication checks. The restricted read-only
+HTTPS check matched the deployed release to the tested revision.

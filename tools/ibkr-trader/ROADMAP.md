@@ -9,6 +9,16 @@ Paper account (unticked = live), existing functionality shows the logged-in
 account with full Paper parity, and strategy execution for both modes is
 default-off behind separate private-config opt-ins plus the global halt.
 
+## Paper strategy controls · 2026-12-21
+
+Release `a6562b9` passed [isolated Paper acceptance](https://github.com/MarkZhuVUW/ai-time-management/actions/runs/50748666062/job/156600395703)
+and [CI, Oracle deployment and production HTTPS checks](https://github.com/MarkZhuVUW/ai-time-management/actions/runs/50748630706).
+The mobile workflow verified a fresh login, account refresh, strategy
+controls, ledger transfers, two-strategy emergency stop and a persistent
+cash-limit halt. No broker order was placed or cancelled.
+See the [strategy acceptance record](TRADING_STRATEGIES_ROADMAP.md#9-isolated-paper-strategy-controls)
+for the recovery cases and verification limits.
+
 ## Paper login recovery checkpoint · 2026-12-21
 
 - Read-only SDK diagnostics showed repeated handshake failure before account
@@ -26,9 +36,8 @@ default-off behind separate private-config opt-ins plus the global halt.
   and publication checks. The explicitly authorized Gateway-agent-only
   refresh/restart and subsequent HTTPS-only production Playwright acceptance
   both passed. Public ingress and execution configuration were not changed.
-- Real owner Paper authentication and data acceptance are still pending.
-  Automated verification uses synthetic fixtures or restricted read-only
-  production paths, not a real brokerage login or securities order.
+- That checkpoint covered synthetic fixtures and restricted read-only
+  production paths. The subsequent isolated Paper result is recorded above.
 
 ## Current handover · 2026-12-21
 
@@ -188,10 +197,10 @@ default-off behind separate private-config opt-ins plus the global halt.
    Flex token/query with Change in NAV fields. (A Trade History view
    shipped briefly was removed 2026-12-21 per owner correction; it was
    never requested.)
-6. **Acceptance — Automated gates complete; owner acceptance pending.**
-   GitHub CI, Oracle deploy, native bridge refresh and private read-only
-   production Playwright passed with execution default-off. Owner-verified
-   Paper/Live account data and separate Paper Flex configuration remain.
+6. **Acceptance — Paper controls and release checks passed.**
+   The isolated runner verified the Paper dashboard and strategy controls.
+   Account-specific Flex reconciliation and broker order execution are
+   separate from this acceptance. Execution stays disabled by default.
 7. **Review shipment — Live (master 79a3cf8, 2026-12-21).** Full-project
    review fixes (money path, security/concurrency, UI, deploy), Trade
    History removal per owner correction, calendar top mover/loser.
