@@ -437,7 +437,7 @@ export function renderCash(elements,results,year,parameters,views){
  const totals=[["收入及提款合计",cashTotal(incoming.slice(0,gap))],["支出及投入合计",cashTotal(outgoing)],["未融资缺口（非收入）",incoming[gap]]];
  const summary='<div class="analytics-legend cash-totals">'+totals.map(([name,value])=>'<span>'+name+' <b>'+format(value,1)+'</b></span>').join("")+'</div>';
  const compare=frame("所选年份月均现金流分配 · "+data.id+" · 第 "+year+" 年",unit,
-   allocationRing(uses.map(s=>series(s.name,[-s.values[year]])),selected(uses),0,unit,"月均现金支出去向","月均支出","无月均支出",true)
+   allocationRing(uses.map(s=>series(s.name,[-s.values[year]])),selected(uses),0,unit,"月均现金支出去向","月均资金去向","无月均支出",true)
    +'<h4>月均收入及提款</h4>'+legend(sources.map(s=>s.name),selected(sources),false,sources.map(s=>s.values[year]))+summary+(year===0?'<p class="muted">第 0 年为模拟起点，尚无现金流。</p>':""));
  updateContent(elements.cashVisuals,compare+analyticPlot("逐年月均现金流构成 · "+data.id,unit,trend,labels,year,"stack",{compact:true,colors}));
 }
@@ -532,7 +532,7 @@ export function taxComparisonMarkup(results,parameters,options,{workYears=null}=
  const taxRatio=table(["路线","税前收益","投资税","税 / 收益"],ratios);
   ratioMarkup='<details class="data-disclosure"><summary>累计投资税占税前投资收益</summary><p class="muted">金额：'+unit+'</p><div class="table-scroll tax-ratio-table">'+taxRatio+'</div><p class="muted">股票及退休账户税前投资收益，不含房产升值、工资、本金及供款税；收益非正时比例不显示。</p></details>';
  }
- const breakdown=analyticPlot("各路径累计税费",unit,sets,data.map(r=>r.id),0,"stack",{compact:true,routeKey:true});
+ const breakdown=analyticPlot("各路径累计税费",unit,sets,data.map(r=>r.id),options.selectedRoute??0,"stack",{compact:true,routeKey:true});
  const trend=analyticPlot("累计投资税走势",unit,lines,labels.map(year=>year+"年"),year,"line",{compact:true,selectedRoute:options.selectedRoute??0});
  const fi=workYears!==null;
  return '<section class="tax-analysis" aria-label="税务负担对比"><h3>'+(fi?'财务自由 · ':'')+'税费对比 · 第 '+year+' 年</h3>'

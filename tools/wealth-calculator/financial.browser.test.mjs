@@ -128,6 +128,7 @@ test("each independent mock profile through rendered UI: all route cards, asset/
     const patterns=[0,1,2,3].map(j=>String(j===i?0:j===0?i:j));
     assert.equal(await page.locator("#kpis .kpi[data-selected-route] .route-code").innerText(),routeDefs[i].id);
     assert.equal(await page.locator("#kpis .kpi[data-selected-route]").count(),1);
+    assert.equal(await page.locator('#taxComparison svg[aria-label="各路径累计税费"]').getAttribute("aria-valuenow"),String(i));
     for(const container of ["#summaryChart","#taxComparison .tax-charts article:first-child","#kpis"]){
      const curves=await page.locator(container+" polyline").evaluateAll(nodes=>nodes.map(n=>[n.dataset.pattern,n.hasAttribute("stroke-dasharray")]));
      assert.deepEqual(curves,patterns.map(pattern=>[pattern,pattern!=="0"]),name+" selected route line patterns");
