@@ -81,11 +81,13 @@ class GatewayLogin:
             for _ in range(12):
                 if time.monotonic()>=deadline:return False
                 result=self.exchange("PAPER_API_SETTINGS")
+                event("bridge_status",stage="paper_api_settings",state=result["state"])
                 if result["state"]=="paper_api_ready":return True
                 if result["state"]!="paper_api_pending":return False
                 time.sleep(.35)
             return False
-        except (OSError,ValueError,UnicodeError):
+        except (OSError,ValueError,UnicodeError) as exc:
+            event("bridge_error",stage="paper_api_settings",error_type=type(exc).__name__)
             return False
         finally:
             self.lock.release()

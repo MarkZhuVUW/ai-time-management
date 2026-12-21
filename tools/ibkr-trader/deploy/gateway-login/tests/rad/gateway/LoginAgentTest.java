@@ -104,6 +104,44 @@ public final class LoginAgentTest {
         });
     }
 
+    static void paperSettingsMenuTest() throws Exception {
+        final AtomicInteger navigated = new AtomicInteger();
+        final JCheckBox[] field = new JCheckBox[1];
+        LoginAgent.onUi(() -> {
+            for (Window window : Window.getWindows()) window.dispose();
+            LoginAgent.paperSettingsApplied=false;LoginAgent.paperSettingsClosed=false;
+            JFrame gateway = new JFrame("IBKR Gateway");
+            JMenuBar bar = new JMenuBar();
+            JMenu configure = new JMenu("Configure");
+            JMenuItem settings = new JMenuItem("Settings");
+            settings.addActionListener(e -> {
+                navigated.incrementAndGet();
+                JFrame config = new JFrame("DU987 Trader Workstation Configuration (Simulated Trading)");
+                config.setLayout(new FlowLayout());field[0]=new JCheckBox("Read-Only API",true);
+                config.add(field[0]);config.add(new JButton("Apply"));config.add(new JButton("OK"));
+                config.pack();config.setVisible(true);
+            });
+            configure.add(settings);
+            bar.add(configure);gateway.setJMenuBar(bar);
+            gateway.setSize(380,220);gateway.setVisible(true);
+            LoginAgent.lastSubmitPaper=false;
+            check(LoginAgent.paperApiStep().equals("paper_api_blocked") && navigated.get()==0,"live cannot open Configure menu");
+            LoginAgent.lastSubmitPaper=true;
+            check(LoginAgent.paperApiStep().equals("paper_api_pending"),"no warning opens Configure");
+            return true;
+        });
+        for (int i=0;i<8 && navigated.get()==0;i++) {
+            LoginAgent.onUi(() -> {check(LoginAgent.paperApiStep().equals("paper_api_pending"),"navigate native API menu");return true;});
+            Thread.sleep(150);
+        }
+        LoginAgent.onUi(() -> {
+            check(navigated.get()==1 && field[0]!=null && field[0].isSelected(),"Configure > Settings opens verified Paper configuration");
+            check(LoginAgent.paperApiStep().equals("paper_api_pending"),"Paper settings from menu queue only verified checkbox");
+            return true;
+        });
+        LoginAgent.onUi(() -> {check(!field[0].isSelected(),"menu path unchecked the Paper checkbox");return true;});
+    }
+
     public static void main(String[] ignored) throws Exception {
         try {
             EventQueue.invokeAndWait(() -> {
@@ -264,6 +302,7 @@ public final class LoginAgentTest {
                 for (Window window : Window.getWindows()) window.dispose();
             });
             paperSettingsTest();
+            paperSettingsMenuTest();
             check(LoginAgent.onUi(() -> EventQueue.isDispatchThread()), "mutations execute on Swing thread");
             System.out.println("Synthetic Swing: exact field transfer, one click, nonce, rate limit, wrong/ambiguous/disabled forms, explicit retry PASS");
             System.exit(0);

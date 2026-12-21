@@ -268,6 +268,43 @@ public final class LoginAgent {
         return true;
     }
 
+    // Gateway may reject an API request without showing its warning dialog.
+    // In that case the same official settings are reachable through the
+    // visible Configure > Settings menu. Only operate exact controls
+    // from one verified Gateway frame, after an attended Paper submission.
+    static JMenuItem menuEntry(JPopupMenu popup, Set<String> labels) {
+        List<JMenuItem> matches = Arrays.stream(popup.getComponents())
+            .filter(JMenuItem.class::isInstance).map(JMenuItem.class::cast)
+            .filter(item -> item.isEnabled() && item.getText()!=null && labels.contains(item.getText())).toList();
+        return matches.size() == 1 ? matches.get(0) : null;
+    }
+
+    static String openPaperSettingsMenu() {
+        List<Window> gateways = Arrays.stream(Window.getWindows())
+            .filter(LoginAgent::gateway).toList();
+        if (gateways.size() != 1) return "paper_api_pending";
+        Window main = gateways.get(0);
+        AbstractButton configure = button(visibleComponents(main), Set.of("Configure"));
+        if (configure == null || !configure.isEnabled()) return "paper_api_pending";
+        // Swing popup menus are not ordinary children of the main window.
+        // Find only a popup anchored to this exact Configure control.
+        JPopupMenu root = configure instanceof JMenu menu ? menu.getPopupMenu() : null;
+        if (root == null) {
+            for (MenuElement element : MenuSelectionManager.defaultManager().getSelectedPath()) {
+                if (element instanceof JPopupMenu popup && popup.getInvoker() == configure) root = popup;
+            }
+        }
+        if (root == null || !root.isShowing()) {
+            if (configure instanceof JMenu menu) {
+                EventQueue.invokeLater(() -> { if (menu.isShowing() && menu.isEnabled()) menu.setPopupMenuVisible(true); });
+                return "paper_api_pending";
+            }
+            return queuePaperClick(configure);
+        }
+        JMenuItem settings = menuEntry(root, Set.of("Settings"));
+        return settings instanceof JMenu ? "paper_api_blocked" : queuePaperClick(settings);
+    }
+
     static String paperApiStep() {
         if (!lastSubmitPaper || loginWindow() != null) return "paper_api_blocked";
         List<Window> configs = Arrays.stream(Window.getWindows()).filter(Window::isShowing)
@@ -284,8 +321,11 @@ public final class LoginAgent {
                 Set.of(setting instanceof JCheckBox ? "Close" : "Configure API Settings")));
         }
         if (config == null) {
-            if (paperSettingsApplied && paperSettingsClosed) return "paper_api_ready";
-            return "paper_api_pending";
+            if (paperSettingsApplied && paperSettingsClosed) {
+                paperSettingsApplied=false;paperSettingsClosed=false;
+                return "paper_api_ready";
+            }
+            return openPaperSettingsMenu();
         }
         if (!(setting instanceof JCheckBox checkbox)) {
             return selectApiSettings(config) ? "paper_api_pending" : "paper_api_blocked";
