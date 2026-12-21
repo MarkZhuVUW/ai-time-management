@@ -100,8 +100,26 @@ def verify_ferry(host):
         return 59
 
 
+def gateway_listener_mode():
+    # Read kernel listener metadata only; never read account/session files,
+    # connect to the Gateway, or disclose addresses or account identifiers.
+    try:
+        output = subprocess.check_output(
+            ["/usr/sbin/ss", "-Hln", "-t", "( sport = :4001 or sport = :4002 )"],
+            timeout=5, text=True)
+        ports = {line.split()[3].rsplit(":", 1)[-1]
+                 for line in output.splitlines() if len(line.split()) >= 5}
+        return {frozenset(): "no_listener", frozenset({"4001"}): "live_listener_only",
+                frozenset({"4002"}): "paper_listener_only",
+                frozenset({"4001", "4002"}): "both_listeners"}.get(frozenset(ports), "unknown")
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+
 if __name__ == "__main__":
-    raise SystemExit(verify(__HOST__) or verify_ferry(__FERRY__))
+    result = verify(__HOST__) or verify_ferry(__FERRY__)
+    if result == 0:
+        print(json.dumps({"gateway_listener_mode": gateway_listener_mode()}))
+    raise SystemExit(result)
 
 '''
 
@@ -126,6 +144,14 @@ def main():
                    "-o", "ConnectTimeout=15", "ubuntu@" + target, "python3 -"]
         result = subprocess.run(command, input=script.encode(),
                                 capture_output=True, timeout=50)
+        if result.returncode == 0:
+            try:
+                data = json.loads(result.stdout)
+                mode = data.get("gateway_listener_mode")
+                if mode in {"no_listener", "paper_listener_only", "live_listener_only", "both_listeners", "unknown"}:
+                    print(json.dumps({"gateway_listener_mode": mode}))
+            except (ValueError, TypeError, AttributeError):
+                pass
         return result.returncode if result.returncode in (0, 39, *range(42, 60)) else 24
 
 

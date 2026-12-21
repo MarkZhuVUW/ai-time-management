@@ -64,6 +64,16 @@ class PrivateAccessTests(unittest.TestCase):
             self.assertEqual(self.ns["verify"]("example.test"), 55)
 
 
+    def test_gateway_listener_only_reports_mode(self):
+        for value, expected in (
+            ("LISTEN 0 5 127.0.0.1:4002 0.0.0.0:*", "paper_listener_only"),
+            ("LISTEN 0 5 127.0.0.1:4001 0.0.0.0:*", "live_listener_only"),
+            ("", "no_listener"),
+        ):
+            with self.subTest(expected=expected):
+                self.address.return_value = value
+                self.assertEqual(self.ns["gateway_listener_mode"](), expected)
+
     def test_ferry_uses_existing_tls_name_and_requires_its_own_page(self):
         self.connection.side_effect = [self.connection_context]
         self.response.return_value.status = 200
