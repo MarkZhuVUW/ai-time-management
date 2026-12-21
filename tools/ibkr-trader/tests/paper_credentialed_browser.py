@@ -236,6 +236,135 @@ def verify_cap(targets, strategy):
     stage("paper_cap_numeric_limit_verified")
 
 
+def wait_for_aged_account_snapshot(reader):
+    # Don't fake a timestamp: require an actual long-lived SDK subscription.
+    deadline = time.monotonic() + 40
+    while time.monotonic() < deadline:
+        with reader.lock:
+            current = reader.session
+            downloaded = current.positions_downloaded_at if current else None
+            if current is not None and current.connected() and downloaded is not None and reader.clock() - downloaded > 15:
+                return current
+        time.sleep(0.25)
+    raise RuntimeError("Could not establish the aged account snapshot test precondition")
+
+
+def resume_paper(page, expect):
+    clear = page.get_by_role("button", name="Clear Global Stop")
+    expect(clear).to_be_enabled(timeout=45000)
+    clear.click()
+    expect(page.locator("#strategy-resume-phrase")).to_have_text("RESUME PAPER STRATEGIES")
+    page.locator("#strategy-resume-input").fill("RESUME PAPER STRATEGIES")
+    page.locator("#strategy-resume-dialog").get_by_role("button", name="Confirm").click()
+    expect(page.locator("#strategy-safety")).to_contain_text("PAPER strategy execution is armed", timeout=85000)
+
+
+def exercise_lifecycle(page, context, origin, expect, strategy_id):
+    # The broker is real, but this test must never enter a broker order
+    # window. Calendar/entry/exit execution is tested independently with a
+    # synthetic broker in test_strategy_runner and test_strategy_calendar.
+    # Retain the actual HTTP lifecycle handlers and broker reconciliations.
+    card = page.locator(".strategy-card").filter(has_text="Acceptance fixture")
+    with patch("rad.strategy_runner.window_state", return_value="CLOSED"):
+        for button, status in (("Enable","Enabled"),("Pause","Paused"),
+                               ("Resume","Enabled"),("Stop","Halted"),
+                               ("Disable","Disabled")):
+            stage("paper_strategy_lifecycle_" + button.lower())
+            action = card.get_by_role("button", name=button, exact=True)
+            expect(action).to_be_enabled(timeout=45000)
+            page.once("dialog", lambda dialog: dialog.accept())
+            action.click()
+            expect(card.locator(".strategy-state")).to_have_text(status, timeout=85000)
+            response = context.request.get(origin+"/api/strategies", timeout=30000)
+            check(response.ok, "Strategy list not available")
+            item = next(row for row in response.json()["strategies"] if row["id"] == strategy_id)
+            check(item["status"] == status.upper(), "Strategy lifecycle change not persisted")
+    stage("paper_strategy_lifecycle_verified")
+
+
+def exercise_internal_capital(page, context, origin, expect, strategy_id):
+    # Entirely synthetic local ledger entries, not broker transfers.
+    from decimal import Decimal
+    card = page.locator(".strategy-card").filter(has_text="Acceptance fixture")
+    for event_type, amount, total in (("ALLOCATION","200","1200"),("WITHDRAWAL","100","1100")):
+        stage("paper_strategy_capital_" + event_type.lower())
+        more = card.locator(".strategy-more")
+        if not more.evaluate("(el) => el.open"):
+            more.locator("summary").click()
+        button = card.get_by_role("button", name="Capital", exact=True)
+        expect(button).to_be_enabled(timeout=45000)
+        button.click()
+        page.locator("#strategy-capital-type").select_option(event_type)
+        page.locator("#strategy-capital-amount").fill(amount)
+        page.locator("#strategy-capital-dialog").get_by_role("button",name="Record Event").click()
+        expect(page.locator("#strategy-capital-dialog")).to_be_hidden(timeout=30000)
+        response = context.request.get(origin+"/api/strategies", timeout=30000)
+        check(response.ok, "Capital ledger is unavailable")
+        item = next(row for row in response.json()["strategies"] if row["id"] == strategy_id)
+        check(Decimal(item["net_allocated_capital"]) == Decimal(total)
+              and Decimal(item["cash_balance"]) == Decimal(total),
+              "Capital event did not change strategy ledger correctly")
+    stage("paper_strategy_capital_verified")
+
+
+def exercise_second_strategy(page, context, origin, expect, strategy_id):
+    from decimal import Decimal
+    stage("paper_strategy_independent_capital")
+    page.locator("#strategy-add").click()
+    page.locator("#strategy-name").fill("Acceptance peer")
+    page.locator("#strategy-symbol").fill("MU")
+    page.locator("#strategy-currency").fill("USD")
+    page.locator("#strategy-capital").fill("500")
+    page.locator("#strategy-save").click()
+    peer = page.locator(".strategy-card").filter(has_text="Acceptance peer")
+    expect(peer.locator(".strategy-state")).to_have_text("Disabled", timeout=30000)
+    rows = context.request.get(origin+"/api/strategies", timeout=30000).json()["strategies"]
+    peer_id = next(row["id"] for row in rows if row["name"]=="Acceptance peer")
+    source = page.locator(".strategy-card").filter(has_text="Acceptance fixture")
+    more = source.locator(".strategy-more")
+    if not more.evaluate("(el) => el.open"):
+        more.locator("summary").click()
+    source.get_by_role("button", name="Capital", exact=True).click()
+    page.locator("#strategy-capital-type").select_option("TRANSFER")
+    page.locator("#strategy-capital-target").select_option(peer_id)
+    page.locator("#strategy-capital-amount").fill("100")
+    page.locator("#strategy-capital-dialog").get_by_role("button",name="Record Event").click()
+    expect(page.locator("#strategy-capital-dialog")).to_be_hidden(timeout=30000)
+    rows = context.request.get(origin+"/api/strategies", timeout=30000).json()["strategies"]
+    balances = {row["id"]:Decimal(row["cash_balance"]) for row in rows}
+    check(balances=={strategy_id:Decimal("1000"),peer_id:Decimal("600")},
+          "Independent strategy transfer did not conserve virtual funds")
+    stage("paper_strategy_transfer_verified")
+    return peer_id
+
+
+def enable_fixture(page, expect, name, button_name="Enable"):
+    card=page.locator(".strategy-card").filter(has_text=name)
+    button=card.get_by_role("button", name=button_name, exact=True)
+    expect(button).to_be_enabled(timeout=45000)
+    page.once("dialog", lambda dialog: dialog.accept())
+    button.click()
+    expect(card.locator(".strategy-state")).to_have_text("Enabled", timeout=85000)
+
+
+def exercise_refresh_timeout(page, reader, expect):
+    current = wait_for_aged_account_snapshot(reader)
+    # Fault injection on the retired SDK socket only. The fallback must
+    # establish an actual fresh socket, re-pin the real Paper account and
+    # download real cash/positions. No credentials or writes are replayed.
+    stage("paper_resume_after_missing_cash_callback")
+    with patch.object(current.client, "reqAccountUpdates", return_value=None) as dropped, \
+            patch.object(current, "timeout", 0.5):
+        resume_paper(page, expect)
+        check(dropped.call_count >= 2, "Missing callback fault was not reached")
+    with reader.lock:
+        check(reader.session is not current and not current.connected()
+              and reader.session is not None and reader.session.connected()
+              and reader.session.positions_downloaded_at is not None,
+              "Resume did not recover through a fresh verified SDK download")
+    stage("paper_resume_recovered_after_refresh_timeout")
+
+
 def run_browser(origin, owner, credentials, runtime, targets):
     from playwright.sync_api import sync_playwright, expect
     submitted = []
@@ -296,24 +425,9 @@ def run_browser(origin, owner, credentials, runtime, targets):
         # Resume after the short-lived full-download freshness window expires.
         stage("paper_wait_for_aged_account_snapshot")
         reader = targets[-1].engine.broker.broker
-        deadline = time.monotonic() + 35
-        while time.monotonic() < deadline:
-            with reader.lock:
-                session = reader.session
-                downloaded = session.positions_downloaded_at if session else None
-                aged = downloaded is not None and reader.clock() - downloaded > 15
-            if aged:
-                break
-            time.sleep(0.25)
-        check(aged, "Could not establish the aged account snapshot test precondition")
+        wait_for_aged_account_snapshot(reader)
         stage("clear_global_stop")
-        clear = page.get_by_role("button", name="Clear Global Stop")
-        expect(clear).to_be_enabled(timeout=45000)
-        clear.click()
-        expect(page.locator("#strategy-resume-phrase")).to_have_text("RESUME PAPER STRATEGIES")
-        page.locator("#strategy-resume-input").fill("RESUME PAPER STRATEGIES")
-        page.locator("#strategy-resume-dialog").get_by_role("button", name="Confirm").click()
-        expect(page.locator("#strategy-safety")).to_contain_text("PAPER strategy execution is armed", timeout=85000)
+        resume_paper(page, expect)
         control = context.request.get(origin + "/api/strategy-control", timeout=30000)
         check(control.ok and control.json()["control"]["global_halt"] is False, "Broker reconciliation did not clear halt")
         stage("paper_global_stop_cleared")
@@ -331,9 +445,18 @@ def run_browser(origin, owner, credentials, runtime, targets):
               and rows["strategies"][0]["status"] == "DISABLED",
               "Saved strategy must remain disabled")
         stage("disabled_strategy_saved")
-        page.once("dialog", lambda dialog: dialog.accept())
-        page.get_by_role("button", name="Emergency Stop").click()
-        expect(page.locator("#strategy-safety")).to_contain_text("Global emergency stop is active", timeout=85000)
+        strategy_id = rows["strategies"][0]["id"]
+        exercise_internal_capital(page, context, origin, expect, strategy_id)
+        peer_id = exercise_second_strategy(page, context, origin, expect, strategy_id)
+        exercise_lifecycle(page, context, origin, expect, strategy_id)
+        with patch("rad.strategy_runner.window_state", return_value="CLOSED"):
+            enable_fixture(page, expect, "Acceptance fixture")
+            enable_fixture(page, expect, "Acceptance peer")
+            stage("paper_emergency_stop_two_enabled_strategies")
+            page.once("dialog", lambda dialog: dialog.accept())
+            page.get_by_role("button", name="Emergency Stop").click()
+            expect(page.locator("#strategy-safety")).to_contain_text("Global emergency stop is active", timeout=85000)
+            expect(page.locator(".strategy-card .strategy-state")).to_have_text(["Halted","Halted"],timeout=85000)
         control = context.request.get(origin + "/api/strategy-control", timeout=30000)
         check(control.ok and control.json()["control"]["global_halt"] is True,
               "Emergency stop not restored")
@@ -341,17 +464,28 @@ def run_browser(origin, owner, credentials, runtime, targets):
         stage("paper_emergency_stop_verified")
         # Clear through the actual UI once more, with no active strategy, so
         # the separate CAP test must transition from armed to halted itself.
-        expect(clear).to_be_enabled(timeout=45000)
-        clear.click()
-        expect(page.locator("#strategy-resume-phrase")).to_have_text("RESUME PAPER STRATEGIES")
-        page.locator("#strategy-resume-input").fill("RESUME PAPER STRATEGIES")
-        page.locator("#strategy-resume-dialog").get_by_role("button", name="Confirm").click()
-        expect(page.locator("#strategy-safety")).to_contain_text("PAPER strategy execution is armed", timeout=85000)
-        stage("paper_cap_probe")
-        verify_cap(targets, rows["strategies"][0])
+        exercise_refresh_timeout(page, reader, expect)
+        rows = context.request.get(origin + "/api/strategies", timeout=30000).json()
+        check({row["id"]:row["status"] for row in rows["strategies"]} ==
+              {strategy_id:"HALTED",peer_id:"HALTED"}, "Global Resume unexpectedly enabled strategy")
+        with patch("rad.strategy_runner.window_state", return_value="CLOSED"):
+            enable_fixture(page, expect, "Acceptance fixture", "Resume")
+            enable_fixture(page, expect, "Acceptance peer", "Resume")
+            rows = context.request.get(origin + "/api/strategies", timeout=30000).json()
+            check(all(row["status"]=="ENABLED" for row in rows["strategies"]), "Strategies not individually resumed")
+            stage("paper_cap_probe")
+            verify_cap(targets, next(row for row in rows["strategies"] if row["id"]==strategy_id))
+            rows=context.request.get(origin+"/api/strategies",timeout=30000).json()["strategies"]
+            check({row["id"]:row["status"] for row in rows} ==
+                  {strategy_id:"HALTED",peer_id:"HALTED"}, "CAP did not stop both strategies")
+            stage("paper_cap_stops_all_strategies")
         page.reload(wait_until="domcontentloaded")
         page.locator('[data-page="strategies"]').click()
         expect(page.locator("#strategy-safety")).to_contain_text("Global emergency stop is active", timeout=45000)
+        expect(page.locator("#strategy-safety")).to_contain_text("No margin or leverage", timeout=45000)
+        expect(page.locator(".strategy-card .strategy-state")).to_have_text(["Halted","Halted"], timeout=45000)
+        check(not errors, "UI emitted a runtime error")
+        stage("paper_cap_persistence_after_reload")
         context.close()
         browser.close()
 

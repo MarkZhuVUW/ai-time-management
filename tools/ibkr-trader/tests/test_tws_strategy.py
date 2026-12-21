@@ -215,6 +215,29 @@ class TwsStrategyPathTests(unittest.TestCase):
         self.assertEqual(old_client.placed+fresh_client.placed,[])
         self.assertEqual(old_client.cancelled+fresh_client.cancelled,[])
 
+    def test_snapshot_keeps_original_cash_timestamp_and_rejects_slow_order_download(self):
+        reader, session, client = make_reader(paper_execution_enabled=True)
+        now=[100]
+        session.clock=reader.clock=lambda:now[0]
+        session.selected=reader.account
+        session.positions_downloaded_at=90
+        self.assertEqual(reader.strategy_snapshot()["timestamp"],"90")
+        def slow_orders():
+            now[0]=106
+            return []
+        reader.orders=slow_orders
+        with self.assertRaisesRegex(Rejected,"数据已过期"):
+            reader.strategy_snapshot()
+        self.assertFalse(client.placed)
+
+    def test_complete_snapshot_missing_cash_ledger_blocks_reconciliation(self):
+        reader, session, client = make_reader(paper_execution_enabled=True)
+        session.selected=reader.account
+        client.account_values={("NetLiquidation","NZD"):"10000"}
+        with self.assertRaisesRegex(Rejected,"现金数据未完整返回"):
+            reader.strategy_snapshot()
+        self.assertFalse(client.placed)
+
     def test_refresh_reconnect_never_accepts_different_account(self):
         reader, old, old_client = make_reader(paper_execution_enabled=True)
         _, other, other_client = make_reader("DU456",paper_execution_enabled=True)

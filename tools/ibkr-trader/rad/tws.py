@@ -1582,9 +1582,15 @@ class TWSReader:
                         "settled": str(number(settled)) if settled is not None else "0",
                         "fx_nzd": str(positive(fx)) if fx is not None else None,
                     }
+            if not cash:
+                raise failure("account_download_timeout", "账户现金数据未完整返回，策略订单已阻止")
             orders = self.orders()
+            # A slow order download must not re-date the earlier cash and
+            # positions snapshot. Resume and risk checks require freshness.
+            if not self.session.connected() or not 0 <= self.clock() - downloaded <= 15:
+                raise failure("account_download_timeout", "账户现金/持仓数据已过期，策略订单已阻止")
             return {
-                "authenticated": True, "timestamp": str(self.clock()), "cash": cash,
+                "authenticated": True, "timestamp": str(downloaded), "cash": cash,
                 "positions": {conid: str(number(row["quantity"]))
                               for conid, row in positions.items() if number(row["quantity"]) != 0},
                 "orders": orders,
