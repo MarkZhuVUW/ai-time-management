@@ -32,6 +32,7 @@ Prefer many inexpensive focused assertions; only cross-component risks need inte
 |---|---|---|---|
 | A/B/C/D projections, housing, tax, pension | formulas and invariants | monthly ledger/annual balance, A/B bridge | change inputs and route comparison |
 | Tax comparison | monthly tax aggregation and zero-year boundary | all routes reconcile investment tax | always-visible charts, no cumulative tax table, and touch scrubbing |
+| Chart colours | ranks, ties, independent signs and outliers | real cash and tax categories, 3:1 graphics contrast in both themes | theme controls, ring selection, route keys and line patterns, tax and cash swatches |
 | Global FX, real display, native currency | conversions/rounding | engine-to-view and CSV | switch currencies, cross-page sync, reload |
 | Cash flow & annual charts | existing finance calculations | signed annual income/expense allocation reconciles monthly cash ledgers using independent fictional cases; zero year, tax, mortgage, asset-transfer, FX/CPI boundaries | real tab clicks, two charts only, route/currency/year/CPI changes, invalid inputs, chart scrubbing, persistence, offline navigation |
 | Sensitivity | bounded levels, immutable patches, ties, cache, matrix orientation | real-engine baseline and stressed matrix, converted display | navigate dedicated tab, inspect, change currency/year, refresh/history/offline, saved-input integrity |
@@ -56,7 +57,7 @@ Tax refresh (scheduled/manual; validate official snapshot before persisting) →
 
 The former overview page is retired; its old URL is a compatibility alias for asset comparison, including offline navigation. No navigation tab links to it.
 
-Semantic chart palette: green inflows and invested funds (IBKR, KiwiSaver, Super), red pure costs and taxes, neutral combined mortgage and financing gaps, consistent asset and route identities; use labelled signed values, segment boundaries and distinct route line patterns independent of hue. L2 validates both themes against 3:1 graphical contrast; L3 checks actual ring/line fills and matching tooltip swatches.
+Chart colours reflect displayed amounts. Cash receipts, investment credits (including IBKR, KiwiSaver and Super) and positive balances use green. Outgoing payments including mortgage instalments, taxes, repayments of funding gaps and negative balances use red. Zero and an unpaid cash shortfall are neutral. The retirement deficit curve shows the size of the liability in red. Within each sign, rank distinct magnitudes for each composition year or across the full trend or comparison. Ties share a shade. Route patterns, end labels, visible segment boundaries and the ring selection marker preserve identity independently of hue. Light and dark ramps each maintain 3:1 against their own chart surface.
 
 Visualization regression: L1 tests signed waterfall running totals, tornado ranges including non-monotonic points and zero/single-point chart domains. L2 renders real-engine stress charts at year zero, checks all series and finite geometry. L3 checks stress lines, winner strips, tornado and waterfall, route sparklines, additional cash/asset charts and FI visuals; currency/year changes and offline history retain inputs. No new chart dependencies.
 

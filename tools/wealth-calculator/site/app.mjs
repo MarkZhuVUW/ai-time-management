@@ -164,7 +164,7 @@ function recalculate() {
   for(const control of ["real","detailRoute","cashRoute","exportCsv"])elements[control].disabled=!readiness.ready;
   if(!readiness.ready){
     results=[];calculated=null;lastSimulationKey=null;sensitivityKey=null;sensitivityData=null;elements.sensitivityResults.replaceChildren();elements.abComparison.replaceChildren();renderSensitivity();
-    for(const key of ["kpis","summaryChart","summaryUnit","taxComparison","cashVisuals","assetVisuals","detailRoute","cashRoute"])elements[key].replaceChildren();
+    for(const key of ["kpis","summaryChart","summaryChartLegend","summaryUnit","taxComparison","cashVisuals","assetVisuals","detailRoute","cashRoute"])elements[key].replaceChildren();
     document.getElementById("nzAutoTaxHelp").textContent="";
     const help="在「模型参数」中填写必填项后，这里会自动显示计算结果。";
     elements.cashVisuals.textContent=help;

@@ -72,17 +72,27 @@ function select(data,i,keyboard=false){
  if(!points.length)return;
  if(visible&&visible.root!==data.root)clear();
  visible=data;data.keyboard=keyboard;data.root.dataset.inspecting="";i=Math.max(0,Math.min(points.length-1,i));
- const [at,label,entries]=points[i];
+ const [at,label,entries]=points[i], inks=axis==="ring"?[colors[i]]:colors[i]??[];
  const marker=svg.querySelector(".plot-scrub-marker"),dots=svg.querySelector(".plot-scrub-dots");
  marker.setAttribute("d",axis==="x"?`M ${at} ${start} V ${end}`:axis==="y"?`M ${start} ${at} H ${end}`:"");
  marker.setAttribute("visibility",axis==="ring"?"hidden":"visible");
  const changed=tip.hidden||Number(svg.getAttribute("aria-valuenow"))!==i;
+ // Put the selection inside the actual arc, including when two slices have
+ // identical values or some zero-valued categories have been omitted.
+ if(axis==="ring"&&changed&&colors.length){
+  const angle=Math.PI*(at+(points[i+1]?.[0]??1));
+  const dot=svg.ownerDocument.createElementNS("http://www.w3.org/2000/svg","circle");
+  dot.setAttribute("cx",80+60*Math.sin(angle));
+  dot.setAttribute("cy",80-60*Math.cos(angle));
+  dot.setAttribute("r","4");
+  dots.replaceChildren(dot);dots.setAttribute("visibility","visible");
+ }
  if(line&&changed){
   // Match the actual plotted coordinates rather than re-computing model values.
   const marks=[...svg.querySelectorAll("polyline")].map((curve,j)=>{
    const p=curve.points.getItem(i),dot=svg.ownerDocument.createElementNS("http://www.w3.org/2000/svg","circle");
    dot.setAttribute("cx",p.x);dot.setAttribute("cy",p.y);dot.setAttribute("r",svg.classList.contains("sparkline")?"2.2":"4");
-   dot.setAttribute("fill",colors[j]??"var(--accent)");return dot;
+   dot.setAttribute("fill",inks[j]);return dot;
   });
   dots.replaceChildren(...marks);dots.setAttribute("visibility","visible");
  }
@@ -92,8 +102,8 @@ function select(data,i,keyboard=false){
   const rows=entries.map(([series,value],j)=>{
    const row=doc.createElement("div"),name=doc.createElement("span"),amount=doc.createElement("b");
    row.className="plot-tip-row";name.className="plot-tip-name";name.textContent=series||"数值";
-   const color=axis==="ring"?(j===0?colors[i]:null):colors[j];
-   if(color){const dot=doc.createElement("i");dot.style.background=color;name.prepend(dot);}
+   const color=inks[j];
+   if(color){const dot=doc.createElement("i");dot.style.background=color;if(line)dot.dataset.line=svg.querySelector("polyline").dataset.pattern??j;name.prepend(dot);}
    amount.textContent=typeof value==="number"?number.format(value):String(value);
    row.append(name,amount);return row;
   });

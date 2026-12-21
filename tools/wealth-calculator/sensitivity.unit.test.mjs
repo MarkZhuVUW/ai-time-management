@@ -35,11 +35,30 @@ test("tornado ranges use all discrete points and baseline differences, including
 import {waterfallSteps,waterfall,analyticPlot,sparkline,retirementVariants} from "./site/view.mjs";
 test("waterfall uses signed running totals; equal/single-point series stay finite",()=>{
  assert.deepEqual(waterfallSteps([["a",4],["b",-7]]).map(r=>[r.start,r.end]),[[0,4],[4,-3],[0,-3]]);
- for(const chart of [waterfall([["a",0]],"NZD"),sparkline([0],"#000"),analyticPlot("x","NZD",[{name:"a",color:"#000",values:[0,0]}],[0,1],0,"area")])assert.doesNotMatch(chart,/NaN|Infinity|undefined/);
+ for(const chart of [waterfall([["a",0]],"NZD"),sparkline([0]),analyticPlot("x","NZD",[{name:"a",values:[0,0]}],[0,1],0,"area")])assert.doesNotMatch(chart,/NaN|Infinity|undefined/);
 });
 
 test("retirement alternatives preserve parameters, skip work years above 100",()=>{
  const p=Object.freeze({fiWorkYears:98,fiYears:7}),base={workYears:98,retirementYears:7};
  assert.deepEqual(retirementVariants(p,base,q=>({workYears:q.fiWorkYears,retirementYears:q.fiYears})),[base,{workYears:99,retirementYears:7}]);
  assert.equal(p.fiWorkYears,98);
+});
+
+import {amountScale,plotColors} from "./site/chart-colors.mjs";
+
+test("same-side shades span the ramp even with a tie, close neighbours and an outlier",()=>{
+ const amounts=[0,10,10,10.01,1000000,-10,-10.01,-1000000];
+ const color=amountScale(amounts);
+ assert.deepEqual(amounts.map(color),amounts.map(amountScale([...amounts].reverse())));
+ assert.equal(color(0),amountScale([0])(-0));
+ assert.equal(new Set(amounts.map(color)).size,7);
+ assert.equal(color(10.01),amountScale([10,10.01,1000000])(10.01));
+ assert.notEqual(color(10),color(-10));
+ const rows=plotColors([{values:[1,4,-3]},{values:[4,1,-3]}],true);
+ assert.deepEqual(rows[0],rows[1].slice().reverse());
+ assert.equal(rows[2][0],rows[2][1]);
+ const crossing=sparkline([3,-1]);
+ assert.match(crossing,/data-zero="" offset="0\.75"/);
+ const tax=plotColors([{values:[0,10,11,-2],direction:-1}]);
+ assert.deepEqual(tax.flat(),[0,-10,-11,2].map(amountScale([0,-10,-11,2])));
 });

@@ -305,26 +305,53 @@ test("monthly cash allocation separates deposits, withdrawals and unfunded bills
  assert.match(target.cashVisuals.innerHTML,/IBKR 提款 <b>50\.0/);
  assert.match(target.cashVisuals.innerHTML,/支出及投入合计 <b>200\.0/);
  assert.match(target.cashVisuals.innerHTML,/收入及提款合计 <b>200\.0/);
- const {chartColors}=await import("./site/view.mjs");
- assert.ok(target.cashVisuals.innerHTML.includes('background:'+chartColors.cashOut[10]+'"></i>IBKR 定投'));
- assert.ok(target.cashVisuals.innerHTML.includes('background:'+chartColors.cashIn[10]+'"></i>IBKR 提款'));
- assert.notEqual(chartColors.cashOut[10],chartColors.cashIn[10]);
-
+ const {amountScale}=await import("./site/chart-colors.mjs");
+ const color=amountScale([150,100,50,-100]);
+ assert.ok(target.cashVisuals.innerHTML.includes('background:'+color(100)+'"></i>IBKR 定投'));
+ assert.ok(target.cashVisuals.innerHTML.includes('background:'+color(50)+'"></i>IBKR 提款'));
+ assert.notEqual(color(100),color(50));
+ assert.ok(target.cashVisuals.innerHTML.includes('background:'+color(-100)+'"></i>生活及一次性支出'));
 });
 
 test("semantic chart palette separates spending from retained investment and 3:1 graphical contrast in both themes",async()=>{
- const {chartColors}=await import("./site/view.mjs");
+ const {amountScale}=await import("./site/chart-colors.mjs");
+ const {renderCash,taxComparisonMarkup}=await import("./site/view.mjs");
+ const plots=html=>[...html.matchAll(/data-scrub="([^"]+)"/g)].map(m=>JSON.parse(m[1].replaceAll("&quot;",'"')));
+ const month={year:1,gross:500,employer:20,rent:100,otherIncome:10,gift:0,dividendCash:0,kiwiPension:0,superPension:0,
+  tax:100,ibkrTax:10,employee:30,ncc:0,kiwiIn:20,auIn:30,mortgage:120,extra:0,ownRent:40,propertyCost:0,life:50,cashSpecial:0,cashShort:0,dca:60,
+  nzPensionTax:1,superTax:2,div296:3,division293:4,fundTax:5};
+ const route={id:"A",annual:[{year:0},{year:1}],months:Array.from({length:12},(_,i)=>({...month,cashShort:i<6?10:-10}))};
+ const target={cashVisuals:{}},options={currency:"NZD",real:false,snapshotYear:1};
+ renderCash(target,[route],1,{years:1},options);
+ const [ring,trend]=plots(target.cashVisuals.innerHTML);
+ const [tax,breakdown]=plots(taxComparisonMarkup([route],{years:1},options));
+ const colors=Object.fromEntries(trend.points[1][2].map(([name],j)=>[name,trend.colors[1][j]]));
+ const investments=["KiwiSaver","AU Super","IBKR 定投"];
+ assert.equal(new Set(investments.map(name=>colors[name])).size,3);
+ const neutral=amountScale([0])(0);
+ assert.equal(colors["未融资缺口（非收入）"],neutral);
+ assert.ok(trend.colors[0].every(color=>color===neutral));
+ assert.deepEqual(ring.colors,ring.points.map(([,name])=>colors[name]));
+ const green=["税前工资","雇主退休金供款","房租收入","其他收入",...investments].map(name=>colors[name]);
+ const red=["税费","房贷还款","房租及持房成本","生活及一次性支出","回补缺口"].map(name=>colors[name]);
+ assert.equal(breakdown.colors[0].length,7);
+ red.push(...breakdown.colors[0],tax.colors[1][0]);
+ const themes=color=>color.match(/#[0-9a-f]{6}/g);
  const channels=color=>color.match(/\w{2}/g).map(v=>parseInt(v,16));
  const luminance=color=>channels(color).map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4).reduce((n,v,i)=>n+v*[.2126,.7152,.0722][i],0);
  const contrast=(a,b)=>(Math.max(luminance(a),luminance(b))+.05)/(Math.min(luminance(a),luminance(b))+.05);
- for(const color of chartColors.cashIn.slice(0,11).filter(Boolean)){const [r,g,b]=channels(color);assert.ok(g>r&&g>b,color);}
- for(const color of [...[4,6,7].map(i=>chartColors.cashOut[i]),...chartColors.tax]){const [r,g,b]=channels(color);assert.ok(r>g&&r>b,color);}
- for(const i of [8,9,10]){const [r,g,b]=channels(chartColors.cashOut[i]);assert.ok(g>r&&g>b,chartColors.cashOut[i]);}
- assert.equal(new Set([8,9,10].map(i=>chartColors.cashOut[i])).size,3,"investment categories remain distinguishable");
- assert.equal(chartColors.cashIn[11],chartColors.neutral);
- assert.equal(chartColors.cashOut[11],chartColors.neutral);
- assert.equal(chartColors.cashOut[5],"#786b58","mixed mortgage principal and expense uses neutral color");
- for(const color of new Set([...chartColors.cashIn,...chartColors.cashOut,...chartColors.tax,...Object.values(chartColors.assets),chartColors.net,chartColors.liquid,...routeDefs.map(r=>r.color)].filter(Boolean))){
-  for(const surface of ["#f2f5e6","#102117"])assert.ok(contrast(color,surface)>=3,[color,surface,contrast(color,surface)].join(" "));
+ for(const color of green.flatMap(themes)){const [r,g,b]=channels(color);assert.ok(g>r&&g>b,color);}
+ for(const color of red.flatMap(themes)){const [r,g,b]=channels(color);assert.ok(r>g&&r>b,color);}
+ for(const [mode,surfaces] of [["light",["#f2f5e6","#f6f8ed"]],["dark",["#102117","#13231a"]]]){
+  const themed=value=>themes(value).at(mode==="light"?0:-1);
+  for(const sign of [-1,1]){
+   const amounts=Array.from({length:101},(_,i)=>sign*(i+1));
+   const shades=amounts.map(amountScale(amounts)).map(themed);
+   assert.ok(shades.every((c,i)=>!i||luminance(c)<luminance(shades[i-1])),mode+" darker for larger amounts");
+   assert.ok(contrast(shades[0],shades.at(-1))>=3,mode+" small vs large");
+   for(const color of [...shades,...[...red,...green,neutral].map(themed)]){
+    for(const surface of surfaces)assert.ok(contrast(color,surface)>=3,[color,surface,contrast(color,surface)].join(" "));
+   }
+  }
  }
 });

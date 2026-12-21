@@ -38,6 +38,29 @@ async function rememberChartNodes(page, container) {
   for(const node of nodes)assert.equal(await node.evaluate(element=>element.isConnected),true,"Changing the year must preserve existing charts");
  };
 }
+async function checkLineColors(locator,direction){
+ const report=await locator.evaluate((svg,direction)=>{
+  const plot=svg.parentElement,data=JSON.parse(plot.dataset.scrub),curves=[...svg.querySelectorAll("polyline")];
+  const legend=plot.nextElementSibling??plot.parentElement.nextElementSibling;
+  const keys=legend.querySelectorAll("i[data-line]");
+  const labels=[...svg.querySelectorAll("text[font-weight]")].map(t=>t.textContent);
+  const matches=curves.every((line,j)=>{
+   const id=line.getAttribute("stroke").slice(5,-1);
+   const stops=svg.getElementById(id).querySelectorAll("stop:not([data-zero])");
+   const i=Number(svg.getAttribute("aria-valuenow"));
+   return stops.length===data.points.length && keys[j].dataset.line===String(j)
+    && getComputedStyle(keys[j]).backgroundColor===getComputedStyle(stops[i]).stopColor
+    && [...stops].every((stop,k)=>{
+      const [r,g,b]=getComputedStyle(stop).stopColor.match(/\d+/g).map(Number);
+      const v=direction*data.points[k][2][j][1];
+      return v>0?g>r&&g>b:v<0?r>g&&r>b:r===g&&g===b;
+    });
+  });
+  return {matches,labels:labels.join("/").split("/").sort(),patterns:new Set(curves.map(line=>line.getAttribute("stroke-dasharray"))).size};
+ },direction);
+ assert.deepEqual(report,{matches:true,labels:["A","B","C","D"],patterns:4});
+}
+
 const cashPoints=(page,index=0)=>page.locator("#cashVisuals [data-scrub]").nth(index).evaluate(el=>JSON.parse(el.dataset.scrub).points);
 const upload=async(page,value)=>{await selectView(page,"compare");await page.locator("#load").setInputFiles({name:"settings.json",mimeType:"application/json",buffer:Buffer.from(JSON.stringify(value))});};
 
@@ -220,7 +243,17 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
   const summaryStyle=await routeStyle(page.locator("#summaryChart polyline"));
   assert.equal(new Set(summaryStyle.map(v=>v[0])).size,4);
   assert.equal(new Set(summaryStyle.map(v=>v[1])).size,4);
-  assert.deepEqual(await routeStyle(page.locator('#taxComparison svg[aria-label="累计投资税走势"] polyline')),summaryStyle);
+  const taxStyle=await routeStyle(taxTrend.locator("polyline"));
+  assert.equal(new Set(taxStyle.map(v=>v[0])).size,4);
+  assert.deepEqual(taxStyle.map(v=>v[1]),summaryStyle.map(v=>v[1]),"route patterns stay the same on red tax and green balance lines");
+  assert.notDeepEqual(taxStyle.map(v=>v[0]),summaryStyle.map(v=>v[0]));
+  await checkLineColors(page.locator("#summaryChart svg"),1);
+  await checkLineColors(taxTrend,-1);
+  assert.equal(await breakdown.evaluate(svg=>{
+    const marks=[...svg.querySelectorAll("rect")],keys=[...svg.closest("article").querySelectorAll(".tax-key i")];
+    return marks.length===28&&keys.length===28&&marks.every((mark,i)=>
+      getComputedStyle(mark).fill===getComputedStyle(keys[(i%7)*4+Math.floor(i/7)]).backgroundColor);
+  }),true,"tax key represents each individual route and category");
 
   const initialMarker=await page.locator("#summaryChart circle").first().getAttribute("cx");
   const track=await yearSlider.boundingBox();
@@ -271,7 +304,12 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
   }),true);
 
   assert.equal(await cashRingTip.locator(".plot-tip-row").count(),2);
+  assert.equal(await firstCash.evaluate(svg=>{
+    const marker=svg.querySelector(".plot-scrub-dots circle"),slice=[...svg.querySelectorAll("path.segment")].at(-1);
+    return slice.isPointInFill(new DOMPoint(marker.cx.baseVal.value-80,marker.cy.baseVal.value-80));
+  }),true,"keyboard marker identifies the exact ring slice even when categories are omitted");
   await firstCash.press("Escape");
+  assert.equal(await firstCash.locator(".plot-scrub-dots").getAttribute("visibility"),"hidden");
   // Retain the many-series keyboard/scroll regression on the monthly timeline.
   const focusedCash=page.locator("#cashVisuals svg").nth(1);
   await focusedCash.press("End");assert.match(await focusedCash.getAttribute("aria-valuetext"),/^6年.*税费/);
@@ -279,14 +317,14 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
   assert.equal(await tip.locator(".plot-tip-row").count(),(await cashPoints(page,1)).at(-1)[2].length);
   assert.equal(await focusedCash.evaluate(svg=>{
     const plot=svg.closest("[data-scrub]"),data=JSON.parse(plot.dataset.scrub);
-    const sample=document.createElement("i");
-    const values=data.points.at(-1)[2];
+    const values=data.points.at(-1)[2],rects=[...svg.querySelectorAll("rect")].slice(-values.length);
     return values.every(([name,value],i)=>{
-      const color=data.colors[i],rgb=color.match(/\w{2}/g).map(v=>parseInt(v,16));
-      sample.style.background=color;
-      const neutral=/未融资缺口|回补缺口|房贷还款/.test(name),invest=/IBKR 定投|KiwiSaver|AU Super/.test(name);
-      const direction=neutral?true:value>0||invest?rgb[1]>rgb[0]&&rgb[1]>rgb[2]:value<0?rgb[0]>rgb[1]&&rgb[0]>rgb[2]:true;
-      return direction&&plot.querySelectorAll(".plot-tip-row i")[i].style.backgroundColor===sample.style.backgroundColor;
+      const rect=rects[i],actual=getComputedStyle(rect).fill;
+      const [r,g,b]=actual.match(/\d+/g).map(Number);
+      const neutral=!value||name.includes("非收入"),invest=/IBKR 定投|KiwiSaver|AU Super/.test(name);
+      const direction=neutral?r===g&&g===b:value>0||invest?g>r&&g>b:r>g&&r>b;
+      return direction&&rect.getAttribute("fill")===data.colors.at(-1)[i]
+        &&getComputedStyle(plot.querySelectorAll(".plot-tip-row i")[i]).backgroundColor===actual;
     });
   }),true);
 
@@ -304,6 +342,33 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
   await focusedCash.press("Escape");assert.equal(await tip.isVisible(),false);
   await focusedCash.press("End");assert.equal(await tip.isVisible(),true);
   await cashSlider.focus();assert.equal(await tip.isVisible(),false);
+
+  // Use the theme control, including the switch back to the original preference.
+  const themes=new Set();
+  for(let cycle=0;cycle<3;cycle++){
+   await page.locator("#themeToggle").click();
+   themes.add(await page.locator("html").getAttribute("data-theme"));
+   assert.equal(await focusedCash.evaluate(svg=>{
+     const parse=style=>style.match(/\d+/g).map(Number);
+     const data=JSON.parse(svg.parentElement.dataset.scrub),rects=[...svg.querySelectorAll("rect")];
+     const keys=[...svg.closest("article").querySelectorAll(".analytics-legend i")];
+     const at=Number(document.querySelector("#cashYear").value);
+     return data.points.every((point,i)=>{
+       const groups=[[],[]];
+       for(const [j,[name,value]] of point[2].entries()){
+         const mark=rects[i*keys.length+j],style=getComputedStyle(mark);
+         if(i===at&&getComputedStyle(keys[j]).backgroundColor!==style.fill)return false;
+         if(!value||name.includes("非收入"))continue;
+         const [r,g,b]=parse(style.fill),positive=value>0||/IBKR 定投|KiwiSaver|AU Super/.test(name);
+         if(!(positive?g>r&&g>b:r>g&&r>b)||parseFloat(style.strokeWidth)<1)return false;
+         groups[Number(positive)].push([Math.abs(value),r+g+b]);
+       }
+       return groups.every(group=>group.sort((a,b)=>a[0]-b[0]).every(([v,l],j,all)=>
+         j===0||(v===all[j-1][0]?l===all[j-1][1]:l<all[j-1][1])));
+     });
+   }),true,"larger flows are darker and every key matches its selected segment");
+  }
+  assert.deepEqual([...themes].sort(),["dark","light"]);
 
   await cashSlider.press("Home");
   assert.match(await page.locator("#cashVisuals").innerText(),/第 0 年/);assert.ok((await cashPoints(page)).every(p=>p[2].every(([,v])=>v===0)));
@@ -662,6 +727,8 @@ test("staged UI: refresh, cross-tab state, full JSON export/import, personal def
   assert.equal(await fi.locator("#fiSnapshotYear").inputValue(),"5");assert.equal(await fi.locator("#fiCurrency").inputValue(),"USD");
   assert.match(await fi.locator("#fiSnapshot").innerText(),/第 5 年.*工作阶段/);
   const fiSlider=fi.getByRole("slider",{name:"对比年份"});
+  await checkLineColors(fi.locator("#fiCompareChart svg"),1);
+  await checkLineColors(fi.locator('#fiTaxComparison svg[aria-label="累计投资税走势"]'),-1);
   const assertRetirementCharts=await rememberChartNodes(fi,"#fiCompareChart, #fiChart, #fiVisuals, #fiTaxComparison");
   assert.equal(await fiSlider.getAttribute("max"),"12");
   await fiSlider.press("Home");assert.match(await fi.locator("#fiSnapshot").innerText(),/当前.*工作阶段/);

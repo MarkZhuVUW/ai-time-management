@@ -8,20 +8,18 @@ export const longTermInvestmentAssumptions=Object.freeze({superRealization:0,ibk
 export const defaultAuCitizenshipMonths = 48;
 export const defaultCurrentAge=30;
 export const routeDefs = [
-  { id: "A", name: "奥克兰持房自住", sale: null, au: false, color: "#2563eb" },
+  { id: "A", name: "奥克兰持房自住", sale: null, au: false },
   {
     id: "B",
     name: "卖房 · 奥克兰租房",
     sale: "sellNZ",
     au: false,
-    color: "#0f766e",
   },
   {
     id: "C",
     name: "卖房 · 赴澳租房",
     sale: "sellAU",
     au: true,
-    color: "#b45309",
   },
   {
     id: "D",
@@ -29,10 +27,9 @@ export const routeDefs = [
     sale: "sellAU",
     au: true,
     buyApartment: true,
-    color: "#8245d9",
   },
 ];
-const retirementRoute = { id: "E", name: "财务自由 · 提前辞职", sale: "sellAU", au: true, color: "#c33b70", earlyRetirement: true };
+const retirementRoute = { id: "E", name: "财务自由 · 提前辞职", sale: "sellAU", au: true, earlyRetirement: true };
 
 // The model begins at the end of p.start, so January of p.start+1 is month zero.
 export function simulateRetirement(p) {
