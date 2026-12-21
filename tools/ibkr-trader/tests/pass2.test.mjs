@@ -139,3 +139,22 @@ test('chart breaks the line when invalid capital starts a new return series',()=
   const d=path([{value:0},{value:10},{value:0,restarted:true},{value:5}],'value');
   assert.deepEqual(d.match(/[ML]/g),['M','L','M','L']);
 });
+
+test('official IBKR statement TWR replaces only its matching interval, not contributed-capital return',()=>{
+  const pts=[{date:'2025-12-31',value:'0',deposits:'0'},
+             {date:'2026-01-01',value:'1000',deposits:'1000'},
+             {date:'2026-01-02',value:'1100',deposits:'1000'},
+             {date:'2026-01-03',value:'2420',deposits:'2100'},
+             {date:'2026-01-04',value:'2662',deposits:'2100',provisional:true}];
+  const direct=[{start:'2025-12-31',date:'2026-01-03',percent:'19.5'}];
+  assert.ok(Math.abs(gain(pts.slice(0,-1),true).percent-320/2100*100)<1e-9);
+  const confirmed=twr(pts.slice(0,-1),true,direct);
+  assert.equal(confirmed.source,'official');
+  assert.ok(Math.abs(confirmed.percent-19.5)<1e-9);
+  const live=twr(pts,true,direct);
+  assert.equal(live.source,'mixed');assert.equal(live.confirmedSource,'official');
+  assert.ok(Math.abs(live.percent-(1.195*1.1-1)*100)<1e-9);
+  assert.ok(Math.abs(twrCurve(pts,true,direct).at(-1).value-live.percent)<1e-9);
+  const narrower=twr(pts.slice(1,-1),false,direct);
+  assert.equal(narrower.source,'estimated');assert.ok(Math.abs(narrower.percent-21)<1e-9);
+});

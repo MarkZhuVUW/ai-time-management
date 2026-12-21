@@ -180,6 +180,22 @@ class SyncTests(unittest.TestCase):
             self.assertEqual(upgraded.config["ranking_cursor"],"2024-01-01")
             self.assertEqual(upgraded.config["ranking_error"],"flex_1018")
             self.assertFalse(upgraded.run_once())
+    def test_twr_archive_replay_does_not_advance_network_retry_fence(self):
+        from rad.history_import import PrivateHistory
+        with tempfile.TemporaryDirectory() as tmp:
+            store=PrivateHistory(Path(tmp)/"history")
+            fetch=Mock(side_effect=AssertionError("No network call during local replay"))
+            sync=FlexSync(Path(tmp)/"config",store,fetch=fetch,clock=lambda:100)
+            sync.configure("U123","synthetic123","12")
+            sync.save({**sync.config,"archive_replay_schema":11,"next_due":3000,"ranking_next_due":3000,
+                       "status":"ready","ranking_error":"flex_1018"})
+            with patch.object(store,"replay_archive",wraps=store.replay_archive) as replay:
+                sync.run_work_once()
+                replay.assert_called_once_with("U123")
+            self.assertEqual(sync.config["archive_replay_schema"],12)
+            self.assertEqual(sync.config["next_due"],3000)
+            self.assertEqual(sync.config["ranking_next_due"],3000)
+            fetch.assert_not_called()
     def test_size_fallback_and_bounded_backfill(self):
         with tempfile.TemporaryDirectory() as tmp:
             store=Mock()

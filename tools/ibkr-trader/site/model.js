@@ -115,45 +115,78 @@ export function gain(points, inception=false) {
  * restarts the chain instead of manufacturing a return. A provisional
  * intraday endpoint is included but flagged, with the confirmed-only
  * figure reported alongside so the two are never conflated. */
-function linkedReturns(points,inception,curve){
+// Broker TWR values are percentage returns for explicit statement intervals.
+// An official interval may replace multiple estimated links, but only when its
+// opening boundary is in the same uninterrupted chain. Never stretch it over
+// a different requested period or a provisional account snapshot.
+function officialIndex(intervals){
+  const index=new Map();
+  if(!Array.isArray(intervals))return index;
+  for(const row of intervals){
+    if(!row||typeof row.start!=='string'||typeof row.date!=='string'||row.start>=row.date||row.percent==null||String(row.percent).trim()==='')continue;
+    const percent=Number(row.percent);
+    if(!Number.isFinite(percent)||percent< -100)continue;
+    const values=index.get(row.date)||[];
+    values.push({start:row.start,factor:1+percent/100});index.set(row.date,values);
+  }
+  for(const values of index.values())values.sort((a,b)=>a.start.localeCompare(b.start));
+  return index;
+}
+function officialLink(index,anchors,point){
+  if(point.provisional)return null;
+  const candidates=(index.get(point.date)||[]).flatMap(interval=>{
+    const anchor=anchors.get(interval.start);
+    return anchor?[{growth:anchor.growth*interval.factor,source:anchor.source==null||anchor.source==='official'?'official':'mixed',approximate:anchor.approximate}]:[];
+  });
+  return candidates.find(c=>c.source==='official'&&Number.isFinite(c.growth))||candidates.find(c=>Number.isFinite(c.growth))||null;
+}
+const estimatedSource=source=>source==='official'||source==='mixed'?'mixed':'estimated';
+function linkedReturns(points,inception,curve,officialIntervals){
   if(!points?.length)return null;
-  let growth=1,started=null,restarted=false,intervals=0,confirmedGrowth=null,confirmedEnd=null,approximate=false;
+  let growth=1,started=null,restarted=false,intervals=0,confirmedGrowth=null,confirmedEnd=null,approximate=false,source=null,confirmedSource=null;
+  const official=officialIndex(officialIntervals),anchors=new Map();
+  if(inception)for(const rows of official.values())for(const row of rows)if(row.start<points[0].date)anchors.set(row.start,{growth:1,source:null,approximate:false});
   for(let i=0;i<points.length;i++){
     const p=points[i],prior=points[i-1],nav=finite(p.value);
     if(!inception&&started===null){
-      if(nav>0){started=p.date;curve?.push({date:p.date,value:0});}
+      if(nav>0){started=p.date;anchors.set(p.date,{growth,source,approximate});curve?.push({date:p.date,value:0});}
       continue;
     }
     const flow=finite(p.deposits)-(prior?finite(prior.deposits):0);
     const capital=(prior?finite(prior.value):0)+flow;
     if(capital===0&&nav===0){
-      if(started===null)continue;
+      if(started===null){anchors.set(p.date,{growth,source,approximate});continue;}
     }else if(capital<=0||nav<0||!Number.isFinite(nav/capital)){
       growth=1;intervals=0;restarted=true;started=nav>0?p.date:null;
-      confirmedGrowth=null;confirmedEnd=null;approximate=false;
-      if(started)curve?.push({date:p.date,value:0,restarted:true});
+      confirmedGrowth=null;confirmedEnd=null;approximate=false;source=null;confirmedSource=null;anchors.clear();
+      if(started){anchors.set(p.date,{growth,source,approximate});curve?.push({date:p.date,value:0,restarted:true});}
       continue;
     }else{
       if(started===null)started=p.date;
-      growth*=nav/capital;
-      if(prior&&flow!==0&&dayNumber(p.date)-dayNumber(prior.date)>1)approximate=true;
+      const direct=officialLink(official,anchors,p);
+      if(direct){({growth,source,approximate}=direct);}
+      else{
+        growth*=nav/capital;source=estimatedSource(source);
+        if(prior&&flow!==0&&dayNumber(p.date)-dayNumber(prior.date)>1)approximate=true;
+      }
     }
     intervals++;
-    if(!p.provisional){confirmedGrowth=growth;confirmedEnd=p.date;}
+    anchors.set(p.date,{growth,source,approximate});
+    if(!p.provisional){confirmedGrowth=growth;confirmedEnd=p.date;confirmedSource=source;}
     curve?.push({date:p.date,value:(growth-1)*100,...(p.provisional?{provisional:true}:{})});
   }
   if(started===null||!intervals)return null;
   const last=points.at(-1);
   return {percent:(growth-1)*100,start:started,end:last.date,restarted,intervals,approximate,
     provisional:last.provisional===true,
-    confirmedPercent:confirmedGrowth===null?null:(confirmedGrowth-1)*100,confirmedEnd};
+    confirmedPercent:confirmedGrowth===null?null:(confirmedGrowth-1)*100,confirmedEnd,source:source||"estimated",confirmedSource};
 }
-export function twr(points,inception=false){
-  return linkedReturns(points,inception);
+export function twr(points,inception=false,officialIntervals=[]){
+  return linkedReturns(points,inception,null,officialIntervals);
 }
-export function twrCurve(points,inception=false){
+export function twrCurve(points,inception=false,officialIntervals=[]){
   const curve=[];
-  linkedReturns(points,inception,curve);
+  linkedReturns(points,inception,curve,officialIntervals);
   return curve;
 }
 /** Monotonic snapshot gate: an older or duplicate response never
@@ -207,8 +240,9 @@ function convertBenchmarkNzd(series) {
  * a market return, not a hypothetical account forced to mirror withdrawals.
  * Unfunded intervals have no portfolio return; invalid capital breaks the
  * chain rather than manufacturing a return or a leveraged index position. */
-export function comparison(portfolio, benchmark) {
-  let result=[],base=null,growth=1,restarted=false;
+export function comparison(portfolio, benchmark, officialIntervals=[]) {
+  let result=[],base=null,growth=1,restarted=false,source=null;
+  const official=officialIndex(officialIntervals),anchors=new Map();
   for(let i=0;i<portfolio.length;i++){
     const p=portfolio[i],nav=finite(p.value);
     const price=p.provisional?null:levelAt(benchmark,p.date);
@@ -216,23 +250,27 @@ export function comparison(portfolio, benchmark) {
       const prior=portfolio[i-1];
       const capital=finite(prior.value)+finite(p.deposits)-finite(prior.deposits);
       if(capital>0&&nav>=0){
-        growth*=nav/capital;
-        if(!Number.isFinite(growth)){base=null;result=[];restarted=true;}
+        const direct=officialLink(official,anchors,p);
+        if(direct){growth=direct.growth;source=direct.source;}
+        else{growth*=nav/capital;source=estimatedSource(source);}
+        if(!Number.isFinite(growth)){base=null;result=[];restarted=true;anchors.clear();source=null;}
         else {
-          result.push({date:p.date,value:(growth-1)*100,
+          anchors.set(p.date,{growth,source,approximate:false});
+          result.push({date:p.date,value:(growth-1)*100,twrSource:source,
             ...(price!==null?{benchmark:(price/base-1)*100}:{}),
             ...(p.provisional?{provisional:true}:{})});
           continue;
         }
       }else if(capital===0&&nav===0){
+        anchors.set(p.date,{growth,source,approximate:false});
         result.push({date:p.date});
         continue;
       }else{
-        base=null;result=[];restarted=true;
+        base=null;result=[];restarted=true;anchors.clear();source=null;
       }
     }
     if(nav>0&&price!==null){
-      base=price;growth=1;
+      base=price;growth=1;source=null;anchors.set(p.date,{growth,source,approximate:false});
       result.push({date:p.date,value:0,benchmark:0,...(restarted?{restarted:true}:{})});
     }
   }
@@ -250,7 +288,7 @@ export function benchmarkSummary(curve,indexOnly=false,provisionalDate=null) {
   if(matched.length<2)return null;
   const first=matched[0],last=matched.at(-1);
   return {start:first.date,end:last.date,benchmark:indexOnly?last.value:last.benchmark,portfolio:indexOnly?null:last.value,
-    ...(first.restarted?{restarted:true}:{})};
+    ...(!indexOnly&&last.twrSource?{portfolioSource:last.twrSource}:{}),...(first.restarted?{restarted:true}:{})};
 }
 export function nearest(points, fraction) {
   if (!points.length) return null;

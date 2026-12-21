@@ -316,12 +316,12 @@ class FlexSync:
             self.save({**cfg,"next_due":self.clock()+21600,"status":"syncing"})
             self.running=True
         try:
-            if isinstance(self.store,PrivateHistory) and cfg.get("archive_replay_schema",0)<11:
+            if isinstance(self.store,PrivateHistory) and cfg.get("archive_replay_schema",0)<12:
                 with self.lock:
                     if gen!=self.generation:return False
                     self.store.replay_archive(cfg["account"])
-                    cfg["archive_replay_schema"]=11
-                    self.save({**self.config,"archive_replay_schema":11})
+                    cfg["archive_replay_schema"]=12
+                    self.save({**self.config,"archive_replay_schema":12})
             # A long offline interval may exceed the latest Flex window.
             # Advance the persisted ledger in overlapping forward batches.
             old=self.store.read(cfg["account"]) if isinstance(self.store,PrivateHistory) else {}
@@ -493,6 +493,15 @@ class FlexSync:
             with self.lock:self.running=False
 
     def run_work_once(self):
+        # TWR parser upgrades can replay already downloaded private reports
+        # immediately without advancing a network request or rate-limit fence.
+        with self.lock:
+            if (not self.running and self.config and isinstance(self.store,PrivateHistory)
+                    and self.config.get("archive_replay_schema",0)<12
+                    and self.clock()<self.config["next_due"]):
+                self.store.replay_archive(self.config["account"])
+                self.save({**self.config,"archive_replay_schema":12})
+                return
         # Latest reports always win; one bounded repair job per tick prevents
         # a multi-year opening scan or NAV hole from starving the MTM queue.
         before=self.config

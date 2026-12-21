@@ -13,7 +13,7 @@ BENCHMARKS = {"sp500": "美国 · S&P 500", "nasdaq100": "美国 · Nasdaq 100",
 
 def load(path):
     if not path:
-        return {"portfolio": [], "benchmarks": [], "pnl_bridge": [], "ranking_days": [],
+        return {"portfolio": [], "benchmarks": [], "pnl_bridge": [], "ranking_days": [], "twr_intervals": [],
                 "source": "尚未接入历史数据"}
     data = json.loads(Path(path).read_text())
     if data.get("currency") != "NZD" or not data.get("source") or data.get("method") != "CASH_ADJUSTED_GAIN":
@@ -64,4 +64,16 @@ def load(path):
             bridge.append({"date":d,**({"start":start} if start!=d else {}),"components":components});seen_bridge.add((start,d))
         except (Rejected,KeyError,ValueError,TypeError,AttributeError):
             continue
-    return {"source": data["source"], "ranking_days":sorted(ranking,key=lambda x:x["date"]),"pnl_bridge":sorted(bridge,key=lambda x:x["date"]), "portfolio": points(data["portfolio"], True), "benchmarks": benchmarks, "inception":data.get("inception") is True,"confirmed_through":data.get("confirmed_through"),"account_opened":data.get("account_opened")}
+    official=[];seen_twr=set()
+    for entry in data.get("twr_intervals",[]):
+        try:
+            start,end=entry["start"],entry["date"]
+            percent=number(entry["percent"])
+            if (date.fromisoformat(start).isoformat()!=start or date.fromisoformat(end).isoformat()!=end
+                    or start>=end or percent< -100 or (start,end) in seen_twr):
+                continue
+            official.append({"start":start,"date":end,"percent":str(percent)})
+            seen_twr.add((start,end))
+        except (Rejected,KeyError,ValueError,TypeError,AttributeError):
+            continue
+    return {"twr_intervals":sorted(official,key=lambda x:(x["start"],x["date"])),"source": data["source"], "ranking_days":sorted(ranking,key=lambda x:x["date"]),"pnl_bridge":sorted(bridge,key=lambda x:x["date"]), "portfolio": points(data["portfolio"], True), "benchmarks": benchmarks, "inception":data.get("inception") is True,"confirmed_through":data.get("confirmed_through"),"account_opened":data.get("account_opened")}

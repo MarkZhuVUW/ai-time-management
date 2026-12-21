@@ -559,6 +559,18 @@ def run():
                     page.locator('#refresh').click()
                 expect(page.locator('#profit')).to_have_text('NZ$ 1,000.00')
                 page.locator('#benchmark').select_option('sp500')
+                # Distinguish contributed-capital return from the broker's
+                # official statement TWR even when the two disagree.
+                reported=history_fixture()
+                reported['twr_intervals']=[dict(start='2026-01-01',date='2026-03-01',percent='11.25')]
+                history.write_text(json.dumps(reported))
+                with page.expect_response(lambda resp:resp.url.endswith('/api/history') and resp.status==200):
+                    page.locator('#refresh').click()
+                expect(page.locator('#profit')).to_have_text('NZ$ 1,000.00')
+                expect(page.locator('#profit-return')).to_have_text('+8.33%')
+                expect(page.locator('#profit-summary')).to_contain_text('Capital return')
+                expect(page.locator('#matched-portfolio-return')).to_have_text('+11.25%')
+                expect(page.locator('#benchmark-summary-period')).to_contain_text('IBKR confirmed TWR')
                 expect(page.locator('#order-form')).to_have_count(0)
                 expect(page.locator('#submit-order')).to_have_count(0)
                 expect(page.locator('#holdings')).to_contain_text('TEST')

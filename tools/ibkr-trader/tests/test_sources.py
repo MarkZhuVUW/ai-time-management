@@ -50,6 +50,19 @@ class SourceTests(unittest.TestCase):
         with self.assertRaises(Rejected):parse_flex(xml.replace(two,two.replace("U123","U999")),"U123")
         with self.assertRaises(Rejected):parse_flex(xml.replace(two,two.replace("220","221")),"U123")
         with self.assertRaises(Rejected):parse_flex(xml.replace(two,two.replace("20260103","20260101")),"U123")
+    def test_broker_reported_twr_preserves_exact_statement_interval_and_replay(self):
+        report=XML.replace('depositsWithdrawals="200"','depositsWithdrawals="200" twr="17.25"')
+        data=parse_flex(report,"U123")
+        expected=[{"start":"2025-12-31","date":"2026-01-03","percent":"17.25"}]
+        self.assertEqual(data["twr_intervals"],expected)
+        with tempfile.TemporaryDirectory() as tmp:
+            store=PrivateHistory(tmp)
+            self.assertEqual(store.write("U123",report)["twr_intervals"],expected)
+            store.write("U123",XML)  # report without optional field cannot erase archived TWR
+            self.assertEqual(store.replay_archive("U123")["twr_intervals"],expected)
+            self.assertEqual(store.read("U999")["twr_intervals"],[])
+        self.assertEqual(parse_flex(report.replace('twr="17.25"','twr="bad"'),"U123")["twr_intervals"],[])
+        self.assertEqual(parse_flex(report.replace('twr="17.25"','twr="-101"'),"U123")["twr_intervals"],[])
     def test_invalid_reports_are_rejected(self):
         for value in (None,"","<!DOCTYPE x>"+XML,"<bad/>",XML.replace("U123","U999"),XML.replace('currency="NZD"','currency="USD"'),XML.replace('total="220"','total="-1"'),XML.replace('assetTransfers="0"','assetTransfers="1"'),XML.replace('depositsWithdrawals="200"','depositsWithdrawals="300"'),XML.replace('transactionID="b"','transactionID="a"'),XML.replace('reportDate="20260103"','reportDate="20260104"'),XML.replace('dateOpened="20260101"','dateOpened="bad"')):
             with self.subTest(value=str(value)[:40]),self.assertRaises(Rejected):parse_flex(value,"U123")

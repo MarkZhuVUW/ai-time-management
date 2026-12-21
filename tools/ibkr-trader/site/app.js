@@ -842,20 +842,21 @@ function renderChart(keepSelection=false) {
   $('flex-guide').textContent=history.mode==='PAPER'?
     'Paper 账户需要自己的 Flex Token 与 Query ID：在 Paper Client Portal 的 Performance & Reports → Flex Queries 创建 Activity Flex Query（包含 Change in NAV 全部字段及其余历史 section），再生成 Token 填在这里。实盘的 Token 不能用于 Paper。P&L Calendar 与 Ranking 按全部历史计算并每日自动更新。':
     '设置只需填写一次。Activity Flex Query 需包含 Change in NAV 全部字段，P&L Calendar 与 Ranking 才能按全部历史对账。历史每日自动更新，失败时可立即重试；关闭同步会删除授权。';
-  const {all}=performancePoints(),points=range(all,currentRange),inception=currentRange==='ALL'&&history.inception===true,profit=gain(points,inception),twrResult=twr(points,inception);
+  const {all}=performancePoints(),points=range(all,currentRange),inception=currentRange==='ALL'&&history.inception===true,profit=gain(points,inception),officialTwr=history.twr_intervals||[],twrResult=twr(points,inception,officialTwr);
   const provisional=points.at(-1)?.provisional===true;
   const statementOnly=Boolean(history.portfolio.length&&!provisional);
   const partialAll=currentRange==='ALL'&&!inception&&points.length>0;
   $('performance-title').textContent=inception?'Investment P&L — Since Inception':partialAll?'Investment P&L — Available History':'Investment P&L';
   updateValue('profit',profit?.amount,profit?money(profit.amount):'—');$('profit').className='profit'+(profit?profit.amount>=0?' positive':' negative':'');
-  const percent=twrResult?.percent??null;
+  const percent=profit?.percent??null;
   updateValue('profit-return',percent,pnlPercent(percent));
   $('profit-return').className='profit-return'+(percent==null?'':percent>=0?' positive':' negative');
-  $('profit-summary').textContent=twrResult?`TWR${twrResult.approximate?' (approx.)':''} · ${twrResult.start} — ${twrResult.end}${twrResult.provisional?' · Intraday estimate':''} · 详情`:'No performance data';
-  $('profit-detail').textContent=profit?`${partialAll?'Observed net cash flows (not lifetime net deposits)':'Net Deposits & Withdrawals'} ${money(profit.deposits)} · ${profit.start} — ${profit.end}${provisional?' · Intraday (cash flows pending)':''}${partialAll?' · Lifetime net deposits unverified':''}${statementOnly?' · Last confirmed statement':''} · Return is IBKR-methodology TWR (daily factors ending NAV / (opening NAV + net external cash flow), geometrically linked)${twrResult?.confirmedPercent!=null&&twrResult.provisional?' · Confirmed through '+twrResult.confirmedEnd+': '+pnlPercent(twrResult.confirmedPercent):''}${twrResult?.approximate?' · Multi-day cash flows treated as opening flows':''}${twrResult?.restarted?' · Restarted after invalid capital':''}`:'No performance data';
-  const benchmark=history.benchmarks.find(b=>b.id===selected),levels=benchmark?benchmarkNzd(benchmark):[],shared=benchmark?comparison(points,levels):[];
+  const twrSourceLabel=source=>source==='official'?'IBKR confirmed TWR':source==='mixed'?'TWR (IBKR + estimated links)':'TWR (estimated)';
+  $('profit-summary').textContent=profit?`Capital return · ${profit.start} — ${profit.end}${provisional?' · Intraday estimate':''} · 详情`:'No performance data';
+  $('profit-detail').textContent=profit?`${partialAll?'Observed net cash flows (not lifetime net deposits)':'Net Deposits & Withdrawals'} ${money(profit.deposits)} · ${profit.start} — ${profit.end}${provisional?' · Intraday (cash flows pending)':''}${partialAll?' · Lifetime net deposits unverified':''}${statementOnly?' · Last confirmed statement':''} · Capital return = Investment P&L / (opening NAV + net cash flows)${twrResult?' · '+twrSourceLabel(twrResult.source)+' '+pnlPercent(twrResult.percent)+' through '+twrResult.end+(twrResult.provisional?' (intraday estimate)':''):''}${twrResult?.confirmedPercent!=null&&twrResult.provisional?' · '+twrSourceLabel(twrResult.confirmedSource)+' through '+twrResult.confirmedEnd+': '+pnlPercent(twrResult.confirmedPercent):''}${twrResult?.approximate?' · Estimated multi-day cash flow timing':''}${twrResult?.restarted?' · TWR restarted after invalid capital':''}`:'No performance data';
+  const benchmark=history.benchmarks.find(b=>b.id===selected),levels=benchmark?benchmarkNzd(benchmark):[],shared=benchmark?comparison(points,levels,officialTwr):[];
   indexOnly=Boolean(benchmark&&points.length<2);
-  plotted=indexOnly?indexCurve(range(levels,currentRange)):shared.length?shared:twrCurve(points,inception);selectedPoint=0;
+  plotted=indexOnly?indexCurve(range(levels,currentRange)):shared.length?shared:twrCurve(points,inception,officialTwr);selectedPoint=0;
   const comparisonReturn=benchmark?benchmarkSummary(indexOnly?plotted:shared,indexOnly,provisional?points.at(-1).date:null):null;
   const signedPercent=n=>pnlPercent(n);
   $('benchmark-summary').hidden=!benchmark;
@@ -864,7 +865,7 @@ function renderChart(keepSelection=false) {
   $('matched-portfolio-return').textContent=signedPercent(comparisonReturn?.portfolio);
   $('matched-portfolio-metric').hidden=indexOnly;
   $('benchmark-summary-period').textContent=comparisonReturn
-    ?`${comparisonReturn.start} — ${comparisonReturn.end} · ${indexOnly?'Index only · no portfolio history':'Matched dates · NZD time-weighted return (TWR)'}${comparisonReturn.restarted?' · Restarted after invalid capital':''}`
+    ?`${comparisonReturn.start} — ${comparisonReturn.end} · ${indexOnly?'Index only · no portfolio history':'Matched dates · NZD time-weighted return (TWR) · '+twrSourceLabel(comparisonReturn.portfolioSource)}${comparisonReturn.restarted?' · Restarted after invalid capital':''}`
     :(levels.length?'Insufficient matched data':'NZD benchmark data unavailable');
   $('portfolio-label').textContent='Portfolio · TWR';
   $('benchmark-label').textContent=benchmark?'Benchmark · NZD TWR':'Benchmark';

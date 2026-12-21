@@ -241,3 +241,16 @@ test('release updates ignore malformed headers and detect a hot-switched runtime
  assert.deepEqual(releaseChange(a,b),{loaded:a,changed:true});
  assert.deepEqual(releaseChange(a,''),{loaded:a,changed:false});
 });
+
+test('benchmark TWR prefers exact broker period, keeps confirmed dates and never uses wrong period',()=>{
+  const points=[{date:'2026-01-01',value:100,deposits:100},{date:'2026-01-02',value:110,deposits:100},
+    {date:'2026-01-03',value:231,deposits:200},{date:'2026-01-04',value:250,deposits:200,provisional:true}];
+  const levels=[{date:'2026-01-01',value:100},{date:'2026-01-02',value:110},{date:'2026-01-03',value:120}];
+  const actual=[{start:'2026-01-01',date:'2026-01-03',percent:'18.75'}];
+  const curve=comparison(points,levels,actual),summary=benchmarkSummary(curve);
+  assert.equal(summary.end,'2026-01-03');assert.equal(summary.portfolioSource,'official');
+  assert.ok(Math.abs(summary.portfolio-18.75)<1e-9);
+  assert.ok(Math.abs(summary.benchmark-20)<1e-9);
+  assert.equal(curve.at(-1).twrSource,'mixed');
+  assert.equal(benchmarkSummary(comparison(points,levels,[{...actual[0],start:'2025-12-31'}])).portfolioSource,'estimated');
+});

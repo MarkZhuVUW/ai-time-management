@@ -176,7 +176,21 @@ def parse_statement(st,account):
         deposits=sum((v for k,v in flows.items() if k<=d),number(0))
         points.append({"date":d,"value":str(nav_rows[d]),"deposits":str(deposits)})
     inception=bool(opened and (first<=opened or (prior and prior[0]<=opened)) and opening==0)
-    return {"currency":"NZD","pnl_bridge":parse_pnl_bridge(ch,first,last),"method":"CASH_ADJUSTED_GAIN","source":"IBKR Activity Flex XML · "+first+" 至 "+last,
+    # ChangeInNAV includes IBKR's own percentage TWR for the complete
+    # statement interval. Retain its actual opening boundary; never apply
+    # a multi-day return to a single daily observation by assumption.
+    official_twr=[]
+    raw_twr=ch.get("twr")
+    if raw_twr is not None and str(raw_twr).strip() and (prior or inception):
+        try:
+            percent=number(str(raw_twr).strip().removesuffix("%"))
+            start=prior[0] if prior else (date.fromisoformat(first)-timedelta(days=1)).isoformat()
+            if percent>=-100 and start<last:
+                official_twr=[{"start":start,"date":last,"percent":str(percent)}]
+        except Rejected:
+            # Optional performance fields cannot invalidate verified NAV.
+            event("flex_sync",outcome="twr_invalid")
+    return {"currency":"NZD","twr_intervals":official_twr,"pnl_bridge":parse_pnl_bridge(ch,first,last),"method":"CASH_ADJUSTED_GAIN","source":"IBKR Activity Flex XML · "+first+" 至 "+last,
             "inception":inception,"account_opened":opened,"confirmed_through":last,"portfolio":points,"benchmarks":[],
             "ranking_days":parse_ranking(st,account,first,last)}
 def merge_history(old, new):
@@ -201,7 +215,9 @@ def merge_history(old, new):
     ranking.update({(p.get("start",p["date"]),p["date"]):p for p in new.get("ranking_days",[])})
     bridge={(p.get("start",p["date"]),p["date"]):p for p in old.get("pnl_bridge",[])}
     bridge.update({(p.get("start",p["date"]),p["date"]):p for p in new.get("pnl_bridge",[])})
-    return {**new,"ranking_days":[ranking[d] for d in sorted(ranking)],"pnl_bridge":[bridge[d] for d in sorted(bridge)],"account_opened":opened,"inception":bool(old.get("inception") or new.get("inception")),
+    official={(p["start"],p["date"]):p for p in old.get("twr_intervals",[])}
+    official.update({(p["start"],p["date"]):p for p in new.get("twr_intervals",[])})
+    return {**new,"twr_intervals":[official[d] for d in sorted(official)],"ranking_days":[ranking[d] for d in sorted(ranking)],"pnl_bridge":[bridge[d] for d in sorted(bridge)],"account_opened":opened,"inception":bool(old.get("inception") or new.get("inception")),
             "confirmed_through":max(old.get("confirmed_through") or max(a),new["confirmed_through"]),
             "source":"IBKR Activity Flex · 已核对合并历史","portfolio":[a[d] for d in sorted(a)]}
 
