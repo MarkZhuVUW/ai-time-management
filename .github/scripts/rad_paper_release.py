@@ -15,11 +15,15 @@ STATE = Path("/var/lib/rad-trader/resident-session.json")
 CONFIG = Path("/var/lib/rad-trader/config.json")
 SERVICE = "rad-trader.service"
 
+class GuardError(RuntimeError):
+    def __init__(self, code):
+        self.code=code
+
 def command(*args, timeout=20):
     return subprocess.check_output(args, timeout=timeout, stderr=subprocess.DEVNULL)
 
 def ports():
-    lines = command("/usr/sbin/ss", "-Hln", "-t", "( sport = :4001 or sport = :4002 )").decode().splitlines()
+    lines = command("/usr/bin/ss", "-Hln", "-t", "( sport = :4001 or sport = :4002 )").decode().splitlines()
     return {line.split()[3].rsplit(":",1)[-1] for line in lines if len(line.split()) >= 5}
 
 def identity():
@@ -28,11 +32,11 @@ def identity():
     except FileNotFoundError:
         return None
     if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077 or info.st_uid != pwd.getpwnam("rad-trader").pw_uid:
-        raise RuntimeError("Invalid resident state")
+        raise GuardError(62)
     data = json.loads(STATE.read_text())
     value = data.get("account")
     if not isinstance(value, str) or not re.fullmatch(r"(?:U|DU|DUR)[0-9]+", value):
-        raise RuntimeError("Invalid resident identity")
+        raise GuardError(62)
     return value
 
 def paper(value):
@@ -40,11 +44,11 @@ def paper(value):
 
 def release_existing():
     if os.geteuid() != 0:
-        raise RuntimeError("Operator privilege required")
+        raise GuardError(62)
     cfg = json.loads(CONFIG.read_text())
     slots = cfg.get("tenant_slots")
     if cfg.get("resident_gateway") is not True or not isinstance(slots,list) or len(slots)!=1 or slots[0].get("name")!="primary" or slots[0].get("port")!=4001 or slots[0].get("paper_port",4002)!=4002:
-        raise RuntimeError("Unknown resident configuration")
+        raise GuardError(62)
     account, active = identity(), ports()
     # Leave Live or absent sessions untouched. Ambiguous state is not success.
     if active == {"4001"} and account and not paper(account):
@@ -52,31 +56,33 @@ def release_existing():
     if account is None and not active:
         return
     if not paper(account) or active != {"4002"}:
-        raise RuntimeError("Cannot prove current session is exclusively Paper")
+        raise GuardError(63)
     command("/usr/bin/systemctl", "is-active", "--quiet", SERVICE)
     # Hold the web entry point closed so a new owner login cannot race release.
     command("/usr/bin/systemctl", "stop", SERVICE, timeout=60)
     try:
         if identity() != account or ports() != {"4002"}:
-            raise RuntimeError("Paper identity or listener changed; no release")
+            raise GuardError(63)
         command("/usr/sbin/runuser", "-u", "rad-trader", "--", "/usr/bin/python3", "-c",
                 "import sys; sys.path.insert(0, '/opt/rad-trader/current'); from rad.tenant import ResetClient; ResetClient().call('release','primary')",
                 timeout=100)
         if ports() or identity() != account:
-            raise RuntimeError("Native release could not be verified")
+            raise GuardError(65)
         STATE.unlink()
     finally:
         command("/usr/bin/systemctl", "start", SERVICE, timeout=60)
     # Verify web service and deny a lingering account after normal rewarm.
     command("/usr/bin/systemctl", "is-active", "--quiet", SERVICE)
     if identity() is not None or ports():
-        raise RuntimeError("Old broker session still present")
+        raise GuardError(65)
 
 if __name__ == "__main__":
     try:
         release_existing()
+    except GuardError as exc:
+        raise SystemExit(exc.code) from None
     except Exception:
-        raise SystemExit(61) from None
+        raise SystemExit(64) from None
 '''
 
 def main():
@@ -96,7 +102,7 @@ def main():
             "-o", "UserKnownHostsFile="+str(known), "-o", "ConnectTimeout=15",
             "ubuntu@"+target, "sudo -n /usr/bin/python3 -"], input=REMOTE.encode(),
             capture_output=True, timeout=260)
-        return 0 if result.returncode==0 else 61
+        return result.returncode if result.returncode in (0,62,63,64,65) else 66
 
 if __name__ == "__main__":
     try:

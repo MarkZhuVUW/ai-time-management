@@ -105,7 +105,7 @@ def gateway_listener_mode():
     # connect to the Gateway, or disclose addresses or account identifiers.
     try:
         output = subprocess.check_output(
-            ["/usr/sbin/ss", "-Hln", "-t", "( sport = :4001 or sport = :4002 )"],
+            ["/usr/bin/ss", "-Hln", "-t", "( sport = :4001 or sport = :4002 )"],
             timeout=5, text=True)
         ports = {line.split()[3].rsplit(":", 1)[-1]
                  for line in output.splitlines() if len(line.split()) >= 5}
