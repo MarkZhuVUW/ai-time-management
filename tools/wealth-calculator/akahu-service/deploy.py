@@ -126,7 +126,9 @@ except Exception:
                 raise ValueError("Invalid private acceptance evidence")
             confirmed=run(edge,remote_script({"phase":"confirm"}),60)
             if confirmed:raise ValueError("Private acceptance confirmation failed")
-            print("Private acceptance (only boolean checks):",json.dumps(evidence))
+            # Even per-user match/exclusion booleans are private. Keep them
+            # inside the protected probe, not the public workflow log.
+            print("Private cash-flow API and page acceptance passed.")
         except Exception:
             reverted=run(edge,remote_script({"phase":"rollback"}),60)
             raise SystemExit(37 if reverted else 36) from None
