@@ -73,6 +73,21 @@
     <label>Strategy Name<input id="strategy-name" maxlength="64" required autocomplete="off"></label>
     <div class="form-row"><label>Stock Symbol<input id="strategy-symbol" maxlength="15" value="MU" required autocomplete="off" autocapitalize="characters"></label><label>Currency<input id="strategy-currency" value="USD" maxlength="3" required autocomplete="off" autocapitalize="characters"></label></div>
     <div class="form-row"><label>Exchange<input id="strategy-exchange" value="AUTO" maxlength="16" required autocomplete="off"></label><label>Allocated Capital<input id="strategy-capital" type="number" min="0.01" step="0.01" value="1000" required></label></div>
+    <details id="strategy-options" class="strategy-more" hidden>
+      <summary>Entry days and profit settings</summary>
+      <fieldset id="strategy-weekdays">
+        <legend>Entry days (New York)</legend>
+        <label><input type="checkbox" value="MONDAY" aria-label="Monday" checked>Mon</label>
+        <label><input type="checkbox" value="TUESDAY" aria-label="Tuesday" checked>Tue</label>
+        <label><input type="checkbox" value="WEDNESDAY" aria-label="Wednesday" checked>Wed</label>
+        <label><input type="checkbox" value="THURSDAY" aria-label="Thursday" checked>Thu</label>
+        <label><input type="checkbox" value="FRIDAY" aria-label="Friday" checked>Fri</label>
+      </fieldset>
+      <label><input id="strategy-weekend" type="checkbox" checked>Allow holding over the weekend</label>
+      <label><input id="strategy-reinvest" type="checkbox">Reinvest profits within cash and order limits</label>
+      <p class="footnote">With weekend holding off, skip entries whose next market open is in another week.</p>
+      <p id="strategy-day-error" role="alert" hidden></p>
+    </details>
     <p class="footnote">Overnight strategy · MOC entry / MOO exit · mode follows the logged-in account (Paper or Live). Strategy is saved disabled; execution is not armed by saving.</p>
     <button id="strategy-save" class="primary" type="submit">Save Strategy</button>
   </form>

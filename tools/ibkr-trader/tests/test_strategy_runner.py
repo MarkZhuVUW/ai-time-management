@@ -440,6 +440,61 @@ class StrategyRunnerTests(unittest.TestCase):
         self.runner._submit(strategy, date(2026, 3, 2), "ENTRY", contract, 2)
         self.assertEqual(len(self.broker.rows), 1)
 
+    def test_overnight_modes_complete_entry_exit_and_size_the_next_entry(self):
+        # Run a full synthetic MOC/MOO cycle for every mobile Paper option.
+        # This fixture never creates a Gateway connection.
+        for weekend in (False, True):
+            for reinvest in (False, True):
+                with self.subTest(weekend=weekend, reinvest=reinvest):
+                    scope = f"schedule-{weekend}-{reinvest}"
+                    strategy = self.store.create(scope, {
+                        "name": "Schedule", "symbol": "TEST", "allocated_capital": "1000",
+                        "trading_days": ["MONDAY", "WEDNESDAY", "FRIDAY"],
+                        "hold_over_weekend": weekend, "reinvest_profits": reinvest,
+                    })
+                    key = strategy["id"]
+                    self.store.set_global_halt(scope, False, "RESUME PAPER STRATEGIES")
+                    self.store.transition_strategy(scope, key, "ENABLE")
+                    broker = PaperBroker(lambda: self.now)
+                    broker.cash["USD"].update(settled="5000", balance="5000")
+                    broker.max_order_nzd = "10000"
+                    runner = StrategyRunner(self.store, broker, scope, clock=lambda: self.now)
+
+                    def tick(day, hour=15, minute=32):
+                        self.now = datetime(2026, 3, day, hour, minute, tzinfo=NY).timestamp()
+                        runner.run_once()
+
+                    def fill(side, price):
+                        row = broker.rows[-1]
+                        row.update(status="Filled", active=False, filled=row["quantity"])
+                        trade = self.fill(row["ref"], 95, "exec-" + side)
+                        trade.update(side=side, price=price)
+                        broker.trades.append(trade)
+                        broker.positions = {"100": "95"} if side == "BUY" else {}
+                        self.assertTrue(runner.reconcile())
+
+                    tick(3)  # Tuesday is off.
+                    self.assertEqual(broker.rows, [])
+                    tick(6)  # Friday can enter only with weekend holding.
+                    self.assertEqual(len(broker.rows), int(weekend))
+                    if not weekend:
+                        tick(9)
+                    entry, = self.store.order_history(scope, key)
+                    self.assertEqual((entry["side"], entry["order_type"], entry["tif"],
+                                      entry["quantity"]), ("BUY", "MOC", "DAY", 95))
+                    fill("BUY", "10")
+                    tick(9 if weekend else 10, 9, 5)
+                    _, exit_order = self.store.order_history(scope, key)
+                    self.assertEqual((exit_order["side"], exit_order["order_type"], exit_order["tif"],
+                                      exit_order["quantity"]), ("SELL", "MKT", "OPG", 95))
+                    fill("SELL", "12")
+                    # Two commissions leave 188 of profit above original capital.
+                    self.assertEqual(float(self.store.cash_balance(scope, key)), 1188)
+                    self.assertEqual(float(self.store.position(scope, key)["quantity"]), 0)
+                    tick(11)
+                    self.assertEqual(len(broker.rows), 3)
+                    self.assertEqual(broker.rows[-1]["quantity"], "112" if reinvest else "95")
+
     def test_reinvest_profits_uses_full_strategy_cash(self):
         self.store.transition_strategy(self.scope, self.strategy["id"], "DISABLE")
         self.store.record_capital_event(

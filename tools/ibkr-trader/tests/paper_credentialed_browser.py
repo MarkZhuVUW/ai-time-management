@@ -259,12 +259,12 @@ def resume_paper(page, expect):
     expect(page.locator("#strategy-safety")).to_contain_text("PAPER strategy execution is armed", timeout=85000)
 
 
-def exercise_lifecycle(page, context, origin, expect, strategy_id):
+def exercise_lifecycle(page, context, origin, expect, strategy_id, name="Acceptance fixture"):
     # The broker is real, but this test must never enter a broker order
     # window. Calendar/entry/exit execution is tested independently with a
     # synthetic broker in test_strategy_runner and test_strategy_calendar.
     # Retain the actual HTTP lifecycle handlers and broker reconciliations.
-    card = page.locator(".strategy-card").filter(has_text="Acceptance fixture")
+    card = page.locator(".strategy-card").filter(has_text=name)
     with patch("rad.strategy_runner.window_state", return_value="CLOSED"):
         for button, status in (("Enable","Enabled"),("Pause","Paused"),
                                ("Resume","Enabled"),("Stop","Halted"),
@@ -336,6 +336,96 @@ def exercise_second_strategy(page, context, origin, expect, strategy_id):
           "Independent strategy transfer did not conserve virtual funds")
     stage("paper_strategy_transfer_verified")
     return peer_id
+
+
+def open_details(card):
+    more = card.locator(".strategy-more")
+    if not more.evaluate("el => el.open"):
+        more.locator("summary").click()
+
+
+def exercise_reports(page, expect):
+    # Only the disposable fixture's flat ledger. Never export account data.
+    stage("paper_strategy_reports")
+    card = page.locator(".strategy-card").filter(has_text="Acceptance fixture")
+    open_details(card)
+    panel = card.locator(".strategy-history")
+    for button, text in (("Capital History", "TRANSFER OUT"), ("Orders", "No orders recorded."),
+                         ("Fills", "No fills recorded."), ("Audit", "LIFECYCLE"),
+                         ("Performance", "Cash ledger · flat position")):
+        card.get_by_role("button", name=button, exact=True).click()
+        expect(panel).to_contain_text(text, timeout=30000)
+        if button == "Capital History":
+            expect(panel.locator(".strategy-history-row")).to_have_count(4)
+        elif button == "Audit":
+            for action in ("ENABLE", "PAUSE", "RESUME", "HALT", "DISABLE"):
+                expect(panel).to_contain_text('"action":"' + action + '"')
+    expect(panel).to_contain_text("USD 1,000.00")
+    expect(page.locator("#strategy-total-capital")).to_have_text("USD 1,600.00")
+    expect(page.locator("#strategy-combined-return")).to_have_text("0.00%")
+    with page.expect_download() as exported:
+        card.get_by_role("button", name="CSV Export", exact=True).click()
+    download = exported.value
+    try:
+        header = "record_type,date,action,symbol,side,quantity,price,commission,currency,status,order_ref"
+        check(download.suggested_filename == "mu-strategy.csv"
+              and download.path().read_text(encoding="utf-8").splitlines() == [header],
+              "Flat fixture export must be an empty order/fill ledger")
+    finally:
+        download.delete()
+    stage("paper_strategy_reports_verified")
+
+
+def exercise_modes(page, context, origin, expect):
+    # The UI must round-trip every supported overnight combination before
+    # real Paper reconciliation. Keep the existing two fixtures independent.
+    days = ["MONDAY", "WEDNESDAY", "FRIDAY"]
+    for weekend in (False, True):
+        for reinvest in (False, True):
+            label = ("weekend" if weekend else "weekday") + ("_reinvest" if reinvest else "_fixed")
+            stage("paper_mode_" + label)
+            name = "Schedule " + label
+            page.locator("#strategy-add").click()
+            page.locator("#strategy-name").fill(name)
+            options = page.locator("#strategy-options")
+            options.locator("summary").click()
+            expect(options.locator("#strategy-weekdays input:checked")).to_have_count(5)
+            expect(page.locator("#strategy-weekend")).to_be_checked()
+            expect(page.locator("#strategy-reinvest")).not_to_be_checked()
+            for day in ("Tuesday", "Thursday"):
+                options.get_by_role("checkbox", name=day).uncheck()
+            page.locator("#strategy-weekend").set_checked(weekend)
+            page.locator("#strategy-reinvest").set_checked(reinvest)
+            page.locator("#strategy-save").click()
+            card = page.locator(".strategy-card").filter(has_text=name)
+            expect(card.locator(".strategy-state")).to_have_text("Disabled", timeout=30000)
+            open_details(card)
+            card.get_by_role("button", name="Edit", exact=True).click()
+            expect(page.locator("#strategy-capital")).to_be_disabled()
+            options.locator("summary").click()
+            check(page.locator("#strategy-weekend").is_checked() == weekend
+                  and page.locator("#strategy-reinvest").is_checked() == reinvest,
+                  "Paper options did not survive reopening")
+            page.locator("#strategy-name").fill(name + " edited")
+            page.locator("#strategy-save").click()
+            expect(card.locator("h2")).to_have_text(name + " edited", timeout=30000)
+            response = context.request.get(origin + "/api/strategies", timeout=30000)
+            data = response.json()
+            check(response.ok and data["mode"] == "PAPER" and len(data["strategies"]) == 3,
+                  "Expected two original strategies and one schedule")
+            row = next(item for item in data["strategies"] if item["name"] == name + " edited")
+            check(row["status"] == "DISABLED" and row["trading_mode"] == "PAPER"
+                  and row["type"] == "OVERNIGHT" and row["entry_order"] == "MOC"
+                  and row["exit_order"] == "MOO" and row["allow_margin"] is False
+                  and row["hold_over_weekend"] is weekend and row["reinvest_profits"] is reinvest
+                  and row["trading_days"] == days, "Saved Paper schedule changed")
+            exercise_lifecycle(page, context, origin, expect, row["id"], name)
+            open_details(card)
+            page.once("dialog", lambda dialog: dialog.accept())
+            card.get_by_role("button", name="Archive", exact=True).click()
+            expect(card).to_have_count(0, timeout=30000)
+            expect(page.locator(".strategy-card")).to_have_count(2)
+            stage("paper_mode_" + label + "_verified")
 
 
 def enable_fixture(page, expect, name, button_name="Enable"):
@@ -449,6 +539,8 @@ def run_browser(origin, owner, credentials, runtime, targets):
         exercise_internal_capital(page, context, origin, expect, strategy_id)
         peer_id = exercise_second_strategy(page, context, origin, expect, strategy_id)
         exercise_lifecycle(page, context, origin, expect, strategy_id)
+        exercise_reports(page, expect)
+        exercise_modes(page, context, origin, expect)
         with patch("rad.strategy_runner.window_state", return_value="CLOSED"):
             enable_fixture(page, expect, "Acceptance fixture")
             enable_fixture(page, expect, "Acceptance peer")

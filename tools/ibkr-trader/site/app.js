@@ -1255,6 +1255,16 @@ function openStrategyEditor(item=null){
   $('strategy-exchange').value=item?.exchange||'AUTO';
   $('strategy-capital').value=item?.allocated_capital||'1000';
   $('strategy-capital').disabled=Boolean(item);
+  const options=$('strategy-options');
+  options.open=false;
+  options.hidden=strategyMode!=='PAPER';
+  options.dataset.mode=strategyMode;
+  for(const input of $('strategy-weekdays').querySelectorAll('input')){
+    input.checked=item?.trading_days?.includes(input.value)??true;
+  }
+  $('strategy-weekend').checked=item?.hold_over_weekend??true;
+  $('strategy-reinvest').checked=item?.reinvest_profits??false;
+  $('strategy-day-error').hidden=true;
   $('strategy-dialog-title').textContent=item?'Edit Strategy':'Add Strategy';
   $('strategy-dialog-eyebrow').textContent=(strategyMode==='LIVE'?'LIVE TRADING':'PAPER TRADING')+' · DISABLED BY DEFAULT';
   $('strategy-save').textContent=item?'Save Changes':'Save Strategy';
@@ -1274,7 +1284,20 @@ function openStrategyCapital(item){
   $('strategy-capital-dialog').showModal();
   $('strategy-capital-amount').focus();
 }
+$('strategy-options').addEventListener('change',()=>{$('strategy-day-error').hidden=true;});
 function strategyConfigFromForm(){
+  const options=$('strategy-options');
+  if(!strategyMode||options.dataset.mode!==strategyMode)throw new Error('Account mode changed. Reopen the strategy.');
+  const days=Array.from($('strategy-weekdays').querySelectorAll('input:checked'),input=>input.value);
+  const weekend=$('strategy-weekend').checked;
+  if(strategyMode==='PAPER'&&!days.some(day=>weekend||day!=='FRIDAY')){
+    options.open=true;
+    const error=$('strategy-day-error');
+    error.textContent=days.length?'Choose another entry day or allow weekend holding.':'Select at least one entry day.';
+    error.hidden=false;
+    $('strategy-weekdays').querySelector('input').focus();
+    return null;
+  }
   return {
     name:$('strategy-name').value.trim(),
     symbol:$('strategy-symbol').value.trim().toUpperCase(),
@@ -1282,9 +1305,9 @@ function strategyConfigFromForm(){
     exchange:$('strategy-exchange').value.trim().toUpperCase(),
     allocated_capital:$('strategy-capital').value,
     type:'OVERNIGHT',entry_order:'MOC',exit_order:'MOO',
-    trading_days:['MONDAY','TUESDAY','WEDNESDAY','THURSDAY','FRIDAY'],
-    reinvest_profits:false,hold_over_weekend:true,allow_margin:false,
-    trading_mode:strategyMode||'PAPER',enabled:false
+    trading_days:days,reinvest_profits:$('strategy-reinvest').checked,
+    hold_over_weekend:weekend,allow_margin:false,
+    trading_mode:strategyMode,enabled:false
   };
 }
 function selectPage(page){
@@ -1308,6 +1331,7 @@ $('strategy-dialog').addEventListener('click',event=>{if(event.target===$('strat
 $('strategy-form').addEventListener('submit',event=>{event.preventDefault();action(async()=>{
   if(!canChangeStrategy())return;
   const id=$('strategy-id').value,config=strategyConfigFromForm();
+  if(!config)return;
   await api(id?'/api/strategies/'+id:'/api/strategies',config);
   $('strategy-dialog').close();notify('Strategy saved disabled. Execution is not armed.');
   await loadStrategies();
