@@ -89,7 +89,7 @@ class BoundBroker:
             if broker.history_identity()!=self.account or broker.paper is not True:
                 return False
             configure=getattr(self.bridge,"configure_paper_api",None)
-            return bool(callable(configure) and configure())
+            return bool(callable(configure) and broker.configure_paper_api(configure))
 
     def strategy_trades(self):
         return self._strategy_broker().strategy_trades()

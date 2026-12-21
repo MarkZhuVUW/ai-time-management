@@ -57,6 +57,7 @@ class TenantTests(unittest.TestCase):
         target,broker,bridge=fixture()
         b=target.engine.broker
         bridge.configure_paper_api.return_value=True
+        broker.configure_paper_api.side_effect=lambda configure: configure()
         self.assertFalse(b.configure_paper_api())
         b.account="DU123"; b.submitted=b.verified_session=True
         broker.account="DU123"; broker.paper=True
@@ -64,6 +65,7 @@ class TenantTests(unittest.TestCase):
         broker.history_identity.return_value="DU123"
         self.assertTrue(b.configure_paper_api())
         bridge.configure_paper_api.assert_called_once()
+        broker.configure_paper_api.assert_called_once_with(bridge.configure_paper_api)
         bridge.configure_paper_api.reset_mock()
         broker.history_identity.return_value="DU999"
         self.assertFalse(b.configure_paper_api())

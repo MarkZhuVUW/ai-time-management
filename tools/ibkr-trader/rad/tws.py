@@ -314,7 +314,7 @@ class Session:
                 self.upstream_down=False
                 self.upstream_since=None
                 self.connectionClosed()
-        elif code in (502, 504, 1300, 2100, 2101):
+        elif code in (326, 502, 504, 1300, 2100, 2101):
             # Local heartbeat can succeed even after upstream connection fails.
             self.connectionClosed()
         with self.mutex:
@@ -1529,6 +1529,65 @@ class TWSReader:
             self._orders_cache = (self.clock(), copy.deepcopy(output))
             return output
 
+    def _retire_sdk(self):
+        """Close only the local SDK, retaining the verified account and mode."""
+        previous = self.session
+        self.session = None
+        self.handshake_started = None
+        self.retry_at = 0
+        self.retry_code = None
+        self._orders_cache = (0.0, None)
+        if previous is not None:
+            previous.connectionClosed()
+            previous.client.disconnect()
+
+    def _reconnect_pinned_sdk(self):
+        # A native settings save or retired socket may leave client ID 73
+        # temporarily occupied. Retry only the read-only local handshake,
+        # with a shared deadline; an account mismatch must never be retried.
+        deadline = time.monotonic() + 12
+        transient = {"handshake_timeout", "account_auth_timeout",
+                     "sdk_connect_failed", "broker_disconnected"}
+        for attempt in range(4):
+            self._retire_sdk()
+            try:
+                self.session = self.factory(self.port, self.clock)
+                self.handshake_started = self.clock()
+                self.session.wait(self.session.handshake, "API 握手", deadline)
+                self.session.wait(self.session.managed, "账户授权", deadline)
+                self.ready()
+                self.session.fetch(self.account)
+                return
+            except Rejected as error:
+                # Do not disrupt a Gateway recovering its upstream link.
+                if getattr(error, "code", None) == "broker_upstream_unavailable":
+                    raise
+                self._retire_sdk()
+                if (getattr(error, "code", None) not in transient
+                        or attempt == 3 or time.monotonic() >= deadline):
+                    raise
+                time.sleep(min(1.25, max(0, deadline-time.monotonic())))
+            except Exception:
+                self._retire_sdk()
+                raise
+
+    def configure_paper_api(self, configure):
+        """Rebind the same Paper account after a native API setting change."""
+        with self.lock:
+            if not self.execution_enabled("PAPER") or self.port != self.paper_port:
+                return False
+            self.ready()
+            if self.history_identity() != self.account:
+                return False
+            # Gateway may invalidate account subscriptions when saving its
+            # settings. Close our local socket before the native action;
+            # never allow a concurrent read to connect until it finishes.
+            self._retire_sdk()
+            if configure() is not True:
+                return False
+            self._reconnect_pinned_sdk()
+            return True
+
     def strategy_snapshot(self):
         with self.lock:
             self._require_execution()
@@ -1545,17 +1604,8 @@ class TWSReader:
                     # and Paper/Live pin; never restart Gateway or re-login.
                     if self.session.upstream_down:
                         raise failure("broker_upstream_unavailable", "账户现金/持仓无法刷新核实，策略订单已阻止")
-                    self.session = None
-                    self.handshake_started = None
-                    self._orders_cache = (0.0, None)
                     try:
-                        self.session = self.factory(self.port, self.clock)
-                        self.handshake_started = self.clock()
-                        deadline = time.monotonic() + 8
-                        self.session.wait(self.session.handshake, "API 握手", deadline)
-                        self.session.wait(self.session.managed, "账户授权", deadline)
-                        self.ready()
-                        self.session.fetch(self.account)
+                        self._reconnect_pinned_sdk()
                     except Exception:
                         # Preserve the normal bounded recovery flow, never
                         # authorize strategy activity using the old snapshot.

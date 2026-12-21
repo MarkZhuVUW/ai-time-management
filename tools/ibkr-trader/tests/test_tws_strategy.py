@@ -215,6 +215,54 @@ class TwsStrategyPathTests(unittest.TestCase):
         self.assertEqual(old_client.placed+fresh_client.placed,[])
         self.assertEqual(old_client.cancelled+fresh_client.cancelled,[])
 
+    def test_native_paper_toggle_retires_socket_before_config_and_retries_client_id(self):
+        reader, old, old_client = make_reader(paper_execution_enabled=True)
+        _, conflict, conflict_client = make_reader(paper_execution_enabled=True)
+        _, fresh, fresh_client = make_reader(paper_execution_enabled=True)
+        conflict.handshake.clear()
+        conflict.error(0, 0, 326, "client id occupied")
+        fresh.subscribed_account=None
+        fresh_client.account_values[("Leverage","")]="1"
+        reader.factory=Mock(side_effect=[conflict,fresh])
+        reader._orders_cache=(reader.clock(),[{"id":"999"}])
+        def configure():
+            self.assertFalse(old.connected())
+            self.assertIsNone(reader.session)
+            return True
+        with patch("rad.tws.time.sleep"):
+            self.assertTrue(reader.configure_paper_api(configure))
+        self.assertEqual(reader.factory.call_count,2)
+        self.assertIs(reader.session,fresh)
+        self.assertEqual(reader.history_identity(),"DU123")
+        self.assertIsNotNone(fresh.positions_downloaded_at)
+        self.assertEqual(reader._orders_cache,(0.0,None))
+        self.assertFalse(old_client.placed+conflict_client.placed+fresh_client.placed)
+
+    def test_native_configuration_never_changes_live_or_accepts_other_identity(self):
+        live, old, _ = make_reader("U123",live_execution_enabled=True)
+        configure=Mock(return_value=True)
+        self.assertFalse(live.configure_paper_api(configure))
+        configure.assert_not_called()
+        self.assertTrue(old.connected())
+        paper, old, _ = make_reader(paper_execution_enabled=True)
+        _, other, _ = make_reader("DU456",paper_execution_enabled=True)
+        paper.factory=Mock(return_value=other)
+        with self.assertRaises(Rejected):
+            paper.configure_paper_api(configure)
+        paper.factory.assert_called_once()
+        self.assertEqual(paper.account,"DU123")
+        self.assertIsNone(paper.session)
+        self.assertFalse(other.connected())
+
+    def test_native_configuration_failure_preserves_account_but_not_old_socket(self):
+        reader, old, _ = make_reader(paper_execution_enabled=True)
+        reader.factory=Mock()
+        self.assertFalse(reader.configure_paper_api(lambda:False))
+        self.assertFalse(old.connected())
+        self.assertEqual(reader.account,"DU123")
+        self.assertIsNone(reader.session)
+        reader.factory.assert_not_called()
+
     def test_snapshot_keeps_original_cash_timestamp_and_rejects_slow_order_download(self):
         reader, session, client = make_reader(paper_execution_enabled=True)
         now=[100]
