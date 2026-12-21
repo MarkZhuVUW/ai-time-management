@@ -32,7 +32,7 @@ Prefer many inexpensive focused assertions; only cross-component risks need inte
 |---|---|---|---|
 | A/B/C/D projections, housing, tax, pension | formulas and invariants | monthly ledger/annual balance, A/B bridge | change inputs and route comparison |
 | Tax comparison | monthly tax aggregation and zero-year boundary | all routes reconcile investment tax | always-visible charts, no cumulative tax table, and touch scrubbing |
-| Chart colours | ranks, ties, independent signs and outliers | real cash and tax categories, 3:1 graphics contrast in both themes | theme controls, ring selection, route keys and line patterns, tax and cash swatches |
+| Chart colours | ranks, ties, independent signs and outliers | real cash and tax categories, 3:1 graphics contrast in both themes | theme controls, ring selection, route keys and line patterns, tax and cash swatches, 4.5:1 heatmap text contrast on every row in both themes |
 | Global FX, real display, native currency | conversions/rounding | engine-to-view and CSV | switch currencies, cross-page sync, reload |
 | Cash flow & annual charts | existing finance calculations | signed annual income/expense allocation reconciles monthly cash ledgers using independent fictional cases; zero year, tax, mortgage, asset-transfer, FX/CPI boundaries | real tab clicks, two charts only, route/currency/year/CPI changes, invalid inputs, chart scrubbing, persistence, offline navigation |
 | Sensitivity | bounded levels, immutable patches, ties, cache, matrix orientation | real-engine baseline and stressed matrix, converted display | navigate dedicated tab, inspect, change currency/year, refresh/history/offline, saved-input integrity |

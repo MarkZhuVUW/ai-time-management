@@ -38,6 +38,32 @@ async function rememberChartNodes(page, container) {
   for(const node of nodes)assert.equal(await node.evaluate(element=>element.isConnected),true,"Changing the year must preserve existing charts");
  };
 }
+async function checkHeatmapContrast(page) {
+ const themes=new Set();
+ for(let cycle=0;cycle<3;cycle++){
+  await page.locator("#themeToggle").click();
+  const theme=await page.locator("html").getAttribute("data-theme");
+  themes.add(theme);
+  const minimum=await page.locator("#sensitivityResults .heat-cell").evaluateAll(cells=>{
+   // Read the final foreground and background, including color-mix and striped rows.
+   const ctx=document.createElement("canvas").getContext("2d",{willReadFrequently:true});
+   function luminance(color){
+    ctx.fillStyle=color;
+    ctx.fillRect(0,0,1,1);
+    const [r,g,b]=ctx.getImageData(0,0,1,1).data;
+    const linear=c=>c<=.04045?c/12.92:((c+.055)/1.055)**2.4;
+    return .2126*linear(r/255)+.7152*linear(g/255)+.0722*linear(b/255);
+   }
+   return Math.min(...cells.map(cell=>{
+    const style=getComputedStyle(cell);
+    const ratio=(luminance(style.color)+.05)/(luminance(style.backgroundColor)+.05);
+    return Math.max(ratio,1/ratio);
+   }));
+  });
+  assert.ok(Number.isFinite(minimum)&&minimum>=4.5,`${theme} heatmap text contrast is ${minimum}:1`);
+ }
+ assert.deepEqual([...themes].sort(),["dark","light"]);
+}
 async function checkLineColors(locator,direction){
  const report=await locator.evaluate((svg,direction)=>{
   const plot=svg.parentElement,data=JSON.parse(plot.dataset.scrub),curves=[...svg.querySelectorAll("polyline")];
@@ -412,7 +438,9 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
   await page.reload();await ready(page);await checkTables();
   assert.equal(await page.locator("#cashYear").inputValue(),"2");assert.equal(await page.locator("#detailRoute").inputValue(),"3");
   await selectView(page,"compare");assert.equal(await page.locator('nav a[href="./overview.html"]').count(),0);
-  assert.equal(await page.locator("#summaryChart").isVisible(),false);assert.equal(await page.locator("#kpis").isVisible(),false);assert.equal(await page.locator("#snapshotYear").isVisible(),false);assert.equal(await page.locator("#parameters").isVisible(),true);await selectView(page,"annual");assert.equal(await page.locator("#summaryChart svg").count(),1);assert.equal(await page.locator("#kpis .sparkline").count(),4);assert.equal(await page.locator("#sensitivity").isVisible(),false);assert.equal(await page.locator("#metric,#crossRouteAnalysis,#comparison").count(),0);const beforeStress=await saved(page);await selectView(page,"sensitivity");assert.equal(await page.locator("#parameters").isVisible(),false);assert.equal(await page.locator("#fxHeading").isVisible(),true);assert.equal(await page.locator("#snapshotYear").isVisible(),true);await page.locator("#sensitivityResults .heat-cell").first().waitFor();assert.equal(await page.locator("#sensitivityResults .sensitivity-factor").count(),5);assert.equal(await page.locator(".stress-charts svg").count(),8);assert.equal(await page.locator("#sensitivityResults > .table-scroll").count(),3);assert.doesNotMatch(await page.locator(".stress-charts").innerHTML(),/NaN|Infinity|undefined/);await page.locator("#abComparison").locator("..").locator("summary").click();assert.equal(await page.locator("#abComparison svg").isVisible(),true);assert.deepEqual((await saved(page)).parameters,beforeStress.parameters);await page.locator("#sensitivityResults .sensitivity-factor summary").first().click();assert.equal(await page.locator("#sensitivityResults .sensitivity-factor table").first().isVisible(),true);await selectDisplayCurrency(page,"AUD");assert.match(await page.locator("#sensitivityResults").innerText(),/AUD/);await selectDisplayCurrency(page,beforeStress.views.currency);const assertStressCharts=await rememberChartNodes(page,"#sensitivityResults, #abComparison");await slideTo(page.locator("#snapshotYear"),0);assert.match(await page.locator("#sensitivityResults").innerText(),/第 0 年/);assert.equal(await page.locator("#sensitivityResults .sensitivity-factor table").first().isVisible(),true);await slideTo(page.locator("#snapshotYear"),5);await assertStressCharts();await page.reload();await ready(page);assert.equal(await page.locator("#sensitivity").isVisible(),true);await page.locator("#sensitivityResults .heat-cell").first().waitFor();await selectView(page,"compare");
+  assert.equal(await page.locator("#summaryChart").isVisible(),false);assert.equal(await page.locator("#kpis").isVisible(),false);assert.equal(await page.locator("#snapshotYear").isVisible(),false);assert.equal(await page.locator("#parameters").isVisible(),true);await selectView(page,"annual");assert.equal(await page.locator("#summaryChart svg").count(),1);assert.equal(await page.locator("#kpis .sparkline").count(),4);assert.equal(await page.locator("#sensitivity").isVisible(),false);assert.equal(await page.locator("#metric,#crossRouteAnalysis,#comparison").count(),0);const beforeStress=await saved(page);await selectView(page,"sensitivity");assert.equal(await page.locator("#parameters").isVisible(),false);assert.equal(await page.locator("#fxHeading").isVisible(),true);assert.equal(await page.locator("#snapshotYear").isVisible(),true);await page.locator("#sensitivityResults .heat-cell").first().waitFor();
+  await checkHeatmapContrast(page);
+  assert.equal(await page.locator("#sensitivityResults .sensitivity-factor").count(),5);assert.equal(await page.locator(".stress-charts svg").count(),8);assert.equal(await page.locator("#sensitivityResults > .table-scroll").count(),3);assert.doesNotMatch(await page.locator(".stress-charts").innerHTML(),/NaN|Infinity|undefined/);await page.locator("#abComparison").locator("..").locator("summary").click();assert.equal(await page.locator("#abComparison svg").isVisible(),true);assert.deepEqual((await saved(page)).parameters,beforeStress.parameters);await page.locator("#sensitivityResults .sensitivity-factor summary").first().click();assert.equal(await page.locator("#sensitivityResults .sensitivity-factor table").first().isVisible(),true);await selectDisplayCurrency(page,"AUD");assert.match(await page.locator("#sensitivityResults").innerText(),/AUD/);await selectDisplayCurrency(page,beforeStress.views.currency);const assertStressCharts=await rememberChartNodes(page,"#sensitivityResults, #abComparison");await slideTo(page.locator("#snapshotYear"),0);assert.match(await page.locator("#sensitivityResults").innerText(),/第 0 年/);assert.equal(await page.locator("#sensitivityResults .sensitivity-factor table").first().isVisible(),true);await slideTo(page.locator("#snapshotYear"),5);await assertStressCharts();await page.reload();await ready(page);assert.equal(await page.locator("#sensitivity").isVisible(),true);await page.locator("#sensitivityResults .heat-cell").first().waitFor();await selectView(page,"compare");
   await page.locator('nav a[href="./index.html"]').click();await ready(page);await checkTables();
   const salary=page.locator('[data-key="base"]');await salary.evaluate(el=>el.closest("details").open=true);
   await salary.fill("");assert.equal(await page.locator("#cashVisuals svg,#assetVisuals svg").count(),0);assert.equal(await page.locator("#cash table").count(),0);assert.equal(await page.locator("#details").count(),0);
