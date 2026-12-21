@@ -85,13 +85,22 @@
             : supported?(disconnected?"离线缓存尚未就绪":"正在准备离线缓存…"):"此环境不支持离线缓存";
           offline.dataset.ready=String(readyVersion===current);
         }
+        // Cache inspection belongs to the worker, not a page that may be
+        // destroyed mid-operation while navigating in mobile WebKit.
+        function askWorker(worker,kind,cancelable=false){
+          return new Promise(resolve=>{
+            const channel=new MessageChannel();let finished=false;
+            const finish=value=>{if(finished)return;finished=true;clearTimeout(timer);channel.port1.onmessage=null;channel.port1.close();if(cancelable)cancelRelease=null;resolve(value);};
+            const timer=setTimeout(()=>finish(null),6000);
+            if(cancelable)cancelRelease=()=>finish(null);
+            channel.port1.onmessage=event=>finish(event.data);
+            try{worker.postMessage(kind,[channel.port2]);}catch{finish(null);}
+          });
+        }
         async function complete(version){
-          if(!valid(version))return false;
-          const name="wealth-offline:"+scope+":"+version;
-          if(!await caches.has(name))return false;
-          const cache=await caches.open(name);
-          const files=await Promise.all(["index.html","retirement.html"].map(page=>cache.match(new URL("assets/"+version+"/"+page,scope).href)));
-          return files.every(Boolean);
+          if(!valid(version)||!pageActive)return false;
+          const worker=[sw.controller,registration?.active,registration?.waiting].find(w=>versionOf(w)===version);
+          return worker?(await askWorker(worker,"wealth-offline-version"))?.ready===true:false;
         }
         function navigate(version){
           if(reloading)return;
@@ -121,16 +130,7 @@
           const active=sw?.controller;
           // A controlled offline tab delegates discovery to its worker, so
           // WebKit cannot surface a rejected page fetch during navigation.
-          if(versionOf(active)===current) return new Promise((resolve,reject)=>{
-            const channel=new MessageChannel();
-            let finished=false;
-            const finish=value=>{if(finished)return;finished=true;clearTimeout(timer);channel.port1.onmessage=null;channel.port1.close();cancelRelease=null;resolve(value);};
-            const timer=setTimeout(()=>finish(null),6000);
-            cancelRelease=()=>finish(null);
-            channel.port1.onmessage=event=>finish(event.data);
-            try{active.postMessage("wealth-online-release",[channel.port2]);}
-            catch{finish(null);}
-          });
+          if(versionOf(active)===current)return askWorker(active,"wealth-online-release",true);
           const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),6000);
           cancelRelease=()=>abort.abort();
           try{

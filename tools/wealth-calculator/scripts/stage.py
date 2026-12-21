@@ -54,10 +54,20 @@ const terser=require(process.argv[1]+'/terser');
 })().catch(error=>{console.error(error);process.exitCode=1});
 """, str(module_root.resolve()), str(assets.resolve()), *[name for name in ASSETS + ONLINE_ASSETS if name.endswith(('.js','.mjs'))]],check=True)
 index = (SITE / 'index.html').read_text()
-updater = index.split('<script>', 1)[1].split('</script>', 1)[0]
+updater_source = index.split('<script>', 1)[1].split('</script>', 1)[0]
+# Use the same pinned minifier for the identical inline update coordinator on
+# both offline pages. Keep debug sources readable, preserve the byte budget.
+updater = subprocess.check_output(['node', '-e', """
+const fs=require('node:fs'),terser=require(process.argv[1]+'/terser');
+terser.minify(fs.readFileSync(0,'utf8'),{compress:{passes:2},mangle:true,format:{inline_script:true}}).then(r=>{
+ if(!r.code)throw Error('Empty inline updater');process.stdout.write(r.code);
+}).catch(e=>{console.error(e);process.exitCode=1});
+""", str(module_root.resolve())], input=updater_source, text=True)
 for name in PAGES:
     page = (SITE / name).read_text().replace('name="release" content="dev"', f'name="release" content="{version}"')
-    if name != 'index.html':
+    if name == 'index.html':
+        page = page.replace(updater_source, updater, 1)
+    else:
         page = page.replace('</head>', f'<script>{updater}</script></head>')
     for entry in ['app.mjs', 'retirement.mjs', 'styles.css', 'theme.js']:
         page = page.replace(f'="./{entry}"', f'="./assets/{version}/{entry}"')

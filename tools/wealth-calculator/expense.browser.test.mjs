@@ -11,11 +11,11 @@ const mime={".html":"text/html",".js":"text/javascript",".mjs":"text/javascript"
 const launch={headless:true,...(browserType===chromium&&process.env.WEALTH_CHROMIUM_EXECUTABLE?{executablePath:process.env.WEALTH_CHROMIUM_EXECUTABLE,args:["--no-sandbox","--disable-dev-shm-usage"]}:{})};
 
 test("actual expense tab: real navigation, all-month and per-month drilldown, shared FX, private data not persisted", {timeout:60000},async()=>{
- let requests=0,fail=false;
+ let requests=0,fail=false,forced=false;
  const server=createServer(async(req,res)=>{
   const url=new URL(req.url,"http://localhost");
   if(url.pathname==="/api/expenses"){
-   requests++;
+   requests++;forced ||= url.searchParams.get("refresh")==="1";
    if(fail){res.writeHead(503,{"Content-Type":"application/json","Cache-Control":"no-store"});res.end("{}");return;}
    const year=Number(url.searchParams.get("year"));
    res.writeHead(200,{"Content-Type":"application/json","Cache-Control":"no-store"});
@@ -95,7 +95,7 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
   assert.ok(requests>=2);
   fail=true;await p.locator("#expenseRefresh").click();
   await p.locator("#expenseStatus").filter({hasText:"暂不可用"}).waitFor();
-  assert.equal(await p.locator("#expenseReport").isVisible(),false);
+  assert.equal(await p.locator("#expenseReport").isVisible(),false);assert.equal(forced,true);
   await p.locator('nav a[href="./index.html"]').click();await p.locator("#startup").waitFor({state:"hidden"});
   assert.equal(await p.locator("#currency").inputValue(),"NZD");
   await p.evaluate(()=>{location.hash="cash"});await p.waitForURL(u=>u.pathname.endsWith("/expenses.html"));

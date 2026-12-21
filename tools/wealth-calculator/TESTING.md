@@ -126,3 +126,5 @@ Selected route regression: each A/B/C/D selection updates the solid line, dashed
 - Only versioned public static code is packaged. The bank report itself, tokens and account identifiers never enter the tested release artifact or service-worker cache.
 
 - Cash-flow pie: synthetic salaries, rent, consumer refunds, IBKR/Moomoo funding and broker withdrawals, known internal transfers, unmatched transfers, loans, taxes and mixed FX; browser tests verify year/selected-month reconciliation, interactive ring and no transaction persistence.
+
+- Private cash-flow reconciliation covers cross-bank and Wise transfers, cross-currency evidence and calendar boundaries; ambiguous and unrelated equal amounts are retained. Detail filters/sort never change the pie totals.

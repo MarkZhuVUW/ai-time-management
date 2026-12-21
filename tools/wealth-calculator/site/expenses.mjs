@@ -24,7 +24,7 @@ window.addEventListener("pageshow",e=>{if(e.persisted)reload();});
 window.addEventListener("wealth-theme-change",e=>{settings.views=normalizeViews({theme:e.detail},settings.parameters,settings.views);storeSettings(settings);});
 $("expenseAll").addEventListener("click",()=>{month=null;render();$("expenseAll").focus();});
 $("expenseYear").addEventListener("change",()=>{month=null;load();});
-$("expenseRefresh").addEventListener("click",load);
+$("expenseRefresh").addEventListener("click",()=>load(true));
 for(const id of ["expenseFilter","expenseSort","expenseSearch"])$(id).addEventListener(id==="expenseSearch"?"input":"change",renderDetails);
 function detail(group,denominator){
  const d=create("details",null,"expense-category"),summary=create("summary",null),name=create("span",group.name),value=create("b",money(group.total)),note=create("small",group.rows.length+" 笔"+(group.total<0?" · 净退款":denominator>0?" · "+(100*Math.max(0,group.total)/denominator).toFixed(1)+"%":""));
@@ -92,6 +92,7 @@ function render(){
  const hasData=summary.rows.length>0||(!summary.missingFx&&summary.months.some(m=>m.known));
  const knownMonths=summary.months.filter(m=>m.known).length;
  const status=["已连接 "+report.accounts+" 个账户","交易可读 "+report.transactionAccounts+" 个","支出明细排除 "+report.excludedTransfers+" 笔转账"];
+ if(report.matchedInternalPairs)status.push("已双向匹配 "+report.matchedInternalPairs+" 组账户互转");
  if(report.excludedFinancing)status.push("已排除 "+report.excludedFinancing+" 笔贷款账本/再融资记录");
  if(report.oldestRefresh)status.push("最早同步 "+new Date(report.oldestRefresh).toLocaleString("zh-CN",{timeZone:"Pacific/Auckland"}));
  if(report.inactiveAccounts||report.unreadyAccounts)status.push("⚠ "+(report.inactiveAccounts||0)+" 个失效，"+(report.unreadyAccounts||0)+" 个未同步");
@@ -114,11 +115,11 @@ function render(){
  renderDetails();
  renderCashFlow();$("expenseReport").hidden=false;
 }
-async function load(){
+async function load(force=false){
  request?.abort();const controller=new AbortController();request=controller;report=null;$("expenseReport").hidden=true;$("expenseStatus").textContent="正在读取 Akahu 已入账交易…";$("expenseRefresh").disabled=true;
  const year=Number($("expenseYear").value),timer=setTimeout(()=>controller.abort(),60000);
  try{
-  const u=new URL("./api/expenses",location.href);u.searchParams.set("year",year);
+  const u=new URL("./api/expenses",location.href);u.searchParams.set("year",year);if(force)u.searchParams.set("refresh","1");
   const r=await fetch(u,{signal:controller.signal,cache:"no-store",credentials:"same-origin",mode:"same-origin",redirect:"error",referrerPolicy:"no-referrer"});
   if(r.status===404||!r.headers.get("content-type")?.includes("application/json"))throw Error("公开版不连接银行数据，请使用已授权的私网部署。");
   if(!r.ok)throw Error("Akahu 数据暂不可用，请重试或检查账户授权。");

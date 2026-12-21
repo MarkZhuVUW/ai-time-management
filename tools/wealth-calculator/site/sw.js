@@ -40,7 +40,11 @@ self.addEventListener("activate",event=>{
 self.addEventListener("message",event=>{
  const port=event.ports[0];
  if(!port)return;
- if(event.data==="wealth-offline-version")port.postMessage({version:VERSION});
+ if(event.data==="wealth-offline-version")event.waitUntil((async()=>{
+  let ready=false;
+  try{const cache=await caches.open(CACHE);ready=(await cache.keys()).length===FILES.length&&!!await cache.match(urlFor(pageCachePath("index.html")))&&!!await cache.match(urlFor(pageCachePath("retirement.html")));}catch{}
+  try{port.postMessage({version:VERSION,ready});}catch{}finally{port.close();}
+ })());
  if(event.data==="wealth-online-release")event.waitUntil((async()=>{
   let result=null;
   try{

@@ -117,6 +117,46 @@ class Tests(unittest.TestCase):
         self.assertEqual(report["excludedFinancing"],1)
         self.assertEqual(report["cashFlows"],[{"date":"2026-01-01","category":"loan","currency":"NZD","amount":-200}])
 
+    def test_internal_account_reconciliation_across_banks_and_year_boundary(self):
+        aa=[account("w",connection={"name":"Westpac"},formatted_account="12-4567-1234567-00"),
+            account("a",connection={"name":"ANZ"},formatted_account="01-2345-7654321-00"),
+            account("wise",connection={"name":"Wise"}),
+            account("foreign","AUD",connection={"name":"Wise"})]
+        data=[txn("w-a","w",-300,"Transfers",description="Transfer to ANZ",type="PAYMENT"),
+              txn("a-w","a",300,"Transfers",description="Westpac transfer",type="DIRECT CREDIT"),
+              txn("w-wise","w",-250,"Transfers",description="WISE top-up",type="PAYMENT"),
+              txn("wise-w","wise",250,category=None,description="Added money from Westpac",type="DIRECT CREDIT"),
+              txn("fx-debit","wise",-100,"Transfers",description="Transfer to own foreign account",type="PAYMENT",meta={"conversion":{"amount":90,"currency":"AUD"}}),
+              txn("fx-credit","foreign",90,"Transfers",description="Transfer from own account",type="DIRECT CREDIT"),
+              txn("old","w",-120,date="2025-12-31T23:00:00+13:00",description="Own account transfer",type="PAYMENT",meta={"other_account":"01-2345-7654321-00"}),
+              txn("new","a",120,category=None,description="Credit",type="DIRECT CREDIT"),
+              txn("salary","w",800,"Salary",description="Westpac employer",type="DIRECT CREDIT"),
+              txn("shop","wise",-30,"Groceries",type="EFTPOS"),
+              txn("broker","a",-40,"Transfers",description="IBKR",type="PAYMENT")]
+        result=normalized_expenses(aa,data,YEAR)
+        self.assertEqual(result["cashFlows"],[
+            {"date":"2026-01-01","currency":"NZD","category":"invest","amount":-40},
+            {"date":"2026-01-01","currency":"NZD","category":"salary","amount":800},
+            {"date":"2026-01-01","currency":"NZD","category":"spend","amount":-30}])
+        self.assertEqual(result["matchedInternalPairs"],4)
+        self.assertEqual(result["matchedWisePairs"],2)
+        self.assertEqual(sum(r["amount"] for r in result["items"]),30)
+        self.assertNotIn("01-2345-7654321-00",json.dumps(result))
+
+    def test_does_not_guess_ambiguous_or_unrelated_equal_amounts(self):
+        aa=[account("w",connection={"name":"Westpac"}),account("a",connection={"name":"ANZ"}),account("wise",connection={"name":"Wise"})]
+        data=[txn("debit","w",-100,"Transfers",description="Transfer",type="PAYMENT"),
+              txn("credit1","a",100,"Transfers",description="Transfer",type="DIRECT CREDIT"),
+              txn("credit2","wise",100,"Transfers",description="Transfer",type="DIRECT CREDIT"),
+              txn("buy","w",-50,"Groceries",type="EFTPOS"),
+              txn("salary","a",50,"Salary",type="DIRECT CREDIT"),
+              txn("fx-unproven","wise",-40,"Transfers",description="Transfer",type="PAYMENT")]
+        result=normalized_expenses(aa,data,YEAR)
+        self.assertEqual(result["matchedInternalPairs"],0)
+        self.assertEqual(sum(r["amount"] for r in result["items"]),50)
+        self.assertEqual({r["category"]:r["amount"] for r in result["cashFlows"]},
+                         {"salary":50,"spend":-50,"transfer_out":-140,"transfer_in":200})
+
     def test_pagination_full_and_repeat_cursor(self):
         class Fixture(Akahu):
             def __init__(self, repeat=False): self.calls=[]; self.repeat=repeat
@@ -155,9 +195,17 @@ class Tests(unittest.TestCase):
                         self.assertIn("no-store",response.headers["Cache-Control"])
                         self.assertNotIn("Access-Control-Allow-Origin",response.headers)
                 self.assertEqual(client.calls,1)
+                with urlopen(base+f"/api/expenses?year={year-1}") as response:
+                    self.assertEqual(json.load(response)["year"],year-1)
+                with urlopen(base+f"/api/expenses?year={year}&refresh=1") as response:
+                    self.assertEqual(json.load(response)["year"],year)
+                with urlopen(base+f"/api/expenses?year={year-1}") as response:
+                    self.assertEqual(json.load(response)["year"],year-1)
+                self.assertEqual(client.calls,4,"manual refresh clears other year's cache")
+
                 for url,headers,status in [(f"/api/expenses?year={year}",{"Origin":"https://evil.example"},403),
                                           (f"/api/expenses?year={year}",{"Sec-Fetch-Site":"cross-site"},403),
-                                          ("/api/expenses?year=9999",{},400),("/api/expenses?year=2025&year=2026",{},400)]:
+                                          ("/api/expenses?year=9999",{},400),(f"/api/expenses?year={year}&refresh=0",{},400),("/api/expenses?year=2025&year=2026",{},400)]:
                     with self.assertRaises(HTTPError) as failure:
                         urlopen(Request(base+url,headers=headers))
                     self.assertEqual(failure.exception.code,status)

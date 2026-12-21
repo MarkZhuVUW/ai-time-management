@@ -93,6 +93,11 @@ test("controlled tabs discover releases via the worker, without cached or failed
  assert.equal(await offline.message("wealth-online-release"),null);
  assert.equal(offline.net,1);
  assert.equal(await offline.message("wealth-online-release",{closed:true}),undefined);
+ assert.equal((await offline.message("wealth-offline-version")).ready,true);
+ assert.equal(await offline.message("wealth-offline-version",{closed:true}),undefined);
+ offline.storage.get(cacheName).delete(scope+"assets/"+version+"/retirement.html");
+ assert.equal((await offline.message("wealth-offline-version")).ready,false);
+
 });
 test("partial install or version mismatch cannot activate or erase previous release",async()=>{
  const old=prefix+"old",other="other-app";const storage=new Map([[old,new Map()],[other,new Map()]]);

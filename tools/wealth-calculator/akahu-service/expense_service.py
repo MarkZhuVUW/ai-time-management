@@ -17,6 +17,7 @@ NZ = ZoneInfo("Pacific/Auckland")
 BASE = "https://api.akahu.io/v1/"
 CURRENCIES = {"NZD", "AUD", "USD", "CNY"}
 TRANSFER = re.compile(r"^(?:internal |inter-account )?transfers?$|^credit card (?:payments?|repayments?)$|^(?:savings|investment) transfers?$", re.I)
+TRANSFER_HINT = re.compile(r"\b(?:transfers?|top[ -]?ups?|add(?:ed)? money|own account|internal movement|between accounts)\b", re.I)
 CARD_PAYMENT = re.compile(r"credit card (?:payment|repayment)|card repayment|payment received|thank you for (?:your )?payment", re.I)
 BROKER = re.compile(r"\b(?:ibkr|interactive\s+brokers?|moomoo|futu(?:\s+securities)?)\b", re.I)
 SALARY = re.compile(r"\b(?:salary|salaries|wages?|payroll)\b", re.I)
@@ -36,9 +37,9 @@ class NoRedirect(HTTPRedirectHandler):
         raise FeedError("Unexpected upstream redirect")
 
 
-def date_range(year):
-    begin = datetime(year, 1, 1, tzinfo=NZ)
-    end = datetime(year + 1, 1, 1, tzinfo=NZ)
+def date_range(year, padding_days=0):
+    begin = datetime(year, 1, 1, tzinfo=NZ) - timedelta(days=padding_days)
+    end = datetime(year + 1, 1, 1, tzinfo=NZ) + timedelta(days=padding_days)
     return {"start": (begin - timedelta(milliseconds=1)).isoformat(timespec="milliseconds"),
             "end": (end - timedelta(milliseconds=1)).isoformat(timespec="milliseconds")}
 
@@ -124,6 +125,98 @@ def cash_category(record, refund=False):
     return "spend"
 
 
+def provider_key(account):
+    name = safe_text((account.get("connection") or {}).get("name")).lower()
+    for key, pattern in (("wise",r"\b(?:wise|transferwise)\b"),("anz",r"\banz\b"),("westpac",r"\bwestpac\b")):
+        if re.search(pattern,name):
+            return key
+    return name.strip()
+
+
+def mentions_provider(text, provider):
+    if not provider or len(provider)<3:
+        return False
+    if provider=="wise":
+        return bool(re.search(r"\b(?:wise|transferwise)\b",text,re.I))
+    return bool(re.search(r"(?<![a-z0-9])"+re.escape(provider)+r"(?![a-z0-9])",text,re.I))
+
+
+def transfer_reference(meta):
+    generic={"transfer","payment","internetbanking","topup","ownaccount","banktransfer",
+             "wise","transferwise","westpac","anz","notprovided","none"}
+    result=set()
+    for field in ("reference","particulars","code"):
+        normalized=re.sub(r"[^a-z0-9]","",safe_text(meta.get(field)).lower())
+        if len(normalized)>=5 and normalized not in generic:
+            result.add(normalized)
+    return result
+
+
+def conversion_key(meta):
+    converted=meta.get("conversion")
+    if not isinstance(converted,dict) or converted.get("currency") not in CURRENCIES:
+        return None
+    try:
+        amount=abs(money(converted.get("amount")))
+        return (converted["currency"],amount) if amount else None
+    except FeedError:
+        return None
+
+
+def reconcile_transfers(records):
+    """Pair only evidence-backed, mutually unique transfers across own accounts."""
+    def eligible(row):
+        return not any(row[k] for k in ("mortgage","loan_ledger","broker","financing")) and not row["ordinary"]
+    def keys(row):
+        key=(row["currency"],abs(row["amount"]))
+        return {key,row["conversion"]} if row["conversion"] else {key}
+    def compatible(a,b):
+        if a["account"]==b["account"] or abs((datetime.fromisoformat(a["day"])-datetime.fromisoformat(b["day"])).days)>3:
+            return False
+        exact = a["currency"]==b["currency"] and a["amount"]==-b["amount"]
+        converted = a["conversion"]==(b["currency"],abs(b["amount"])) or b["conversion"]==(a["currency"],abs(a["amount"]))
+        if not (exact or converted):
+            return False
+        direct = b["account"] in a["targets"] or a["account"] in b["targets"]
+        forward = a["provider"]!=b["provider"] and mentions_provider(a["hint"],b["provider"])
+        backward = a["provider"]!=b["provider"] and mentions_provider(b["hint"],a["provider"])
+        provider = forward or backward
+        reference = bool(a["refs"] & b["refs"])
+        both = a["transferish"] and b["transferish"]
+        payment_kinds={"PAYMENT","TRANSFER","DIRECT DEBIT","DIRECT CREDIT","CREDIT","DEBIT","STANDING ORDER","CREDIT CARD"}
+        payments=all(r["type"] in payment_kinds or r["transferish"] for r in (a,b))
+        # Exact account identity is strongest. Otherwise require explicit transfer
+        # evidence on both sides, shared payment reference, or the other linked bank
+        # named in a transfer-like payment. Cross-currency requires upstream FX.
+        return direct or (payments and (both or (reference and (a["transferish"] or b["transferish"])) or
+                                        (provider and (a["transferish"] or b["transferish"] or (exact and forward and backward)))))
+    positives={}
+    for r in records:
+        if r["amount"]>0 and eligible(r):
+            for key in keys(r):
+                positives.setdefault(key,[]).append(r)
+    candidates, reverse = {}, {}
+    for r in records:
+        if r["amount"]>=0 or not eligible(r):
+            continue
+        matches={p["id"]:p for key in keys(r) for p in positives.get(key,[]) if compatible(r,p)}
+        candidates[r["id"]]=matches
+        for p_id in matches:
+            reverse.setdefault(p_id,[]).append(r["id"])
+    matched=[]
+    for r in records:
+        matches=candidates.get(r["id"],{})
+        if len(matches)!=1:
+            continue
+        p=next(iter(matches.values()))
+        if len(reverse[p["id"]])!=1:
+            continue
+        r["internal"]=r["transfer"]=True
+        p["internal"]=p["transfer"]=True
+        matched.append((r,p))
+    return matched
+
+
 def normalized_expenses(accounts, transactions, year, mortgage_refs=()):
     ids = {a["_id"]: a for a in accounts if isinstance(a, dict) and isinstance(a.get("_id"), str)}
     if len(ids) != len(accounts):
@@ -131,10 +224,11 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=()):
     def identifiers(account):
         return {n for field in ("formatted_account","account_number") if (n := account_number(account.get(field)))}
     mortgage_refs = set(mortgage_refs)
-    numbers = set().union(*(identifiers(a) for a in accounts))
+    account_refs = {a["_id"]:identifiers(a) for a in accounts}
+    providers = {a["_id"]:provider_key(a) for a in accounts}
     loan_numbers = set(mortgage_refs).union(*(identifiers(a) for a in accounts if is_loan_account(a)))
-    # Only match card repayments with an opposite-sign entry on another connected
-    # account. Do not infer transfers between unrelated purchases of equal value.
+    # Keep a small year-boundary window so transfers crossing New Year match
+    # before the report is sliced to its selected calendar year.
     records, seen = [], set()
     unsupported = set()
     for t in transactions:
@@ -149,7 +243,7 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=()):
             unsupported.add(t["_account"])
             continue
         day = as_date(t.get("date"))
-        if int(day[:4]) != year:
+        if not (datetime(year,1,1)-timedelta(days=3)).date().isoformat() <= day <= (datetime(year+1,1,1)+timedelta(days=2)).date().isoformat():
             continue
         a = money(t.get("amount"))
         name = safe_text((t.get("category") or {}).get("name"), "未分类")
@@ -167,16 +261,26 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=()):
         mortgage = a < 0 and not loan_ledger and (
             ref_match or kind == "LOAN" or bool(LOAN.search(hint)) or other in loan_numbers or
             any(reference_in_text(field,loan_numbers) for field in match_fields))
-        internal = kind == "TRANSFER" or bool(other and other in numbers) or name.lower() in {"internal transfer", "internal transfers", "inter-account transfer", "inter-account transfers"}
+        targets={aid for aid,refs in account_refs.items() if aid!=t["_account"] and
+                 (other in refs or any(reference_in_text(field,refs) for field in match_fields))}
+        internal = kind == "TRANSFER" or bool(targets) or name.lower() in {"internal transfer", "internal transfers", "inter-account transfer", "inter-account transfers"}
         # A known mortgage repayment is an observable cash outflow on the
         # cash-account side. The receiving loan ledger side is excluded.
         if mortgage:
             internal = False
         broker = bool(BROKER.search(description + " " + merchant)) and not internal and not mortgage
         transfer = (internal or bool(TRANSFER.fullmatch(name))) and not mortgage
+        transferish = transfer or bool(TRANSFER_HINT.search(hint)) or bool(CARD_PAYMENT.search(description))
+        ordinary = bool(SALARY.search(hint) or RENT.search(hint) or REFUND.search(description)) or kind in {"INTEREST","FEE","TAX","ATM"}
+        # An unmatched payment explicitly naming another linked institution is
+        # a transfer candidate, not consumption; keep it visible as unresolved.
+        provider_transfer=any(mentions_provider(hint,p) for aid,p in providers.items()
+                              if aid!=t["_account"] and p!=providers[t["_account"]])
+        if provider_transfer and not ordinary and not mortgage and not broker and transferish:
+            transfer=True
         records.append(dict(id=t["_id"], migrated=t.get("_migrated"), account=t["_account"], day=day,
                             amount=a, currency=currency, category=name, group=group,
-                            merchant=merchant, description=description, type=kind, transfer=transfer, internal=internal, broker=broker, mortgage=mortgage, financing=financing, loan_ledger=loan_ledger, ref_match=ref_match))
+                            merchant=merchant, description=description, type=kind, transfer=transfer, internal=internal, broker=broker, mortgage=mortgage, financing=financing, loan_ledger=loan_ledger, ref_match=ref_match, targets=targets, provider=providers[t["_account"]], hint=hint, refs=transfer_reference(meta), conversion=conversion_key(meta), transferish=transferish, ordinary=ordinary))
     # Dedup migration irrespective of source order, while retaining the new record.
     migrated = {r["migrated"] for r in records if isinstance(r["migrated"], str)}
     records = [r for r in records if r["id"] not in migrated]
@@ -196,6 +300,7 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=()):
         if len(pairs.get(p["id"],[]))==1:
             p["financing"] = True
 
+    matched_internal = reconcile_transfers(records)
     positives = {}
     for r in records:
         if r["amount"] > 0 and not (r["broker"] or r["financing"] or r["loan_ledger"]) and (r["transfer"] or CARD_PAYMENT.search(r["description"]) or r["type"] == "CREDIT CARD"):
@@ -205,12 +310,14 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=()):
         if r["amount"] >= 0 or r["transfer"] or r["broker"] or r["mortgage"] or r["financing"] or r["loan_ledger"]:
             continue
         candidates = [p for p in positives.get((-r["amount"], r["currency"]), [])
-                      if p["account"] != r["account"] and p["id"] not in matched and
+                      if p["account"] != r["account"] and p["id"] not in matched and not p["internal"] and
                       abs((datetime.fromisoformat(p["day"]) - datetime.fromisoformat(r["day"])).days) <= 3]
         if len(candidates) == 1 and (r["type"] == "CREDIT CARD" or CARD_PAYMENT.search(r["description"])):
             r["transfer"] = True
             r["internal"] = True
             matched.add(candidates[0]["id"])
+    matched_internal = [(a,b) for a,b in matched_internal if int(a["day"][:4])==year or int(b["day"][:4])==year]
+    records = [r for r in records if int(r["day"][:4])==year]
     expenses, excluded, excluded_financing = [], 0, 0
     cash = {}
     for r in records:
@@ -249,7 +356,9 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=()):
             "unreadyAccounts": len(refreshed) - len(stamps), "oldestRefresh": stamps[0] if stamps else None,
             "firstDate": first, "excludedTransfers": excluded, "excludedFinancing": excluded_financing,
             "matchedMortgageReferences": sum(r["ref_match"] for r in records),
-            "excludedLoanDrawdowns": sum(r["financing"] and r["amount"]>0 and not r["loan_ledger"] for r in records)}
+            "excludedLoanDrawdowns": sum(r["financing"] and r["amount"]>0 and not r["loan_ledger"] for r in records),
+            "matchedInternalPairs": len(matched_internal),
+            "matchedWisePairs": sum("wise" in (a["provider"],b["provider"]) for a,b in matched_internal)}
 
 
 class Akahu:
@@ -280,7 +389,7 @@ class Akahu:
         accounts = self.get("accounts").get("items")
         if not isinstance(accounts, list):
             raise FeedError("Invalid Akahu accounts")
-        query = date_range(year)
+        query = date_range(year,padding_days=3)
         transactions, cursors = [], set()
         for _ in range(500):
             page = self.get("transactions", query)
@@ -310,13 +419,16 @@ class Reports:
         self.client, self.ttl, self.clock = client, ttl, clock
         self.cache, self.lock = {}, threading.Lock()
 
-    def year(self, year):
+    def year(self, year, force=False):
         with self.lock:
             previous = self.cache.get(year)
-            if previous and self.clock() - previous[0] < self.ttl:
+            if not force and previous and self.clock() - previous[0] < self.ttl:
                 return previous[1]
             report = self.client.report(year)
-            self.cache = {**self.cache, year: (self.clock(), report)}
+            # Manual re-read discovers newly connected accounts and invalidates
+            # other cached years so they never omit those accounts. No Akahu
+            # bank-refresh or payment endpoint is called.
+            self.cache = {**({} if force else self.cache), year: (self.clock(), report)}
             return report
 
 
@@ -354,10 +466,10 @@ def handler_for(reports, site, origin):
             query = parse_qs(u.query)
             values = query.get("year", [])
             now = datetime.now(NZ).year
-            if set(query) != {"year"} or len(values) != 1 or not re.fullmatch(r"\d{4}", values[0]) or not now - 15 <= int(values[0]) <= now:
-                return self._json(400, {"error": "invalid year"})
+            if not set(query) <= {"year","refresh"} or len(values) != 1 or not re.fullmatch(r"\d{4}", values[0]) or not now - 15 <= int(values[0]) <= now or ("refresh" in query and query["refresh"] != ["1"]):
+                return self._json(400, {"error": "invalid year or refresh"})
             try:
-                return self._json(200, reports.year(int(values[0])))
+                return self._json(200, reports.year(int(values[0]),force="refresh" in query))
             except (FeedError, ValueError, TypeError, AttributeError):
                 return self._json(503, {"error": "交易数据暂不可用，请检查 Akahu 连接后重试"})
 

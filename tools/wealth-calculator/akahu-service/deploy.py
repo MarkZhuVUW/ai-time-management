@@ -93,7 +93,9 @@ try:
     if status!=200 or "html" not in mime or b'expenseFilter' not in body or b'cashFlowPie' not in body:raise ValueError("Expense page unavailable")
     print(json.dumps({"historical":historical,
         "mortgage_reference_seen":any(row.get("matchedMortgageReferences",0)>0 for row in reports),
-        "drawdown_excluded":any(row.get("excludedLoanDrawdowns",0)>0 for row in reports)}))
+        "drawdown_excluded":any(row.get("excludedLoanDrawdowns",0)>0 for row in reports),
+        "internal_pairs_seen":any(row.get("matchedInternalPairs",0)>0 for row in reports),
+        "wise_pairs_seen":any(row.get("matchedWisePairs",0)>0 for row in reports)}))
 except Exception:
     raise SystemExit(36) from None
 """
@@ -120,7 +122,7 @@ except Exception:
             result=subprocess.run(arm,input=probe.encode(),capture_output=True,timeout=190)
             if result.returncode:raise ValueError("Private relay acceptance failed")
             evidence=json.loads(result.stdout)
-            if set(evidence)!={"historical","mortgage_reference_seen","drawdown_excluded"} or any(type(v) is not bool for v in evidence.values()):
+            if set(evidence)!={"historical","mortgage_reference_seen","drawdown_excluded","internal_pairs_seen","wise_pairs_seen"} or any(type(v) is not bool for v in evidence.values()):
                 raise ValueError("Invalid private acceptance evidence")
             confirmed=run(edge,remote_script({"phase":"confirm"}),60)
             if confirmed:raise ValueError("Private acceptance confirmation failed")
