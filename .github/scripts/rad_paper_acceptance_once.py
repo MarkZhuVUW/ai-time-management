@@ -206,12 +206,12 @@ def change_read_only(desktop,guard):
                 if norm(ocr_region(690,473,752,499))!="close":raise UIError("close_button_not_verified")
                 desktop.click(718,486)
             else:
-                if norm(ocr_region(530,474,677,500))!="configureapisettings":raise UIError("configure_button_not_verified")
+                if hash_region(535,477,670,497)!="6a7aad9501251146a86b296278bd69fcc25e1f815842c42d6d2c28f0d7c61cc0":raise UIError("configure_button_not_verified")
                 desktop.click(603,488)
         elif shown:break
         elif hash_region(162,131,460,245)==tree:
             desktop.click(171,210)
-        elif norm(ocr_region(210,215,295,239))=="settings":
+        elif hash_region(162,131,460,245)=="69856e199a8670c3fc529c6d0f79bbc0350f464197af148e8195b5e5a7b4a847":
             desktop.click(245,226)
         else:raise UIError("verified_paper_settings_not_found")
         desktop.move(10,desktop.height-10)
