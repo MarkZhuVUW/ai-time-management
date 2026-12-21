@@ -95,11 +95,22 @@ class PositionsCompletenessTests(unittest.TestCase):
         self.s.client.fail_next = True
         # Refresh times out silently; previous complete snapshot retained.
         self.assertFalse(self.s.refresh_positions('U123'))
-        self.assertEqual(len(self.fetch_ids()), 6)
-        # A later retry succeeds.
-        self.s.client.deliveries = [PORTFOLIO]
-        self.assertTrue(self.s.refresh_positions('U123'))
-        self.assertEqual(len(self.fetch_ids()), 6)
+        self.assertEqual(len(self.s.positions), 6)
+        # Keep the complete snapshot internally but do not represent it as a
+        # live broker read. An untagged delayed callback could be mistaken for
+        # the next request; a retry must use a fresh API socket.
+        from rad.risk import Rejected
+        self.assertIsNone(self.s.positions_downloaded_at)
+        with self.assertRaises(Rejected):
+            self.fetch_ids()
+        old=self.s
+        self.s=Session(clock=lambda:self.now[0],timeout=0.05)
+        self.s.client=FakeClient(self.s)
+        self.s.nextValidId(1)
+        self.s.managedAccounts('U123,')
+        self.s.client.deliveries=[PORTFOLIO]
+        self.assertEqual(len(self.fetch_ids()),6)
+        self.assertFalse(old.connected())
 
     def test_partial_refresh_replaces_only_on_completed_download(self):
         self.s.client.deliveries = [PORTFOLIO]

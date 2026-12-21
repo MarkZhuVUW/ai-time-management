@@ -254,6 +254,7 @@ class Session:
         # positions permanently missing, and a failed refresh must never
         # replace a complete snapshot with a partial one.
         self.staging_positions = None
+        self.staging_values = None
         self.positions_downloaded_at = None
         self.positions_refresh_attempt_at = None
         self.summary_requested = False
@@ -367,13 +368,18 @@ class Session:
     def updateAccountValue(self, key, value, currency, account):
         if account == self.selected:
             with self.mutex:
-                self.values[(key, currency)] = value
+                if self.dead or self.upstream_down:
+                    return
+                target = self.staging_values if self.staging_values is not None else self.values
+                target[(key, currency)] = value
                 self.last_account_update = self.clock()
-                if key == "NetLiquidation" and currency == "NZD": self.nav_time = self.last_account_update
+                if key == "NetLiquidation" and currency == "NZD" and self.staging_values is None: self.nav_time = self.last_account_update
 
     def updatePortfolio(self, contract, quantity, price, value, cost, unrealized, realized, account):
         if account == self.selected:
             with self.mutex:
+                if self.dead or self.upstream_down:
+                    return
                 target = self.staging_positions if self.staging_positions is not None else self.positions
                 target[str(contract.conId)] = {"contract": contract, "quantity": str(quantity),
                     "price": str(price), "value": str(value), "cost": str(cost), "unrealized": str(unrealized), "received": self.clock()}
@@ -382,11 +388,17 @@ class Session:
     def accountDownloadEnd(self, account):
         if account == self.selected:
             with self.mutex:
+                if self.dead or self.upstream_down:
+                    return
                 self.last_account_update = self.clock()
                 if self.staging_positions is not None:
                     # Only a completed download replaces the live snapshot.
                     self.positions = self.staging_positions
                     self.staging_positions = None
+                if self.staging_values is not None:
+                    self.values = self.staging_values
+                    self.staging_values = None
+                    self.nav_time = self.last_account_update if ("NetLiquidation", "NZD") in self.values else None
                 self.positions_downloaded_at = self.clock()
                 self.account_end.set()
                 event('account_download_end',cash_count=sum(k[0] in ('CashBalance','TotalCashBalance','$LEDGER-CashBalance','$LEDGER-TotalCashBalance') and k[1]!='BASE' for k in self.values),position_count=len(self.positions))
@@ -722,12 +734,15 @@ class Session:
         positions, missing positions would never reappear. When the
         broker's GrossPositionValue disagrees with the sum of known
         position values, a full re-download self-heals that. On any
-        failure the previous complete snapshot is retained and the
-        subscription is restored. Returns True if a download completed.
+        failure retain the previous complete snapshot but invalidate the
+        failed download and socket. A late, untagged accountDownloadEnd
+        must never be counted as the next refresh. Returns True only on
+        a completed download.
         """
         with self.mutex:
             previous_count = len(self.positions)
             self.staging_positions = {}
+            self.staging_values = {}
             self.account_end.clear()
         try:
             event('positions_refresh',stage='start',position_count=previous_count)
@@ -737,20 +752,29 @@ class Session:
             if self.dead or self.upstream_down:
                 raise failure("broker_upstream_unavailable", "IBKR 服务器连接已断开连接，Gateway 正在自动恢复")
             with self.mutex:
-                refreshed = self.staging_positions is None
-            event('positions_refresh',stage='complete' if refreshed else 'incomplete',
-                  position_count=len(self.positions))
-            return refreshed
+                refreshed = self.staging_positions is None and self.staging_values is None
+            if not refreshed:
+                raise failure("account_download_timeout", "账户及持仓下载未完成")
+            event('positions_refresh',stage='complete',position_count=len(self.positions))
+            return True
         except Exception:
             with self.mutex:
                 # Never let a partial refresh replace a complete snapshot.
                 self.staging_positions = None
-                self.positions_downloaded_at = self.clock()
+                self.staging_values = None
+                self.positions_downloaded_at = None
+                # An untagged late callback cannot authorize another refresh.
+                # Freeze the failed socket before allowing callbacks again.
+                retire = not self.upstream_down
+                if retire:
+                    self.connectionClosed()
             event('positions_refresh',stage='failed_retained',position_count=len(self.positions))
-            try:
-                self.client.reqAccountUpdates(True, account)
-            except Exception:
-                pass
+            # Keep Gateway's upstream recovery grace intact.
+            if retire:
+                try:
+                    self.client.disconnect()
+                except Exception:
+                    pass
             return False
 
     def fetch(self, account):
@@ -1015,6 +1039,7 @@ class TWSReader:
                 raise failure(self.retry_code or "broker_upstream_unavailable","IBKR API 连接正在自动恢复")
             try:
                 self.session = self.factory(self.port, self.clock)
+                self._orders_cache = (0.0, None)
                 self.handshake_started=self.clock()
                 self.retry_at=0;self.retry_code=None
             except Rejected as exc:
@@ -1118,6 +1143,8 @@ class TWSReader:
                     event("positions_incomplete", position_count=len(positions))
                     if self.session.refresh_positions(self.account):
                         summary, values, positions, nav_time, account_time = self.session.fetch(self.account)
+                    else:
+                        raise failure("account_download_timeout", "账户现金/持仓刷新失败，正在恢复 IBKR 连接")
             navs = [(ccy, value) for (tag, ccy), value in summary.items() if tag == "NetLiquidation"]
             if len(navs) != 1 or navs[0][0] != "NZD":
                 event("nav_missing",summary_count=len(navs),code="nav_currency_or_missing")
@@ -1506,12 +1533,36 @@ class TWSReader:
         with self.lock:
             self._require_execution()
             self.ready()
+            # A freshly authenticated SDK may not yet have its first account
+            # subscription. Complete it before attempting a re-download.
+            if self.session.subscribed_account != self.account:
+                self.session.fetch(self.account)
             downloaded = self.session.positions_downloaded_at
-            if downloaded is None or self.clock() - downloaded > 15:
-                # Cash/positions must be a fresh completed download, not a
-                # silently-dead subscription cache stamped as now.
+            if downloaded is None or not 0 <= self.clock() - downloaded <= 15:
                 if not self.session.refresh_positions(self.account):
-                    raise Rejected("账户现金/持仓无法刷新核实，策略订单已阻止")
+                    # Do not replay Resume or any order. Only retry the
+                    # read on a fresh local API socket with the same account
+                    # and Paper/Live pin; never restart Gateway or re-login.
+                    if self.session.upstream_down:
+                        raise failure("broker_upstream_unavailable", "账户现金/持仓无法刷新核实，策略订单已阻止")
+                    self.session = None
+                    self.handshake_started = None
+                    self._orders_cache = (0.0, None)
+                    try:
+                        self.session = self.factory(self.port, self.clock)
+                        self.handshake_started = self.clock()
+                        deadline = time.monotonic() + 8
+                        self.session.wait(self.session.handshake, "API 握手", deadline)
+                        self.session.wait(self.session.managed, "账户授权", deadline)
+                        self.ready()
+                        self.session.fetch(self.account)
+                    except Exception:
+                        # Preserve the normal bounded recovery flow, never
+                        # authorize strategy activity using the old snapshot.
+                        raise failure("account_download_timeout", "账户现金/持仓无法刷新核实，策略订单已阻止") from None
+            downloaded = self.session.positions_downloaded_at
+            if downloaded is None or not 0 <= self.clock() - downloaded <= 15 or not self.session.connected():
+                raise failure("account_download_timeout", "账户现金/持仓无法刷新核实，策略订单已阻止")
             summary, values, positions, nav_time, account_time = self.session.fetch(self.account)
             prefixed = any(tag.startswith("$LEDGER-") for tag, _ in values)
             ledger = {(tag.removeprefix("$LEDGER-"), ccy): value

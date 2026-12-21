@@ -292,6 +292,20 @@ def run_browser(origin, owner, credentials, runtime, targets):
         data = control.json()
         check(control.ok and data.get("mode") == "PAPER" and data.get("execution_enabled") is True
               and data["control"]["global_halt"] is True, "Fresh paper strategy control is not halted")
+        # Fresh-login acceptance alone misses the original mobile failure:
+        # Resume after the short-lived full-download freshness window expires.
+        stage("paper_wait_for_aged_account_snapshot")
+        reader = targets[-1].engine.broker.broker
+        deadline = time.monotonic() + 35
+        while time.monotonic() < deadline:
+            with reader.lock:
+                session = reader.session
+                downloaded = session.positions_downloaded_at if session else None
+                aged = downloaded is not None and reader.clock() - downloaded > 15
+            if aged:
+                break
+            time.sleep(0.25)
+        check(aged, "Could not establish the aged account snapshot test precondition")
         stage("clear_global_stop")
         clear = page.get_by_role("button", name="Clear Global Stop")
         expect(clear).to_be_enabled(timeout=45000)

@@ -523,6 +523,14 @@ class TWSReadTests(unittest.TestCase):
         reader=self.reader()
         reader.snapshot()
         self.s.values[("GrossPositionValue","NZD")]="3998"
+        # Model the broker returning its aggregate on the complete refresh,
+        # rather than expecting a stale cached value to survive re-subscription.
+        original=self.s.client.reqAccountUpdates
+        def with_aggregate(subscribe,account):
+            if subscribe:
+                self.s.updateAccountValue("GrossPositionValue","3998","NZD",account)
+            original(subscribe,account)
+        self.s.client.reqAccountUpdates=with_aggregate
         self.assertEqual(reader.snapshot()["leverage"],"0.9995")
         self.s.values[("Leverage","")]="1.0"
         self.s.values[("GrossPositionValue","NZD")]="3000"
@@ -915,6 +923,40 @@ class TWSReadTests(unittest.TestCase):
             s.wait(s.managed,"账户授权",started-1)
         self.assertEqual(error.exception.code,"account_auth_timeout")
         self.assertLess(time.monotonic()-started,0.5)
+
+    def test_refresh_timeout_never_marks_partial_account_as_fresh(self):
+        s=session()
+        s.fetch("U123")
+        old_cash=s.values.copy()
+        old_positions=s.positions.copy()
+        s.clock=lambda:120
+        def partial(subscribe,account):
+            if subscribe:
+                s.updateAccountValue("CashBalance","999","USD",account)
+                s.updatePortfolio(contract(200),1,100,100,100,0,0,account)
+        s.client.reqAccountUpdates=partial
+        self.assertFalse(s.refresh_positions("U123"))
+        self.assertEqual(s.values,old_cash)
+        self.assertEqual(s.positions,old_positions)
+        self.assertIsNone(s.positions_downloaded_at)
+        self.assertFalse(s.connected())
+        s.accountDownloadEnd("U123")
+        self.assertIsNone(s.positions_downloaded_at)
+
+    def test_completed_refresh_replaces_cash_and_positions_atomically(self):
+        s=session()
+        s.fetch("U123")
+        s.clock=lambda:120
+        def complete(subscribe,account):
+            if subscribe:
+                s.updateAccountValue("CashBalance","15","NZD",account)
+                s.accountDownloadEnd(account)
+        s.client.reqAccountUpdates=complete
+        self.assertTrue(s.refresh_positions("U123"))
+        self.assertEqual(s.values,{("CashBalance","NZD"):"15"})
+        self.assertEqual(s.positions,{})
+        self.assertEqual(s.positions_downloaded_at,120)
+        self.assertTrue(s.connected())
 
     def test_initial_download_timeout_discards_partial_session(self):
         s=session()

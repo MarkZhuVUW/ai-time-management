@@ -65,6 +65,8 @@ class FakeClient:
     def reqAccountUpdates(self, subscribe, account):
         if subscribe:
             self.session.selected = account
+            for (tag,currency),value in self.account_values.items():
+                self.session.updateAccountValue(tag,value,currency,account)
             self.session.accountDownloadEnd(account)
 
     def reqAllOpenOrders(self):
@@ -117,6 +119,7 @@ def make_reader(account="DU123", **flags):
         ("CashBalance", "NZD"): "1000",
         ("SettledCash", "NZD"): "1000",
     }
+    client.account_values = session.values.copy()
     reader = TWSReader(account=account, factory=lambda port, clock: session, **flags)
     reader.session = session
     return reader, session, client
@@ -186,6 +189,43 @@ class TwsStrategyPathTests(unittest.TestCase):
         snapshot = reader.strategy_snapshot()
         self.assertEqual(snapshot["cash"]["USD"]["settled"], "5000")
         self.assertEqual(snapshot["max_order_nzd"], "10000")
+
+    def test_aged_snapshot_after_refresh_timeout_reconciles_fresh_pinned_sdk(self):
+        reader, old, old_client = make_reader(paper_execution_enabled=True)
+        fresh_reader, fresh, fresh_client = make_reader(paper_execution_enabled=True)
+        old.timeout=.01
+        old.selected=reader.account
+        old.positions_downloaded_at=100
+        now=lambda:120
+        old.clock=fresh.clock=reader.clock=now
+        old_client.reqAccountUpdates=lambda *args: None
+        fresh.subscribed_account=None
+        fresh_client.account_values[("CashBalance","USD")]="120"
+        fresh_client.account_values[("SettledCash","USD")]="110"
+        fresh_client.account_values[("Leverage","")]="1"
+        reader.factory=Mock(return_value=fresh)
+        reader._orders_cache=(120,[{"id":"999","active":True}])
+        snapshot=reader.strategy_snapshot()
+        reader.factory.assert_called_once_with(reader.paper_port,now)
+        self.assertFalse(old.connected())
+        self.assertEqual(snapshot["cash"]["USD"]["settled"],"110")
+        self.assertEqual(snapshot["cash"]["USD"]["balance"],"120")
+        self.assertNotEqual(snapshot["orders"],[{"id":"999","active":True}])
+        self.assertEqual(fresh.positions_downloaded_at,120)
+        self.assertEqual(old_client.placed+fresh_client.placed,[])
+        self.assertEqual(old_client.cancelled+fresh_client.cancelled,[])
+
+    def test_refresh_reconnect_never_accepts_different_account(self):
+        reader, old, old_client = make_reader(paper_execution_enabled=True)
+        _, other, other_client = make_reader("DU456",paper_execution_enabled=True)
+        old.timeout=.01
+        old.selected=reader.account
+        old_client.reqAccountUpdates=lambda *args:None
+        reader.factory=Mock(return_value=other)
+        with self.assertRaisesRegex(Rejected,"无法刷新核实"):
+            reader.strategy_snapshot()
+        self.assertEqual(reader.account,"DU123")
+        self.assertEqual(old_client.placed+other_client.placed,[])
 
     def test_confirmed_island_nms_alias_and_explicit_primary_exchange(self):
         reader, session, client = make_reader(paper_execution_enabled=True)
