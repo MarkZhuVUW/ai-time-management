@@ -121,12 +121,38 @@ class AccountFlexTests(unittest.TestCase):
 
     def test_start_returns_stop_event_that_ends_the_worker(self):
         registry = self.registry()
-        stop = registry.start()
-        stop.set()
-        for thread in threading.enumerate():
-            if thread is not threading.main_thread():
-                thread.join(timeout=5)
-                self.assertFalse(thread.is_alive())
+        entered = threading.Event()
+        unrelated_stop = threading.Event()
+        unrelated = threading.Thread(target=unrelated_stop.wait, daemon=True)
+        unrelated.start()
+        workers = []
+        actual_worker = registry.worker
+
+        def tracked_worker(stop):
+            workers.append(threading.current_thread())
+            entered.set()
+            actual_worker(stop)
+
+        try:
+            with patch.object(registry, "worker", side_effect=tracked_worker):
+                stop = registry.start()
+                try:
+                    self.assertTrue(entered.wait(timeout=5))
+                    self.assertEqual(len(workers), 1)
+                    self.assertTrue(workers[0].is_alive())
+                    self.assertTrue(workers[0].daemon)
+                finally:
+                    stop.set()
+                    for worker in workers:
+                        worker.join(timeout=5)
+                self.assertFalse(workers[0].is_alive())
+                # Other components legitimately have resident workers. This
+                # registry's stop signal must not stop or join unrelated ones.
+                self.assertTrue(unrelated.is_alive())
+        finally:
+            unrelated_stop.set()
+            unrelated.join(timeout=5)
+
 
 
 if __name__ == "__main__":
