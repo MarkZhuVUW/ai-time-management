@@ -25,7 +25,7 @@ function harness({requested=version,failAfter=Infinity,existing=new Map(),networ
  vm.runInNewContext(source,{self,caches,URL,Response,AbortController,DecompressionStream,atob,setTimeout,clearTimeout,fetch:async req=>{net++;if(network)return network(req);throw Error("offline");},console:{error(){}}});
  const lifecycle=async name=>{let task;events.get(name)({waitUntil:p=>{task=p;}});await task;};
  const request=async(url,mode="navigate")=>{let result;events.get("fetch")({request:{url,method:"GET",mode},respondWith:p=>{result=p;}});return await result;};
- const message=async data=>{let result,task;events.get("message")({data,ports:[{postMessage:value=>{result=value;}}],waitUntil:promise=>{task=promise;}});await task;return result;};
+ const message=async(data,{closed=false}={})=>{let result,task;events.get("message")({data,ports:[{postMessage:value=>{if(closed)throw Error("peer closed");result=value;},close(){}}],waitUntil:promise=>{task=promise;}});await task;return result;};
  return {storage,lifecycle,request,message,get skipped(){return skipped;},get claimed(){return claimed;},get net(){return net;}};
 }
 test("offline bundle includes every offline-capable page/module/style and contains exact staged contents",async()=>{
@@ -55,7 +55,7 @@ test("offline bundle includes every offline-capable page/module/style and contai
 });
 test("actual bank report and online-only shell are never placed in offline caches",async()=>{
  const h=harness();await h.lifecycle("install");const cached=h.storage.get(cacheName);
- assert.equal(await h.request(scope+"expenses.html"),undefined);
+ const offlineTab=await h.request(scope+"expenses.html");assert.equal(offlineTab.status,503);assert.match(await offlineTab.text(),/实际支出需要联网/);
  assert.equal(await h.request(scope+"api/expenses?year=2026","cors"),undefined);
  for(const name of onlineOnly){
   assert.ok(![...cached.keys()].some(key=>key.endsWith("/"+name)));
@@ -92,6 +92,7 @@ test("controlled tabs discover releases via the worker, without cached or failed
  const offline=harness({existing:h.storage});
  assert.equal(await offline.message("wealth-online-release"),null);
  assert.equal(offline.net,1);
+ assert.equal(await offline.message("wealth-online-release",{closed:true}),undefined);
 });
 test("partial install or version mismatch cannot activate or erase previous release",async()=>{
  const old=prefix+"old",other="other-app";const storage=new Map([[old,new Map()],[other,new Map()]]);

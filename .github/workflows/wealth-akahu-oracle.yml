@@ -56,6 +56,10 @@ jobs:
           for step in "Stage calculator" "Wealth L1 — unit and model regressions" "Wealth L2 — engine integration and offline release contract" "Wealth L3 — Chromium and mobile WebKit user journeys"; do
             jq -e --arg step "$step" '[.jobs[].steps[]? | select(.name==$step and .conclusion=="success")] | length==1' <<<"$jobs" >/dev/null
           done
+          # A later unrelated project commit is harmless. A newer Wealth
+          # change supersedes this release, so do not request operator approval.
+          newer="$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...master")"
+          jq -e '[.files[]? | .filename | select(startswith("tools/wealth-calculator/site/") or startswith("tools/wealth-calculator/akahu-service/") or .=="tools/wealth-calculator/scripts/stage.py")] | length==0' <<<"$newer" >/dev/null
           echo "run_id=$PAGES_RUN_ID" >> "$GITHUB_OUTPUT"
   publish:
     needs: gate

@@ -107,6 +107,21 @@ payload = chr(0).join(parts).encode('utf-8')
 # Never rewrite the bundled release assets.
 template = '\n'.join(line.strip() for line in (SITE / 'sw.js').read_text().splitlines()
                      if line.strip() and not line.lstrip().startswith(('//', '/* Generated')))
+# Compact only the executable template before inserting the exact bundle.
+# Force double-quoted strings because the payload alphabet excludes double
+# quotes, backslashes and backticks (but deliberately includes apostrophes).
+template = subprocess.run(['node', '-e', """
+const terser=require(process.argv[1]+'/terser');
+let source='';process.stdin.setEncoding('utf8');process.stdin.on('data',x=>source+=x);
+process.stdin.on('end',async()=>{try{
+ const r=await terser.minify(source,{compress:{passes:2},mangle:true,format:{quote_style:2}});
+ if(!r.code)throw Error('Empty worker');process.stdout.write(r.code)
+}catch(e){console.error(e);process.exitCode=1}});
+""", str(module_root.resolve())], input=template, text=True, capture_output=True, check=True).stdout
+if '__RELEASE__' not in template or template.count('__FILES__')!=1 or template.count('__BUNDLE_GZIP__')!=1:
+    raise SystemExit('Offline worker markers changed during compaction')
+if '"__BUNDLE_GZIP__"' not in template:
+    raise SystemExit('Offline worker payload must retain double quotes')
 def render_worker(compressed):
     return (template.replace('__RELEASE__', version)
             .replace('__FILES__', json.dumps(files))

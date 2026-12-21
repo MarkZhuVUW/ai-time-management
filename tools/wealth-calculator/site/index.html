@@ -123,12 +123,13 @@
           // WebKit cannot surface a rejected page fetch during navigation.
           if(versionOf(active)===current) return new Promise((resolve,reject)=>{
             const channel=new MessageChannel();
-            const finish=value=>{clearTimeout(timer);channel.port1.close();cancelRelease=null;resolve(value);};
+            let finished=false;
+            const finish=value=>{if(finished)return;finished=true;clearTimeout(timer);channel.port1.onmessage=null;channel.port1.close();cancelRelease=null;resolve(value);};
             const timer=setTimeout(()=>finish(null),6000);
             cancelRelease=()=>finish(null);
             channel.port1.onmessage=event=>finish(event.data);
             try{active.postMessage("wealth-online-release",[channel.port2]);}
-            catch(error){clearTimeout(timer);channel.port1.close();cancelRelease=null;reject(error);}
+            catch{finish(null);}
           });
           const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),6000);
           cancelRelease=()=>abort.abort();

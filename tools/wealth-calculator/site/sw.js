@@ -47,7 +47,8 @@ self.addEventListener("message",event=>{
     const response=await fetch(urlFor("release.json?t="+Date.now()),{cache:"no-store"});
     if(response.ok)result=await response.json();
   }catch{} // Offline is a normal result, not a page exception.
-  port.postMessage(result);
+  // The requesting page may have closed or navigated before the fetch ends.
+  try{port.postMessage(result);}catch{}finally{port.close();}
  })());
 });
 self.addEventListener("fetch",event=>{
@@ -58,6 +59,10 @@ self.addEventListener("fetch",event=>{
  // offline rather than letting a rejected fetch surface as a browser error.
  if(u.pathname===new URL("release.json",self.registration.scope).pathname){
   event.respondWith(fetch(req).catch(()=>new Response(null,{status:503})));
+ }else if(req.mode==="navigate"&&u.pathname===new URL("expenses.html",self.registration.scope).pathname){
+  // Bank reports are network-only. Give a clear offline page without
+  // fetching private data, caching the report, or surfacing a rejected navigation.
+  event.respondWith(fetch(req).catch(()=>new Response('<!doctype html><meta name="viewport" content="width=device-width"><p>实际支出需要联网及私网连接。</p><a href="./index.html">返回模拟器</a>',{status:503,headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store"}})));
  }else if(req.mode==="navigate"&&page){
   event.respondWith((async()=>{const cache=await caches.open(CACHE);const hit=await cache.match(urlFor(pageCachePath(page)));if(hit)return hit;
    const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),4000);
@@ -67,6 +72,6 @@ self.addEventListener("fetch",event=>{
   event.respondWith((async()=>{const cache=await caches.open(CACHE);return await cache.match(u.origin+u.pathname)??fetch(req);})());
  }else if(u.pathname.startsWith(new URL("assets/",self.registration.scope).pathname)){
   // Old tabs reload on controllerchange; do not restore obsolete cached releases.
-  event.respondWith((async()=>{for(const key of (await caches.keys()).filter(k=>k.startsWith(PREFIX)).reverse()){const hit=await (await caches.open(key)).match(u.origin+u.pathname);if(hit)return hit;}return fetch(req);})());
+  event.respondWith((async()=>{for(const key of (await caches.keys()).filter(k=>k.startsWith(PREFIX)).reverse()){const hit=await (await caches.open(key)).match(u.origin+u.pathname);if(hit)return hit;}return fetch(req).catch(()=>new Response(null,{status:503}));})());
  }
 });
