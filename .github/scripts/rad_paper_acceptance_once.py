@@ -139,10 +139,19 @@ def matches(lines,phrase,area=None):
 def unique(lines,phrase,area=None):
     locations=matches(lines,phrase,area)
     return locations[0] if len(locations)==1 else None
+SCREEN_CERT = "-----BEGIN CERTIFICATE-----\nMIIEKzCCApOgAwIBAgIUMECMixJ4Ao8JMHC/Y9Id8a9OE0EwDQYJKoZIhvcNAQEL\nBQAwJTEjMCEGA1UEAwwaUGFwZXIgdGVtcG9yYXJ5IGRpYWdub3N0aWMwHhcNMjYx\nMjIxMDI0MzMxWhcNMjYxMjIyMDI0MzMxWjAlMSMwIQYDVQQDDBpQYXBlciB0ZW1w\nb3JhcnkgZGlhZ25vc3RpYzCCAaIwDQYJKoZIhvcNAQEBBQADggGPADCCAYoCggGB\nAMnTS/UDizZ5K+79LzvKaUs8MRLnQvnpUDIHuolLd6EECyZTTv6sXl4qUelvGl97\nS+xdUZSrAA480Z5hdwkAjozp+L1Qy1EhWsjzWm2ktO44vQa20p/psFInJivC5cmb\nZppI7nPsP38dv1mFDlXT4a2yIUATDCMhunOK2m0eAcMikPiypAjZ2k8/T6+zseQq\nzbn1fpI7cx6v4mvAgtRCncLwzjmxfFhkL1rmJKEQQCLBpF3dc4rwrpC5WZUvhhmC\n8boVqj3x9EzOZTPorN/z7FFREbYvlrGwy1NJvAvJd+rsH4f9ws/zd5HwDShALVPe\n0tbeGukZOqmNHN0nAkFACi5FD0rdH9g31RAhbkFcaIwMpuSLCpKfWpDbHKAae34J\n4lJN7RJZHsJkTXIwMmmvtIbvD1aaoPTYARhzwCY+lUchZY7e31117r50ogUPFthr\n86F74Q//0WeAlzRQBAtYf7BSP/0Hr7ErFCcwnBwaXW3IbnZspjqDib0liHi06lOp\n5QIDAQABo1MwUTAdBgNVHQ4EFgQUunQGVP3ahQ2dOTw7ZVyln94VyVkwHwYDVR0j\nBBgwFoAUunQGVP3ahQ2dOTw7ZVyln94VyVkwDwYDVR0TAQH/BAUwAwEB/zANBgkq\nhkiG9w0BAQsFAAOCAYEAZCp9Z4cHS37riXe7hPUutO1t5bTXw6CGKI+XNsa4Sx2a\nmQM4OgwvZZhhX46w9wY2HUHOIysNd2GngiAmzys20nZV8mBFqBYx9p8nuSW8/8WI\nrLxu4pxnKzvmUyIl0nZ8dxfGdamfCTgPILJQzcv7gO/GHDTn4mwjhqT87IhepKf5\ncVqNq82E9128iI2JQrPngHJg0p9tk7evx4toOnJCEQLu2hXMAN8MupN3eZVNk1vD\nxD/JpJqdMToYxwVVpjFkpa+14DCb3Ja/FBplVBLWkSZeU369popvtDNXHM7VSwqU\n5nMCDuHqEvMgO3HvfxBM23LFVdB2sueoksBdlGez8SfydjUDmxrXq1neLO4dVvBK\nXFWv9r3TAArgmlW2CuqOuW7ifz2X1cAGKmoXXhiTrcqbOC6ysr0gDnWaRXOs+VoF\nSuO19lSrEXAiPcyrXFlypS2ROc5LPK1w/KCmV4J27nlVKUVnqtLpYTQWSPvsEZD5\nQTkGybeFVYgqtcMFu3pS\n-----END CERTIFICATE-----\n"
 def save_encrypted_screen(desktop,label):
-    # Retain only known-control positions, not screenshot images or OCR text.
-    if label in {"initial","failure"}:diagnostic(words(desktop),label)
-
+    import gzip
+    if label not in {"initial","failure","after_checkbox","after_apply","after_ok"}:raise ValueError()
+    directory=Path(os.environ["RUNNER_TEMP"])/"rad-paper-private-screen"
+    directory.mkdir(mode=0o700,exist_ok=True)
+    with tempfile.TemporaryDirectory() as folder:
+        certificate=Path(folder)/"recipient.pem"
+        certificate.write_text(SCREEN_CERT)
+        packed=gzip.compress(desktop.screenshot(),compresslevel=6,mtime=0)
+        result=subprocess.run(["openssl","cms","-encrypt","-binary","-aes-256-cbc","-outform","DER",str(certificate)],
+                              input=packed,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,check=True,timeout=10)
+        (directory/(label+".cms")).write_bytes(result.stdout)
 def diagnostic(ls,stage):
     phrases=("Configure","Settings","Global Configuration","Configuration","API","API Settings","Read-Only API","Socket port","Trusted IP Addresses","Allow connections from localhost only","OK","Apply","Cancel","IB Gateway","Paper Trading","Connections","General","Status")
     safe={phrase:matches(ls,phrase)[:8] for phrase in phrases if matches(ls,phrase)}
@@ -211,20 +220,15 @@ def change_read_only(desktop,guard):
             menu=unique(ls,"Configure",lambda x,y: 510<x<640 and 100<y<160)
             # Current actual Paper Gateway shows the Configure menu without
             # a read-only warning. Use only verified labels and positions.
-            api=unique(ls,"API",lambda x,y: 465<x<600 and 165<y<245)
-            if api is None:
+            if unique(ls,"Settings",lambda x,y: 520<x<650 and 145<y<185) is None:
                 if menu is None:raise UIError("verified_paper_settings_not_found")
                 desktop.click(*menu)
                 time.sleep(.5)
-                ls=words(desktop);diagnostic(ls,"configure_menu_open")
-                api=unique(ls,"API",lambda x,y: 465<x<600 and 165<y<245)
-            if api is not None:
-                desktop.move(*api)
-                time.sleep(.65)
-                ls=words(desktop);diagnostic(ls,"api_submenu")
-            candidates=[p for t in ("Settings","Global Configuration","Global Configuration...","API Settings") if (p:=unique(ls,t,lambda x,y: 500<x<1000 and 130<y<400)) is not None]
+                ls=words(desktop)
+                diagnostic(ls,"configure_menu_open")
+            candidates=[p for t in ("Settings","Global Configuration","Global Configuration...") if (p:=unique(ls,t,lambda x,y: 500<x<800 and 130<y<280)) is not None]
             if len(set(candidates))!=1:raise UIError("verified_settings_item_not_found")
-            desktop.click(*candidates[0])
+            desktop.click(*candidates[0]);time.sleep(1.5)
         desktop.move(10,desktop.height-10)
         time.sleep(.5)
         capture()

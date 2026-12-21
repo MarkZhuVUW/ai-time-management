@@ -41,3 +41,11 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq tesseract-ocr
           python .github/scripts/rad_paper_acceptance_once.py
+      - name: Preserve encrypted diagnostic only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: paper-native-diag-encrypted
+          path: ${{ runner.temp }}/rad-paper-private-screen/*.cms
+          retention-days: 1
+          if-no-files-found: ignore
