@@ -135,7 +135,7 @@ jobs:
           retention-days: 7
           if-no-files-found: error
       - name: Save tested native login bridge
-        if: github.ref == 'refs/heads/master' && github.event_name == 'workflow_dispatch' && (inputs.setup_readonly || inputs.refresh_bridge)
+        if: github.ref == 'refs/heads/master' && ((github.event_name == 'push' && needs.scope.outputs.bridge == 'true') || (github.event_name == 'workflow_dispatch' && (inputs.setup_readonly || inputs.refresh_bridge)))
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: rad-gateway-agent-${{ github.sha }}
