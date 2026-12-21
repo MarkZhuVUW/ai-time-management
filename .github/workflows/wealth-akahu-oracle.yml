@@ -12,8 +12,12 @@ on:
     inputs:
       pages_run_id:
         description: Successful Pages run for this exact master revision
-        required: true
+        required: false
         type: string
+      diagnose:
+        description: Read-only validation of the existing private reverse-proxy candidate, no deployment
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: read
@@ -22,7 +26,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   gate:
-    if: github.repository_id == '1493607562' && github.ref == 'refs/heads/master'
+    if: github.repository_id == '1493607562' && github.ref == 'refs/heads/master' && (github.event_name == 'push' || !inputs.diagnose)
     runs-on: ubuntu-latest
     timeout-minutes: 22
     outputs:
@@ -103,3 +107,82 @@ jobs:
           WEALTH_AKAHU_USER_TOKEN: ${{ secrets.WEALTH_AKAHU_USER_TOKEN }}
           WEALTH_STAGE: dist/wealth-calculator
         run: bash .github/scripts/private-run.sh python3 tools/wealth-calculator/akahu-service/deploy.py
+  diagnose:
+    if: github.repository_id == '1493607562' && github.ref == 'refs/heads/master' && github.event_name == 'workflow_dispatch' && inputs.diagnose
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    environment: rad-operator
+    concurrency:
+      group: rad-trader-oracle-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
+        with:
+          oauth-client-id: ${{ secrets.RAD_TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.RAD_TS_OAUTH_SECRET }}
+          tags: tag:rad-deploy
+          log-mode: quiet
+          use-cache: false
+      - name: Read-only Caddy candidate validation (no credentials, no reload)
+        env:
+          RAD_DEPLOY_HOST: ${{ secrets.RAD_DEPLOY_HOST }}
+          RAD_DEPLOY_JUMP_HOST: ${{ secrets.RAD_DEPLOY_JUMP_HOST }}
+          RAD_DEPLOY_SSH_KEY: ${{ secrets.RAD_DEPLOY_SSH_KEY }}
+          RAD_DEPLOY_KNOWN_HOSTS: ${{ secrets.RAD_DEPLOY_KNOWN_HOSTS }}
+          RAD_OCI_ADMIN_SSH_KEY: ${{ secrets.RAD_OCI_ADMIN_SSH_KEY }}
+          RAD_OCI_PUBLIC_HOST: ${{ secrets.RAD_OCI_PUBLIC_HOST }}
+        run: |
+          cat > "$RUNNER_TEMP/wealth-diagnose.py" <<'PY'
+          import ipaddress, os, sys, tempfile, subprocess
+          from pathlib import Path
+          sys.path.insert(0, str(Path.cwd() / "tools/ibkr-trader/deploy"))
+          from ssh_transport import private_target, proxy_options
+          target,jump=private_target(os.environ["RAD_DEPLOY_HOST"],os.environ["RAD_DEPLOY_JUMP_HOST"])
+          public=ipaddress.IPv4Address(os.environ["RAD_OCI_PUBLIC_HOST"])
+          if not public.is_global: raise SystemExit(40)
+          host="rad-trader."+str(public).replace(".","-")+".sslip.io"
+          code=Path("tools/wealth-calculator/akahu-service/remote_install.py").read_text()
+          diagnostic=r"""
+          try:
+              host=__HOST__
+              original=CADDY.read_bytes()
+              candidate=config_with_route(original.decode(),host).encode()
+          except Exception: raise SystemExit(41)
+          def classify(message):
+              message=message.decode(errors="replace").lower()
+              if "permission denied" in message: return 45
+              if "unrecognized directive" in message or "unrecognized subdirective" in message: return 46
+              if "parsing caddyfile" in message or "wrong argument count" in message: return 47
+              if "certificate" in message or "tls" in message: return 48
+              if "address already in use" in message: return 49
+              if "no such file" in message or "not found" in message: return 50
+              return 51
+          with tempfile.NamedTemporaryFile(dir=CADDY.parent,prefix=".wealth-diagnose-",delete=False) as f:
+              name=Path(f.name)
+              f.write(candidate)
+          try:
+              for operation in ("adapt","validate"):
+                  try:
+                      result=subprocess.run(["caddy",operation,"--adapter","caddyfile","--config",str(name)],capture_output=True,timeout=20)
+                  except OSError: raise SystemExit(42)
+                  except subprocess.TimeoutExpired: raise SystemExit(43)
+                  if result.returncode:
+                      raise SystemExit(classify(result.stderr))
+              if subprocess.run(["systemctl","is-active","--quiet","caddy"],capture_output=True).returncode:
+                  raise SystemExit(44)
+          finally:
+              name.unlink(missing_ok=True)
+          """
+          code+="\n"+diagnostic.replace("__HOST__",repr(host))
+          with tempfile.TemporaryDirectory() as directory:
+              root=Path(directory);key=root/"operator";known=root/"known_hosts"
+              key.touch(mode=0o600);key.write_text(os.environ["RAD_OCI_ADMIN_SSH_KEY"].rstrip()+"\n")
+              known.touch(mode=0o600);known.write_text(os.environ["RAD_DEPLOY_KNOWN_HOSTS"])
+              options=proxy_options(root,target,jump,key,known,os.environ["RAD_DEPLOY_SSH_KEY"])
+              result=subprocess.run(["ssh",*options,"-i",str(key),"-o","BatchMode=yes","-o","IdentitiesOnly=yes","-o","StrictHostKeyChecking=yes","-o","UserKnownHostsFile="+str(known),"-o","ConnectTimeout=15","ubuntu@"+target,"sudo -n python3 -"],input=code.encode(),capture_output=True,timeout=90)
+              raise SystemExit(result.returncode if 40<=result.returncode<=51 else 0 if result.returncode==0 else 52)
+          PY
+          bash .github/scripts/private-run.sh python3 "$RUNNER_TEMP/wealth-diagnose.py"
