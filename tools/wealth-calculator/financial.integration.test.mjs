@@ -299,24 +299,26 @@ test("monthly cash allocation separates deposits, withdrawals and unfunded bills
  close(flows.spent[1][10],100,"six monthly deposits spread across the full year");
  close(flows.received[1][10],50,"six monthly withdrawals remain visible as income source");
  close(flows.annual[1][10],-50,"signed net is available but never used for pie");
- const {monthlyInvestmentData}=await import("./site/view.mjs");
+ const {cashYearBreakdown}=await import("./site/view.mjs");
  const target={cashVisuals:{}};
- const pos={...mixed,months:mixed.months.map((m,i)=>({...m,kiwiIn:20,auIn:30,kiwiPension:i===11?10:0,superPension:i===11?50:0}))};
- const series=monthlyInvestmentData(pos,p,{currency:"NZD",real:false});
- assert.deepEqual(series.accounts.map(s=>s.values[1]),[200,20,30]);
- assert.equal(series.total.values[1],250);
- assert.deepEqual(series.accounts.map(s=>s.values[12]),[-100,10,-20]);
- assert.equal(series.total.values[12],-110);
- assert.equal(series.total.values[0],0);
- renderCash(target,[pos],1,p,{currency:"NZD",real:false,detailRoute:0,cashMonth:1});
- assert.match(target.cashVisuals.innerHTML,/净投资合计 <strong>250\.0/);
- assert.match(target.cashVisuals.innerHTML,/IBKR <b>200\.0 · 80\.0%/);
- assert.match(target.cashVisuals.innerHTML,/data-axis="ring"/);
- renderCash(target,[pos],1,p,{currency:"NZD",real:false,detailRoute:0,cashMonth:12});
- assert.match(target.cashVisuals.innerHTML,/净投资合计 <strong>-110\.0/);
- assert.match(target.cashVisuals.innerHTML,/data-axis="y"/);
- assert.match(target.cashVisuals.innerHTML,/负值表示净提款/);
- assert.doesNotMatch(target.cashVisuals.innerHTML,/税前工资|生活及一次性支出/);
+ const pos={...mixed,months:mixed.months.map((m,i)=>({...m,kiwiIn:20,auIn:30,kiwiPension:i===11?10:0,superPension:i===11?50:0,employee:45,ncc:5}))};
+ const options={currency:"NZD",real:false,detailRoute:0};
+ const breakdown=cashYearBreakdown(pos,1,p,options);
+ close(breakdown.incomeTotal,1800,"salary; pension withdrawals excluded");
+ close(breakdown.deposits[0].value,240,"Kiwi deposits");
+ close(breakdown.deposits[1].value,300,"Super concessional net");
+ close(breakdown.deposits[2].value,60,"Super NCC");
+ close(breakdown.deposits[3].value,1200,"IBKR deposits");
+ close(breakdown.withdrawals[0].value,10,"Kiwi withdrawals");
+ close(breakdown.withdrawals[1].value,50,"Super withdrawals");
+ close(breakdown.withdrawals[2].value,600,"IBKR withdrawals");
+ close(breakdown.investmentTotal,1140,"net annual investment");
+ renderCash(target,[pos],1,p,options);
+ assert.match(target.cashVisuals.innerHTML,/年度现金流/);assert.match(target.cashVisuals.innerHTML,/月均现金流/);
+ assert.match(target.cashVisuals.innerHTML,/1,140\.0/);assert.match(target.cashVisuals.innerHTML,/95\.0/);
+ assert.match(target.cashVisuals.innerHTML,/投资提款（非收入）/);
+ assert.match(target.cashVisuals.innerHTML,/税前工资/);
+
 });
 
 test("categorical chart palette separates all cash, asset, route and tax categories with 3:1 contrast in both themes",async()=>{
@@ -329,14 +331,16 @@ test("categorical chart palette separates all cash, asset, route and tax categor
  const route={id:"A",annual:[{year:0},{year:1}],months:Array.from({length:12},(_,i)=>({...month,cashShort:i<6?10:-10}))};
  const target={cashVisuals:{}},options={currency:"NZD",real:false,snapshotYear:1};
  renderCash(target,[route],1,{years:1},options);
- const [ring,trend]=plots(target.cashVisuals.innerHTML);
+ const [annual,monthly]=plots(target.cashVisuals.innerHTML);
  const [tax,breakdown]=plots(taxComparisonMarkup([route],{years:1},options));
- const colors=Object.fromEntries(trend.points[1][2].map(([name],j)=>[name,trend.colors[1][j]]));
+ const colors=Object.fromEntries(annual.points.map(([,name],j)=>[name,annual.colors[j][0]]));
  const neutral=amountScale([0])(0);
- assert.deepEqual(Object.keys(colors),["净投资合计","IBKR","KiwiSaver","AU Super"]);
- assert.equal(new Set(Object.values(colors)).size,Object.keys(colors).length);
- assert.deepEqual(trend.colors[0],trend.colors[1]);
- assert.deepEqual(ring.colors,ring.points.map(([,name])=>colors[name]));
+ assert.ok(Object.keys(colors).includes("IBKR 定投"));
+ assert.equal(colors["税前工资（含奖金）"],colors["房租收入"]);
+ assert.notEqual(colors["税费"],colors["IBKR 定投"]);
+ assert.deepEqual(annual.colors,monthly.colors);
+ assert.deepEqual(annual.points.map(p=>p[1]),monthly.points.map(p=>p[1]));
+ annual.points.forEach((p,i)=>close(p[2][0][1]/12,monthly.points[i][2][0][1],"annual/12"));
  assert.equal(breakdown.colors[0].length,7);
  assert.equal(new Set(breakdown.colors[0]).size,7);
  assert.equal(tax.colors[1][0],seriesColor("A"));
@@ -363,20 +367,19 @@ test("categorical chart palette separates all cash, asset, route and tax categor
  }
 });
 
-test("monthly net investment series reconcile real engine deposits and withdrawals for every route and currency",async()=>{
- const {monthlyInvestmentData}=await import("./site/view.mjs");
- const p=ready({years:3,move:6,sellAU:6,sellNZ:6},fictional);
+test("annual and monthly-average cash breakdown reconciles transfers, taxes and net investments across routes and currencies",async()=>{
+ const {cashYearBreakdown}=await import("./site/view.mjs");
+ const p=ready({years:12,move:6,sellAU:6,sellNZ:6},fictional);
  for(const route of routeDefs){
   const r=simulate(p,route);
-  for(const real of [false,true])for(const [currency,factor] of [["NZD",1],["AUD",1/p.fx],["USD",p.usdfx],["RMB",p.rmbfx]]){
-   const {accounts,total}=monthlyInvestmentData(r,p,{currency,real});
-   assert.equal(total.values.length,p.years*12+1);
-   for(const [i,m] of r.months.entries()){
-    const f=factor/(real?(1+(p.inflation??2)/100)**m.year:1);
-    const expected=[m.dca,m.kiwiIn-m.kiwiPension,m.auIn-m.superPension];
-    for(const [j,v] of expected.entries())close(accounts[j].values[i+1],v*f,"month/account "+i+"/"+j);
-    close(total.values[i+1],expected.reduce((s,v)=>s+v,0)*f,"monthly total");
-   }
+  for(const real of [false,true])for(const [currency,factor] of [["NZD",1],["AUD",1/p.fx],["USD",p.usdfx],["RMB",p.rmbfx]])for(let y=0;y<=p.years;y++){
+   const rows=y?r.months.slice((y-1)*12,y*12):[];
+   const total=fn=>rows.reduce((sum,m)=>sum+fn(m)*factor/(real?(1+(p.inflation??2)/100)**m.year:1),0);
+   const d=cashYearBreakdown(r,y,p,{currency,real});
+   close(d.investmentTotal,total(m=>m.dca+m.kiwiIn-m.kiwiPension+m.auIn-m.superPension),"net investment");
+   close(d.deposits[2].value,total(m=>m.ncc??0),"actual NCC");
+   close(d.difference-d.investmentTotal+d.unfunded-d.repaid,0,"household cash reconciliation");
+   close(d.incomeTotal-d.expenseTotal,d.difference,"income minus expense");
   }
  }
 });

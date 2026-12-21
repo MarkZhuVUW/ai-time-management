@@ -162,7 +162,6 @@ function recalculate() {
   if(readiness.missing.some(key=>!inputs.has(key)))elements.draftStatus.textContent+=" 汇率尚未就绪，请联网重新打开或导入备份。";
   setYearSlider(elements.snapshotYear, parameters, views.snapshotYear, readiness.ready);
   setYearSlider(elements.cashYear, parameters, views.cashYear, readiness.ready);
-  elements.cashMonth.value=String(views.cashMonth);elements.cashMonth.disabled=!readiness.ready||views.cashYear===0;
   for(const control of ["real","detailRoute","cashRoute","exportCsv"])elements[control].disabled=!readiness.ready;
   if(!readiness.ready){
     results=[];calculated=null;lastSimulationKey=null;sensitivityKey=null;sensitivityData=null;elements.sensitivityResults.replaceChildren();elements.abComparison.replaceChildren();renderSensitivity();
@@ -340,14 +339,8 @@ function init() {
     renderAB();renderSensitivity();
     renderAssetAnalytics(elements.assetVisuals,results[views.detailRoute],calculated,views);
   }, showSaveStatus);
-  elements.cashMonth.innerHTML=options(Array.from({length:12},(_,i)=>[i+1,`第 ${i+1} 月`]));
-  elements.cashMonth.addEventListener("change",()=>{
-    views=normalizeViews({cashMonth:Number(elements.cashMonth.value)},parameters,views);
-    if(results.length)renderCash(elements,results,views.cashYear,calculated,views);showSaveStatus();
-  });
   bindYearSlider(elements.cashYear, year => {
     views=normalizeViews({cashYear:year},parameters,views);
-    elements.cashMonth.disabled=year===0||!calculated;
     renderCash(elements,results,year,calculated,views);
   }, showSaveStatus);
   for(const select of [elements.detailRoute,elements.cashRoute])select.addEventListener("change",()=>{

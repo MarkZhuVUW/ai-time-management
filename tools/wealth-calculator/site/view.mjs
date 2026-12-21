@@ -415,37 +415,61 @@ export function cashAllocationData(results,parameters,{currency,real}){
    return {id,annual,received,spent};
  });
 }
-// Actual monthly fresh cash flows, excluding balance growth and asset transfers.
-export function monthlyInvestmentData(route,parameters,views) {
+// Keep household income and expenses distinct from transfers into or out of
+// investments. In an unfunded year, unpaid bills are not income.
+export function cashYearBreakdown(route,year,parameters,views){
+ const {received,spent}=cashAllocationData([route],parameters,views)[0];
+ const inc=received[year].map(v=>v*12),out=spent[year].map(v=>v*12);
  const scale=moneyScale(parameters,views.currency,views.real);
- const names=["IBKR","KiwiSaver","AU Super"];
- const rows=[[0,0,0],...route.months.map(m=>[
-  m.dca??0,(m.kiwiIn??0)-(m.kiwiPension??0),(m.auIn??0)-(m.superPension??0)
- ].map(v=>scale(v,m.year)))];
- const accounts=names.map((name,j)=>series(name,rows.map(row=>row[j])));
- return {accounts,total:series("净投资合计",rows.map(row=>row.reduce((a,b)=>a+b,0)))};
+ const months=year===0?[]:route.months.slice((year-1)*12,year*12);
+ const sum=fn=>months.reduce((n,m)=>n+scale(fn(m),m.year),0);
+ const gift=sum(m=>m.gift),dividend=sum(m=>m.dividendCash),kiwiDraw=sum(m=>m.kiwiPension),superDraw=sum(m=>m.superPension);
+ const clean=v=>Math.abs(v)<1e-7?0:v;
+ const row=(label,value,color)=>({label,value:clean(value),color});
+ const source=seriesColor("税前工资"),expenseColor=seriesColor("税费");
+ const income=[row("税前工资（含奖金）",inc[0]-out[0],source),row("雇主退休金供款",inc[1]-out[1],source),
+   row("房租收入",inc[2]-out[2],source),row("父母资助",gift,source),row("股息现金收入",dividend,source),
+   row("其他收入",inc[3]-out[3]-gift-dividend-kiwiDraw-superDraw,source),
+   ...[4,5,6,7].filter(j=>inc[j]>0).map(j=>row(cashCategories[j][0]+"退回",inc[j],source))];
+ const expenses=[4,5,6,7].map(j=>row(cashCategories[j][0],out[j],expenseColor));
+ const ncc=sum(m=>m.ncc??0);
+ const deposits=[row("KiwiSaver 供款",out[8],seriesColor("KiwiSaver")),row("AU Super 税前供款净额",out[9]-ncc,seriesColor("AU Super")),row("AU Super 税后供款（NCC）",ncc,seriesColor("税后供款")),row("IBKR 定投",out[10],seriesColor("IBKR"))];
+ const withdrawals=[row("KiwiSaver 提款",kiwiDraw+inc[8],seriesColor("KiwiSaver")),row("AU Super 提款",superDraw+inc[9],seriesColor("AU Super")),row("IBKR 提款",inc[10],seriesColor("IBKR"))];
+ const total=rows=>clean(rows.reduce((n,r)=>n+r.value,0));
+ const incomeTotal=total(income),expenseTotal=total(expenses),difference=clean(incomeTotal-expenseTotal);
+ const investmentTotal=clean(total(deposits)-total(withdrawals));
+ return {income,expenses,deposits,withdrawals,incomeTotal,expenseTotal,difference,investmentTotal,unfunded:inc[11],repaid:out[11]};
 }
-const monthLabel=i=>i===0?"第 0 年（当前）":"第 "+Math.ceil(i/12)+" 年 · 第 "+((i-1)%12+1)+" 月";
-function signedInvestmentBars(sets,colors,unit){
- const values=sets.map(s=>s.values[0]),bound=Math.max(1,...values.map(Math.abs)),x=v=>175+110*v/bound;
- const svg='<svg viewBox="0 0 360 116" fill="var(--muted)" font-size="12"><line x1="175" x2="175" y1="0" y2="116" stroke="var(--muted)"/>'+sets.map((s,i)=>'<text x="4" y="'+(i*38+18)+'">'+s.name+'</text><rect x="'+Math.min(x(values[i]),175)+'" y="'+(i*38+22)+'" width="'+Math.abs(x(values[i])-175)+'" height="12" rx="2" fill="'+colors[i]+'"/><text x="356" y="'+(i*38+18)+'" text-anchor="end" fill="var(--ink)">'+format(values[i],1)+'</text>').join("")+'</svg>';
- return '<div class="allocation investment-signed">'+scrubPlot("当月净投资账户分配",unit,svg,sets.map((s,i)=>[i*38+23,s.name,[["净投入",values[i]]]]),{axis:"y",start:0,end:360,colors:colors.map(c=>[c])})+'</div>';
+
+function cashBreakdownChart(data,year,route,views,monthly){
+ const divisor=monthly?12:1,amount=v=>format(v/divisor,1);
+ const label=monthly?"月均现金流":"年度现金流",unit=views.currency+(monthly?"/月":"/年")+(views.real?" · 今天购买力":"");
+ const title=label+" · "+route.id+" · 第 "+year+" 年";
+ const groups=[["收入",data.income],["支出（不含投资）",data.expenses],["投资投入",data.deposits]];
+ if(data.withdrawals.some(r=>r.value!==0))groups.push(["投资提款（非收入）",data.withdrawals.filter(r=>r.value!==0)]);
+ if(data.unfunded||data.repaid)groups.push(["资金缺口调整（非收入）",[
+   ...(data.unfunded?[{label:"本期新增未融资缺口",value:data.unfunded,color:seriesColor("未融资缺口")}]:[]),
+   ...(data.repaid?[{label:"偿还之前的资金缺口",value:data.repaid,color:seriesColor("回补缺口")}]:[])
+ ]]);
+ const bound=Math.max(1,...groups.flatMap(([,rows])=>rows.map(r=>Math.abs(r.value))));
+ let y=0;const points=[],colors=[],marks=[];
+ for(const [heading,rows] of groups){
+  y+=21;marks.push('<text x="4" y="'+y+'" fill="var(--ink)" font-weight="700">'+heading+'</text>');y+=6;
+  for(const r of rows){
+   y+=20;
+   marks.push('<text x="4" y="'+y+'" fill="var(--muted)">'+r.label+'</text><text x="356" y="'+y+'" text-anchor="end" fill="var(--ink)">'+amount(r.value)+'</text><rect x="4" y="'+(y+5)+'" width="352" height="6" rx="3" fill="var(--line)"/><rect x="4" y="'+(y+5)+'" width="'+(352*Math.abs(r.value)/bound)+'" height="6" rx="3" fill="'+r.color+'"/>');
+   points.push([y+8,r.label,[["金额",r.value/divisor]]]);colors.push([r.color]);y+=14;
+  }
+ }
+ const svg='<svg viewBox="0 0 360 '+(y+6)+'" font-size="13">'+marks.join("")+'</svg>';
+ const stat=(name,value,color="var(--ink)")=>'<div><span>'+name+'</span><strong style="color:'+color+'">'+amount(value)+'</strong></div>';
+ const summary='<div class="cash-summary">'+stat("收入合计",data.incomeTotal)+stat("支出合计",data.expenseTotal)+stat("收入 − 支出",data.difference,signedColor(data.difference))+stat("净投资合计",data.investmentTotal,signedColor(data.investmentTotal))+'</div>';
+ return frame(title,unit,summary+scrubPlot(label,unit,svg,points,{axis:"y",start:0,end:360,colors})+(year===0?'<p class="muted">第 0 年为模拟起点，尚无现金流。</p>':""));
 }
 
 export function renderCash(elements,results,year,parameters,views){
- const route=results[views.detailRoute??0];
- const {accounts,total}=monthlyInvestmentData(route,parameters,views);
- const unit=views.currency+"/月"+(views.real?" · 今天购买力":""),last=route.months.length;
- const i=year===0?0:Math.min(last,(year-1)*12+(views.cashMonth??12));
- const month=accounts.map(s=>series(s.name,[s.values[i]])),colors=plotColors(month)[0];
- const hasWithdrawal=month.some(s=>s.values[0]<0);
- const selected=hasWithdrawal?signedInvestmentBars(month,colors,unit)
-   :allocationRing(month,colors,0,unit,"当月净投资账户分配","净投资合计","当月无净投入",true);
- const exact='<div class="investment-total">净投资合计 <strong>'+format(total.values[i],1)+'</strong> <span>'+views.currency+'</span></div>';
- const compare=frame("当月净投资分配 · "+route.id+" · "+monthLabel(i),unit,exact+selected+(hasWithdrawal?'<p class="muted">负值表示净提款，因此使用正负柱而不是饼图。</p>':"")+(year===0?'<p class="muted">第 0 年为模拟起点，尚无净投入。</p>':""));
- const labels=total.values.map((_,j)=>monthLabel(j));
- const axisLabels=labels.map((_,j)=>j===0?"0年":j%12===0?j/12+"年":(j/12).toFixed(1)+"年");
- updateContent(elements.cashVisuals,compare+analyticPlot("逐月净投资额走势 · "+route.id,unit,[total,...accounts],labels,i,"line",{axisLabels,tickEvery:12*Math.max(1,Math.ceil(parameters.years/5))}));
+ const route=results[views.detailRoute??0],data=cashYearBreakdown(route,year,parameters,views);
+ updateContent(elements.cashVisuals,cashBreakdownChart(data,year,route,views,false)+cashBreakdownChart(data,year,route,views,true));
 }
 
 export function monthlyCsv(results, parameters, currency="NZD") {

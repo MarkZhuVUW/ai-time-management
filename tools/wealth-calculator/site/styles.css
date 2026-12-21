@@ -915,7 +915,6 @@ i[data-line="3"]{mask:repeating-linear-gradient(to right,black 0 9px,transparent
  .allocation .analytics-legend{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 
-.cash-month-control{display:grid;grid-template-columns:1fr minmax(0,1fr);align-items:center;gap:10px;margin-top:6px}
-.investment-total{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;margin:10px 0;font-size:.84rem;color:var(--muted)}
-.investment-total strong{font-size:1.35rem;color:var(--ink);font-variant-numeric:tabular-nums;margin-left:auto}
-.investment-signed>.plot-scrub{width:100%}
+.cash-summary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:12px 0 6px}.cash-summary div{padding:8px;border:1px solid var(--line);border-radius:8px;min-width:0}.cash-summary span{display:block;font-size:.8rem;color:var(--muted)}.cash-summary strong{display:block;font-variant-numeric:tabular-nums;font-size:1.05rem;overflow-wrap:anywhere}.cash-summary div:nth-child(n+3){background:color-mix(in srgb,var(--line) 20%,var(--surface))}
+/* The tall cash ledgers must not trap vertical scrolling on touch screens. */
+#cashVisuals .plot-scrub svg{touch-action:pan-y pinch-zoom}
