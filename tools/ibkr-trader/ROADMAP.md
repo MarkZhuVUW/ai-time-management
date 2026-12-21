@@ -9,6 +9,14 @@ Paper account (unticked = live), existing functionality shows the logged-in
 account with full Paper parity, and strategy execution for both modes is
 default-off behind separate private-config opt-ins plus the global halt.
 
+## Paper overnight settings · 2026-12-21
+
+Release `e466ede` passed [all four Paper configurations](https://github.com/MarkZhuVUW/ai-time-management/actions/runs/50752221734/job/156611597558)
+and [CI, deployment and restricted HTTPS verification](https://github.com/MarkZhuVUW/ai-time-management/actions/runs/50752066450).
+The mobile editor now preserves custom entry days, weekend holding and
+profit reinvestment across edits. The [scenario results](TRADING_STRATEGIES_ROADMAP.md#10-paper-overnight-settings)
+distinguish the Paper session checks from simulated order fills.
+
 ## Paper strategy controls · 2026-12-21
 
 Release `a6562b9` passed [isolated Paper acceptance](https://github.com/MarkZhuVUW/ai-time-management/actions/runs/50748666062/job/156600395703)

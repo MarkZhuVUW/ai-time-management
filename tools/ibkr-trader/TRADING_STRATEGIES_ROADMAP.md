@@ -1,6 +1,6 @@
 # Trading Strategies — Roadmap and Progress
 
-Last reviewed 2026-12-21 (isolated Paper strategy controls)
+Last reviewed 2026-12-21 (Paper overnight settings)
 
 ## Status
 
@@ -18,7 +18,7 @@ separate private-config opt-ins (`strategy_execution_enabled` /
 clearing the global halt with the mode's confirmation phrase and enabling a
 strategy. New strategies and the global stop default to disabled/stopped.
 The isolated Paper workflow verified login and control recovery without
-sending or cancelling orders. See [section 9](#9-isolated-paper-strategy-controls).
+sending or cancelling orders. See [section 10](#10-paper-overnight-settings).
 The existing portfolio remains read-only and its behavior must remain
 unchanged.
 
@@ -73,7 +73,7 @@ their read-only behavior:
 | Paper/Live order integration and market scheduler | Implemented | Opt-in per-mode runner (Gateway TWS path for both modes, Paper Web API retained), MOC/MOO constraints, idempotent intents, reconciliation, and fail-closed calendar windows |
 | Strategy management UI | Done | Responsive configuration, lifecycle and emergency-stop controls, history, valuation chart, and CSV export |
 | Paper parity for existing functionality | Implemented | Dashboard, history, calendar/ranking (full-history totals), benchmarks and diagnostics follow the logged-in account; live/paper isolated (section 6) |
-| Acceptance and integration | Paper controls and release checks passed | Release `a6562b9` passed [isolated Paper acceptance](https://github.com/MarkZhuVUW/ai-time-management/actions/runs/50748666062/job/156600395703) and [CI, Oracle deployment and production HTTPS checks](https://github.com/MarkZhuVUW/ai-time-management/actions/runs/50748630706). Broker execution and full-history Flex verification remain separate. |
+| Acceptance and integration | Four Paper combinations passed | Release `e466ede` passed [mobile Paper acceptance](https://github.com/MarkZhuVUW/ai-time-management/actions/runs/50752221734/job/156611597558) and [CI, deployment and HTTPS checks](https://github.com/MarkZhuVUW/ai-time-management/actions/runs/50752066450). Broker orders and account-specific Flex history remain separate. |
 
 Progress is recorded only when work is implemented and verified. Synthetic
 tests do not prove an owner-configured IBKR Paper account will accept orders.
@@ -231,7 +231,7 @@ controls and reject unauthorized actions.
   read-only Playwright probe in run 50660590153. No public ingress was
   restored and execution stayed default-off.
 - [x] Verify a fresh Paper login, dashboard identity and strategy controls
-  through the mobile UI. See [section 9](#9-isolated-paper-strategy-controls).
+  through the mobile UI. See [section 10](#10-paper-overnight-settings).
 - [ ] Owner review of account-specific data and broker permissions remains
   separate. Automated acceptance excludes Live login and broker trades.
 
@@ -384,3 +384,37 @@ tests. Python coverage reached 91% overall and 100% for risk, engine and
 journal. Chromium, WebKit and the Java bridge passed, along with the
 infrastructure, network and publication checks. The restricted read-only
 HTTPS check matched the deployed release to the tested revision.
+
+### 10. Paper overnight settings
+
+In the Paper strategy editor, open **Entry days and profit settings**.
+Editing the strategy name now preserves the entry weekdays, weekend holding
+and profit reinvestment. New strategies start disabled with all weekdays
+selected, weekend holding on and reinvestment off. The form rejects an
+empty schedule and Friday alone when weekend holding is off.
+
+Release `e466ede` passed [fresh Paper login and mobile controls](https://github.com/MarkZhuVUW/ai-time-management/actions/runs/50752221734/job/156611597558).
+All four combinations used Monday, Wednesday and Friday as entry days in
+New York. The mobile browser created each strategy, reopened it, edited
+the name and checked the saved settings. It then enabled, paused, resumed,
+stopped, disabled and archived each strategy with Paper reconciliation.
+
+| Hold over weekend | Reinvest profits | Paper lifecycle | Synthetic trading cycle |
+| --- | --- | --- | --- |
+| Off | Off | Passed | Monday entry, Tuesday exit, fixed capital |
+| Off | On | Passed | Monday entry, Tuesday exit, profits included in next sizing |
+| On | Off | Passed | Friday entry, Monday exit, fixed capital |
+| On | On | Passed | Friday entry, Monday exit, profits included in next sizing |
+
+The same Paper session verified capital history and transfers, empty order
+and fill histories, lifecycle audit, flat-position performance, CSV export,
+both emergency and cash-limit stops, and the recovery cases in section 9.
+The broker write guards recorded no submission or cancellation attempts.
+Separate synthetic tests covered MOC entry, MOO exit, fills, commissions
+and subsequent sizing. Live login and account-specific Flex reconciliation
+remain outside this acceptance.
+
+[Full CI and Oracle deployment](https://github.com/MarkZhuVUW/ai-time-management/actions/runs/50752066450) passed with 363 Python tests,
+91% Python coverage, 83 JavaScript tests, 99 deployment tests and both
+mobile browser engines. The [restricted HTTPS browser check](https://github.com/MarkZhuVUW/ai-time-management/actions/runs/50752066450/job/156614875108)
+verified the same revision.
