@@ -276,7 +276,7 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=()):
         # a transfer candidate, not consumption; keep it visible as unresolved.
         provider_transfer=any(mentions_provider(hint,p) for aid,p in providers.items()
                               if aid!=t["_account"] and p!=providers[t["_account"]])
-        if provider_transfer and not ordinary and not mortgage and not broker and transferish:
+        if provider_transfer and not ordinary and not mortgage and not broker and (transferish or kind in {"PAYMENT","DIRECT CREDIT","DIRECT DEBIT","CREDIT","DEBIT","STANDING ORDER"}):
             transfer=True
         records.append(dict(id=t["_id"], migrated=t.get("_migrated"), account=t["_account"], day=day,
                             amount=a, currency=currency, category=name, group=group,

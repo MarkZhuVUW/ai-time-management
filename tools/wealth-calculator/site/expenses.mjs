@@ -42,9 +42,15 @@ function renderCashFlow(){
  let flows;try{flows=summarizeCashFlows(report,settings.parameters,settings.views,month,today)}catch{flows=null;}
  if(!flows){target.append(create("p","现金流明细暂不可用，请刷新。","muted"));return;}
  if(flows.missingFx)target.append(create("p","⚠ 有部分现金流缺失汇率，以下为可换算金额。","muted"));
+ if(flows.unresolved.length){
+  const box=create("div",null,"cash-unresolved");
+  box.append(create("strong","待核对转账 · 未计入饼图或差额"));
+  for(const g of flows.unresolved)box.append(create("p",(g.direction==="in"?"转入 ":"转出 ")+money(g.value),"muted"));
+  box.append(create("p","其他账户可能尚未同步，确认后的收支不含未匹配转账。","muted"));target.append(box);
+ }
  if(!flows.records||!flows.groups.length){target.append(create("p",!flows.records?"该期间暂无可读现金流。":flows.missingFx===flows.records?"缺少汇率，无法汇总。":"可换算的现金流各项净额为零。","muted"));return;}
  const cards=create("div",null,"flow-kpis");
- for(const [name,value] of [["流入",flows.income],["流出",flows.outflow],["差额",flows.net]]){
+ for(const [name,value] of [["确认流入",flows.income],["确认流出",flows.outflow],["确认差额",flows.net]]){
   const item=create("div",null);item.append(create("span",name),create("strong",money(value)));cards.append(item);
  }
  target.append(cards);

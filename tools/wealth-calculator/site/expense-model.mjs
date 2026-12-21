@@ -62,16 +62,16 @@ export function summarizeCashFlows(report,p,views,month=null,today=nzToday()){
   if(amount===null){missingFx++;continue;}
   totals.set(row.category,(totals.get(row.category)??0)+amount);
  }
- const groups=[];
+ const groups=[],unresolved=[];
  for(const [key,[label,direction,color]] of Object.entries(cashKinds)){
   const amount=totals.get(key)??0;
   if(Math.abs(amount)<1e-8)continue;
   const actual=amount>0?"in":"out";
-  groups.push({key,label:actual===direction?label:label+"净退款",direction:actual,color,value:Math.abs(amount)});
+  (key==="transfer_in"||key==="transfer_out"?unresolved:groups).push({key,label:actual===direction?label:label+"净退款",direction:actual,color,value:Math.abs(amount)});
  }
  const income=groups.filter(g=>g.direction==="in").reduce((v,g)=>v+g.value,0),
   outflow=groups.filter(g=>g.direction==="out").reduce((v,g)=>v+g.value,0);
- return {groups,income,outflow,net:income-outflow,missingFx,records};
+ return {groups,income,outflow,net:income-outflow,unresolved,missingFx,records};
 }
 
 // Details filters never feed the full-period cash-flow totals.

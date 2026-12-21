@@ -143,6 +143,32 @@ class Tests(unittest.TestCase):
         self.assertEqual(sum(r["amount"] for r in result["items"]),30)
         self.assertNotIn("01-2345-7654321-00",json.dumps(result))
 
+    def test_new_account_sync_one_leg_then_both_and_force_refresh(self):
+        class Client(Akahu):
+            def __init__(self):self.sync=0
+            def get(self,name,query=None):
+                accounts=[account("w",connection={"name":"Westpac"}),account("wise",connection={"name":"Wise"})]
+                if name=="accounts":
+                    return {"items":accounts[:1] if self.sync==0 else accounts}
+                data=[txn("salary","w",500,"Salary",type="DIRECT CREDIT")]
+                if self.sync:
+                    data.append(txn("debit","w",-300,category=None,description="WISE",type="PAYMENT"))
+                if self.sync>=2:
+                    data.append(txn("credit","wise",300,category=None,description="Added money",type="DIRECT CREDIT"))
+                return {"items":data,"cursor":{"next":None}}
+        client=Client();cache=Reports(client)
+        self.assertEqual(cache.year(YEAR)["accounts"],1)
+        client.sync=1
+        self.assertEqual(cache.year(YEAR)["accounts"],1)
+        partial=cache.year(YEAR,force=True)
+        self.assertEqual(partial["accounts"],2)
+        self.assertEqual({r["category"]:r["amount"] for r in partial["cashFlows"]},{"salary":500,"transfer_out":-300})
+        self.assertEqual(partial["items"],[])
+        client.sync=2
+        complete=cache.year(YEAR,force=True)
+        self.assertEqual(complete["cashFlows"],[{"date":"2026-01-01","category":"salary","currency":"NZD","amount":500}])
+        self.assertEqual(complete["matchedWisePairs"],1)
+
     def test_does_not_guess_ambiguous_or_unrelated_equal_amounts(self):
         aa=[account("w",connection={"name":"Westpac"}),account("a",connection={"name":"ANZ"}),account("wise",connection={"name":"Wise"})]
         data=[txn("debit","w",-100,"Transfers",description="Transfer",type="PAYMENT"),

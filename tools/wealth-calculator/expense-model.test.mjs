@@ -35,12 +35,12 @@ test("cash-flow ring uses net broad categories, period, FX and investment withdr
  ].map(([date,category,amount,currency])=>({date,category,amount,currency}));
  const input={year:2025,cashFlows:rows};
  const march=summarizeCashFlows(input,settings,{currency:"NZD",real:false},3,today);
- assert.equal(march.income,1250);assert.equal(march.outflow,375);assert.equal(march.net,875);
+ assert.equal(march.income,1250);assert.equal(march.outflow,335);assert.equal(march.net,915);assert.equal(march.unresolved[0].value,40);
  assert.equal(march.groups.find(g=>g.key==="invest").value,250);
  assert.equal(march.groups.find(g=>g.key==="spend").value,85);
  const april=summarizeCashFlows(input,settings,{currency:"NZD"},4,today);
  assert.equal(april.net,10);assert.equal(april.groups[0].label,"消费净退款");
- assert.equal(summarizeCashFlows(input,settings,{currency:"NZD"},null,today).net,885);
+ assert.equal(summarizeCashFlows(input,settings,{currency:"NZD"},null,today).net,925);
  assert.equal(summarizeCashFlows(input,{...settings,fx:null},{currency:"NZD"},3,today).missingFx,1);
  assert.equal(summarizeCashFlows({year:2025},settings,{currency:"NZD"},3,today),null);
  assert.throws(()=>summarizeCashFlows({year:2025,cashFlows:[{...rows[0],category:"unexpected"}]},settings,{currency:"NZD"},null,today));
@@ -56,4 +56,12 @@ test("details search, category and sorting don't mutate source or cash-flow tota
  assert.deepEqual(filterExpenseDetails(rows,{sort:"date-desc"}).groups.map(g=>g.name),["Travel","Food"]);
  assert.equal(filterExpenseDetails(rows,{query:"not present"}).count,0);
  assert.equal(JSON.stringify(rows),before);
+});
+
+test("one-sided and ambiguous transfers are visible but excluded from confirmed net cash flow",async()=>{
+ const {summarizeCashFlows}=await import("./site/expense-model.mjs");
+ const base={year:2025,cashFlows:[{date:"2025-03-01",category:"salary",amount:500,currency:"NZD"},{date:"2025-03-01",category:"transfer_out",amount:-300,currency:"NZD"}]};
+ const before=summarizeCashFlows(base,settings,{currency:"NZD"},3,today);assert.equal(before.net,500);assert.equal(before.unresolved[0].value,300);
+ const after=summarizeCashFlows({...base,cashFlows:base.cashFlows.slice(0,1)},settings,{currency:"NZD"},3,today);assert.equal(after.net,500);assert.equal(after.unresolved.length,0);
+ const ambiguous=summarizeCashFlows({...base,cashFlows:[...base.cashFlows,{date:"2025-03-01",category:"transfer_in",amount:300,currency:"NZD"}]},settings,{currency:"NZD"},3,today);assert.equal(ambiguous.income,500);assert.equal(ambiguous.outflow,0);assert.equal(ambiguous.unresolved.length,2);
 });

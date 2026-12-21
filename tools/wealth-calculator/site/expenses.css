@@ -54,3 +54,5 @@
 .expense-filters :is(select,input){min-width:0;width:100%;min-height:44px;border:1px solid var(--line);background:var(--surface);color:var(--ink);padding:8px;font:inherit}
 .expense-search{grid-column:1/-1}
 #expenseMatch{margin-block:6px}
+
+.cash-unresolved{border:1px solid var(--line);border-radius:10px;padding:10px;margin:10px 0;color:var(--ink)}.cash-unresolved strong{font-size:.85rem}

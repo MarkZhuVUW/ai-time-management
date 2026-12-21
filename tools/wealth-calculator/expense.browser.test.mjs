@@ -22,6 +22,7 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
    res.end(JSON.stringify({year,accounts:3,transactionAccounts:2,excludedTransfers:1,firstDate:year+"-01-01",cashFlows:[
     {date:year+"-01-01",category:"salary",amount:1000,currency:"NZD"},
     {date:year+"-01-01",category:"invest",amount:-300,currency:"NZD"},
+    {date:year+"-01-01",category:"transfer_out",amount:-333,currency:"NZD"},
     {date:year+"-01-01",category:"spend",amount:-30,currency:"NZD"},
     {date:year+"-01-05",category:"spend",amount:5,currency:"NZD"},
     {date:year+"-02-01",category:"rent",amount:150,currency:"NZD"},
@@ -51,6 +52,7 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
   assert.match(await p.locator("#expenseAnnual").textContent(),/45.00/);
   assert.match(await p.locator("#expenseStatus").textContent(),/3 个账户/);
   assert.deepEqual((await p.locator(".flow-kpis strong").allTextContents()).map(value=>Number(value.replace(/[^0-9.]/g,""))),[1150,345,805]);
+  assert.match(await p.locator(".cash-unresolved").innerText(),/333.00/);
   const originalTotals=await p.locator(".flow-kpis strong").allTextContents();
   await p.locator("#expenseFilter").selectOption("Mock food");
   assert.match(await p.locator("#expenseMatch").innerText(),/2 \/ 3/);
