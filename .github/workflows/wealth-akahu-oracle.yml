@@ -148,6 +148,7 @@ jobs:
           RAD_OCI_PUBLIC_HOST: ${{ secrets.RAD_OCI_PUBLIC_HOST }}
           WEALTH_AKAHU_APP_TOKEN: ${{ secrets.WEALTH_AKAHU_APP_TOKEN }}
           WEALTH_AKAHU_USER_TOKEN: ${{ secrets.WEALTH_AKAHU_USER_TOKEN }}
+          WEALTH_AKAHU_MORTGAGE_REFS: ${{ secrets.WEALTH_AKAHU_MORTGAGE_REFS }}
           WEALTH_STAGE: dist/wealth-calculator
         run: bash .github/scripts/private-run.sh python3 tools/wealth-calculator/akahu-service/deploy.py
   diagnose:

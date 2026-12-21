@@ -73,3 +73,22 @@ export function summarizeCashFlows(report,p,views,month=null,today=nzToday()){
   outflow=groups.filter(g=>g.direction==="out").reduce((v,g)=>v+g.value,0);
  return {groups,income,outflow,net:income-outflow,missingFx,records};
 }
+
+// Details filters never feed the full-period cash-flow totals.
+export function filterExpenseDetails(rows,{category="",query="",sort="amount-desc"}={}){
+ const needle=String(query).trim().toLocaleLowerCase();
+ const filtered=rows.filter(row=>(!category||row.category===category)&&(!needle||
+  [row.merchant,row.category,row.group,row.date].some(value=>String(value??"").toLocaleLowerCase().includes(needle))));
+ const groups=groupExpenses(filtered),sortRows=(a,b)=>{
+  if(sort==="date-asc")return a.date.localeCompare(b.date)||b.displayAmount-a.displayAmount;
+  if(sort==="date-desc")return b.date.localeCompare(a.date)||b.displayAmount-a.displayAmount;
+  return (sort==="amount-asc"?a.displayAmount-b.displayAmount:b.displayAmount-a.displayAmount)||b.date.localeCompare(a.date);
+ };
+ for(const g of groups)g.rows.sort(sortRows);
+ groups.sort((a,b)=>{
+  if(sort==="date-asc")return a.rows[0].date.localeCompare(b.rows[0].date)||a.name.localeCompare(b.name);
+  if(sort==="date-desc")return b.rows[0].date.localeCompare(a.rows[0].date)||a.name.localeCompare(b.name);
+  return (sort==="amount-asc"?a.total-b.total:b.total-a.total)||a.name.localeCompare(b.name);
+ });
+ return {groups,count:filtered.length};
+}

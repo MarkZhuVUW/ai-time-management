@@ -49,3 +49,8 @@
 .cash-flow-row i{width:10px;height:10px;border-radius:3px}
 .cash-flow-row b{font-variant-numeric:tabular-nums;text-align:right;overflow-wrap:anywhere}
 @media(max-width:500px){.cash-flow-layout{grid-template-columns:1fr}.cash-flow-graph svg{width:min(58%,190px)}}
+.expense-filters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-block:12px}
+.expense-filters .control{width:100%;min-width:0}
+.expense-filters :is(select,input){min-width:0;width:100%;min-height:44px;border:1px solid var(--line);background:var(--surface);color:var(--ink);padding:8px;font:inherit}
+.expense-search{grid-column:1/-1}
+#expenseMatch{margin-block:6px}

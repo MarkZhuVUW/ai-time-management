@@ -63,6 +63,7 @@ def main():
         "arm": host,
         "files": files, "version": version,
         "app": os.environ["WEALTH_AKAHU_APP_TOKEN"], "user": os.environ["WEALTH_AKAHU_USER_TOKEN"],
+        "mortgage_refs": os.environ.get("WEALTH_AKAHU_MORTGAGE_REFS", ""),
         "service": base64.b64encode((HERE / "expense_service.py").read_bytes()).decode(),
         "unit": base64.b64encode((HERE / "wealth-akahu.service").read_bytes()).decode(),
     }
@@ -77,9 +78,22 @@ try:
     year=datetime.now(ZoneInfo("Pacific/Auckland")).year
     status,_,_,body=tls_get(host,"/wealth-calculator/release.json")
     if status != 200 or json.loads(body).get("version")!=version:raise ValueError("Revision mismatch")
-    verify_report(*tls_get(host,f"/wealth-calculator/api/expenses?year={year}"),year,require_cash=True)
+    response=tls_get(host,f"/wealth-calculator/api/expenses?year={year}")
+    verify_report(*response,year,require_cash=True)
+    reports=[json.loads(response[3])]
+    historical=False
+    try:
+        previous=tls_get(host,f"/wealth-calculator/api/expenses?year={year-1}",timeout=65)
+        verify_report(*previous,year-1,require_cash=True)
+        reports.append(json.loads(previous[3]))
+        historical=True
+    except (ValueError,OSError,TimeoutError):
+        pass
     status,mime,_,body=tls_get(host,"/wealth-calculator/expenses.html")
-    if status!=200 or "html" not in mime or b'cashFlowPie' not in body:raise ValueError("Expense page unavailable")
+    if status!=200 or "html" not in mime or b'expenseFilter' not in body or b'cashFlowPie' not in body:raise ValueError("Expense page unavailable")
+    print(json.dumps({"historical":historical,
+        "mortgage_reference_seen":any(row.get("matchedMortgageReferences",0)>0 for row in reports),
+        "drawdown_excluded":any(row.get("excludedLoanDrawdowns",0)>0 for row in reports)}))
 except Exception:
     raise SystemExit(36) from None
 """
@@ -103,10 +117,14 @@ except Exception:
         if first:
             raise SystemExit(first if 20 <= first <= 39 else 39)
         try:
-            result=run(arm,probe,130)
-            if result:raise ValueError("Private relay acceptance failed")
+            result=subprocess.run(arm,input=probe.encode(),capture_output=True,timeout=190)
+            if result.returncode:raise ValueError("Private relay acceptance failed")
+            evidence=json.loads(result.stdout)
+            if set(evidence)!={"historical","mortgage_reference_seen","drawdown_excluded"} or any(type(v) is not bool for v in evidence.values()):
+                raise ValueError("Invalid private acceptance evidence")
             confirmed=run(edge,remote_script({"phase":"confirm"}),60)
             if confirmed:raise ValueError("Private acceptance confirmation failed")
+            print("Private acceptance (only boolean checks):",json.dumps(evidence))
         except Exception:
             reverted=run(edge,remote_script({"phase":"rollback"}),60)
             raise SystemExit(37 if reverted else 36) from None

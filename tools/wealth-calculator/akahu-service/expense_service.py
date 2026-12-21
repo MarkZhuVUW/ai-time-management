@@ -22,6 +22,7 @@ BROKER = re.compile(r"\b(?:ibkr|interactive\s+brokers?|moomoo|futu(?:\s+securiti
 SALARY = re.compile(r"\b(?:salary|salaries|wages?|payroll)\b", re.I)
 RENT = re.compile(r"\b(?:rent|rental income)\b", re.I)
 LOAN = re.compile(r"\b(?:mortgage|home loan|loan repayments?)\b", re.I)
+FINANCING = re.compile(r"\b(?:loan\s+(?:drawdowns?|draw[ -]downs?|advances?|disbursements?|settlements?)|mortgage\s+(?:drawdowns?|advances?|settlements?)|refinanc(?:e|ed|ing))\b", re.I)
 TAX = re.compile(r"\b(?:tax(?:es)?|rates|ird)\b", re.I)
 REFUND = re.compile(r"\b(?:refund(?:ed)?|reversal|returned purchase|chargeback)\b", re.I)
 
@@ -43,7 +44,29 @@ def date_range(year):
 
 
 def account_number(value):
-    return re.sub(r"[^0-9]", "", value) if isinstance(value, str) and re.fullmatch(r"[\d -]{12,22}", value) else ""
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9 -]+", value):
+        return ""
+    digits = re.sub(r"[^0-9]", "", value)
+    return digits if 12 <= len(digits) <= 22 else ""
+
+
+def configured_refs(value):
+    if not value:
+        return set()
+    refs = {account_number(token.strip()) for token in value.split(",")}
+    if "" in refs or len(refs) > 20:
+        raise FeedError("Invalid private loan reference configuration")
+    return refs
+
+
+def reference_in_text(text, refs):
+    # Complete exact loan/account reference only, with optional bank formatting.
+    # Do not interpret arbitrary digit strings or partial account numbers as loans.
+    return any(re.search(r"(?<![0-9-])(?<![0-9][ -])" + r"[ -]?".join(ref) + r"(?![0-9-]|[ -][0-9])", text) for ref in refs)
+
+
+def is_loan_account(account):
+    return safe_text(account.get("type")).upper() == "LOAN" or bool((account.get("meta") or {}).get("loan_details"))
 
 
 def money(value):
@@ -79,6 +102,8 @@ def cash_category(record, refund=False):
     credit = record["amount"] > 0
     if record["broker"]:
         return ("broker_out" if credit else "invest")
+    if record.get("mortgage"):
+        return "loan"
     if refund:
         # Refunds reduce the corresponding expense, even when isolated in a period.
         return cash_category({**record, "amount": -record["amount"]})
@@ -99,11 +124,15 @@ def cash_category(record, refund=False):
     return "spend"
 
 
-def normalized_expenses(accounts, transactions, year):
+def normalized_expenses(accounts, transactions, year, mortgage_refs=()):
     ids = {a["_id"]: a for a in accounts if isinstance(a, dict) and isinstance(a.get("_id"), str)}
     if len(ids) != len(accounts):
         raise FeedError("Invalid or duplicate connected account")
-    numbers = {n for a in accounts if (n := account_number(a.get("formatted_account")) or account_number(a.get("account_number")))}
+    def identifiers(account):
+        return {n for field in ("formatted_account","account_number") if (n := account_number(account.get(field)))}
+    mortgage_refs = set(mortgage_refs)
+    numbers = set().union(*(identifiers(a) for a in accounts))
+    loan_numbers = set(mortgage_refs).union(*(identifiers(a) for a in accounts if is_loan_account(a)))
     # Only match card repayments with an opposite-sign entry on another connected
     # account. Do not infer transfers between unrelated purchases of equal value.
     records, seen = [], set()
@@ -128,23 +157,52 @@ def normalized_expenses(accounts, transactions, year):
         description = safe_text(t.get("description"), "未提供商户")
         merchant = safe_text((t.get("merchant") or {}).get("name"), description)
         kind = safe_text(t.get("type")).upper()
-        other = account_number((t.get("meta") or {}).get("other_account"))
+        meta = t.get("meta") or {}
+        other = account_number(meta.get("other_account"))
+        match_fields = (description, merchant, *(safe_text(meta.get(field)) for field in ("particulars","code","reference")))
+        loan_ledger = is_loan_account(account)
+        hint = " ".join((name, group, description, merchant))
+        financing = bool(FINANCING.search(hint)) or (a>0 and kind=="LOAN" and not REFUND.search(description))
+        ref_match = a < 0 and not loan_ledger and (other in mortgage_refs or any(reference_in_text(field, mortgage_refs) for field in match_fields))
+        mortgage = a < 0 and not loan_ledger and (
+            ref_match or kind == "LOAN" or bool(LOAN.search(hint)) or other in loan_numbers or
+            any(reference_in_text(field,loan_numbers) for field in match_fields))
         internal = kind == "TRANSFER" or bool(other and other in numbers) or name.lower() in {"internal transfer", "internal transfers", "inter-account transfer", "inter-account transfers"}
-        broker = bool(BROKER.search(description + " " + merchant)) and not internal
-        transfer = internal or bool(TRANSFER.fullmatch(name))
+        # A known mortgage repayment is an observable cash outflow on the
+        # cash-account side. The receiving loan ledger side is excluded.
+        if mortgage:
+            internal = False
+        broker = bool(BROKER.search(description + " " + merchant)) and not internal and not mortgage
+        transfer = (internal or bool(TRANSFER.fullmatch(name))) and not mortgage
         records.append(dict(id=t["_id"], migrated=t.get("_migrated"), account=t["_account"], day=day,
                             amount=a, currency=currency, category=name, group=group,
-                            merchant=merchant, description=description, type=kind, transfer=transfer, internal=internal, broker=broker))
+                            merchant=merchant, description=description, type=kind, transfer=transfer, internal=internal, broker=broker, mortgage=mortgage, financing=financing, loan_ledger=loan_ledger, ref_match=ref_match))
     # Dedup migration irrespective of source order, while retaining the new record.
     migrated = {r["migrated"] for r in records if isinstance(r["migrated"], str)}
     records = [r for r in records if r["id"] not in migrated]
+    # Match a clearly identified drawdown to a single same-account mortgage
+    # payout by exact amount/currency within three days. Never match arbitrary
+    # expenditures, split payouts or ambiguous equal-valued repayments.
+    draws = [r for r in records if r["financing"] and r["amount"] > 0 and not r["loan_ledger"]]
+    payouts = [r for r in records if r["mortgage"] and r["amount"] < 0 and not r["financing"]]
+    pairs = {}
+    def same_draw(p, d):
+        return p["account"] == d["account"] and p["amount"] == -d["amount"] and p["currency"] == d["currency"] and abs((datetime.fromisoformat(p["day"])-datetime.fromisoformat(d["day"])).days)<=3
+    for d in draws:
+        options = [p for p in payouts if same_draw(p,d)]
+        if len(options)==1:
+            pairs.setdefault(options[0]["id"],[]).append(d["id"])
+    for p in payouts:
+        if len(pairs.get(p["id"],[]))==1:
+            p["financing"] = True
+
     positives = {}
     for r in records:
-        if r["amount"] > 0 and not r["broker"] and (r["transfer"] or CARD_PAYMENT.search(r["description"]) or r["type"] == "CREDIT CARD"):
+        if r["amount"] > 0 and not (r["broker"] or r["financing"] or r["loan_ledger"]) and (r["transfer"] or CARD_PAYMENT.search(r["description"]) or r["type"] == "CREDIT CARD"):
             positives.setdefault((r["amount"], r["currency"]), []).append(r)
     matched = set()
     for r in records:
-        if r["amount"] >= 0 or r["transfer"] or r["broker"]:
+        if r["amount"] >= 0 or r["transfer"] or r["broker"] or r["mortgage"] or r["financing"] or r["loan_ledger"]:
             continue
         candidates = [p for p in positives.get((-r["amount"], r["currency"]), [])
                       if p["account"] != r["account"] and p["id"] not in matched and
@@ -153,9 +211,12 @@ def normalized_expenses(accounts, transactions, year):
             r["transfer"] = True
             r["internal"] = True
             matched.add(candidates[0]["id"])
-    expenses, excluded = [], 0
+    expenses, excluded, excluded_financing = [], 0, 0
     cash = {}
     for r in records:
+        if r["financing"] or r["loan_ledger"]:
+            excluded_financing += 1
+            continue
         if r["internal"] or r["id"] in matched:
             if r["amount"] < 0:
                 excluded += 1
@@ -173,8 +234,8 @@ def normalized_expenses(accounts, transactions, year):
             continue
         if r["amount"] >= 0 and not refund:
             continue
-        expenses.append({"date": r["day"], "category": r["category"], "group": r["group"],
-                         "merchant": r["merchant"], "amount": float(-r["amount"]),
+        expenses.append({"date": r["day"], "category": "房贷及贷款还款" if r["mortgage"] else r["category"], "group": r["group"],
+                         "merchant": "房贷还款" if r["mortgage"] else r["merchant"], "amount": float(-r["amount"]),
                          "currency": r["currency"], "refund": refund})
     cash_flows = [{"date": day, "currency": currency, "category": category, "amount": float(value)}
                   for (day, currency, category), value in sorted(cash.items()) if value]
@@ -186,15 +247,18 @@ def normalized_expenses(accounts, transactions, year):
     return {"items": expenses, "cashFlows": cash_flows, "accounts": len(accounts), "transactionAccounts": len(transaction_accounts),
             "unsupportedAccounts": len(unsupported), "inactiveAccounts": sum(a.get("status") == "INACTIVE" for a in accounts),
             "unreadyAccounts": len(refreshed) - len(stamps), "oldestRefresh": stamps[0] if stamps else None,
-            "firstDate": first, "excludedTransfers": excluded}
+            "firstDate": first, "excludedTransfers": excluded, "excludedFinancing": excluded_financing,
+            "matchedMortgageReferences": sum(r["ref_match"] for r in records),
+            "excludedLoanDrawdowns": sum(r["financing"] and r["amount"]>0 and not r["loan_ledger"] for r in records)}
 
 
 class Akahu:
-    def __init__(self, app, user, opener=None):
+    def __init__(self, app, user, opener=None, mortgage_refs=()):
         if not app or not user:
             raise FeedError("Akahu not configured")
         self.headers = {"X-Akahu-Id": app, "Authorization": "Bearer " + user, "Accept": "application/json"}
         self.opener = opener or build_opener(NoRedirect())
+        self.mortgage_refs = mortgage_refs
 
     def get(self, name, query=None):
         try:
@@ -235,7 +299,7 @@ class Akahu:
             query = {**query, "cursor": cursor}
         else:
             raise FeedError("Akahu range exceeds safe pagination limit")
-        summary = normalized_expenses(accounts, transactions, year)
+        summary = normalized_expenses(accounts, transactions, year, getattr(self,"mortgage_refs",()))
         summary.update(year=year, fetchedAt=datetime.now(NZ).isoformat(timespec="seconds"))
         return summary
 
@@ -316,6 +380,6 @@ if __name__ == "__main__":
     site = Path(os.environ["WEALTH_SITE"]).resolve(strict=True)
     if not (site / "release.json").is_file():
         raise SystemExit("Require staged Wealth site")
-    client = Akahu(os.environ["AKAHU_APP_TOKEN"], os.environ["AKAHU_USER_TOKEN"])
+    client = Akahu(os.environ["AKAHU_APP_TOKEN"], os.environ["AKAHU_USER_TOKEN"], mortgage_refs=configured_refs(os.environ.get("AKAHU_MORTGAGE_REFS","")))
     ThreadingHTTPServer(("127.0.0.1", int(os.environ.get("WEALTH_PORT", "8098"))),
                         handler_for(Reports(client), site, origin)).serve_forever()

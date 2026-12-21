@@ -23,9 +23,15 @@
   <div id="cashFlowPie"></div>
   <p class="muted expense-caption">占比以净流入和净流出的金额合计为分母；定投是券商入金，不是消费。其他未确认转账单列。</p>
   <div class="expense-subheading"><h3>支出分类与交易</h3></div>
-  <p class="muted" id="expensePeriod"></p><div id="expenseCategories"></div>
+  <p class="muted" id="expensePeriod"></p>
+  <div class="expense-filters" aria-label="支出明细筛选与排序">
+    <label class="control">类别<select id="expenseFilter"><option value="">全部类别</option></select></label>
+    <label class="control">排序<select id="expenseSort"><option value="amount-desc">金额 ↓</option><option value="amount-asc">金额 ↑</option><option value="date-desc">日期 ↓</option><option value="date-asc">日期 ↑</option></select></label>
+    <label class="control expense-search">搜索商户或类别<input id="expenseSearch" type="search" placeholder="例如房贷、超市" autocomplete="off"></label>
+  </div>
+  <p id="expenseMatch" class="muted" role="status"></p><div id="expenseCategories"></div>
  </div>
- <p class="muted expense-note">已入账交易，不包含待入账。已确认的账户互转、信用卡还款去重；券商入金不计消费；识别到的分类退款冲减支出。无法识别的出账保留在未分类，不冒充消费分类。账户可能存在历史限制，年度统计仅代表已读记录。</p>
+ <p class="muted expense-note">已入账交易，不包含待入账。已确认的账户互转、信用卡还款去重；券商入金不计消费；贷款发放及识别到的再融资本金划转不算收支，正常房贷现金还款仅计一次；识别到的分类退款冲减支出。无法识别的出账保留在未分类，不冒充消费分类。账户可能存在历史限制，年度统计仅代表已读记录。</p>
 </section>
 </main>
 </body></html>

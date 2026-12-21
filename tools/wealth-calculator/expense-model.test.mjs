@@ -45,3 +45,15 @@ test("cash-flow ring uses net broad categories, period, FX and investment withdr
  assert.equal(summarizeCashFlows({year:2025},settings,{currency:"NZD"},3,today),null);
  assert.throws(()=>summarizeCashFlows({year:2025,cashFlows:[{...rows[0],category:"unexpected"}]},settings,{currency:"NZD"},null,today));
 });
+
+test("details search, category and sorting don't mutate source or cash-flow totals",async()=>{
+ const {filterExpenseDetails}=await import("./site/expense-model.mjs");
+ const rows=summarizeExpenses(source,settings,{currency:"NZD"},today).rows;
+ const before=JSON.stringify(rows);
+ const r=filterExpenseDetails(rows,{query:"MOCK",category:"Food",sort:"amount-asc"});
+ assert.equal(r.count,2);assert.deepEqual(r.groups[0].rows.map(x=>x.displayAmount),[-10,50]);
+ assert.deepEqual(filterExpenseDetails(rows,{sort:"date-asc"}).groups.map(g=>g.name),["Food","Travel"]);
+ assert.deepEqual(filterExpenseDetails(rows,{sort:"date-desc"}).groups.map(g=>g.name),["Travel","Food"]);
+ assert.equal(filterExpenseDetails(rows,{query:"not present"}).count,0);
+ assert.equal(JSON.stringify(rows),before);
+});

@@ -7,7 +7,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from http.server import ThreadingHTTPServer
-from expense_service import Akahu, Reports, FeedError, NZ, date_range, normalized_expenses, handler_for
+from expense_service import Akahu, Reports, FeedError, NZ, date_range, normalized_expenses, handler_for, configured_refs
 
 YEAR = 2026
 def account(id_, currency="NZD", **kwargs):
@@ -81,6 +81,41 @@ class Tests(unittest.TestCase):
         self.assertEqual(sum(row["amount"] for row in result["items"]),1024)
         self.assertTrue(all(set(row)=={"date","currency","category","amount"} for row in result["cashFlows"]))
         self.assertNotIn("IBKR",json.dumps(result["cashFlows"]))
+
+    def test_refinance_drawdown_loan_ledger_and_mortgage_reference(self):
+        # Fake identifiers only; no owner data in tests or source.
+        aa=[account("cash",formatted_account="12-4567-1234567-00"),account("loan",type="LOAN",formatted_account="76543210-4321")]
+        data=[txn("salary","cash",1000,"Salary",type="DIRECT CREDIT"),
+            txn("draw","cash",100000,"Loan Drawdown",description="Loan drawdown"),
+            txn("refi","cash",-100000,"Transfers",description="76543210-4321",type="PAYMENT"),
+            txn("loan-credit","loan",100000,"Loan repayment",description="Payment received"),
+            txn("loan-charge","loan",-600,"Loan interest",type="INTEREST"),
+            txn("normal","cash",-200,"Transfers",description="Payment 76543210-4321",type="PAYMENT"),
+            txn("normal-mirror","loan",200,"Transfer",type="TRANSFER"),
+            txn("external","cash",-125,category=None,description="45678901-2345",type="PAYMENT"),
+            txn("lookalike","cash",-15,"Groceries",description="45678901-23456"),
+            txn("groceries","cash",-30)]
+        report=normalized_expenses(aa,data,YEAR,configured_refs("45678901-2345"))
+        totals={r["category"]:r["amount"] for r in report["cashFlows"]}
+        self.assertEqual(totals,{"salary":1000,"loan":-325,"spend":-45})
+        self.assertEqual(report["excludedFinancing"],5)
+        self.assertEqual(report["matchedMortgageReferences"],1)
+        self.assertEqual(report["excludedLoanDrawdowns"],1)
+        self.assertEqual(sum(r["amount"] for r in report["items"]),370)
+        self.assertEqual(sum(r["category"]=="房贷及贷款还款" for r in report["items"]),2)
+        # Matched actual reference is not returned in either aggregation or row label.
+        self.assertNotIn("76543210-4321",json.dumps(report))
+        self.assertNotIn('"merchant": "45678901-2345"',json.dumps(report))
+        with self.assertRaises(FeedError):configured_refs("not a reference")
+
+    def test_ambiguous_drawdown_does_not_suppress_real_repayments(self):
+        aa=[account("cash")]
+        data=[txn("draw","cash",100,"Loan drawdown",description="Loan drawdown"),
+              txn("one","cash",-100,"Mortgage",type="LOAN"),
+              txn("two","cash",-100,"Mortgage",type="LOAN")]
+        report=normalized_expenses(aa,data,YEAR)
+        self.assertEqual(report["excludedFinancing"],1)
+        self.assertEqual(report["cashFlows"],[{"date":"2026-01-01","category":"loan","currency":"NZD","amount":-200}])
 
     def test_pagination_full_and_repeat_cursor(self):
         class Fixture(Akahu):

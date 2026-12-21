@@ -81,8 +81,8 @@ def config_with_route(original, host, arm=ALIASED):
     return original[:end] + route + original[end:]
 
 
-def tls_get(host, path, port=443, address=ALIASED, limit=3_000_000):
-    with socket.create_connection((address, port), timeout=30) as raw:
+def tls_get(host, path, port=443, address=ALIASED, limit=3_000_000, timeout=30):
+    with socket.create_connection((address, port), timeout=timeout) as raw:
         with ssl.create_default_context().wrap_socket(raw, server_hostname=host) as tls:
             tls.sendall(("GET " + path + " HTTP/1.1\r\nHost: " + host +
                          "\r\nSec-Fetch-Site: same-origin\r\nConnection: close\r\n\r\n").encode())
@@ -240,6 +240,11 @@ def deploy(data):
         raise ValueError("Unexpected prior site")
     old_link = os.readlink(site) if site.is_symlink() else None
     source = BASE / "expense_service.py"
+    raw_refs = data.get("mortgage_refs","")
+    if not isinstance(raw_refs,str) or not re.fullmatch(r"[0-9, -]{0,600}",raw_refs):
+        raise ValueError("Invalid private mortgage reference format")
+    # Limit this optional configuration to numeric bank references; it is
+    # only written in the root-only environment file, never release assets.
     CRED.parent.mkdir(mode=0o700,exist_ok=True)
     if CRED.parent.is_symlink():
         raise ValueError("Unsafe credentials")
@@ -256,7 +261,7 @@ def deploy(data):
         atomic(source,base64.b64decode(data["service"]),0o644)
         atomic(UNIT,base64.b64decode(data["unit"]),0o644)
         atomic(CRED,("AKAHU_APP_TOKEN="+data["app"]+"\nAKAHU_USER_TOKEN="+data["user"]+
-                     "\nWEALTH_PRIVATE_ORIGIN=https://"+host+"\n").encode(),0o600)
+                     "\nAKAHU_MORTGAGE_REFS="+raw_refs+"\nWEALTH_PRIVATE_ORIGIN=https://"+host+"\n").encode(),0o600)
         temporary=BASE / ".new-site"
         temporary.unlink(missing_ok=True)
         temporary.symlink_to(release)
