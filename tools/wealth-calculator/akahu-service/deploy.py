@@ -42,8 +42,8 @@ def package(site):
 
 def main():
     from ssh_transport import private_target, proxy_options
-    if os.environ.get("GITHUB_REF") != "refs/heads/master" or os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch":
-        raise ValueError("Only owner master dispatch")
+    if os.environ.get("GITHUB_REF") != "refs/heads/master" or os.environ.get("GITHUB_EVENT_NAME") not in {"workflow_dispatch", "push"}:
+        raise ValueError("Only guarded master release")
     host, jump = private_target(os.environ["RAD_DEPLOY_HOST"], os.environ.get("RAD_DEPLOY_JUMP_HOST"))
     public = ipaddress.IPv4Address(os.environ["RAD_OCI_PUBLIC_HOST"])
     if not public.is_global or not jump:

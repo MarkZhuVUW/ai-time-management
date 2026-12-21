@@ -1,5 +1,13 @@
 name: Wealth Akahu private Oracle deployment
 on:
+  push:
+    branches: [master]
+    paths:
+      - 'tools/wealth-calculator/site/**'
+      - 'tools/wealth-calculator/scripts/stage.py'
+      - 'tools/wealth-calculator/akahu-service/**'
+      - '!tools/wealth-calculator/akahu-service/test_*.py'
+      - '!tools/wealth-calculator/akahu-service/README.md'
   workflow_dispatch:
     inputs:
       pages_run_id:
@@ -10,11 +18,51 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: rad-trader-oracle-production
+  group: wealth-akahu-private-deploy
   cancel-in-progress: false
 jobs:
+  gate:
+    if: github.repository_id == '1493607562' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    outputs:
+      run_id: ${{ steps.gate.outputs.run_id }}
+    steps:
+      - id: gate
+        name: Wait only for this Wealth revision's tested Pages artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PAGES_RUN_ID: ${{ inputs.pages_run_id }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            # Other projects' pushes do not start this workflow. No secrets
+            # or operator approval is needed while this unprivileged job waits.
+            for i in $(seq 1 60); do
+              row="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/pages.yml/runs?branch=master&head_sha=$GITHUB_SHA&per_page=10" | jq -c '[.workflow_runs[]|select(.head_sha == env.GITHUB_SHA and .event == "push")][0] // {}')"
+              if [[ "$(jq -r '.status' <<<"$row")" == completed ]]; then
+                PAGES_RUN_ID="$(jq -r '.id' <<<"$row")"
+                break
+              fi
+              sleep 20
+            done
+          fi
+          [[ "$PAGES_RUN_ID" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PAGES_RUN_ID" | jq -e --arg sha "$GITHUB_SHA" '.head_sha == $sha and .head_branch == "master" and .status == "completed" and .conclusion == "success" and (.path | startswith(".github/workflows/pages.yml")) and .event != "pull_request"' >/dev/null
+          jobs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PAGES_RUN_ID/jobs?filter=latest&per_page=100")"
+          jq -e --arg sha "$GITHUB_SHA" '.jobs | any(.conclusion == "success" and .name == ("Deploy / " + $sha))' <<<"$jobs" >/dev/null
+          # A portfolio-only Pages release restores the old Wealth artifact
+          # and skips these steps. It may never trigger private Wealth deploy.
+          for step in "Stage calculator" "Wealth L1 — unit and model regressions" "Wealth L2 — engine integration and offline release contract" "Wealth L3 — Chromium and mobile WebKit user journeys"; do
+            jq -e --arg step "$step" '[.jobs[].steps[]? | select(.name==$step and .conclusion=="success")] | length==1' <<<"$jobs" >/dev/null
+          done
+          echo "run_id=$PAGES_RUN_ID" >> "$GITHUB_OUTPUT"
   publish:
-    if: github.repository_id == '1493607562' && github.ref == 'refs/heads/master' && github.event_name == 'workflow_dispatch'
+    needs: gate
+    if: needs.gate.result == 'success'
+    concurrency:
+      group: rad-trader-oracle-production
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 12
     environment: rad-operator
@@ -22,22 +70,14 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: Verify same tested and publicly sanitized revision
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PAGES_RUN_ID: ${{ inputs.pages_run_id }}
-        run: |
-          set -euo pipefail
-          [[ "$PAGES_RUN_ID" =~ ^[0-9]+$ ]]
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PAGES_RUN_ID" | jq -e --arg sha "$GITHUB_SHA" '.head_sha == $sha and .head_branch == "master" and .status == "completed" and .conclusion == "success" and (.path | startswith(".github/workflows/pages.yml")) and .event != "pull_request"' >/dev/null
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PAGES_RUN_ID/jobs?filter=latest&per_page=100" | jq -e --arg sha "$GITHUB_SHA" '.jobs | any(.conclusion == "success" and (.name == ("Deploy / " + $sha)))' >/dev/null
-          python3 -m unittest discover -s tools/wealth-calculator/akahu-service -p 'test_*.py'
+      - name: Verify private service and deployment contracts
+        run: python3 -m unittest discover -s tools/wealth-calculator/akahu-service -p 'test_*.py'
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: github-pages
           path: tested-pages
           github-token: ${{ github.token }}
-          run-id: ${{ inputs.pages_run_id }}
+          run-id: ${{ needs.gate.outputs.run_id }}
       - name: Select only tested Wealth assets (never bank data)
         run: python3 .github/scripts/pages_plan.py --restore tested-pages/artifact.tar --projects wealth-calculator
       - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4

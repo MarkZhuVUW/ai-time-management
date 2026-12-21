@@ -17,3 +17,6 @@ The personal app is a read-only integration intended for one owner; no payment e
 6. The private version has the same shared settings key and pages. Browser storage is origin-specific: use the calculator's existing JSON settings export/import once when moving from the public origin. No financial settings should be sent to GitHub or the backend.
 
 Until steps 2–5 pass, the public tab correctly shows an unavailable/private-deployment status, not made-up amounts. No browser-side API token input or public proxy fallback is provided.
+
+## CI scope
+Private deployment is triggered only by changes to the Wealth site, stage script or non-test Akahu service source. It waits for the exact matching successful Pages release and requires Wealth staging and all three test levels to have run successfully. Portfolio-only or other unrelated repository runs cannot deploy the private service. An owner-authorized manual retry must satisfy the same gate.
