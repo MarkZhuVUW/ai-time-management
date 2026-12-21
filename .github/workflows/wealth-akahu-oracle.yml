@@ -1,19 +1,18 @@
-name: Wealth Akahu private Oracle deployment
+name: Wealth calculator CI and private Oracle deployment
 on:
   push:
     branches: [master]
     paths:
-      - 'tools/wealth-calculator/site/**'
-      - 'tools/wealth-calculator/scripts/stage.py'
-      - 'tools/wealth-calculator/akahu-service/**'
-      - '!tools/wealth-calculator/akahu-service/test_*.py'
-      - '!tools/wealth-calculator/akahu-service/README.md'
+      - 'tools/wealth-calculator/**'
+      - '.github/workflows/wealth-akahu-oracle.yml'
+      - '!tools/wealth-calculator/**/*.md'
+  pull_request:
+    paths:
+      - 'tools/wealth-calculator/**'
+      - '.github/workflows/wealth-akahu-oracle.yml'
+      - '!tools/wealth-calculator/**/*.md'
   workflow_dispatch:
     inputs:
-      pages_run_id:
-        description: Successful Pages run for this exact frontend revision
-        required: false
-        type: string
       diagnose:
         description: Read-only validation of the existing private reverse-proxy candidate, no deployment
         type: boolean
@@ -26,82 +25,89 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: wealth-akahu-private-deploy
-  cancel-in-progress: false
+  group: ${{ github.event_name == 'pull_request' && format('wealth-pr-{0}', github.event.pull_request.number) || 'wealth-akahu-private-deploy' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  gate:
-    if: github.repository_id == '1493607562' && github.ref == 'refs/heads/master' && (github.event_name == 'push' || (!inputs.diagnose && !inputs.cleanup_arm))
-    runs-on: ubuntu-latest
-    timeout-minutes: 22
-    outputs:
-      run_id: ${{ steps.gate.outputs.run_id }}
+  publication_guard:
+    if: github.repository_id == '1493607562' && github.ref == 'refs/heads/master' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.diagnose && !inputs.cleanup_arm))
+    permissions:
+      contents: read
+    uses: ./.github/workflows/privacy-ci.yml
+  test:
+    if: github.event_name == 'pull_request' || (github.ref == 'refs/heads/master' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.diagnose && !inputs.cleanup_arm)))
+    name: Wealth checks and private release package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    container:
+      image: mcr.microsoft.com/playwright/python:v1.58.0-noble
+      options: --ipc=host
+    defaults:
+      run:
+        shell: bash
+    env:
+      CI: 'true'
+      PLAYWRIGHT_BROWSERS_PATH: /ms-playwright
     steps:
-      - id: gate
-        name: Wait only for this Wealth revision's tested Pages artifact
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PAGES_RUN_ID: ${{ inputs.pages_run_id }}
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/workflows
+            tools/wealth-calculator
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install pinned browser client and minifier
+        run: npm install --prefix tools/wealth-calculator --no-save --no-package-lock --no-audit --no-fund --ignore-scripts playwright@1.58.0 terser@5.44.1
+      - name: Install the pinned wealth offline packer
         run: |
           set -euo pipefail
-          same_frontend() {
-            local tested="$1"
-            [[ "$tested" =~ ^[0-9a-f]{40}$ ]] || return 1
-            if [[ "$tested" == "$GITHUB_SHA" ]]; then return 0; fi
-            local diff
-            diff="$(gh api "repos/$GITHUB_REPOSITORY/compare/$tested...$GITHUB_SHA")" || return 1
-            jq -e '
-              (.status == "ahead" or .status == "identical") and
-              ((.files // []) | length < 300) and
-              ([.files[]?.filename | select(
-                ((startswith("tools/wealth-calculator/")) and (startswith("tools/wealth-calculator/akahu-service/")|not)) or
-                .==".github/workflows/pages.yml" or .==".github/scripts/pages_plan.py"
-              )] | length==0)
-            ' <<<"$diff" >/dev/null
-          }
-          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            # A service-only deployment fix can reuse the exact previously
-            # tested frontend artifact: prove its source/build/tests unchanged.
-            prior="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/pages.yml/runs?branch=master&status=success&per_page=10" | jq -c '[.workflow_runs[]|select(.event != "pull_request")][0] // {}')"
-            prior_sha="$(jq -r '.head_sha // ""' <<<"$prior")"
-            if same_frontend "$prior_sha"; then
-              candidate="$(jq -r '.id // ""' <<<"$prior")"
-              if [[ "$candidate" =~ ^[0-9]+$ ]] && gh api "repos/$GITHUB_REPOSITORY/actions/runs/$candidate/jobs?filter=latest&per_page=100" | jq -e '[.jobs[].steps[]? | select(.name=="Wealth L3 — Chromium and mobile WebKit user journeys" and .conclusion=="success")] | length==1' >/dev/null; then
-                PAGES_RUN_ID="$candidate"
-              fi
-            fi
+          python3 -m pip install --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes \
+            --target "$RUNNER_TEMP/wealth-packer" -r tools/wealth-calculator/scripts/build-linux.lock
+          echo "PYTHONPATH=$RUNNER_TEMP/wealth-packer${PYTHONPATH:+:$PYTHONPATH}" >> "$GITHUB_ENV"
+      # Update public tax tables only when Wealth is selected without granting the CI bot
+      # write access to master. If an official source is unavailable, retain the
+      # existing verified snapshot with its original date; never invent a refresh.
+      - name: Refresh official tax tables (no repository write)
+        if: github.repository_id == '1493607562' && github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+        run: |
+          set -euo pipefail
+          if ! /usr/bin/python3 -c 'import lxml' || ! command -v pdftotext >/dev/null; then
+            apt-get update -qq
+            apt-get install -y python3-lxml poppler-utils
           fi
-          if [[ "$GITHUB_EVENT_NAME" == push && -z "$PAGES_RUN_ID" ]]; then
-            # Other projects' pushes do not start this workflow. No secrets
-            # or operator approval is needed while this unprivileged job waits.
-            for i in $(seq 1 60); do
-              row="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/pages.yml/runs?branch=master&head_sha=$GITHUB_SHA&per_page=10" | jq -c '[.workflow_runs[]|select(.head_sha == env.GITHUB_SHA and .event == "push")][0] // {}')"
-              if [[ "$(jq -r '.status' <<<"$row")" == completed ]]; then
-                PAGES_RUN_ID="$(jq -r '.id' <<<"$row")"
-                break
-              fi
-              sleep 20
-            done
+          file=tools/wealth-calculator/site/tax-data.mjs
+          cp "$file" "$RUNNER_TEMP/verified-tax-data.mjs"
+          if ! /usr/bin/python3 tools/wealth-calculator/scripts/refresh_tax.py; then
+            cp "$RUNNER_TEMP/verified-tax-data.mjs" "$file"
+            echo "::warning::Official tax source unavailable; using the last verified committed tables and displaying their unchanged verification date."
           fi
-          [[ "$PAGES_RUN_ID" =~ ^[0-9]+$ ]]
-          metadata="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PAGES_RUN_ID")"
-          jq -e '.head_branch == "master" and .status == "completed" and .conclusion == "success" and (.path | startswith(".github/workflows/pages.yml")) and .event != "pull_request"' <<<"$metadata" >/dev/null
-          tested_sha="$(jq -r '.head_sha' <<<"$metadata")"
-          same_frontend "$tested_sha"
-          jobs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PAGES_RUN_ID/jobs?filter=latest&per_page=100")"
-          jq -e --arg sha "$tested_sha" '.jobs | any(.conclusion == "success" and .name == ("Deploy / " + $sha))' <<<"$jobs" >/dev/null
-          # A portfolio-only Pages release restores the old Wealth artifact
-          # and skips these steps. It may never trigger private Wealth deploy.
-          for step in "Stage calculator" "Wealth L1 — unit and model regressions" "Wealth L2 — engine integration and offline release contract" "Wealth L3 — Chromium and mobile WebKit user journeys"; do
-            jq -e --arg step "$step" '[.jobs[].steps[]? | select(.name==$step and .conclusion=="success")] | length==1' <<<"$jobs" >/dev/null
-          done
-          # A later unrelated project commit is harmless. A newer Wealth
-          # change supersedes this release, so do not request operator approval.
-          newer="$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...master")"
-          jq -e '[.files[]? | .filename | select(startswith("tools/wealth-calculator/site/") or startswith("tools/wealth-calculator/akahu-service/") or .=="tools/wealth-calculator/scripts/stage.py")] | length==0' <<<"$newer" >/dev/null
-          echo "run_id=$PAGES_RUN_ID" >> "$GITHUB_OUTPUT"
+          node --test tools/wealth-calculator/calculator.test.mjs tools/wealth-calculator/sensitivity.unit.test.mjs tools/wealth-calculator/sensitivity.integration.test.mjs
+      - name: Stage calculator
+        run: python3 tools/wealth-calculator/scripts/stage.py dist/wealth-calculator
+      - name: Wealth L1 — unit and model regressions
+        run: node --test tools/wealth-calculator/calculator.test.mjs tools/wealth-calculator/sensitivity.unit.test.mjs tools/wealth-calculator/expense-model.test.mjs
+      - name: Wealth L2 — engine integration and offline release contract
+        run: |
+          node --test tools/wealth-calculator/financial.integration.test.mjs tools/wealth-calculator/p2.integration.test.mjs tools/wealth-calculator/sensitivity.integration.test.mjs tools/wealth-calculator/offline.test.mjs
+          python3 -m unittest discover -s tools/wealth-calculator/akahu-service -p "test_*.py"
+      - name: Wealth L3 — Chromium and mobile WebKit user journeys
+        run: |
+          set -euo pipefail
+          WEALTH_BROWSER=chromium WEALTH_MOBILE=0 node --test --test-concurrency=1 tools/wealth-calculator/browser.test.mjs tools/wealth-calculator/financial.browser.test.mjs tools/wealth-calculator/p2.browser.test.mjs tools/wealth-calculator/expense.browser.test.mjs
+          WEALTH_BROWSER=webkit WEALTH_MOBILE=1 node --test --test-concurrency=1 tools/wealth-calculator/browser.test.mjs tools/wealth-calculator/financial.browser.test.mjs tools/wealth-calculator/p2.browser.test.mjs tools/wealth-calculator/expense.browser.test.mjs
+      - name: Upload only the successfully tested static release
+        if: github.event_name != 'pull_request' && github.repository_id == '1493607562' && github.ref == 'refs/heads/master'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: wealth-tested-site-${{ github.sha }}
+          path: dist/wealth-calculator/
+          if-no-files-found: error
+          retention-days: 2
   publish:
-    needs: gate
-    if: needs.gate.result == 'success'
+    needs: [test, publication_guard]
+    if: github.repository_id == '1493607562' && github.ref == 'refs/heads/master' && github.event_name != 'pull_request' && needs.test.result == 'success' && needs.publication_guard.result == 'success'
     concurrency:
       group: rad-trader-oracle-production
       cancel-in-progress: false
@@ -112,16 +118,19 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: Verify private service and deployment contracts
-        run: python3 -m unittest discover -s tools/wealth-calculator/akahu-service -p 'test_*.py'
+      - name: Reject a superseded Wealth revision before installing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          newer="$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...master")"
+          jq -e '(.status == "ahead" or .status == "identical") and ((.files // []) | length < 300) and ([.files[]?.filename | select(startswith("tools/wealth-calculator/") or .==".github/workflows/wealth-akahu-oracle.yml")] | length==0)' <<<"$newer" >/dev/null
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: github-pages
-          path: tested-pages
-          github-token: ${{ github.token }}
-          run-id: ${{ needs.gate.outputs.run_id }}
-      - name: Select only tested Wealth assets (never bank data)
-        run: python3 .github/scripts/pages_plan.py --restore tested-pages/artifact.tar --projects wealth-calculator
+          name: wealth-tested-site-${{ github.sha }}
+          path: dist/wealth-calculator
+      - name: Verify private service and deployment contracts
+        run: python3 -m unittest discover -s tools/wealth-calculator/akahu-service -p 'test_*.py'
       - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
         with:
           oauth-client-id: ${{ secrets.RAD_TS_OAUTH_CLIENT_ID }}

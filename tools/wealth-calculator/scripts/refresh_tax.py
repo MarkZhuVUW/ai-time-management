@@ -1,4 +1,4 @@
-"""Refresh the public tax snapshot atomically. Run weekly from Pages CI."""
+"""Refresh the public tax snapshot atomically. Run from Wealth CI when relevant code changes."""
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import json

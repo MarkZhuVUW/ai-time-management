@@ -1,131 +1,41 @@
-name: Deploy tools to GitHub Pages
-
+name: Deploy portfolio to GitHub Pages
 on:
   push:
     branches: [master]
     paths:
       - ".github/workflows/pages.yml"
-      - "tools/wealth-calculator/**"
       - "tools/portfolio/**"
-      - ".github/scripts/pages_plan.py"
-      - "!tools/wealth-calculator/README.md"
-      - "!tools/wealth-calculator/AGENTS.md"
       - "!tools/portfolio/README.md"
       - "!tools/portfolio/AGENTS.md"
   pull_request:
     paths:
       - ".github/workflows/pages.yml"
-      - "tools/wealth-calculator/**"
       - "tools/portfolio/**"
-      - ".github/scripts/pages_plan.py"
-      - "!tools/wealth-calculator/README.md"
-      - "!tools/wealth-calculator/AGENTS.md"
       - "!tools/portfolio/README.md"
       - "!tools/portfolio/AGENTS.md"
-  schedule:
-    - cron: '23 19 * * 0'
   workflow_dispatch:
-
 permissions: {}
-
 concurrency:
-  # PR validation must never block production or another PR. Keep production
-  # releases/weekly tax writes serialized; GitHub coalesces pending runs.
-  group: ${{ github.event_name == 'pull_request' && format('wealth-pr-{0}', github.event.pull_request.number) || 'github-pages' }}
+  group: ${{ github.event_name == 'pull_request' && format('portfolio-pr-{0}', github.event.pull_request.number) || 'github-pages' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 jobs:
-  plan:
-    if: github.ref == 'refs/heads/master' || github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      actions: read
-    outputs:
-      wealth: ${{ steps.select.outputs.wealth }}
-      portfolio: ${{ steps.select.outputs.portfolio }}
-      needed: ${{ steps.select.outputs.needed }}
-      revision: ${{ steps.select.outputs.revision }}
-      baseline_run: ${{ steps.select.outputs.baseline_run }}
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          ref: ${{ github.sha }}
-          sparse-checkout: .github
-          fetch-depth: 1
-      - name: Test release routing
-        run: python3 .github/scripts/pages_plan.py --self-test
-      - name: Select changed projects since last successful release
-        id: select
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          selector=.github/scripts/pages_plan.py
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch || "$GITHUB_EVENT_NAME" == schedule ]]; then
-            python3 "$selector" --force </dev/null
-            exit 0
-          fi
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            baseline="$PR_BASE"
-          else
-            # Failed intermediate pushes must not hide unshipped changes.
-            baseline=""
-            # A green workflow with skipped deployment is NOT a deployed baseline.
-            if runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/pages.yml/runs?branch=master&status=success&per_page=30" --jq '.workflow_runs[] | select(.event != "pull_request") | [.id,.head_sha] | @tsv')"; then
-              while IFS=$'\t' read -r run_id run_sha; do
-                [[ "$run_id" =~ ^[0-9]+$ ]] || continue
-                if ! deployed="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?filter=latest&per_page=100" --jq '[.jobs[] | select(.conclusion == "success" and (.name == "deploy" or (.name | startswith("Deploy / "))))][0].name // ""')"; then
-                  baseline=""
-                  break
-                fi
-                if [[ "$deployed" == "deploy" ]]; then
-                  baseline="$run_sha"
-                  echo "baseline_run=$run_id" >> "$GITHUB_OUTPUT"
-                  break
-                elif [[ "$deployed" =~ ^Deploy\ /\ ([0-9a-f]{40})$ ]]; then
-                  baseline="${BASH_REMATCH[1]}"
-                  echo "baseline_run=$run_id" >> "$GITHUB_OUTPUT"
-                  break
-                fi
-              done <<< "$runs"
-            fi
-          fi
-          if [[ ! "$baseline" =~ ^[0-9a-f]{40}$ ]] || ! git fetch --no-tags --depth=1 origin "$baseline"; then
-            echo "Baseline unavailable; running both suites."
-            python3 "$selector" --force </dev/null
-          elif git diff --name-only -z --no-renames "$baseline" HEAD -- tools/wealth-calculator tools/portfolio .github/workflows/pages.yml .github/scripts/pages_plan.py > "$RUNNER_TEMP/pages-changes"; then
-            python3 "$selector" < "$RUNNER_TEMP/pages-changes"
-          else
-            echo "Diff unavailable; running both suites."
-            python3 "$selector" --force </dev/null
-          fi
-
   publication_guard:
-    needs: plan
-    if: github.repository_id == '1493607562' && github.ref == 'refs/heads/master' && needs.plan.outputs.needed == 'true'
+    if: github.repository_id == '1493607562' && github.ref == 'refs/heads/master'
     permissions:
       contents: read
     uses: ./.github/workflows/privacy-ci.yml
-
   package:
-    needs: [plan, publication_guard]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.needed == 'true' && (needs.publication_guard.result == 'success' || (github.event_name == 'pull_request' && needs.publication_guard.result == 'skipped')) }}
-    name: Selected project checks & Pages package
+    needs: publication_guard
+    if: ${{ !cancelled() && (needs.publication_guard.result == 'success' || (github.event_name == 'pull_request' && needs.publication_guard.result == 'skipped')) }}
+    name: Portfolio checks & Pages package
     environment: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/master' && github.repository_id == '1493607562' && 'github-pages' || 'public-ci' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    # One official image supplies both browsers and their OS dependencies.
     container:
       image: mcr.microsoft.com/playwright/python:v1.58.0-noble
       options: --ipc=host
     permissions:
       contents: read
-      actions: read
     defaults:
       run:
         shell: bash
@@ -135,124 +45,45 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: ${{ needs.plan.outputs.revision }}
           persist-credentials: false
-          sparse-checkout: |
-            .github/scripts
-            tools/wealth-calculator
-            tools/portfolio
+          sparse-checkout: tools/portfolio
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24
           package-manager-cache: false
-      - name: Install only matching browser client libraries
-        env:
-          NEED_WEALTH: ${{ needs.plan.outputs.wealth }}
-          NEED_PORTFOLIO: ${{ needs.plan.outputs.portfolio }}
-        run: |
-          set -euo pipefail
-          if [[ "$NEED_WEALTH" == true ]]; then
-            npm install --prefix tools/wealth-calculator --no-save --no-package-lock --no-audit --no-fund --ignore-scripts playwright@1.58.0 terser@5.44.1
-          fi
-          if [[ "$NEED_PORTFOLIO" == true ]]; then
-            python -m pip install --disable-pip-version-check playwright==1.58.0
-          fi
-      - name: Install the pinned wealth offline packer
-        if: needs.plan.outputs.wealth == 'true'
-        run: |
-          set -euo pipefail
-          python3 -m pip install --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes \
-            --target "$RUNNER_TEMP/wealth-packer" -r tools/wealth-calculator/scripts/build-linux.lock
-          echo "PYTHONPATH=$RUNNER_TEMP/wealth-packer${PYTHONPATH:+:$PYTHONPATH}" >> "$GITHUB_ENV"
-      # Update public tax tables only when Wealth is selected without granting the CI bot
-      # write access to master. If an official source is unavailable, retain the
-      # existing verified snapshot with its original date; never invent a refresh.
-      - name: Refresh official tax tables (no repository write)
-        if: needs.plan.outputs.wealth == 'true' && github.repository_id == '1493607562' && github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
-        run: |
-          set -euo pipefail
-          if ! /usr/bin/python3 -c 'import lxml' || ! command -v pdftotext >/dev/null; then
-            apt-get update -qq
-            apt-get install -y python3-lxml poppler-utils
-          fi
-          file=tools/wealth-calculator/site/tax-data.mjs
-          cp "$file" "$RUNNER_TEMP/verified-tax-data.mjs"
-          if ! /usr/bin/python3 tools/wealth-calculator/scripts/refresh_tax.py; then
-            cp "$RUNNER_TEMP/verified-tax-data.mjs" "$file"
-            echo "::warning::Official tax source unavailable; using the last verified committed tables and displaying their unchanged verification date."
-          fi
-          node --test tools/wealth-calculator/calculator.test.mjs tools/wealth-calculator/sensitivity.unit.test.mjs tools/wealth-calculator/sensitivity.integration.test.mjs
+      - name: Install pinned browser client
+        run: python -m pip install --disable-pip-version-check playwright==1.58.0
       - name: Restore explicitly published portfolio content from protected configuration
-        if: needs.plan.outputs.portfolio == 'true' && github.repository_id == '1493607562' && github.event_name != 'pull_request' && github.ref == 'refs/heads/master' && vars.PAGES_CONTENT_READY == 'true'
+        if: github.repository_id == '1493607562' && github.event_name != 'pull_request' && github.ref == 'refs/heads/master' && vars.PAGES_CONTENT_READY == 'true'
         env:
           PORTFOLIO_INDEX: ${{ secrets.PORTFOLIO_INDEX }}
           PORTFOLIO_RESUME: ${{ secrets.PORTFOLIO_RESUME }}
           PORTFOLIO_FAVICON: ${{ secrets.PORTFOLIO_FAVICON }}
         run: python3 tools/portfolio/scripts/restore_published.py
-      - name: Stage calculator
-        if: needs.plan.outputs.wealth == 'true'
-        run: python3 tools/wealth-calculator/scripts/stage.py dist/wealth-calculator
       - name: Stage portfolio and generate PDF
-        if: needs.plan.outputs.portfolio == 'true'
         run: python tools/portfolio/scripts/stage.py dist/portfolio
-      - name: Wealth L1 — unit and model regressions
-        if: needs.plan.outputs.wealth == 'true'
-        run: node --test tools/wealth-calculator/calculator.test.mjs tools/wealth-calculator/sensitivity.unit.test.mjs tools/wealth-calculator/expense-model.test.mjs
-      - name: Wealth L2 — engine integration and offline release contract
-        if: needs.plan.outputs.wealth == 'true'
-        run: |
-          node --test tools/wealth-calculator/financial.integration.test.mjs tools/wealth-calculator/p2.integration.test.mjs tools/wealth-calculator/sensitivity.integration.test.mjs tools/wealth-calculator/offline.test.mjs
-          python3 -m unittest discover -s tools/wealth-calculator/akahu-service -p "test_*.py"
-      - name: Wealth L3 — Chromium and mobile WebKit user journeys
-        if: needs.plan.outputs.wealth == 'true'
-        run: |
-          set -euo pipefail
-          WEALTH_BROWSER=chromium WEALTH_MOBILE=0 node --test --test-concurrency=1 tools/wealth-calculator/browser.test.mjs tools/wealth-calculator/financial.browser.test.mjs tools/wealth-calculator/p2.browser.test.mjs tools/wealth-calculator/expense.browser.test.mjs
-          WEALTH_BROWSER=webkit WEALTH_MOBILE=1 node --test --test-concurrency=1 tools/wealth-calculator/browser.test.mjs tools/wealth-calculator/financial.browser.test.mjs tools/wealth-calculator/p2.browser.test.mjs tools/wealth-calculator/expense.browser.test.mjs
       - name: Portfolio — static, Chromium and WebKit regression
-        if: needs.plan.outputs.portfolio == 'true'
         run: |
           node --check tools/portfolio/site/main.js
           python tools/portfolio/tests/check_static.py
           python tools/portfolio/tests/browser.py --engine all
-      - name: Download previous successful Pages release
-        if: github.event_name != 'pull_request' && (needs.plan.outputs.wealth != 'true' || needs.plan.outputs.portfolio != 'true')
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: github-pages
-          path: previous-pages
-          github-token: ${{ github.token }}
-          run-id: ${{ needs.plan.outputs.baseline_run }}
-      - name: Preserve unselected published projects
-        if: github.event_name != 'pull_request' && (needs.plan.outputs.wealth != 'true' || needs.plan.outputs.portfolio != 'true')
-        env:
-          NEED_WEALTH: ${{ needs.plan.outputs.wealth }}
-          NEED_PORTFOLIO: ${{ needs.plan.outputs.portfolio }}
-          BASELINE_RUN: ${{ needs.plan.outputs.baseline_run }}
-        run: |
-          set -euo pipefail
-          [[ "$BASELINE_RUN" =~ ^[0-9]+$ ]]
-          projects=()
-          [[ "$NEED_WEALTH" == true ]] || projects+=(wealth-calculator)
-          [[ "$NEED_PORTFOLIO" == true ]] || projects+=(portfolio)
-          python3 .github/scripts/pages_plan.py --restore previous-pages/artifact.tar --projects "${projects[@]}"
-      - name: Assemble and verify shared public release
+      - name: Assemble and verify portfolio-only public release
         if: github.event_name != 'pull_request'
         run: |
           cat > dist/index.html <<'HTML'
           <!doctype html>
-          <html lang="zh-CN">
+          <html lang="en">
           <head>
             <meta charset="utf-8">
             <meta name="viewport" content="width=device-width, initial-scale=1">
-            <title>AI 效率工具</title>
+            <title>Portfolio</title>
           </head>
           <body>
-            <main><h1>AI 效率工具</h1><a href="./wealth-calculator/">澳新复利计算器</a></main>
+            <main><h1>Portfolio</h1><a href="./portfolio/">View portfolio</a></main>
           </body>
           </html>
           HTML
-          python -c "from pathlib import Path; assert {x.name for x in Path('dist').iterdir()} == {'index.html','wealth-calculator','portfolio'}; assert not any(x.is_symlink() for x in Path('dist').rglob('*'))"
+          python -c "from pathlib import Path; assert {x.name for x in Path('dist').iterdir()} == {'index.html','portfolio'}; assert not any(x.is_symlink() for x in Path('dist').rglob('*'))"
       - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4
         if: github.event_name != 'pull_request'
         with:
@@ -260,9 +91,9 @@ jobs:
           retention-days: 14
 
   deploy:
-    name: Deploy / ${{ needs.plan.outputs.revision }}
-    needs: [plan, package]
-    if: ${{ github.repository_id == '1493607562' && vars.PAGES_CONTENT_READY == 'true' && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.needed == 'true' && needs.package.result == 'success' && github.ref == 'refs/heads/master' && github.event_name != 'pull_request' }}
+    name: Deploy portfolio
+    needs: package
+    if: ${{ github.repository_id == '1493607562' && vars.PAGES_CONTENT_READY == 'true' && !cancelled() && needs.package.result == 'success' && github.ref == 'refs/heads/master' && github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

@@ -53,7 +53,7 @@ WEALTH_BROWSER=webkit WEALTH_MOBILE=1 node --test --test-concurrency=1 tools/wea
 Use Node 24 and Playwright 1.58 as pinned in CI. Real iOS device validation remains separate from emulated WebKit.
 
 ## Release workflow
-Tax refresh (scheduled/manual; validate official snapshot before persisting) → change selection from last successful deployment → stage immutable assets → L1 → L2 → L3 → shared package verification → deploy Pages only after every required check passes. PRs validate but do not deploy. No private input or test fixture in public artifacts. No external chart dependencies. Keep the compressed worker below the existing byte budget.
+Wealth-only changes or manual retry → refresh official tax tables when available → stage immutable assets → L1 → L2 → L3 → upload tested static assets → protected private Oracle deployment only after every required check passes. PRs validate but do not deploy. No private input or test fixture in release artifacts. No external chart dependencies. Keep the compressed worker below the existing byte budget.
 
 The former overview page is retired; its old URL is a compatibility alias for asset comparison, including offline navigation. No navigation tab links to it.
 
@@ -123,4 +123,4 @@ Selected route regression: each A/B/C/D selection updates the solid line, dashed
 - Unit: `expense-model.test.mjs` verifies independently calculated net totals, refunded expenses, current-rate currency conversion, inflation adjustment, missing exchange rates and unknown dates.
 - Component/integration: `python3 -m unittest discover -s tools/wealth-calculator/akahu-service -p 'test_*.py'` verifies merged accounts, source permissions/data status, Auckland calendar boundaries, duplicate and transfer handling, pagination, failure, and a real local HTTP service with no-store and same-origin enforcement.
 - E2E: `expense.browser.test.mjs` tests actual nav, category drill-down, changing calendar year/currency, failure handling, mobile layout, and no transaction persistence. Mock data is synthetic; actual Akahu API connectivity is a separate private deployment acceptance.
-- Only versioned public static code is packaged. The bank report itself, tokens and account identifiers never enter the Pages artifact or service-worker cache.
+- Only versioned public static code is packaged. The bank report itself, tokens and account identifiers never enter the tested release artifact or service-worker cache.
