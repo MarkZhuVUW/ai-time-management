@@ -74,6 +74,7 @@ class StrategyRunner:
     def _run(self):
         while not self._stop.is_set():
             self._wake.clear()
+            if self._stop.is_set():break
             delay=self.interval
             try:
                 self.run_once()
@@ -84,6 +85,7 @@ class StrategyRunner:
                 # Explicit owner resume still runs immediately, outside this loop.
                 if getattr(error,"code",None)=="gateway_api_read_only":
                     delay=max(delay,120)
+            if self._stop.is_set():break
             self._wake.wait(delay)
 
     def reconcile(self):
