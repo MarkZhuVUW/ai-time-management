@@ -157,14 +157,14 @@ if(typeof document!=="undefined"){
   if(next===undefined&&event.key!=="Escape")return;
   event.preventDefault();if(next===undefined)clear(data);else select(data,next,true);
  });
- // Pointer inspection is transient. Keyboard focus can itself cause an
- // asynchronous browser scroll, so keep that readout anchored until blur,
- // Escape, or the focused chart actually leaves the viewport.
+ // Keep a visible selection anchored through delayed viewport/scroll events.
+ // Outside taps, pointer cancellation, mouse-out, Escape or leaving the
+ // viewport dismiss it; keyboard selection additionally follows focus.
  function viewportChanged(){
   if(!visible)return;
   const {svg,points,keyboard}=visible,r=svg.getBoundingClientRect(),v=window.visualViewport;
   const left=v?.offsetLeft??0,top=v?.offsetTop??0,right=left+(v?.width??innerWidth),bottom=top+(v?.height??innerHeight);
-  if(!keyboard||document.activeElement!==svg||!svg.isConnected||r.bottom<=top||r.top>=bottom||r.right<=left||r.left>=right){clear();return;}
+  if((keyboard&&document.activeElement!==svg)||!svg.isConnected||r.bottom<=top||r.top>=bottom||r.right<=left||r.left>=right){clear();return;}
   position(visible,points[Number(svg.getAttribute("aria-valuenow"))][0]);
  }
  window.addEventListener("scroll",viewportChanged,{passive:true,capture:true});

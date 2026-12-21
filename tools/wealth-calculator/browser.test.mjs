@@ -201,6 +201,10 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
   });
   assert.deepEqual(tipData.values,tipData.expected);
   assert.equal(tipData.inside,true);assert.equal(tipData.colors,4);assert.equal(tipData.units,1);
+  // WebKit may emit the previous keyboard/viewport scroll after a touch
+  // selection. Scrolling while the chart remains visible must not erase it.
+  await taxTrend.evaluate(()=>{window.dispatchEvent(new Event("scroll"));window.dispatchEvent(new Event("resize"));});
+  assert.equal(await tooltip.isVisible(),true);
   assert.equal(await taxTrend.locator(".plot-scrub-dots circle").count(),4);
   assert.equal(await taxTrend.locator(".plot-scrub-dots").getAttribute("visibility"),"visible");
   const tap = locator => locator.evaluate(el=>el.dispatchEvent(new PointerEvent("pointerdown",{bubbles:true,pointerType:"touch",pointerId:5})));
