@@ -312,11 +312,12 @@ jobs:
       github.repository_id == '1493607562' && vars.PRODUCTION_MIGRATED == 'true' && (!cancelled() && needs.deploy.result == 'success' && (needs.activate_broker_only.result == 'success' || needs.activate_broker_only.result == 'skipped') && (needs.refresh_bridge.result == 'success' || needs.refresh_bridge.result == 'skipped') && (needs.setup_https_check.result == 'success' || needs.setup_https_check.result == 'skipped') && github.ref == 'refs/heads/master')
     name: Production Playwright read-only acceptance
     needs: [deploy, activate_broker_only, refresh_bridge, setup_https_check]
-    # Only an explicit, successful operator maintenance run may use its private route.
-    environment: ${{ needs.refresh_bridge.result == 'success' && 'rad-operator' || (vars.RAD_LIVE_CHECK_RUNNER != '' && needs.setup_https_check.result != 'success') && 'rad-live-check' || 'rad-deploy' }}
+    # A staged JAR does not restart Gateway; use the ordinary restricted HTTPS route.
+    # Only an explicit, successful restarting operator run uses the attended route.
+    environment: ${{ (needs.refresh_bridge.result == 'success' && github.event_name == 'workflow_dispatch' && inputs.refresh_bridge) && 'rad-operator' || (vars.RAD_LIVE_CHECK_RUNNER != '' && needs.setup_https_check.result != 'success') && 'rad-live-check' || 'rad-deploy' }}
     # A designated private runner must resolve the existing TLS name through
     # the owner's private network. It gets no deploy or operator credentials.
-    runs-on: ${{ (needs.refresh_bridge.result == 'success' || needs.setup_https_check.result == 'success') && 'ubuntu-latest' || vars.RAD_LIVE_CHECK_RUNNER || 'ubuntu-latest' }}
+    runs-on: ${{ ((needs.refresh_bridge.result == 'success' && github.event_name == 'workflow_dispatch' && inputs.refresh_bridge) || needs.setup_https_check.result == 'success') && 'ubuntu-latest' || vars.RAD_LIVE_CHECK_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -329,13 +330,13 @@ jobs:
         run: |
           python -m pip install 'playwright==1.62.0'
           # Dedicated runners provide their own OS dependencies.
-          if [ "${{ needs.refresh_bridge.result != 'success' && needs.setup_https_check.result != 'success' && vars.RAD_LIVE_CHECK_RUNNER != '' }}" = true ]; then
+          if [ "${{ !(needs.refresh_bridge.result == 'success' && github.event_name == 'workflow_dispatch' && inputs.refresh_bridge) && needs.setup_https_check.result != 'success' && vars.RAD_LIVE_CHECK_RUNNER != '' }}" = true ]; then
             python -m playwright install chromium
           else
             python -m playwright install --with-deps chromium
           fi
       - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
-        if: needs.refresh_bridge.result == 'success' || needs.setup_https_check.result == 'success' || vars.RAD_LIVE_CHECK_RUNNER == ''
+        if: (needs.refresh_bridge.result == 'success' && github.event_name == 'workflow_dispatch' && inputs.refresh_bridge) || needs.setup_https_check.result == 'success' || vars.RAD_LIVE_CHECK_RUNNER == ''
         with:
           oauth-client-id: ${{ secrets.RAD_TS_OAUTH_CLIENT_ID }}
           oauth-secret: ${{ secrets.RAD_TS_OAUTH_SECRET }}
@@ -343,7 +344,7 @@ jobs:
           log-mode: quiet
           use-cache: false
       - name: Verify production over the attended private connection
-        if: needs.refresh_bridge.result == 'success'
+        if: (needs.refresh_bridge.result == 'success' && github.event_name == 'workflow_dispatch' && inputs.refresh_bridge)
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
           RAD_DEPLOY_HOST: ${{ secrets.RAD_DEPLOY_HOST }}
@@ -357,7 +358,7 @@ jobs:
           RAD_TURNSTILE_SITEKEY: ${{ secrets.RAD_TURNSTILE_SITEKEY }}
         run: bash .github/scripts/private-run.sh python tools/ibkr-trader/deploy/private_acceptance.py
       - name: Verify production via restricted HTTPS-only CI relay
-        if: needs.refresh_bridge.result != 'success' && (needs.setup_https_check.result == 'success' || vars.RAD_LIVE_CHECK_RUNNER == '')
+        if: ${{ !(needs.refresh_bridge.result == 'success' && github.event_name == 'workflow_dispatch' && inputs.refresh_bridge) && (needs.setup_https_check.result == 'success' || vars.RAD_LIVE_CHECK_RUNNER == '') }}
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
           RAD_DEPLOY_HOST: ${{ secrets.RAD_DEPLOY_HOST }}
@@ -369,7 +370,7 @@ jobs:
           RAD_TURNSTILE_SITEKEY: ${{ secrets.RAD_TURNSTILE_SITEKEY }}
         run: bash .github/scripts/private-run.sh python tools/ibkr-trader/deploy/private_acceptance.py --ci
       - name: Verify real website, account, polling, history and public indices
-        if: needs.refresh_bridge.result != 'success' && needs.setup_https_check.result != 'success' && vars.RAD_LIVE_CHECK_RUNNER != ''
+        if: ${{ !(needs.refresh_bridge.result == 'success' && github.event_name == 'workflow_dispatch' && inputs.refresh_bridge) && needs.setup_https_check.result != 'success' && vars.RAD_LIVE_CHECK_RUNNER != '' }}
         env:
           RAD_CHECK_PRIVATE_ROUTE: ${{ vars.RAD_LIVE_CHECK_RUNNER != '' }}
           RAD_OCI_PUBLIC_HOST: ${{ secrets.RAD_OCI_PUBLIC_HOST }}
