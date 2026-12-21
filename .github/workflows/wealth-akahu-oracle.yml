@@ -18,6 +18,10 @@ on:
         description: Read-only validation of the existing private reverse-proxy candidate, no deployment
         type: boolean
         default: false
+      cleanup_arm:
+        description: Remove only the obsolete Wealth service and Akahu credentials from the ARM relay, after verifying the edge works
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: read
@@ -26,7 +30,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   gate:
-    if: github.repository_id == '1493607562' && github.ref == 'refs/heads/master' && (github.event_name == 'push' || !inputs.diagnose)
+    if: github.repository_id == '1493607562' && github.ref == 'refs/heads/master' && (github.event_name == 'push' || (!inputs.diagnose && !inputs.cleanup_arm))
     runs-on: ubuntu-latest
     timeout-minutes: 22
     outputs:
@@ -138,7 +142,7 @@ jobs:
           WEALTH_STAGE: dist/wealth-calculator
         run: bash .github/scripts/private-run.sh python3 tools/wealth-calculator/akahu-service/deploy.py
   diagnose:
-    if: github.repository_id == '1493607562' && github.ref == 'refs/heads/master' && github.event_name == 'workflow_dispatch' && inputs.diagnose
+    if: github.repository_id == '1493607562' && github.ref == 'refs/heads/master' && github.event_name == 'workflow_dispatch' && inputs.diagnose && !inputs.cleanup_arm
     runs-on: ubuntu-latest
     timeout-minutes: 6
     environment: rad-operator
@@ -216,3 +220,90 @@ jobs:
               raise SystemExit(result.returncode if 40<=result.returncode<=51 else 0 if result.returncode==0 else 52)
           PY
           bash .github/scripts/private-run.sh python3 "$RUNNER_TEMP/wealth-diagnose.py"
+  cleanup_arm:
+    if: github.repository_id == '1493607562' && github.ref == 'refs/heads/master' && github.event_name == 'workflow_dispatch' && inputs.cleanup_arm
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    environment: rad-operator
+    concurrency:
+      group: rad-trader-oracle-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
+        with:
+          oauth-client-id: ${{ secrets.RAD_TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.RAD_TS_OAUTH_SECRET }}
+          tags: tag:rad-deploy
+          log-mode: quiet
+          use-cache: false
+      - name: Verify live edge then retire only obsolete ARM Wealth service
+        env:
+          RAD_DEPLOY_HOST: ${{ secrets.RAD_DEPLOY_HOST }}
+          RAD_DEPLOY_JUMP_HOST: ${{ secrets.RAD_DEPLOY_JUMP_HOST }}
+          RAD_DEPLOY_SSH_KEY: ${{ secrets.RAD_DEPLOY_SSH_KEY }}
+          RAD_DEPLOY_KNOWN_HOSTS: ${{ secrets.RAD_DEPLOY_KNOWN_HOSTS }}
+          RAD_OCI_ADMIN_SSH_KEY: ${{ secrets.RAD_OCI_ADMIN_SSH_KEY }}
+          RAD_OCI_PUBLIC_HOST: ${{ secrets.RAD_OCI_PUBLIC_HOST }}
+        run: |
+          cat > "$RUNNER_TEMP/wealth-cleanup-arm.py" <<'PY'
+          import hashlib,ipaddress,os,subprocess,sys,tempfile
+          from pathlib import Path
+          sys.path.insert(0,str(Path.cwd()/"tools/ibkr-trader/deploy"))
+          from ssh_transport import private_target,proxy_options
+          target,jump=private_target(os.environ["RAD_DEPLOY_HOST"],os.environ["RAD_DEPLOY_JUMP_HOST"])
+          public=ipaddress.IPv4Address(os.environ["RAD_OCI_PUBLIC_HOST"])
+          if not public.is_global or not jump:raise SystemExit(60)
+          host="rad-trader."+str(public).replace(".","-")+".sslip.io"
+          rootcode=Path("tools/wealth-calculator/akahu-service/remote_install.py")
+          code=rootcode.read_text()
+          sourcehash=hashlib.sha256(rootcode.with_name("expense_service.py").read_bytes()).hexdigest()
+          unithash=hashlib.sha256(rootcode.with_name("wealth-akahu.service").read_bytes()).hexdigest()
+          cleanup=r"""
+          import hashlib
+          try:
+              # Confirm the working WARP HTTPS relay and edge response first.
+              host=__HOST__
+              existing_health(host,address=ALIASED)
+              year=datetime.now(ZoneInfo("Pacific/Auckland")).year
+              verify_report(*tls_get(host,f"/wealth-calculator/api/expenses?year={year}"),year)
+              if subprocess.run(["systemctl","is-active","--quiet","caddy.service"],check=False).returncode==0:raise ValueError("This is the active TLS edge, not ARM")
+              if "WEALTH AKAHU OWNER ONLY" in CADDY.read_text(): raise ValueError("Unexpected ARM proxy configuration; refuse mutation")
+              unit=Path("/etc/systemd/system/wealth-akahu.service")
+              src=BASE/"expense_service.py"
+              site=BASE/"site"
+              creds=CRED
+              for path,digest in ((unit,__UNIT_HASH__),(src,__SOURCE_HASH__)):
+                  if path.is_symlink() or path.exists() and hashlib.sha256(path.read_bytes()).hexdigest()!=digest:
+                      raise ValueError("Unexpected service files")
+              if creds.is_symlink() or creds.exists() and (creds.stat().st_uid!=0 or (creds.stat().st_mode&0o777)!=0o600):
+                  raise ValueError("Unexpected credential path")
+              if site.exists() and (not site.is_symlink() or not site.resolve().is_relative_to(BASE/"releases")):
+                  raise ValueError("Unexpected site path")
+              if unit.exists():
+                  run("systemctl","stop",SERVICE)
+                  subprocess.run(["systemctl","disable",SERVICE],capture_output=True,check=False)
+              if run("/usr/bin/ss","-Hln","-t","sport = :8098").strip():
+                  raise ValueError("Unexpected residual listener")
+              # These files belong exclusively to the earlier failed attempt; the
+              # edge has been verified already. Do not touch any broker files.
+              for path in (creds,src,unit,site):path.unlink(missing_ok=True)
+              run("systemctl","daemon-reload")
+              if creds.exists() or unit.exists():raise ValueError("Cleanup incomplete")
+              verify_report(*tls_get(host,f"/wealth-calculator/api/expenses?year={year}"),year)
+          except Exception:raise SystemExit(61) from None
+          """
+          code+="\n"+cleanup.replace("__HOST__",repr(host)).replace("__UNIT_HASH__",repr(unithash)).replace("__SOURCE_HASH__",repr(sourcehash))
+          with tempfile.TemporaryDirectory() as folder:
+              root=Path(folder)
+              key,known=root/"operator",root/"known_hosts"
+              key.touch(mode=0o600);key.write_text(os.environ["RAD_OCI_ADMIN_SSH_KEY"].rstrip()+"\n")
+              known.touch(mode=0o600);known.write_text(os.environ["RAD_DEPLOY_KNOWN_HOSTS"])
+              options=proxy_options(root,target,jump,key,known,os.environ["RAD_DEPLOY_SSH_KEY"])
+              command=["ssh",*options,"-i",str(key),"-o","BatchMode=yes","-o","IdentitiesOnly=yes","-o","StrictHostKeyChecking=yes","-o","UserKnownHostsFile="+str(known),"-o","ConnectTimeout=15","ubuntu@"+target,"sudo -n python3 -"]
+              result=subprocess.run(command,input=code.encode(),capture_output=True,timeout=120)
+              raise SystemExit(result.returncode if result.returncode in (0,61) else 62)
+          PY
+          bash .github/scripts/private-run.sh python3 "$RUNNER_TEMP/wealth-cleanup-arm.py"
