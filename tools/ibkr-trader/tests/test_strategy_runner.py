@@ -3,6 +3,7 @@ from pathlib import Path
 import tempfile
 import time
 import unittest
+from unittest.mock import Mock, patch
 from types import SimpleNamespace
 
 from rad.risk import Rejected
@@ -319,6 +320,25 @@ class StrategyRunnerTests(unittest.TestCase):
         self.store.set_global_halt(self.scope, True)
         state = self.runner.set_global_halt(False, "RESUME PAPER STRATEGIES")
         self.assertFalse(state["global_halt"])
+
+    def test_explicit_paper_resume_recovers_readonly_only_after_real_reconciliation(self):
+        from rad.tws import failure
+        denial=failure("gateway_api_read_only","native readonly")
+        self.store.set_global_halt(self.scope,True)
+        self.broker.configure_paper_api=Mock(return_value=True)
+        with patch.object(self.runner,"reconcile",side_effect=[denial,True]),patch.object(self.runner,"verify_all",return_value=True):
+            self.assertFalse(self.runner.set_global_halt(False,"RESUME PAPER STRATEGIES")["global_halt"])
+        self.broker.configure_paper_api.assert_called_once()
+        self.store.set_global_halt(self.scope,True)
+        self.broker.configure_paper_api.reset_mock()
+        with patch.object(self.runner,"reconcile",side_effect=denial):
+            with self.assertRaises(Rejected):self.runner.set_global_halt(False,"bad")
+            with self.assertRaises(Rejected):self.runner.set_global_halt(True)
+        self.broker.configure_paper_api.assert_not_called()
+        with patch.object(self.runner,"reconcile",side_effect=[denial,denial]):
+            with self.assertRaises(Rejected):self.runner.set_global_halt(False,"RESUME PAPER STRATEGIES")
+        self.assertTrue(self.store.control_state(self.scope)["global_halt"])
+        self.broker.configure_paper_api.assert_called_once()
 
     def test_transition_enable_pause_resume_halt(self):
         self.runner.transition_strategy(self.strategy["id"], "DISABLE")

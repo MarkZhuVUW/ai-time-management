@@ -9,7 +9,7 @@ WORKFLOW = ".github/workflows/rad-trader-ci.yml"
 
 
 def classify(paths):
-    frontend = backend = shared = release = controller = False
+    frontend = backend = shared = release = controller = bridge = False
     for path in paths:
         if path == WORKFLOW:
             shared = release = True
@@ -17,6 +17,8 @@ def classify(paths):
         if not path.startswith(PROJECT):
             continue
         name = path[len(PROJECT):]
+        if name.startswith("deploy/gateway-login/src/"):
+            bridge = True
         if name in {"deploy/activate_broker_only.py", "deploy/tenant_supervisor.py", "deploy/bootstrap_tenants.py"}:
             controller = True
         if name in {"README.md", "PROGRESS.md", "ROADMAP.md", "TRADING_STRATEGIES_ROADMAP.md", "AGENTS.md", "deploy/README.md", ".gitignore"}:
@@ -39,7 +41,7 @@ def classify(paths):
     if shared:
         frontend = backend = True
     return {"frontend": frontend, "backend": backend, "shared": shared,
-            "verify": frontend or backend, "release": release, "controller": controller}
+            "verify": frontend or backend, "release": release, "controller": controller, "bridge": bridge}
 
 
 def full():

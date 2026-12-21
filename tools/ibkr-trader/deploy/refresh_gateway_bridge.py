@@ -29,7 +29,10 @@ def main():
     host, jump = private_target(os.environ["RAD_DEPLOY_HOST"], os.environ.get("RAD_DEPLOY_JUMP_HOST"))
     # Only the fixed host-side installer and this run's JAR cross the transport.
     installer = Path(__file__).with_name("gateway_bridge_host.py")
+    defer=os.environ.get("RAD_GATEWAY_DEFER_RESTART","false")
+    if defer not in {"true","false"}:raise ValueError("Invalid bridge maintenance mode")
     payload = json.dumps({
+        **({"defer_restart":True} if defer=="true" else {}),
         "installer": base64.b64encode(installer.read_bytes()).decode("ascii"),
         "encoded": base64.b64encode(raw).decode("ascii"), "revision": revision,
         "digest": hashlib.sha256(raw).hexdigest(),

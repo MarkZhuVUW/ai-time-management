@@ -1080,6 +1080,7 @@ function renderStrategies(){
     clear.addEventListener('click',()=>{
       if(!canChangeStrategy()||!account||Boolean(account.paper)!==(strategyMode==='PAPER'))return;
       $('strategy-resume-mode').textContent=strategyMode+' EXECUTION';
+      $('strategy-paper-api-note').hidden=strategyMode!=='PAPER';
       $('strategy-resume-phrase').textContent='RESUME '+strategyMode+' STRATEGIES';
       $('strategy-resume-input').value='';
       $('strategy-resume-dialog').showModal();

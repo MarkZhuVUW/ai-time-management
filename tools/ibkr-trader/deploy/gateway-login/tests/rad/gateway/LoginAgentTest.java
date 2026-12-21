@@ -53,6 +53,57 @@ public final class LoginAgentTest {
             "synthetic paper mode submitted");
     }
 
+    static void paperSettingsTest() throws Exception {
+        final JCheckBox[] field = new JCheckBox[1];
+        final AtomicInteger applied = new AtomicInteger(), closed = new AtomicInteger(), navigated = new AtomicInteger();
+        LoginAgent.onUi(() -> {
+            for (Window window:Window.getWindows()) window.dispose();
+            LoginAgent.lastSubmitPaper=true;LoginAgent.paperSettingsApplied=false;LoginAgent.paperSettingsClosed=false;
+            JFrame live=new JFrame("U123 Trader Workstation Configuration"); live.setLayout(new FlowLayout());
+            JCheckBox liveField=new JCheckBox("Read-Only API",true);live.add(liveField);live.pack();live.setVisible(true);
+            check(LoginAgent.paperApiStep().equals("paper_api_pending") && liveField.isSelected(),"live config is untouched");
+            live.dispose();
+            JDialog warning = new JDialog((Frame)null,"IBKR Gateway",false);
+            warning.setLayout(new FlowLayout());
+            warning.add(new JLabel("<html>An API client is attempting to send a request that needs API write access.<br>To allow this and similar subsequent actions, please uncheck the 'Read-Only API' checkbox<br>under API/Settings in Global Configuration.</html>"));
+            JButton configure=new JButton("Configure API Settings");
+            configure.addActionListener(event -> {
+                navigated.incrementAndGet();warning.dispose();
+                JFrame config=new JFrame("DU123 Trader Workstation Configuration (Simulated Trading)");
+                config.setLayout(new FlowLayout());field[0]=new JCheckBox("Read-Only API",true);
+                JButton apply=new JButton("Apply"),ok=new JButton("OK");
+                apply.addActionListener(e -> applied.incrementAndGet());
+                ok.addActionListener(e -> {closed.incrementAndGet();config.dispose();});
+                config.add(field[0]);config.add(apply);config.add(ok);config.pack();config.setVisible(true);
+            });
+            warning.add(configure);warning.pack();warning.setVisible(true);
+            LoginAgent.lastSubmitPaper=false;
+            check(LoginAgent.paperApiStep().equals("paper_api_blocked") && navigated.get()==0,"live submission cannot navigate native warning");
+            LoginAgent.lastSubmitPaper=true;
+            check(LoginAgent.paperApiStep().equals("paper_api_pending"),"verified Paper warning queues native configuration");
+            return true;
+        });
+        LoginAgent.onUi(() -> {
+            check(navigated.get()==1 && field[0].isSelected(),"native warning opens exact Paper config");
+            check(LoginAgent.paperApiStep().equals("paper_api_pending"),"verified checked Paper checkbox queues one click");
+            return true;
+        });
+        LoginAgent.onUi(() -> {
+            check(!field[0].isSelected(),"Paper checkbox unchecked");
+            check(LoginAgent.paperApiStep().equals("paper_api_pending"),"apply queued");
+            return true;
+        });
+        LoginAgent.onUi(() -> {
+            check(applied.get()==1,"applied exactly once");
+            check(LoginAgent.paperApiStep().equals("paper_api_pending"),"close queued");
+            return true;
+        });
+        LoginAgent.onUi(() -> {
+            check(closed.get()==1 && LoginAgent.paperApiStep().equals("paper_api_ready"),"native settings closed after apply");
+            return true;
+        });
+    }
+
     public static void main(String[] ignored) throws Exception {
         try {
             EventQueue.invokeAndWait(() -> {
@@ -212,6 +263,7 @@ public final class LoginAgentTest {
                 check(LoginAgent.state().equals("login_rejected"), "inline rejection is recognised without exposing text");
                 for (Window window : Window.getWindows()) window.dispose();
             });
+            paperSettingsTest();
             check(LoginAgent.onUi(() -> EventQueue.isDispatchThread()), "mutations execute on Swing thread");
             System.out.println("Synthetic Swing: exact field transfer, one click, nonce, rate limit, wrong/ambiguous/disabled forms, explicit retry PASS");
             System.exit(0);

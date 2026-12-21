@@ -78,6 +78,19 @@ class BoundBroker:
         return self._strategy_broker().quote(conid)
     def orders(self):
         return self._strategy_broker().orders()
+    def configure_paper_api(self):
+        # Only a verified, explicitly opted-in Paper lease can call this.
+        # Hold the existing session/reset lock through the native operation.
+        with self.lock:
+            if not self.execution_enabled("PAPER") or not paper_account_id(self.account):
+                return False
+            broker=self._strategy_broker()
+            broker.ready()
+            if broker.history_identity()!=self.account or broker.paper is not True:
+                return False
+            configure=getattr(self.bridge,"configure_paper_api",None)
+            return bool(callable(configure) and configure())
+
     def strategy_trades(self):
         return self._strategy_broker().strategy_trades()
     def strategy_snapshot(self):

@@ -11,8 +11,12 @@ from .risk import Rejected
 from .eventlog import event
 
 STATES = {"login_ready", "awaiting_confirmation", "login_rejected", "unsupported_layout",
-          "window_starting", "rate_limited", "invalid_request"}
+          "window_starting", "rate_limited", "invalid_request",
+          "paper_api_ready", "paper_api_pending", "paper_api_blocked"}
 MESSAGES = {
+    "paper_api_ready": "模拟盘 API 原生配置已处理，正在核实券商订单权限。",
+    "paper_api_pending": "正在处理模拟盘 API 原生配置。",
+    "paper_api_blocked": "Gateway 原生设置未能安全核实；全局停止保持启用。",
     "login_ready": "填写 IBKR 账号密码后连接，随后在手机 App 批准验证。",
     "awaiting_confirmation": "正在等待 IBKR 确认连接。",
     "login_rejected": "IBKR 未接受本次登录，请检查账号密码后手动重试。",
@@ -67,6 +71,24 @@ class GatewayLogin:
         except (OSError,ValueError,UnicodeError) as exc:
             event("bridge_error",stage="status",error_type=type(exc).__name__)
             return response("unavailable")
+
+    def configure_paper_api(self):
+        # Private bridge, one bounded native step per round trip. The caller
+        # holds the bound account lock and re-verifies SDK permissions after.
+        if not self.lock.acquire(blocking=False):return False
+        try:
+            deadline=time.monotonic()+18
+            for _ in range(12):
+                if time.monotonic()>=deadline:return False
+                result=self.exchange("PAPER_API_SETTINGS")
+                if result["state"]=="paper_api_ready":return True
+                if result["state"]!="paper_api_pending":return False
+                time.sleep(.35)
+            return False
+        except (OSError,ValueError,UnicodeError):
+            return False
+        finally:
+            self.lock.release()
 
     def login(self, body):
         if set(body) not in ({"attempt_id", "username", "password"},

@@ -83,6 +83,29 @@ class GatewayLoginTests(unittest.TestCase):
                 self.assertEqual(GatewayLogin().status()['state'],expected)
             thread.join()
 
+    def test_paper_native_configuration_is_bounded_and_only_accepts_exact_success(self):
+        login=GatewayLogin()
+        with patch.object(login,"exchange",side_effect=[response("paper_api_pending"),response("paper_api_ready")]) as call, patch("rad.gateway_login.time.sleep"):
+            self.assertTrue(login.configure_paper_api())
+            self.assertEqual([c.args for c in call.call_args_list],[("PAPER_API_SETTINGS",)]*2)
+        for state in ("invalid_request","paper_api_blocked","login_ready"):
+            with patch.object(login,"exchange",return_value=response(state)) as call:
+                self.assertFalse(login.configure_paper_api())
+                call.assert_called_once()
+        with patch.object(login,"exchange",return_value=response("paper_api_pending")) as call, patch("rad.gateway_login.time.sleep"):
+            self.assertFalse(login.configure_paper_api())
+            self.assertEqual(call.call_count,12)
+        with patch.object(login,"exchange",side_effect=OSError("private")):
+            self.assertFalse(login.configure_paper_api())
+        login.lock.acquire()
+        try:
+            with patch.object(login,"exchange") as call:
+                self.assertFalse(login.configure_paper_api())
+                call.assert_not_called()
+        finally:login.lock.release()
+        with patch("rad.gateway_login.time.monotonic",side_effect=[0,19]):
+            self.assertFalse(login.configure_paper_api())
+
     def test_unavailable_service_returns_no_details(self):
         with patch('rad.gateway_login.socket.socket',side_effect=OSError('sensitive diagnostic')):
             result=GatewayLogin().status()

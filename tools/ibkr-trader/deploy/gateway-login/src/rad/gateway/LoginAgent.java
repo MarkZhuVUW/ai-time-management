@@ -22,6 +22,8 @@ public final class LoginAgent {
     static long lastSubmit = 0;
     static boolean lastSubmitPaper = false;
     static boolean paperWarningAcknowledged = false;
+    static boolean paperSettingsApplied = false;
+    static boolean paperSettingsClosed = false;
     static final ArrayDeque<Long> attempts = new ArrayDeque<>();
     static final Set<String> loginLabels = Set.of("Login", "Log In");
     // Paper forms label the submit "Paper Log In" on current Gateway builds;
@@ -75,6 +77,7 @@ public final class LoginAgent {
         String command = field(channel, deadline);
         String result;
         if (command.equals("STATUS")) result = onUi(() -> state());
+        else if (command.equals("PAPER_API_SETTINGS")) result = onUi(LoginAgent::paperApiStep);
         else if (command.equals("LOGIN") || command.equals("LOGIN_PAPER")) {
             String id = field(channel, deadline), user = field(channel, deadline), password = field(channel, deadline);
             boolean paper = command.equals("LOGIN_PAPER");
@@ -211,6 +214,105 @@ public final class LoginAgent {
         return true;
     }
 
+
+    // Called only after the private application verifies this is an
+    // opted-in Paper SDK session and the owner explicitly requests resume.
+    // Navigation and clicks use visible native controls, never IBKR internals.
+    static boolean paperSettingsTitle(Window window) {
+        return warningTitle(window).matches("(DU|DUR)[0-9]+ Trader Workstation Configuration \\(Simulated Trading\\)");
+    }
+
+    static boolean readOnlyWarning(Window window) {
+        if (!window.isShowing() || !Set.of("IBKR Gateway", "IB Gateway").contains(warningTitle(window))) return false;
+        StringBuilder text = new StringBuilder();
+        for (Component c : visibleComponents(window)) {
+            if (c instanceof JLabel label && label.getText() != null) text.append(' ').append(label.getText());
+            else if (c instanceof javax.swing.text.JTextComponent area &&
+                     !(area instanceof JTextField) && !area.isEditable()) text.append(' ').append(area.getText());
+        }
+        String normalized = text.toString().replaceAll("<[^>]*>", " ").replaceAll("\\s+", " ")
+            .toLowerCase(Locale.ROOT);
+        return normalized.contains("an api client is attempting to send a request that needs api write access")
+            && normalized.contains("read-only api") && normalized.contains("api/settings in global configuration");
+    }
+
+    static String queuePaperClick(AbstractButton b) {
+        if (b == null || !b.isEnabled() || !b.isShowing()) return "paper_api_blocked";
+        // A modal dialog may start a nested Swing event loop. Return before
+        // dispatching the click; the next request inspects the resulting UI.
+        EventQueue.invokeLater(() -> { if (b.isShowing() && b.isEnabled()) b.doClick(0); });
+        return "paper_api_pending";
+    }
+
+    static boolean selectApiSettings(Window config) {
+        List<JTree> trees = visibleComponents(config).stream().filter(JTree.class::isInstance)
+            .map(JTree.class::cast).toList();
+        if (trees.size()!=1) return false;
+        JTree tree = trees.get(0);
+        javax.swing.tree.TreeModel model = tree.getModel();
+        Object root = model.getRoot();
+        if (root == null || !"Configuration".equals(root.toString())) return false;
+        List<javax.swing.tree.TreePath> paths = new ArrayList<>();
+        for (int i=0; i<model.getChildCount(root); i++) {
+            Object api=model.getChild(root,i);
+            if (!"API".equals(api.toString())) continue;
+            for (int j=0; j<model.getChildCount(api); j++) {
+                Object settings=model.getChild(api,j);
+                if ("Settings".equals(settings.toString()))
+                    paths.add(new javax.swing.tree.TreePath(new Object[]{root,api,settings}));
+            }
+        }
+        if (paths.size()!=1) return false;
+        tree.expandPath(paths.get(0).getParentPath());
+        tree.setSelectionPath(paths.get(0)); tree.scrollPathToVisible(paths.get(0));
+        return true;
+    }
+
+    static String paperApiStep() {
+        if (!lastSubmitPaper || loginWindow() != null) return "paper_api_blocked";
+        List<Window> configs = Arrays.stream(Window.getWindows()).filter(Window::isShowing)
+            .filter(LoginAgent::paperSettingsTitle).toList();
+        if (configs.size()>1) return "paper_api_blocked";
+        Window config = configs.isEmpty() ? null : configs.get(0);
+        AbstractButton setting = config == null ? null : button(visibleComponents(config), Set.of("Read-Only API"));
+        List<Window> warnings = Arrays.stream(Window.getWindows()).filter(LoginAgent::readOnlyWarning).toList();
+        if (warnings.size()>1) return "paper_api_blocked";
+        if (warnings.size()==1) {
+            paperSettingsClosed=false;
+            // Existing settings page: dismiss only this verified broker warning.
+            return queuePaperClick(button(visibleComponents(warnings.get(0)),
+                Set.of(setting instanceof JCheckBox ? "Close" : "Configure API Settings")));
+        }
+        if (config == null) {
+            if (paperSettingsApplied && paperSettingsClosed) return "paper_api_ready";
+            return "paper_api_pending";
+        }
+        if (!(setting instanceof JCheckBox checkbox)) {
+            return selectApiSettings(config) ? "paper_api_pending" : "paper_api_blocked";
+        }
+        if (checkbox.isSelected()) {
+            paperSettingsApplied=false;paperSettingsClosed=false;
+            if (!checkbox.isEnabled()) return "paper_api_blocked";
+            EventQueue.invokeLater(() -> {
+                if (checkbox.isShowing() && checkbox.isEnabled() && checkbox.isSelected()
+                    && paperSettingsTitle(SwingUtilities.getWindowAncestor(checkbox))) checkbox.doClick(0);
+            });
+            return "paper_api_pending";
+        }
+        // Never touch another setting. Apply the unchecked native option,
+        // then close; the SDK must independently verify the order window.
+        if (!paperSettingsApplied) {
+            AbstractButton apply=button(visibleComponents(config),Set.of("Apply"));
+            if (apply==null) return "paper_api_blocked";
+            paperSettingsApplied=true;
+            if (apply.isEnabled()) return queuePaperClick(apply);
+        }
+        AbstractButton ok=button(visibleComponents(config),Set.of("OK"));
+        if (ok==null || !ok.isEnabled()) return "paper_api_blocked";
+        paperSettingsClosed=true;
+        return queuePaperClick(ok);
+    }
+
     static String state() {
         if (rejection() != null) return "login_rejected";
         if (acknowledgePaperWarning()) return "awaiting_confirmation";
@@ -296,7 +398,7 @@ public final class LoginAgent {
         }
         // Dedupe before the actual action; a lost response is never a new login.
         lastId = id; lastSubmit = now; lastSubmitPaper = paper;
-        paperWarningAcknowledged = false; attempts.addLast(now);
+        paperWarningAcknowledged = false; paperSettingsApplied = false; paperSettingsClosed = false; attempts.addLast(now);
         submit.doClick(0);
         return "awaiting_confirmation";
     }

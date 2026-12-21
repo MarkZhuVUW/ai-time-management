@@ -15,12 +15,12 @@ import refresh_gateway_bridge as client
 SHA = "a"*40
 
 
-def jar(revision=SHA, paper=True):
+def jar(revision=SHA, paper=True, settings=False):
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer,"w") as archive:
         archive.writestr("META-INF/MANIFEST.MF",
                          "Premain-Class: rad.gateway.LoginAgent\nRad-Source-Revision: "+revision+"\n")
-        archive.writestr("rad/gateway/LoginAgent.class", b"LOGIN_PAPER" if paper else b"LOGIN")
+        archive.writestr("rad/gateway/LoginAgent.class", (b"LOGIN_PAPER" if paper else b"LOGIN")+(b"PAPER_API_SETTINGS" if settings else b""))
     return buffer.getvalue()
 
 
@@ -68,6 +68,22 @@ class BridgeUpdateTests(unittest.TestCase):
         host.OPTIONS.write_text("")
         with self.assertRaises(ValueError):
             host.refresh(self.raw,SHA,self.digest)
+        self.restart.assert_not_called()
+
+    def test_stage_verified_paper_bridge_without_interrupting_running_session(self):
+        raw=jar(settings=True); digest=hashlib.sha256(raw).hexdigest()
+        host.CONFIG.write_text(json.dumps({"strategy_execution_enabled":True}))
+        host.refresh(raw,SHA,digest,defer_restart=True)
+        self.assertEqual(host.AGENT.read_bytes(),raw)
+        self.assertEqual(host.AGENT.with_suffix(".jar.previous").read_bytes(),b"existing")
+        self.restart.assert_not_called()
+        host.refresh(raw,SHA,digest,defer_restart=True)
+        self.assertEqual(host.AGENT.with_suffix(".jar.previous").read_bytes(),b"existing")
+        for flag in ("live_strategy_execution_enabled","live_enabled"):
+            host.CONFIG.write_text(json.dumps({flag:True}))
+            with self.assertRaises(ValueError):host.refresh(raw,SHA,digest,defer_restart=True)
+        host.CONFIG.write_text("{}")
+        with self.assertRaises(ValueError):host.refresh(self.raw,SHA,self.digest,defer_restart=True)
         self.restart.assert_not_called()
 
     def test_readiness_failure_rolls_back_and_remains_failed(self):

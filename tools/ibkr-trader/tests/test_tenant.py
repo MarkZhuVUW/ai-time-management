@@ -53,6 +53,31 @@ class TenantTests(unittest.TestCase):
         b.close()
         broker.close.assert_called_once()
         self.assertIsNone(b.account)
+    def test_paper_native_configuration_requires_verified_opted_in_paper_identity(self):
+        target,broker,bridge=fixture()
+        b=target.engine.broker
+        bridge.configure_paper_api.return_value=True
+        self.assertFalse(b.configure_paper_api())
+        b.account="DU123"; b.submitted=b.verified_session=True
+        broker.account="DU123"; broker.paper=True
+        broker.execution_enabled.return_value=True
+        broker.history_identity.return_value="DU123"
+        self.assertTrue(b.configure_paper_api())
+        bridge.configure_paper_api.assert_called_once()
+        bridge.configure_paper_api.reset_mock()
+        broker.history_identity.return_value="DU999"
+        self.assertFalse(b.configure_paper_api())
+        broker.history_identity.return_value="DU123";broker.execution_enabled.return_value=False
+        self.assertFalse(b.configure_paper_api())
+        broker.execution_enabled.return_value=True; b.reauth_required=True
+        self.assertFalse(b.configure_paper_api())
+        b.reauth_required=False; b.account="U123";broker.account="U123";broker.paper=False
+        self.assertFalse(b.configure_paper_api())
+        bridge.configure_paper_api.assert_not_called()
+        b.account="DU123";broker.account="DU123";broker.paper=True
+        bridge.configure_paper_api=None
+        self.assertFalse(b.configure_paper_api())
+
     def test_close_revokes_before_joining_strategy_worker_without_holding_broker_lock(self):
         target,broker,_=fixture()
         bound=target.engine.broker;bound.login({});bound.snapshot()

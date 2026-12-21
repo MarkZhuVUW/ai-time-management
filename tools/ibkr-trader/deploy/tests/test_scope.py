@@ -12,7 +12,7 @@ class ScopeTests(unittest.TestCase):
     def check(self, names, frontend, backend, shared, release):
         paths = [scope.PROJECT + name for name in names]
         self.assertEqual(scope.classify(paths), dict(frontend=frontend, backend=backend,
-            shared=shared, verify=frontend or backend, release=release, controller=False))
+            shared=shared, verify=frontend or backend, release=release, controller=False, bridge=False))
 
     def test_frontend_backend_and_both(self):
         self.check(["site/app.js", "site/style.css"], True, False, False, True)
@@ -36,6 +36,11 @@ class ScopeTests(unittest.TestCase):
             self.assertTrue(result["controller"])
             self.assertTrue(result["release"])
         self.assertFalse(scope.classify([scope.PROJECT + "rad/tws.py"])["controller"])
+
+    def test_only_native_bridge_source_requires_staging(self):
+        self.assertTrue(scope.classify([scope.PROJECT+"deploy/gateway-login/src/rad/gateway/LoginAgent.java"])["bridge"])
+        self.assertFalse(scope.classify([scope.PROJECT+"deploy/gateway-login/tests/rad/gateway/LoginAgentTest.java"])["bridge"])
+        self.assertFalse(scope.classify([scope.PROJECT+"rad/tws.py"])["bridge"])
 
     def test_manual_and_missing_baseline_are_full(self):
         self.assertEqual(scope.detect("workflow_dispatch", "refs/heads/master", "a/b", {}), scope.full())

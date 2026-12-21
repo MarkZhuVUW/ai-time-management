@@ -55,6 +55,7 @@ jobs:
       verify: ${{ steps.scope.outputs.verify }}
       release: ${{ steps.scope.outputs.release }}
       controller: ${{ steps.scope.outputs.controller }}
+      bridge: ${{ steps.scope.outputs.bridge }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
@@ -425,9 +426,9 @@ jobs:
 
   refresh_bridge:
     if: >-
-      github.repository_id == '1493607562' && vars.PRODUCTION_MIGRATED == 'true' && (!cancelled() && needs.verify.result == 'success' && needs.deploy.result == 'success' && github.ref == 'refs/heads/master' && github.event_name == 'workflow_dispatch' && inputs.refresh_bridge && !(inputs.bootstrap_host || inputs.setup_readonly || inputs.activate_broker_only || inputs.setup_private_tunnel))
-    name: Update only the installed Gateway login agent
-    needs: [verify, deploy]
+      github.repository_id == '1493607562' && vars.PRODUCTION_MIGRATED == 'true' && (!cancelled() && needs.verify.result == 'success' && needs.deploy.result == 'success' && github.ref == 'refs/heads/master' && ((github.event_name == 'push' && needs.scope.outputs.bridge == 'true') || (github.event_name == 'workflow_dispatch' && inputs.refresh_bridge && !(inputs.bootstrap_host || inputs.setup_readonly || inputs.activate_broker_only || inputs.setup_private_tunnel))))
+    name: Stage or explicitly refresh the tested Gateway login agent
+    needs: [scope, verify, deploy]
     environment: rad-operator
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -458,8 +459,9 @@ jobs:
           tags: tag:rad-deploy
           log-mode: quiet
           use-cache: false
-      - name: Replace the tested login agent and roll back on failed readiness
+      - name: Stage the tested agent, or refresh on explicit operator dispatch
         env:
+          RAD_GATEWAY_DEFER_RESTART: ${{ github.event_name == 'push' && 'true' || 'false' }}
           RAD_GATEWAY_AGENT_JAR: ${{ runner.temp }}/rad-agent/gateway-agent.jar
           RELEASE_SHA: ${{ github.sha }}
           RAD_DEPLOY_HOST: ${{ secrets.RAD_DEPLOY_HOST }}

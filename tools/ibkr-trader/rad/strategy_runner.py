@@ -42,6 +42,7 @@ class StrategyRunner:
         self.store, self.broker, self.scope, self.mode = store, broker, scope, mode
         self.clock, self.interval = clock, interval
         self._stop = threading.Event()
+        self._wake = threading.Event()
         self._thread = None
         self._reconciled = False
         self._lag_streak = 0
@@ -58,11 +59,13 @@ class StrategyRunner:
         if self._thread and self._thread.is_alive():
             return
         self._stop.clear()
+        self._wake.clear()
         self._thread = threading.Thread(target=self._run, name="strategy-runner", daemon=True)
         self._thread.start()
 
     def stop(self, timeout=15):
         self._stop.set()
+        self._wake.set()
         if self._thread:
             self._thread.join(timeout)
             if self._thread.is_alive():
@@ -70,12 +73,18 @@ class StrategyRunner:
 
     def _run(self):
         while not self._stop.is_set():
+            self._wake.clear()
+            delay=self.interval
             try:
                 self.run_once()
             except Exception as error:
                 from .eventlog import event
                 event("strategy_runner", outcome="tick_failed", error_type=type(error).__name__)
-            self._stop.wait(self.interval)
+                # Repeated native 321 requests pile up Gateway warning dialogs.
+                # Explicit owner resume still runs immediately, outside this loop.
+                if getattr(error,"code",None)=="gateway_api_read_only":
+                    delay=max(delay,120)
+            self._wake.wait(delay)
 
     def reconcile(self):
         try:
@@ -263,10 +272,25 @@ class StrategyRunner:
     def set_global_halt(self, halted, confirmation=None):
         with self.serialized():
             if not halted:
-                if not self.reconcile():
+                # Exact explicit Paper resume may restore only the native
+                # simulator setting wiped by a clean re-login. Never do this
+                # in background ticks, for Live, or with an invalid phrase.
+                try:
+                    healthy=self.reconcile()
+                except Rejected as error:
+                    configure=getattr(self.broker,"configure_paper_api",None)
+                    if (self.mode!="PAPER" or confirmation!="RESUME PAPER STRATEGIES"
+                            or getattr(error,"code",None)!="gateway_api_read_only"
+                            or not self.store.control_state(self.scope)["global_halt"]
+                            or not callable(configure) or configure() is not True):
+                        raise
+                    healthy=self.reconcile()
+                if not healthy:
                     raise Rejected("券商对账未完成，不能清除全局停止")
                 self.verify_all()
             state = self.store.set_global_halt(self.scope, halted, confirmation, mode=self.mode)
+            if not halted:
+                self._wake.set()
             if halted:
                 healthy = self.reconcile()
                 self.cancel_strategy_entries()
