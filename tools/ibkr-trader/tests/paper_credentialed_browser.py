@@ -6,6 +6,7 @@ is used. No broker order submission/cancellation is permitted. The app's
 production CAPTCHA remains unchanged (covered by separate production checks).
 """
 import argparse
+import hashlib
 import json
 import logging
 import os
@@ -30,6 +31,10 @@ from rad.tenant import ResidentPool, provision_slot, port_closed
 from rad.tws import TWSReader
 
 STAGE = "guard"
+# Stable x86_64 vendor release updated 2026-12-17. Independently obtained
+# identical bytes from both official IBKR download hosts before pinning.
+# This test-only pin does not update or restart the production ARM Gateway.
+PAPER_GATEWAY_SHA256 = "b542186e2d78aab1877de7164720b4c389c08f7115d31207d31e026f4cea3c51"
 
 
 def stage(value):
@@ -124,12 +129,20 @@ def install(destination):
     # Reuse exactly the independently reviewed vendor digest, not an arbitrary
     # third-party image, and never install with the credential in the environment.
     from deploy.install_ibapi import download
-    from deploy.setup_readonly_host import GATEWAY_URL, GATEWAY_SHA
+    from deploy.setup_readonly_host import GATEWAY_URL
     check("RAD_PAPER_ACCEPTANCE_CREDENTIALS" not in os.environ, "Setup must not receive credentials")
     destination.mkdir(mode=0o700)
     installer = destination / "gateway.sh"
     try:
-        download(GATEWAY_URL, GATEWAY_SHA, installer, 500 * 1024**2)
+        try:
+            download(GATEWAY_URL, PAPER_GATEWAY_SHA256, installer, 500 * 1024**2)
+        except RuntimeError:
+            if installer.is_file():
+                with installer.open("rb") as stream:
+                    print(json.dumps({"observed_vendor_sha256": hashlib.file_digest(stream, "sha256").hexdigest(),
+                                      "vendor_bytes": installer.stat().st_size}), flush=True)
+            raise
+        stage("vendor_digest_verified")
         subprocess.run(["bash", str(installer), "-q", "-dir", str(destination / "gateway")],
                        check=True, timeout=300, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         check((destination / "gateway/ibgateway").is_file(), "Pinned vendor install is missing")
