@@ -1,6 +1,9 @@
+import json
+import tempfile
 import unittest
+from pathlib import Path
 
-from audit.economics import evaluate, net_weekly_minutes
+from audit.economics import evaluate, load_scenarios, net_weekly_minutes
 
 
 class EconomicsTests(unittest.TestCase):
@@ -47,3 +50,19 @@ class EconomicsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_load_scenarios_requires_unmeasured_assumption_label(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "scenarios.json"
+            for payload in ({}, {"status": "measured", "candidates": []},
+                            {"status": None, "candidates": []}):
+                path.write_text(json.dumps(payload), encoding="utf-8")
+                with self.subTest(payload=payload), self.assertRaises(ValueError):
+                    load_scenarios(path)
+            path.write_text(json.dumps({
+                "status": "illustrative_assumptions_not_user_measurements",
+                "candidates": [self.c],
+            }), encoding="utf-8")
+            data, results = load_scenarios(path)
+            self.assertEqual(data["candidates"][0]["id"], "test")
+            self.assertEqual(results[0]["central_payback_weeks"], 6)

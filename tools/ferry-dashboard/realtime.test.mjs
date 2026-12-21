@@ -21,3 +21,25 @@ test('next six are ordered by predicted departure across both routes',()=>{
  assert.deepEqual(actual.map(r=>r.delta),[10,15,20,25,40,40]);
  assert.equal(actual.find(r=>r.tripId==='t').rt.depMinute,820);
 });
+
+test('epoch predictions win over delay and cross midnight into the next service day',()=>{
+ const late={...row,departure:'23:55',arrival:'23:59'};
+ // 2026-12-08T11:10Z is 2026-12-09 00:10 in Auckland (NZDT, UTC+13).
+ const depEpoch=Date.parse('2026-12-08T11:10:00Z')/1000;
+ const arrEpoch=Date.parse('2026-12-08T11:44:00Z')/1000;
+ const rt=feed({},[
+  {stop_sequence:1,departure:{time:depEpoch,delay:9999}},
+  {stop_sequence:2,arrival:{time:String(arrEpoch),delay:9999}},
+ ]);
+ assert.deepEqual(tripStatus(late,date,rt,now),{status:'live',depMinute:1450,arrMinute:1484,delay:15});
+});
+
+test('non-positive or invalid epoch falls back to delay; negative delay means early',()=>{
+ const rt=feed({},[
+  {stop_sequence:1,departure:{time:0,delay:-300}},
+  {stop_sequence:2,arrival:{time:'not-a-time',delay:-180}},
+ ]);
+ assert.deepEqual(tripStatus(row,date,rt,now),{status:'live',depMinute:780,arrMinute:817,delay:-5});
+ const noPrediction=feed({},[{stop_sequence:1,departure:{time:-5}}]);
+ assert.equal(tripStatus(row,date,noPrediction,now).status,'unknown');
+});

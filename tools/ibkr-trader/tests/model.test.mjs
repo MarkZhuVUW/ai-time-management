@@ -1,5 +1,5 @@
 import {test} from 'node:test';import assert from 'node:assert/strict';
-import {releaseChange,finite,range,gain,portfolioCurve,comparison,benchmarkNzd,benchmarkSummary,nearest,path,benchmarkNames,liveHistory,sortPositions,netLiqPercent,accountDailyPnl,positionCostReturn,calendarPeriods,calendarTotal,calendarMonth} from '../site/model.js';
+import {releaseChange,finite,range,gain,portfolioCurve,comparison,benchmarkNzd,benchmarkSummary,indexCurve,nearest,path,benchmarkNames,liveHistory,sortPositions,netLiqPercent,accountDailyPnl,positionCostReturn,calendarPeriods,calendarTotal,calendarMonth} from '../site/model.js';
 const p=[{date:'2025-12-31',value:'10000',deposits:'0'},{date:'2026-01-15',value:'12500',deposits:'2000'},{date:'2026-03-01',value:'13000',deposits:'2000'}];
 test('cash adjusted deposits withdrawals and nonpositive denominator',()=>{
  assert.equal(gain(p).amount,1000);assert.equal(gain(p).percent,1000/12000*100);
@@ -253,4 +253,14 @@ test('benchmark TWR prefers exact broker period, keeps confirmed dates and never
   assert.ok(Math.abs(summary.benchmark-20)<1e-9);
   assert.equal(curve.at(-1).twrSource,'mixed');
   assert.equal(benchmarkSummary(comparison(points,levels,[{...actual[0],start:'2025-12-31'}])).portfolioSource,'estimated');
+});
+
+test('index curve rebases to the first level and rejects unusable bases',()=>{
+ assert.deepEqual(indexCurve([{date:'2026-01-01',value:200},{date:'2026-02-01',value:250},{date:'2026-03-01',value:150}]),
+  [{date:'2026-01-01',value:0},{date:'2026-02-01',value:25},{date:'2026-03-01',value:-25}]);
+ assert.deepEqual(indexCurve([]),[]);
+ assert.deepEqual(indexCurve([{date:'2026-01-01',value:200}]),[]);
+ assert.deepEqual(indexCurve([{date:'2026-01-01',value:0},{date:'2026-02-01',value:10}]),[]);
+ assert.deepEqual(indexCurve([{date:'2026-01-01',value:-5},{date:'2026-02-01',value:10}]),[]);
+ assert.throws(()=>indexCurve([{date:'2026-01-01',value:'x'},{date:'2026-02-01',value:10}]));
 });
