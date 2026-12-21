@@ -1,6 +1,6 @@
 import { power, annualInflation } from "./model.mjs";
 import { ticks as axisTicks, stack, stackOffsetDiverging, area, arc, pie } from "./d3-charts.mjs";
-import { scrubPlot } from "./chart-interaction.mjs";
+import { scrubPlot, captureInspection, restoreInspection } from "./chart-interaction.mjs";
 import { signedColor, seriesColor, plotColors } from "./chart-colors.mjs";
 export { scrubPlot };
 
@@ -89,6 +89,7 @@ function reconcileChildren(target, source, preserveInspection = false) {
         current.hasAttribute("data-scrub") &&
         current.getAttribute("data-scrub") === incoming.getAttribute("data-scrub"));
       if (keep && current.matches(".plot-scrub-tip,.plot-scrub-marker,.plot-scrub-dots")) continue;
+      const inspection=keep?null:captureInspection(current,incoming);
       const transient = name => keep && (name === "data-inspecting" || name === "data-pointer-focus" ||
         (current.getAttribute("role") === "slider" && ["aria-valuenow","aria-valuetext"].includes(name)));
       for (const { name } of [...current.attributes]) {
@@ -98,6 +99,7 @@ function reconcileChildren(target, source, preserveInspection = false) {
         if (!transient(name) && current.getAttribute(name) !== value) current.setAttribute(name, value);
       }
       reconcileChildren(current, incoming, keep);
+      restoreInspection(current,inspection);
     }
   }
   while (target.childNodes.length > source.childNodes.length) target.lastChild.remove();

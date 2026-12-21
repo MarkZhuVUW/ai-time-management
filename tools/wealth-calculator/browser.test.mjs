@@ -856,6 +856,23 @@ test("staged UI: refresh, cross-tab state, full JSON export/import, personal def
   assert.equal(await graph.getAttribute("aria-valuenow"),"0");
   assert.equal(await graph.getAttribute("aria-valuetext"),inspected);
   assert.equal(await graph.locator("..").locator(".plot-scrub-tip").isVisible(),true);
+  // A genuine cross-tab data change refreshes the values without losing the
+  // active keyboard cursor; restoring the display preference must also work.
+  const alternate=state.views.currency==="NZD"?"USD":"NZD";
+  await copyFi.evaluate(([key,alternate])=>{
+   const changed=JSON.parse(localStorage.getItem(key));
+   changed.views.currency=alternate;changed.views.fiCurrency=alternate;
+   localStorage.setItem(key,JSON.stringify(changed));
+   window.dispatchEvent(new StorageEvent("storage",{key}));
+  },[key,alternate]);
+  assert.equal(await graph.getAttribute("aria-valuenow"),"0");
+  assert.match(await graph.getAttribute("aria-valuetext"),new RegExp(alternate));
+  assert.equal(await graph.locator("..").locator(".plot-scrub-tip").isVisible(),true);
+  await copyFi.evaluate(([key,views])=>{
+   const changed=JSON.parse(localStorage.getItem(key));changed.views=views;
+   localStorage.setItem(key,JSON.stringify(changed));window.dispatchEvent(new StorageEvent("storage",{key}));
+  },[key,state.views]);
+  assert.equal(await graph.getAttribute("aria-valuenow"),"0");
   const compare=copyFi.getByRole("slider",{name:"财务自由四条路线长期净资产"});
   assert.equal(await compare.locator("polyline").count(),4);
   const comparison=await compare.locator("..").evaluate(el=>JSON.parse(el.dataset.scrub).points);

@@ -22,6 +22,17 @@ function target(node){
  const data={...JSON.parse(raw),raw,root,svg:root.querySelector("svg"),tip:root.querySelector(".plot-scrub-tip")};
  cache.set(root,data);return data;
 }
+// A live FX/settings update can change the data while the same chart is being
+// inspected. Preserve the selected point, but rebuild the readout from fresh data.
+export function captureInspection(root,incoming){
+ if(!root.hasAttribute("data-inspecting")||!incoming.hasAttribute("data-scrub"))return null;
+ const svg=root.querySelector("svg"),next=incoming.querySelector("svg");
+ if(!svg||!next||svg.getAttribute("aria-label")!==next.getAttribute("aria-label")||root.dataset.axis!==incoming.dataset.axis)return null;
+ return {index:Number(svg.getAttribute("aria-valuenow")),keyboard:cache.get(root)?.keyboard??false};
+}
+export function restoreInspection(root,inspection){
+ if(inspection)select(target(root),inspection.index,inspection.keyboard);
+}
 function indexAt(data,x,y){
  if(data.axis==="ring"){
   const turn=(Math.atan2(y-80,x-80)/(2*Math.PI)+1.25)%1;
