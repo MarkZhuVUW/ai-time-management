@@ -916,3 +916,20 @@ i[data-line="3"]{mask:repeating-linear-gradient(to right,black 0 9px,transparent
 }
 
 .cash-summary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:10px 0;border-block:1px solid var(--line);padding:8px 0}.cash-summary div{min-width:0}.cash-summary span{display:block;font-size:.76rem;color:var(--muted)}.cash-summary strong{display:block;font-size:1rem;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.cash-hit{pointer-events:all}#cashVisuals g[data-flow-index] text{pointer-events:none}.cash-ribbon{opacity:.53}.cash-ribbon:hover{opacity:.82}#cashVisuals .plot-scrub svg{touch-action:pan-y pinch-zoom}
+
+/* RadTrader card and chart vocabulary, scoped to annual asset analysis. */
+#annual :is(.analytic-card,.chart-panel,.chart,.kpi){
+ --surface:light-dark(#fff,#142019);
+ --ink:light-dark(#172c36,#edf6ef);
+ --muted:light-dark(#52656d,#a3b5a8);
+ --line:light-dark(#e7edf1,#2a3a30);
+ font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+ border-radius:16px;background-image:none;font-variant-numeric:tabular-nums;
+}
+#annual .chart{background:light-dark(#f5f7fb,#101a14)}
+#annual .plot-scrub svg line[stroke="var(--line)"]{stroke-dasharray:4 6}
+#annual .plot-scrub-tip{border-radius:8px;box-shadow:none}
+#annual .analytics-legend{border-top:1px solid var(--line);padding-top:12px}
+#annual .allocation .analytics-legend span:has(i){grid-template-columns:auto minmax(0,1fr) auto;gap:6px}
+#annual .allocation .analytics-legend b{grid-column:3;text-align:right}
+#annual .allocation .analytics-legend{grid-template-columns:1fr}

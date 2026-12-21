@@ -140,6 +140,21 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
   for(const k of ["aptOC","aptHolding","auContribTax","hospitalCover","auCap"])delete legacy[k];
   await upload(page,legacy);await page.locator("#cashVisuals svg").first().waitFor({state:"attached"});
   await selectView(page,"annual");
+  // The annual charts use RadTrader's clean card palette in both themes.
+  const annualStyle=async()=>page.locator("#assetVisuals .analytic-card").first().evaluate(card=>{
+    const style=getComputedStyle(card),legend=card.querySelector(".allocation .analytics-legend");
+    const bounds=el=>el.getBoundingClientRect();
+    const fits=[...legend.querySelectorAll("span,b")].every(el=>bounds(el).right<=bounds(card).right+1&&el.scrollWidth<=el.clientWidth+1);
+    return {background:style.backgroundColor,radius:style.borderTopLeftRadius,fonts:style.fontFamily,fits};
+  });
+  for(let i=0;i<2;i++){
+    const dark=await page.locator("html").getAttribute("data-theme")==="dark";
+    const style=await annualStyle();
+    assert.equal(style.background,dark?"rgb(20, 32, 25)":"rgb(255, 255, 255)");
+    assert.equal(style.radius,"16px");assert.doesNotMatch(style.fonts,/monospace/);
+    assert.ok(style.fits,"Allocation labels and financial values must fit the card");
+    await page.locator("#themeToggle").click();
+  }
   const taxChart=page.locator('[aria-label="税务负担对比"]');
   await taxChart.waitFor({state:"visible"});
   const taxTrend=taxChart.locator('svg[aria-label="累计投资税走势"]');
