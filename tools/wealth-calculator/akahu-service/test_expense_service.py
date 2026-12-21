@@ -55,6 +55,33 @@ class Tests(unittest.TestCase):
         with self.assertRaises(FeedError):
             normalized_expenses(aa,[txn("bad","unknown",12)],YEAR)
 
+    def test_cash_flow_big_categories_and_broker_funding(self):
+        aa = [account("a", formatted_account="12-4567-1234567-00"), account("b","AUD")]
+        data = [txn("salary","a",3100,"Salary",type="DIRECT CREDIT"),
+                txn("rent","a",520,"Rental Income",type="DIRECT CREDIT"),
+                txn("food","a",-80,"Groceries"),
+                txn("shop","a",-20,"Shopping"),
+                txn("refund","a",10,"Groceries",description="Purchase refund"),
+                txn("ibkr","a",-500,"Investment transfers",description="Interactive Brokers LLC",type="PAYMENT"),
+                txn("moomoo","b",-250,description="Moomoo NZ",type="PAYMENT"),
+                txn("broker-return","a",40,description="IBKR withdrawal",type="DIRECT CREDIT"),
+                txn("own","b",-99,meta={"other_account":"12-4567-1234567-00"},description="IBKR budget"),
+                txn("internal","a",100,type="TRANSFER"),
+                txn("mortgage","a",-900,"Mortgage",type="LOAN"),
+                txn("tax","a",-25,"Tax",type="TAX"),
+                txn("transfer","a",-60,"Transfers",description="Unresolved payee",type="PAYMENT"),
+                txn("unknown","a",-9,category=None),
+                txn("gift","a",21,"Unclassified",type="DIRECT CREDIT")]
+        result = normalized_expenses(aa,data,YEAR)
+        sums = {(r["category"],r["currency"]):r["amount"] for r in result["cashFlows"]}
+        self.assertEqual(sums,{("salary","NZD"):3100,("rent","NZD"):520,("spend","NZD"):-90,
+            ("invest","NZD"):-500,("invest","AUD"):-250,("broker_out","NZD"):40,
+            ("loan","NZD"):-900,("tax","NZD"):-25,("transfer_out","NZD"):-60,
+            ("unknown_out","NZD"):-9,("other_in","NZD"):21})
+        self.assertEqual(sum(row["amount"] for row in result["items"]),1024)
+        self.assertTrue(all(set(row)=={"date","currency","category","amount"} for row in result["cashFlows"]))
+        self.assertNotIn("IBKR",json.dumps(result["cashFlows"]))
+
     def test_pagination_full_and_repeat_cursor(self):
         class Fixture(Akahu):
             def __init__(self, repeat=False): self.calls=[]; self.repeat=repeat

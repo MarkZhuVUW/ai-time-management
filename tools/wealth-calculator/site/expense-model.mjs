@@ -38,3 +38,38 @@ export function groupExpenses(rows){
  }
  return [...groups.values()].sort((a,b)=>b.total-a.total||a.name.localeCompare(b.name)).map(g=>({...g,rows:g.rows.sort((a,b)=>b.date.localeCompare(a.date))}));
 }
+
+// Positive amounts enter the linked bank accounts; negative amounts leave.
+// A refund reduces its expense bucket, and a net refund becomes an inflow,
+// never a negative pie slice. Deposits/withdrawals are not investment gains.
+export const cashKinds = {
+ salary:["工资","in","light-dark(#287a3e,#83df98)"],rent:["房租收入","in","light-dark(#007f79,#5bdac8)"],
+ other_in:["其他入账","in","light-dark(#2458b8,#729cf1)"],broker_out:["券商出金","in","light-dark(#7243ba,#bd9bff)"],
+ transfer_in:["其他转入","in","light-dark(#52657b,#a6b8d0)"],
+ spend:["消费","out","light-dark(#b22b2d,#e77570)"],invest:["定投","out","light-dark(#707817,#c8d771)"],
+ loan:["房贷及贷款还款","out","light-dark(#a75504,#ffb45b)"],tax:["税费","out","light-dark(#ad3156,#d590b2)"],
+ unknown_out:["未分类支出","out","light-dark(#526389,#b3a5d4)"],transfer_out:["其他转出","out","light-dark(#52657b,#9aa3a8)"]
+};
+export function summarizeCashFlows(report,p,views,month=null,today=nzToday()){
+ if(!Array.isArray(report.cashFlows))return null; // Older backend: do not invent missing income.
+ const totals=new Map();let missingFx=0,records=0;
+ for(const row of report.cashFlows){
+  if(!row||!Object.hasOwn(cashKinds,row.category)||typeof row.date!=="string"||!/^\d{4}-(0[1-9]|1[0-2])-\d{2}$/.test(row.date)||Number(row.date.slice(0,4))!==report.year||!Number.isFinite(row.amount))throw Error("Invalid cash flow");
+  if(cashKinds[row.category][1]==="in"&&row.amount<0)throw Error("Invalid cash inflow");
+  if(month!==null&&Number(row.date.slice(5,7))!==month)continue;
+  records++;
+  const amount=conversion(row,p,views,today);
+  if(amount===null){missingFx++;continue;}
+  totals.set(row.category,(totals.get(row.category)??0)+amount);
+ }
+ const groups=[];
+ for(const [key,[label,direction,color]] of Object.entries(cashKinds)){
+  const amount=totals.get(key)??0;
+  if(Math.abs(amount)<1e-8)continue;
+  const actual=amount>0?"in":"out";
+  groups.push({key,label:actual===direction?label:label+"净退款",direction:actual,color,value:Math.abs(amount)});
+ }
+ const income=groups.filter(g=>g.direction==="in").reduce((v,g)=>v+g.value,0),
+  outflow=groups.filter(g=>g.direction==="out").reduce((v,g)=>v+g.value,0);
+ return {groups,income,outflow,net:income-outflow,missingFx,records};
+}

@@ -23,6 +23,14 @@ class Deployment(unittest.TestCase):
         sample={"year":2026,"accounts":2,"transactionAccounts":2,"items":[{"amount":12,"date":"2026-01-01","merchant":"Mock","category":"Mock","group":"","currency":"NZD","refund":False}]}
         body=json.dumps(sample).encode()
         verify_report(200,"application/json","private, no-store",body,2026)
+        with self.assertRaises(ValueError):
+            verify_report(200,"application/json","private, no-store",body,2026,require_cash=True)
+        sample["cashFlows"]=[{"date":"2026-01-01","category":"invest","amount":-200,"currency":"NZD"}]
+        verify_report(200,"application/json","private, no-store",json.dumps(sample).encode(),2026,require_cash=True)
+        sample["cashFlows"][0]["merchant"]="must not leak"
+        with self.assertRaises(ValueError):
+            verify_report(200,"application/json","private, no-store",json.dumps(sample).encode(),2026,require_cash=True)
+
         for args in [(200,"application/json","public",body,2026),(200,"text/html","no-store",body,2026),
                      (200,"application/json","no-store",b'{}',2026), (401,"application/json","no-store",body,2026)]:
             with self.assertRaises(ValueError):verify_report(*args)

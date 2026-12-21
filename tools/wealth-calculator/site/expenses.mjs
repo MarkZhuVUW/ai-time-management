@@ -1,6 +1,8 @@
 import {connectFx} from "./fx.mjs";
 import {loadSettings,storeSettings,normalizeViews,storageKey} from "./parameters.mjs";
-import {nzToday,summarizeExpenses,groupExpenses} from "./expense-model.mjs";
+import {nzToday,summarizeExpenses,groupExpenses,summarizeCashFlows} from "./expense-model.mjs";
+import {arc,pie} from "./d3-charts.mjs";
+import {scrubPlot} from "./chart-interaction.mjs";
 
 const $=id=>document.getElementById(id),today=nzToday(),thisYear=Number(today.slice(0,4));
 const create=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==null)n.textContent=text;if(cls)n.className=cls;return n;};
@@ -33,6 +35,37 @@ function detail(group,denominator){
  }});
  return d;
 }
+function renderCashFlow(){
+ const target=$("cashFlowPie");target.replaceChildren();
+ $("cashFlowPeriod").textContent=report.year+"年"+(month===null?"全年":month+"月");
+ let flows;try{flows=summarizeCashFlows(report,settings.parameters,settings.views,month,today)}catch{flows=null;}
+ if(!flows){target.append(create("p","现金流明细暂不可用，请刷新。","muted"));return;}
+ if(flows.missingFx)target.append(create("p","⚠ 有部分现金流缺失汇率，以下为可换算金额。","muted"));
+ if(!flows.records||!flows.groups.length){target.append(create("p",!flows.records?"该期间暂无可读现金流。":flows.missingFx===flows.records?"缺少汇率，无法汇总。":"可换算的现金流各项净额为零。","muted"));return;}
+ const cards=create("div",null,"flow-kpis");
+ for(const [name,value] of [["流入",flows.income],["流出",flows.outflow],["差额",flows.net]]){
+  const item=create("div",null);item.append(create("span",name),create("strong",money(value)));cards.append(item);
+ }
+ target.append(cards);
+ const layout=create("div",null,"cash-flow-layout"),graph=create("div",null,"cash-flow-graph");
+ const groups=flows.groups,total=flows.income+flows.outflow,parts=pie().sort(null).value(g=>g.value)(groups);
+ const segments=parts.map((part,i)=>'<path class="segment" d="'+arc().innerRadius(49.5).outerRadius(70.5)(part)+'" transform="translate(80 80)" fill="'+groups[i].color+'"/>').join("");
+ const svg='<svg viewBox="0 0 160 160">'+segments+'<text x="80" y="77" text-anchor="middle" fill="var(--muted)" font-size="10">现金流</text><text x="80" y="92" text-anchor="middle" fill="var(--ink)" font-size="12" font-weight="700">'+groups.length+' 类</text></svg>';
+ const points=parts.map((part,i)=>[part.startAngle/(2*Math.PI),groups[i].label,[["方向",groups[i].direction==="in"?"流入":"流出"],["金额",money(groups[i].value)],["占比",(100*groups[i].value/total).toFixed(1)+"%"]]]);
+ graph.innerHTML=scrubPlot("现金流分布",settings.views.currency,svg,points,{axis:"ring",colors:groups.map(g=>g.color)});
+ layout.append(graph);
+ const legend=create("div",null,"cash-flow-legend");
+ for(const [direction,label] of [["in","流入"],["out","流出"]]){
+  const section=create("section",null);section.append(create("h4",label));
+  for(const g of groups.filter(g=>g.direction===direction)){
+   const row=create("div",null,"cash-flow-row"),dot=create("i",null),name=create("span",g.label),value=create("b",(direction==="in"?"+":"−")+money(g.value));
+   dot.style.background=g.color;row.dataset.category=g.key;row.append(dot,name,value);section.append(row);
+  }
+  if(section.children.length===1)section.append(create("p","—","muted"));
+  legend.append(section);
+ }
+ layout.append(legend);target.append(layout);
+}
 function render(){
  if(!report)return;
  let summary;try{summary=summarizeExpenses(report,settings.parameters,settings.views,today)}catch{$("expenseReport").hidden=true;$("expenseStatus").textContent="交易数据格式异常，无法安全显示。";return;}
@@ -40,7 +73,7 @@ function render(){
  const total=month===null?summary.total:summary.months[month-1].total, active=month===null?null:summary.months[month-1];
  const hasData=summary.rows.length>0||(!summary.missingFx&&summary.months.some(m=>m.known));
  const knownMonths=summary.months.filter(m=>m.known).length;
- const status=["已连接 "+report.accounts+" 个账户","交易可读 "+report.transactionAccounts+" 个","已排除 "+report.excludedTransfers+" 笔转账"];
+ const status=["已连接 "+report.accounts+" 个账户","交易可读 "+report.transactionAccounts+" 个","支出明细排除 "+report.excludedTransfers+" 笔转账"];
  if(report.oldestRefresh)status.push("最早同步 "+new Date(report.oldestRefresh).toLocaleString("zh-CN",{timeZone:"Pacific/Auckland"}));
  if(report.inactiveAccounts||report.unreadyAccounts)status.push("⚠ "+(report.inactiveAccounts||0)+" 个失效，"+(report.unreadyAccounts||0)+" 个未同步");
  if(report.unsupportedAccounts||summary.missingFx)status.push("⚠ 存在缺失汇率或不支持的币种，合计可能不完整");
@@ -64,7 +97,7 @@ function render(){
  const denominator=groups.reduce((n,g)=>n+Math.max(0,g.total),0);
  if(!groups.length)categories.append(create("p",hasData&&active?.known?"该月份没有可读支出。":"所选期间暂无可显示的支出记录。","muted"));
  for(const group of groups){const d=detail(group,denominator);categories.append(d);if(opened.has(group.name))d.open=true;}
- $("expenseReport").hidden=false;
+ renderCashFlow();$("expenseReport").hidden=false;
 }
 async function load(){
  request?.abort();const controller=new AbortController();request=controller;report=null;$("expenseReport").hidden=true;$("expenseStatus").textContent="正在读取 Akahu 已入账交易…";$("expenseRefresh").disabled=true;
@@ -76,7 +109,7 @@ async function load(){
   if(!r.ok)throw Error("Akahu 数据暂不可用，请重试或检查账户授权。");
   const value=await r.json();if(value.year!==year||!Array.isArray(value.items))throw Error("Akahu 数据格式不正确。");
   if(request!==controller)return;
-  report=value;if(month===null&&year===thisYear&&value.items.some(r=>r.date?.slice(5,7)===today.slice(5,7)))month=Number(today.slice(5,7));render();
+  report=value;if(month===null&&year===thisYear&&[...value.items,...(value.cashFlows??[])].some(r=>r.date?.slice(5,7)===today.slice(5,7)))month=Number(today.slice(5,7));render();
  }catch(error){if(request===controller)$("expenseStatus").textContent=controller.signal.aborted?"读取超时，请重试。":error.message;}
  finally{clearTimeout(timer);if(request===controller){request=null;$("expenseRefresh").disabled=false;}}
 }

@@ -124,3 +124,5 @@ Selected route regression: each A/B/C/D selection updates the solid line, dashed
 - Component/integration: `python3 -m unittest discover -s tools/wealth-calculator/akahu-service -p 'test_*.py'` verifies merged accounts, source permissions/data status, Auckland calendar boundaries, duplicate and transfer handling, pagination, failure, and a real local HTTP service with no-store and same-origin enforcement.
 - E2E: `expense.browser.test.mjs` tests actual nav, category drill-down, changing calendar year/currency, failure handling, mobile layout, and no transaction persistence. Mock data is synthetic; actual Akahu API connectivity is a separate private deployment acceptance.
 - Only versioned public static code is packaged. The bank report itself, tokens and account identifiers never enter the tested release artifact or service-worker cache.
+
+- Cash-flow pie: synthetic salaries, rent, consumer refunds, IBKR/Moomoo funding and broker withdrawals, known internal transfers, unmatched transfers, loans, taxes and mixed FX; browser tests verify year/selected-month reconciliation, interactive ring and no transaction persistence.

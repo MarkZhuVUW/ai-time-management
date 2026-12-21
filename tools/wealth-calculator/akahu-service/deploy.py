@@ -77,9 +77,9 @@ try:
     year=datetime.now(ZoneInfo("Pacific/Auckland")).year
     status,_,_,body=tls_get(host,"/wealth-calculator/release.json")
     if status != 200 or json.loads(body).get("version")!=version:raise ValueError("Revision mismatch")
-    verify_report(*tls_get(host,f"/wealth-calculator/api/expenses?year={year}"),year)
+    verify_report(*tls_get(host,f"/wealth-calculator/api/expenses?year={year}"),year,require_cash=True)
     status,mime,_,body=tls_get(host,"/wealth-calculator/expenses.html")
-    if status!=200 or "html" not in mime or b'expenseStatus' not in body:raise ValueError("Expense page unavailable")
+    if status!=200 or "html" not in mime or b'cashFlowPie' not in body:raise ValueError("Expense page unavailable")
 except Exception:
     raise SystemExit(36) from None
 """

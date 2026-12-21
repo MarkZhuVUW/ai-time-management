@@ -18,6 +18,11 @@ BASE = "https://api.akahu.io/v1/"
 CURRENCIES = {"NZD", "AUD", "USD", "CNY"}
 TRANSFER = re.compile(r"^(?:internal |inter-account )?transfers?$|^credit card (?:payments?|repayments?)$|^(?:savings|investment) transfers?$", re.I)
 CARD_PAYMENT = re.compile(r"credit card (?:payment|repayment)|card repayment|payment received|thank you for (?:your )?payment", re.I)
+BROKER = re.compile(r"\b(?:ibkr|interactive\s+brokers?|moomoo|futu(?:\s+securities)?)\b", re.I)
+SALARY = re.compile(r"\b(?:salary|salaries|wages?|payroll)\b", re.I)
+RENT = re.compile(r"\b(?:rent|rental income)\b", re.I)
+LOAN = re.compile(r"\b(?:mortgage|home loan|loan repayments?)\b", re.I)
+TAX = re.compile(r"\b(?:tax(?:es)?|rates|ird)\b", re.I)
 REFUND = re.compile(r"\b(?:refund(?:ed)?|reversal|returned purchase|chargeback)\b", re.I)
 
 
@@ -67,6 +72,33 @@ def safe_text(value, default="", limit=160):
     return value[:limit] if isinstance(value, str) and value.strip() else default
 
 
+def cash_category(record, refund=False):
+    """High-level bank cash flow, not a claim about taxable income or returns."""
+    category = record["category"]
+    hint = " ".join((category, record["group"], record["description"], record["merchant"]))
+    credit = record["amount"] > 0
+    if record["broker"]:
+        return ("broker_out" if credit else "invest")
+    if refund:
+        # Refunds reduce the corresponding expense, even when isolated in a period.
+        return cash_category({**record, "amount": -record["amount"]})
+    if record["transfer"] or record["type"] in ("CREDIT CARD", "ATM") or CARD_PAYMENT.search(record["description"]):
+        return "transfer_in" if credit else "transfer_out"
+    if credit:
+        if SALARY.search(hint):
+            return "salary"
+        if RENT.search(hint):
+            return "rent"
+        return "other_in"
+    if record["type"] == "LOAN" or LOAN.search(hint):
+        return "loan"
+    if record["type"] == "TAX" or TAX.search(category):
+        return "tax"
+    if category == "未分类":
+        return "unknown_out"
+    return "spend"
+
+
 def normalized_expenses(accounts, transactions, year):
     ids = {a["_id"]: a for a in accounts if isinstance(a, dict) and isinstance(a.get("_id"), str)}
     if len(ids) != len(accounts):
@@ -97,45 +129,61 @@ def normalized_expenses(accounts, transactions, year):
         merchant = safe_text((t.get("merchant") or {}).get("name"), description)
         kind = safe_text(t.get("type")).upper()
         other = account_number((t.get("meta") or {}).get("other_account"))
-        transfer = kind == "TRANSFER" or bool(other and other in numbers) or bool(TRANSFER.fullmatch(name))
+        internal = kind == "TRANSFER" or bool(other and other in numbers) or name.lower() in {"internal transfer", "internal transfers", "inter-account transfer", "inter-account transfers"}
+        broker = bool(BROKER.search(description + " " + merchant)) and not internal
+        transfer = internal or bool(TRANSFER.fullmatch(name))
         records.append(dict(id=t["_id"], migrated=t.get("_migrated"), account=t["_account"], day=day,
                             amount=a, currency=currency, category=name, group=group,
-                            merchant=merchant, description=description, type=kind, transfer=transfer))
+                            merchant=merchant, description=description, type=kind, transfer=transfer, internal=internal, broker=broker))
     # Dedup migration irrespective of source order, while retaining the new record.
     migrated = {r["migrated"] for r in records if isinstance(r["migrated"], str)}
     records = [r for r in records if r["id"] not in migrated]
     positives = {}
     for r in records:
-        if r["amount"] > 0 and (r["transfer"] or CARD_PAYMENT.search(r["description"]) or r["type"] == "CREDIT CARD"):
+        if r["amount"] > 0 and not r["broker"] and (r["transfer"] or CARD_PAYMENT.search(r["description"]) or r["type"] == "CREDIT CARD"):
             positives.setdefault((r["amount"], r["currency"]), []).append(r)
     matched = set()
     for r in records:
-        if r["amount"] >= 0 or r["transfer"]:
+        if r["amount"] >= 0 or r["transfer"] or r["broker"]:
             continue
         candidates = [p for p in positives.get((-r["amount"], r["currency"]), [])
                       if p["account"] != r["account"] and p["id"] not in matched and
                       abs((datetime.fromisoformat(p["day"]) - datetime.fromisoformat(r["day"])).days) <= 3]
         if len(candidates) == 1 and (r["type"] == "CREDIT CARD" or CARD_PAYMENT.search(r["description"])):
             r["transfer"] = True
+            r["internal"] = True
             matched.add(candidates[0]["id"])
     expenses, excluded = [], 0
+    cash = {}
     for r in records:
-        if r["transfer"] or r["id"] in matched:
+        if r["internal"] or r["id"] in matched:
             if r["amount"] < 0:
                 excluded += 1
             continue
         refund = r["amount"] > 0 and bool(REFUND.search(r["description"])) and r["category"] != "未分类"
+        # Aggregate by date/currency/category only. No account identifiers,
+        # descriptions, payees or individual income details in the pie feed.
+        if r["amount"]:
+            category = cash_category(r, refund)
+            key = (r["day"], r["currency"], category)
+            cash[key] = cash.get(key, Decimal(0)) + r["amount"]
+        if r["transfer"] or r["broker"]:
+            if r["amount"] < 0:
+                excluded += 1
+            continue
         if r["amount"] >= 0 and not refund:
             continue
         expenses.append({"date": r["day"], "category": r["category"], "group": r["group"],
                          "merchant": r["merchant"], "amount": float(-r["amount"]),
                          "currency": r["currency"], "refund": refund})
+    cash_flows = [{"date": day, "currency": currency, "category": category, "amount": float(value)}
+                  for (day, currency, category), value in sorted(cash.items()) if value]
     expenses.sort(key=lambda row: (row["date"], row["merchant"], row["amount"]), reverse=True)
     transaction_accounts = [a for a in accounts if "TRANSACTIONS" in (a.get("attributes") or [])]
     refreshed = [(a.get("refreshed") or {}).get("transactions") for a in transaction_accounts]
     stamps = sorted(s for s in refreshed if isinstance(s, str) and s)
     first = min((r["day"] for r in records), default=None)
-    return {"items": expenses, "accounts": len(accounts), "transactionAccounts": len(transaction_accounts),
+    return {"items": expenses, "cashFlows": cash_flows, "accounts": len(accounts), "transactionAccounts": len(transaction_accounts),
             "unsupportedAccounts": len(unsupported), "inactiveAccounts": sum(a.get("status") == "INACTIVE" for a in accounts),
             "unreadyAccounts": len(refreshed) - len(stamps), "oldestRefresh": stamps[0] if stamps else None,
             "firstDate": first, "excludedTransfers": excluded}

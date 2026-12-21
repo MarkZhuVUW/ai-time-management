@@ -1,7 +1,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {createServer} from "node:http";
-import {readFile} from "node:fs/promises";
+import {readFile,mkdir} from "node:fs/promises";
 import {extname,resolve,sep} from "node:path";
 import {chromium,webkit,devices} from "playwright";
 const browserType=process.env.WEALTH_BROWSER==="webkit"?webkit:chromium;
@@ -19,7 +19,13 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
    if(fail){res.writeHead(503,{"Content-Type":"application/json","Cache-Control":"no-store"});res.end("{}");return;}
    const year=Number(url.searchParams.get("year"));
    res.writeHead(200,{"Content-Type":"application/json","Cache-Control":"no-store"});
-   res.end(JSON.stringify({year,accounts:3,transactionAccounts:2,excludedTransfers:1,firstDate:year+"-01-01",items:[
+   res.end(JSON.stringify({year,accounts:3,transactionAccounts:2,excludedTransfers:1,firstDate:year+"-01-01",cashFlows:[
+    {date:year+"-01-01",category:"salary",amount:1000,currency:"NZD"},
+    {date:year+"-01-01",category:"invest",amount:-300,currency:"NZD"},
+    {date:year+"-01-01",category:"spend",amount:-30,currency:"NZD"},
+    {date:year+"-01-05",category:"spend",amount:5,currency:"NZD"},
+    {date:year+"-02-01",category:"rent",amount:150,currency:"NZD"},
+    {date:year+"-02-01",category:"spend",amount:-20,currency:"NZD"}],items:[
     {date:year+"-01-01",category:"Mock food",merchant:"Mock shop <script>",amount:30,currency:"NZD"},
     {date:year+"-01-05",category:"Mock food",merchant:"Mock refund",amount:-5,currency:"NZD",refund:true},
     {date:year+"-02-01",category:"Mock travel",merchant:"Mock bus",amount:20,currency:"NZD"}]}));return;
@@ -44,7 +50,19 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
   await p.locator("#expenseAll").click();
   assert.match(await p.locator("#expenseAnnual").textContent(),/45.00/);
   assert.match(await p.locator("#expenseStatus").textContent(),/3 个账户/);
+  assert.deepEqual((await p.locator(".flow-kpis strong").allTextContents()).map(value=>Number(value.replace(/[^0-9.]/g,""))),[1150,345,805]);
+  const ring=p.getByRole("slider",{name:"现金流分布"});
+  await ring.press("Home");assert.match(await ring.getAttribute("aria-valuetext"),/工资/);
+  await ring.press("Escape");
+  assert.match(await p.locator('[data-category="invest"]').innerText(),/定投.*300.00/s);
+  if(process.env.WEALTH_AUDIT_SCREENSHOTS){
+   await mkdir(process.env.WEALTH_AUDIT_SCREENSHOTS,{recursive:true});
+   await p.locator("#cashFlowPie").screenshot({path:resolve(process.env.WEALTH_AUDIT_SCREENSHOTS,"cash-flow-pie.png"),animations:"disabled"});
+  }
   await p.locator('[data-month="1"]').click();
+  assert.match(await p.locator("#cashFlowPeriod").innerText(),/1月/);
+  assert.match(await p.locator(".flow-kpis strong").last().innerText(),/675.00/);
+  assert.equal(await p.locator('[data-category="rent"]').count(),0);
   assert.match(await p.locator("#expenseMonthTotal").textContent(),/25.00/);
   await p.locator(".expense-category summary").click();
   await p.locator(".expense-transaction").first().waitFor({state:"visible"});

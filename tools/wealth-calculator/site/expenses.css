@@ -37,3 +37,15 @@
 [data-theme=dark] .expense-refund,[data-theme=dark] .expense-month[data-negative=true] .expense-bar{color:#8fe0c6;background-color:transparent}
 [data-theme=dark] .expense-month[data-negative=true] .expense-bar{background:#8fe0c6}
 @media(max-width:500px){.expense-heading{flex-wrap:wrap}.expense-actions{width:100%}.expense-months{gap:1px}.expense-month small{font-size:.67rem}}
+
+#cashFlowPie{margin-block:12px;color:var(--ink)}
+.flow-kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;border-block:1px solid var(--line);padding-block:12px}
+.flow-kpis span{display:block;color:var(--muted);font-size:.77rem}
+.flow-kpis strong{display:block;overflow-wrap:anywhere;font-size:clamp(.8rem,3vw,1.15rem);font-variant-numeric:tabular-nums}
+.cash-flow-layout{display:grid;grid-template-columns:minmax(130px,1fr) minmax(0,1.5fr);gap:16px;align-items:center;margin-block:16px}
+.cash-flow-graph svg{width:100%;display:block;max-width:210px;margin:auto}
+.cash-flow-legend h4{font-size:.85rem;margin:8px 0 4px;color:var(--muted)}
+.cash-flow-row{display:grid;grid-template-columns:10px minmax(0,1fr) auto;gap:6px;align-items:center;font-size:.85rem;padding:6px 0;border-bottom:1px solid var(--line)}
+.cash-flow-row i{width:10px;height:10px;border-radius:3px}
+.cash-flow-row b{font-variant-numeric:tabular-nums;text-align:right;overflow-wrap:anywhere}
+@media(max-width:500px){.cash-flow-layout{grid-template-columns:1fr}.cash-flow-graph svg{width:min(58%,190px)}}

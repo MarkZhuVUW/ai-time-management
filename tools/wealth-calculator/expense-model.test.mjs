@@ -24,3 +24,24 @@ test("no transactions, unknown exchange, invalid data and future months are not 
  const y=summarizeExpenses({year:2026,firstDate:"2026-02-01",items:[]},settings,{currency:"NZD"},today);
  assert.equal(y.months[3].known,false);
 });
+
+test("cash-flow ring uses net broad categories, period, FX and investment withdrawals",async()=>{
+ const {summarizeCashFlows}=await import("./site/expense-model.mjs");
+ const rows=[
+  ["2025-03-01","salary",1000,"NZD"],["2025-03-01","rent",200,"NZD"],
+  ["2025-03-01","spend",-100,"NZD"],["2025-03-02","spend",15,"NZD"],
+  ["2025-03-02","invest",-200,"AUD"],["2025-03-03","broker_out",50,"NZD"],
+  ["2025-03-03","transfer_out",-40,"NZD"],["2025-04-01","spend",10,"NZD"]
+ ].map(([date,category,amount,currency])=>({date,category,amount,currency}));
+ const input={year:2025,cashFlows:rows};
+ const march=summarizeCashFlows(input,settings,{currency:"NZD",real:false},3,today);
+ assert.equal(march.income,1250);assert.equal(march.outflow,375);assert.equal(march.net,875);
+ assert.equal(march.groups.find(g=>g.key==="invest").value,250);
+ assert.equal(march.groups.find(g=>g.key==="spend").value,85);
+ const april=summarizeCashFlows(input,settings,{currency:"NZD"},4,today);
+ assert.equal(april.net,10);assert.equal(april.groups[0].label,"消费净退款");
+ assert.equal(summarizeCashFlows(input,settings,{currency:"NZD"},null,today).net,885);
+ assert.equal(summarizeCashFlows(input,{...settings,fx:null},{currency:"NZD"},3,today).missingFx,1);
+ assert.equal(summarizeCashFlows({year:2025},settings,{currency:"NZD"},3,today),null);
+ assert.throws(()=>summarizeCashFlows({year:2025,cashFlows:[{...rows[0],category:"unexpected"}]},settings,{currency:"NZD"},null,today));
+});

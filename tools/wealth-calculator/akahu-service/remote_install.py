@@ -104,7 +104,7 @@ def existing_health(host, address="127.0.0.1"):
         raise ValueError("Existing Ferry unavailable")
 
 
-def verify_report(status, mime, cache, body, year):
+def verify_report(status, mime, cache, body, year, require_cash=False):
     if status != 200 or "json" not in mime or "no-store" not in cache:
         raise ValueError("Expected uncached private report")
     report = json.loads(body)
@@ -117,6 +117,15 @@ def verify_report(status, mime, cache, body, year):
     for row in report["items"]:
         if set(row) != {"date", "category", "group", "merchant", "amount", "currency", "refund"}:
             raise ValueError("Unexpected private report schema")
+    if require_cash:
+        cash = report.get("cashFlows")
+        kinds = {"salary","rent","other_in","broker_out","transfer_in","spend","invest",
+                 "loan","tax","unknown_out","transfer_out"}
+        if not isinstance(cash,list) or not cash:
+            raise ValueError("No actual cash flow")
+        for row in cash:
+            if set(row) != {"date","category","amount","currency"} or row["category"] not in kinds or not isinstance(row["amount"],(int,float)):
+                raise ValueError("Unexpected cash flow schema")
 
 
 def preflight(host, arm):
@@ -267,7 +276,7 @@ def deploy(data):
             raise ValueError("Unexpected service listener")
         stage=26
         with local.open(f"http://127.0.0.1:8098/api/expenses?year={year}",timeout=100) as r:
-            verify_report(r.status,r.headers["Content-Type"],r.headers["Cache-Control"],r.read(3_000_001),year)
+            verify_report(r.status,r.headers["Content-Type"],r.headers["Cache-Control"],r.read(3_000_001),year,require_cash=True)
         stage=27
         if CADDY.read_bytes()!=original:
             raise ValueError("Concurrent proxy change")
