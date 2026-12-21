@@ -1,7 +1,7 @@
 """Fail-closed guard tests for the isolated real-Paper acceptance tool."""
 import json
 import unittest
-from paper_credentialed_browser import paper_credentials, validate_runner
+from paper_credentialed_browser import native_failure_category, paper_credentials, validate_runner
 
 
 class PaperAcceptanceGuards(unittest.TestCase):
@@ -13,6 +13,12 @@ class PaperAcceptanceGuards(unittest.TestCase):
                              ("GITHUB_EVENT_NAME","pull_request"), ("RUNNER_ENVIRONMENT","self-hosted")):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 validate_runner({**allowed, key:invalid})
+
+    def test_timeout_classification_does_not_return_raw_text(self):
+        self.assertEqual(native_failure_category("Please approve login request for synthetic-user"), "authentication_required")
+        self.assertEqual(native_failure_category("Another trading session is active"), "competing_session")
+        self.assertEqual(native_failure_category("Unable to connect to server"), "gateway_connection_error")
+        self.assertEqual(native_failure_category("random private string"), "unclassified")
 
     def test_credentials_only_distinct_paper_username_and_password(self):
         self.assertEqual(paper_credentials(json.dumps({"username":"syntheticpaper","password":"fixture"})),

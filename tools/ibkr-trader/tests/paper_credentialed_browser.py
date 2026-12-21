@@ -10,6 +10,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 from pathlib import Path
 import secrets
 import signal
@@ -158,6 +159,50 @@ def install(destination):
         installer.unlink(missing_ok=True)
 
 
+def native_failure_category(text):
+    """Return a fixed label only; raw OCR/GUI text may contain private data."""
+    text = " ".join(text.casefold().split())
+    patterns = (
+        ("competing_session", r"another (?:trading )?session|existing login session|already logged in|competing session|disconnect.*session"),
+        ("authentication_required", r"two.factor|mobile (?:authentication|authenticator)|security code|verification code|approve.*(?:login|request)|ib key|challenge code|authentication challenge"),
+        ("broker_rejected", r"invalid (?:user|password)|incorrect (?:username|password)|login failed|login unsuccessful|account.*locked|password.*expired"),
+        ("gateway_connection_error", r"connection (?:failed|refused|timed out)|cannot connect|unable to connect|server.*unavailable|network error"),
+        ("paper_warning", r"paper trading disclaimer|simulated trading account|simulated.*confirm|paper.*acknowledge"),
+        ("gateway_connected_window", r"api client|connection status|market data farm"),
+        ("login_form_visible", r"paper log in|live log in|forgot password|username.*password"),
+        ("gateway_connecting", r"connecting|initializing|logging in|establishing connection"),
+    )
+    for category, expression in patterns:
+        if re.search(expression, text):
+            return category
+    return "unclassified"
+
+
+def native_timeout_metadata(runtime):
+    # Never persist/copy a screenshot or log raw GUI text. Capture the isolated
+    # display in memory once to distinguish the official prompts; no interaction.
+    label = "diagnostic_unavailable"
+    try:
+        picture = subprocess.run(["import", "-window", "root", "png:-"],
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                 check=True, timeout=8).stdout
+        result = subprocess.run(["tesseract", "stdin", "stdout", "-l", "eng"],
+                                input=picture, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                check=True, timeout=15)
+        label = native_failure_category(result.stdout.decode(errors="replace"))
+    except (OSError, subprocess.SubprocessError):
+        pass
+    try:
+        state = GatewayLogin(str(runtime.socket)).status().get("state")
+    except Exception:
+        state = "unavailable"
+    safe_states = {"login_ready", "awaiting_confirmation", "login_rejected", "unsupported_layout",
+                   "unavailable", "window_starting"}
+    print(json.dumps({"paper_native_timeout": label, "native_state": state if state in safe_states else "other",
+                      "paper_api_listening": not port_closed(4002),
+                      "live_api_listening": not port_closed(4001)}), flush=True)
+
+
 def verify_cap(targets, strategy):
     # An intentionally impossible quantity tests the actual cash/risk path
     # without placing an order. Missing/stale inputs must fail closed too,
@@ -223,10 +268,7 @@ def run_browser(origin, owner, credentials, runtime, targets):
         try:
             expect(page.locator("#gateway-dialog")).to_be_hidden(timeout=150000)
         except Exception:
-            native_state = GatewayLogin(runtime.socket).status().get("state")
-            stage("paper_login_" + native_state if native_state in
-                  {"login_ready", "awaiting_confirmation", "login_rejected", "unsupported_layout",
-                   "unavailable", "window_starting"} else "paper_login_unverified")
+            native_timeout_metadata(runtime)
             raise
         check(submitted == [True], "Expected exactly one paper login")
         response = context.request.get(origin + "/api/dashboard", timeout=30000)
