@@ -1,14 +1,44 @@
 name: RadTrader isolated real Paper acceptance
 on:
   workflow_dispatch:
+    inputs:
+      network_only:
+        description: Verify official IBKR TCP connectivity without credentials or login
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
   group: rad-paper-credentialed-acceptance
   cancel-in-progress: false
 jobs:
-  paper:
+  network:
     if: github.repository_id == '1493607562' && github.ref == 'refs/heads/master' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Test documented IBKR destinations without sending credentials or data
+        run: |
+          python - <<'PYTHON'
+          import concurrent.futures, json, socket
+          hosts = ("ndc1.ibllc.com", "cdc1.ibllc.com", "zdc1.ibllc.com",
+                   "ldc1.ibllc.com", "hdc1.ibllc.com", "sdc1.ibllc.com")
+          def probe(target):
+              host, port = target
+              try:
+                  with socket.create_connection((host, port), timeout=6):
+                      return {"host": host, "port": port, "reachable": True}
+              except OSError as exc:
+                  return {"host": host, "port": port, "reachable": False, "error_type": type(exc).__name__}
+          with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+              results = list(pool.map(probe, ((h, p) for h in hosts for p in (4000, 4001))))
+          print(json.dumps({"ibkr_tcp_preflight": results}))
+          if not any(r["port"] == 4001 and r["reachable"] for r in results):
+              raise SystemExit("No documented IBKR login server is reachable on TCP 4001; do not submit credentials.")
+          PYTHON
+  paper:
+    needs: network
+    if: github.repository_id == '1493607562' && github.ref == 'refs/heads/master' && github.event_name == 'workflow_dispatch' && inputs.network_only == false
     environment: rad-paper-acceptance
     runs-on: ubuntu-latest
     timeout-minutes: 24
