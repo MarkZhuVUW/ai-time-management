@@ -383,3 +383,30 @@ test("annual and monthly-average cash breakdown reconciles transfers, taxes and 
   }
  }
 });
+
+test("Sankey flow widths conserve cash and labels are separated in zero, mixed and extreme cases",async()=>{
+ const {cashFlowLayout}=await import("./site/view.mjs");
+ const row=(label,value)=>({label,value,color:"#333"});
+ for(const [income,expenses,deposits,withdrawals,unfunded,repaid] of [
+  [[10,20,30],[20,10],[30],[],0,0],
+  [[0,0,0],[0,0],[0,0],[],0,0],
+  [[10000000000,1,0],[1,2],[9999999998],[],0,0],
+  [[50,0],[100],[0],[30],20,0],
+  [[100],[30],[50,0],[],0,20],
+  [[50],[25],[0],[],0,0]
+ ]){
+  const map=(xs,prefix)=>xs.map((v,i)=>row(prefix+i,v));
+  const layout=cashFlowLayout({income:map(income,"income"),expenses:map(expenses,"cost"),deposits:map(deposits,"investment"),withdrawals:map(withdrawals,"draw"),unfunded,repaid});
+  const {left,right,height,band}=layout;
+  for(const side of [left,right]){
+   close(side.reduce((n,r)=>n+r.h,0),band,"ribbon widths conserved");
+   for(const [i,node] of side.entries()){
+    assert.ok(Number.isFinite(node.y)&&node.y-node.h/2>=0&&node.y+node.h/2<=height);
+    if(i)assert.ok(node.y-side[i-1].y>=28,"node labels have enough separation");
+    if(node.width>0)close(node.h/node.width,band/layout.amount,"shared scale");
+   }
+  }
+  assert.ok(left.length>0&&right.length>0);
+  if(income[0]===50&&expenses[0]===25)assert.ok(right.some(r=>r.label==="未对账差额"));
+ }
+});

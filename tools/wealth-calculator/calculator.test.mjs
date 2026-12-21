@@ -101,7 +101,7 @@ test("cash flows and annual asset charts cover every route and horizon with fini
     renderCash(e,results,year,p,{currency,real});
     assert.match(e.cashVisuals.innerHTML,/IBKR/);assert.match(e.cashVisuals.innerHTML,/净投资合计/);
     assert.equal((e.cashVisuals.innerHTML.match(/<svg /g)??[]).length,2);
-    assert.match(e.cashVisuals.innerHTML,/data-axis="(ring|y)"/);assert.match(e.cashVisuals.innerHTML,/月均现金流/);
+    assert.match(e.cashVisuals.innerHTML,/data-axis="flow"/);assert.match(e.cashVisuals.innerHTML,/月均现金流/);
     assert.ok(!/NaN|Infinity|undefined/.test(e.cashVisuals.innerHTML));
    }
    for(const r of results){

@@ -33,7 +33,11 @@ export function captureInspection(root,incoming){
 export function restoreInspection(root,inspection){
  if(inspection)select(target(root),inspection.index,inspection.keyboard);
 }
-function indexAt(data,x,y){
+function indexAt(data,x,y,node){
+ if(data.axis==="flow"){
+  const hit=node?.closest?.("[data-flow-index]");if(hit)return Number(hit.dataset.flowIndex);
+  return data.points.reduce((best,p,i)=>Math.hypot(p[3]-x,p[0]-y)<Math.hypot(data.points[best][3]-x,data.points[best][0]-y)?i:best,0);
+ }
  if(data.axis==="ring"){
   const turn=(Math.atan2(y-80,x-80)/(2*Math.PI)+1.25)%1;
   return Math.max(0,data.points.findIndex((p,i)=>turn>=p[0]&&turn<(data.points[i+1]?.[0]??1)));
@@ -52,8 +56,8 @@ function position(data,at){
  const {svg,tip,axis}=data, bounds=svg.getBoundingClientRect(), matrix=svg.getScreenCTM();
  if(!matrix)return;
  const p=svg.createSVGPoint();
- p.x=axis==="x"?at:svg.viewBox.baseVal.width/2;
- p.y=axis==="y"?at:svg.viewBox.baseVal.height/2;
+ p.x=axis==="flow"?data.points[Number(svg.getAttribute("aria-valuenow"))][3]:axis==="x"?at:svg.viewBox.baseVal.width/2;
+ p.y=axis==="y"||axis==="flow"?at:svg.viewBox.baseVal.height/2;
  const anchor=p.matrixTransform(matrix), viewport=window.visualViewport;
  const left=viewport?.offsetLeft??0,top=viewport?.offsetTop??0,
  right=left+(viewport?.width??window.innerWidth),bottom=top+(viewport?.height??window.innerHeight);
@@ -61,10 +65,10 @@ function position(data,at){
  // Use the opposite side of the cursor, with a viewport clamp for tiny charts,
  // narrow screens, or the seven-series tax chart. Never cover the touch point.
  const width=tip.offsetWidth,height=tip.offsetHeight;
- const useLeft=axis==="x"&&anchor.x>(bounds.left+bounds.right)/2;
+ const useLeft=(axis==="x"||axis==="flow")&&anchor.x>(bounds.left+bounds.right)/2;
  tip.dataset.side=useLeft?"left":"right";
  let x=useLeft?anchor.x-width-gap:anchor.x+gap;
- let y=axis==="y"?anchor.y-height-gap:bounds.top+4;
+ let y=axis==="y"||axis==="flow"?anchor.y-height-gap:bounds.top+4;
  if(x<left+padding||x+width>right-padding){
   const alternate=useLeft?anchor.x+gap:anchor.x-width-gap;
   if(alternate>=left+padding&&alternate+width<=right-padding)x=alternate;
@@ -85,7 +89,7 @@ function select(data,i,keyboard=false){
  visible=data;data.keyboard=keyboard;data.root.dataset.inspecting="";i=Math.max(0,Math.min(points.length-1,i));
  const [at,label,entries]=points[i], inks=axis==="ring"?[colors[i]]:colors[i]??[];
  const marker=svg.querySelector(".plot-scrub-marker"),dots=svg.querySelector(".plot-scrub-dots");
- marker.setAttribute("d",axis==="x"?`M ${at} ${start} V ${end}`:axis==="y"?`M ${start} ${at} H ${end}`:"");
+ marker.setAttribute("d",axis==="x"?`M ${at} ${start} V ${end}`:axis==="y"?`M ${start} ${at} H ${end}`:axis==="flow"?`M ${points[i][3]-7} ${at} H ${points[i][3]+7}`:"");
  marker.setAttribute("visibility",axis==="ring"?"hidden":"visible");
  const changed=tip.hidden||Number(svg.getAttribute("aria-valuenow"))!==i;
  // Put the selection inside the actual arc, including when two slices have
@@ -135,7 +139,7 @@ function onPointer(event){
   data.svg.dataset.pointerFocus="";
   if(event.isTrusted)data.svg.setPointerCapture?.(event.pointerId);
  }
- select(data,indexAt(data,x,y));
+ select(data,indexAt(data,x,y,event.target));
 }
 function outside(event){if(visible&&!visible.root.contains(event.target))clear();}
 if(typeof document!=="undefined"){

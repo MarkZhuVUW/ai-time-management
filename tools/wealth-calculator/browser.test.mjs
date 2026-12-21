@@ -263,7 +263,7 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
    assert.equal(await allocation.locator("span").filter({hasText:"KiwiSaver"}).count(),1);
    assert.equal(await allocation.locator("span").filter({hasText:"AU Super"}).count(),1);assert.doesNotMatch(await page.locator("#assetVisuals").innerHTML(),/NaN|Infinity|undefined/);assert.equal(await page.locator("#fxHeading").isVisible(),true);assert.equal(await page.locator("#currency").isVisible(),true);
    assert.equal((await page.locator("#assetVisuals svg polyline").first().getAttribute("points")).split(" ").length,years+1);
-   assert.deepEqual(await page.locator("#cashRoute option").evaluateAll(xs=>xs.map(x=>x.textContent[0])),["A","B","C","D"]);assert.equal(await page.locator("#cashVisuals [data-axis=y]").count(),2);assert.ok((await cashPoints(page,1)).length>=14);assert.equal(await page.locator("#cash table").count(),0);
+   assert.deepEqual(await page.locator("#cashRoute option").evaluateAll(xs=>xs.map(x=>x.textContent[0])),["A","B","C","D"]);assert.equal(await page.locator("#cashVisuals [data-axis=flow]").count(),2);assert.ok((await cashPoints(page,1)).length>=14);assert.equal(await page.locator("#cash table").count(),0);
    assert.ok(!/NaN|undefined|Infinity/.test(await page.locator("#cashVisuals").innerText()+await page.locator("#assetVisuals").innerText()));
    await selectView(page,"compare");
   };
@@ -355,9 +355,9 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
    await page.locator("#themeToggle").click();
    themes.add(await page.locator("html").getAttribute("data-theme"));
    assert.equal(await focusedCash.evaluate(svg=>{
-     const data=JSON.parse(svg.parentElement.dataset.scrub),bars=[...svg.querySelectorAll("rect")].filter((_,i)=>i%2===1);
-     return bars.length===data.points.length&&bars.every((bar,j)=>bar.getAttribute("fill")===data.colors[j][0]);
-   }),true,"cash rows retain consistent category colours");
+     const data=JSON.parse(svg.parentElement.dataset.scrub),nodes=[...svg.querySelectorAll("g[data-flow-index] rect")],ribbons=[...svg.querySelectorAll("path.cash-ribbon")];
+     return nodes.length===data.points.length&&nodes.every((node,j)=>node.getAttribute("fill")===data.colors[j][0])&&ribbons.length>0&&ribbons.every(path=>path.getAttribute("fill")===data.colors[Number(path.dataset.flowIndex)][0]);
+   }),true,"cash flow nodes and ribbons retain consistent category colours");
   }
   assert.deepEqual([...themes].sort(),["dark","light"]);
 
@@ -375,9 +375,19 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
   assert.match(await page.locator("#cashVisuals .analytic-card h3").nth(1).innerText(),/月均现金流 · B · 第 2 年/);
   const cashTrend=page.locator("#cashVisuals svg").nth(1);
   await cashTrend.press("Home");assert.match(await cashTrend.getAttribute("aria-valuetext"),/^税前工资/);
-  await cashTrend.evaluate(svg=>{const box=svg.getBoundingClientRect();for(const [type,f] of [["pointerdown",.2],["pointermove",.97],["pointerup",.97]])svg.dispatchEvent(new PointerEvent(type,{bubbles:true,pointerType:"touch",pointerId:25,clientX:box.left+box.width/2,clientY:box.top+box.height*f}));});
+  await cashTrend.evaluate(svg=>{
+   const data=JSON.parse(svg.parentElement.dataset.scrub),matrix=svg.getScreenCTM();
+   for(const [type,index] of [["pointerdown",0],["pointermove",data.points.length-1],["pointerup",data.points.length-1]]){
+    const p=data.points[index],point=new DOMPoint(p[3],p[0]).matrixTransform(matrix);
+    svg.dispatchEvent(new PointerEvent(type,{bubbles:true,pointerType:"touch",pointerId:25,clientX:point.x,clientY:point.y}));
+   }
+  });
   const lastLabel=(await cashPoints(page,1)).at(-1)[1];assert.ok((await cashTrend.getAttribute("aria-valuetext")).startsWith(lastLabel));
   await cashTrend.press("Escape");
+  const incomeNode=cashTrend.locator('g[data-flow-index="0"] text').first();
+  await incomeNode.click();assert.match(await cashTrend.getAttribute("aria-valuetext"),/^税前工资/);
+  await cashTrend.press("Escape");
+  assert.equal(await cashTrend.evaluate(svg=>[...svg.querySelectorAll("g[data-flow-index] text")].every(t=>{const b=t.getBBox();return b.x>=-1&&b.x+b.width<=svg.viewBox.baseVal.width+1;})),true,"direct flow labels fit mobile graph");
   await page.locator("#cashRoute").selectOption("0");
   await assertCashCharts();
   await selectView(page,"annual");await page.locator("#detailRoute").selectOption("3");

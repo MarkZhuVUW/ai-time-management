@@ -2,6 +2,7 @@
 from hashlib import sha256
 import json
 import gzip
+import re
 import base64
 from pathlib import Path
 import shutil
@@ -22,7 +23,14 @@ assets = target / 'assets' / version
 assets.mkdir(parents=True, exist_ok=True)
 for name in ASSETS:
     shutil.copyfile(SITE / name, assets / name)
-# Minify release JS only; retain readable sources. Exact offline bundle bytes
+# Compact standalone CSS comments and formatting in the staged stylesheet.
+# Preserve token-separating whitespace and quoted strings verbatim; the source
+# remains readable, and the worker caches the exact staged resource.
+css_file = assets / 'styles.css'
+css = css_file.read_text()
+tokens = re.compile(r"""(?s)"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|/\*.*?\*/|\\.|[ \t\r\n\f]+""")
+css_file.write_text(tokens.sub(lambda m: ' ' if m.group()[0].isspace() or m.group().startswith('/*') and not m.group().startswith('/*!') else m.group(), css))
+# Minify release JS; retain readable sources. Exact offline bundle bytes
 # must still match the staged release and meet the unchanged 90 KB gate.
 candidates = [SITE.parent/'node_modules', Path.cwd()/'tools/wealth-calculator/node_modules',
               Path.cwd()/'node_modules']
@@ -103,7 +111,7 @@ if len(worker.encode()) >= 90000:
         raise SystemExit('Install the build-only dependency: python3 -m pip install zopfli==0.4.3') from None
     worker = render_worker(compress(payload))
 if len(worker.encode()) >= 90000:
-    raise SystemExit('Compressed offline worker exceeds its 90,000-byte limit')
+    raise SystemExit(f'Compressed offline worker exceeds its 90,000-byte limit ({len(worker.encode())} bytes)')
 print(f'Offline worker: {len(worker.encode())} bytes; raw bundle: {sum(len(v["body"].encode()) for v in bundle.values())} bytes')
 (target / 'sw.js').write_text(worker)
 (target / f'sw-{version}.js').write_text(worker)

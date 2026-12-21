@@ -915,6 +915,4 @@ i[data-line="3"]{mask:repeating-linear-gradient(to right,black 0 9px,transparent
  .allocation .analytics-legend{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 
-.cash-summary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:12px 0 6px}.cash-summary div{padding:8px;border:1px solid var(--line);border-radius:8px;min-width:0}.cash-summary span{display:block;font-size:.8rem;color:var(--muted)}.cash-summary strong{display:block;font-variant-numeric:tabular-nums;font-size:1.05rem;overflow-wrap:anywhere}.cash-summary div:nth-child(n+3){background:color-mix(in srgb,var(--line) 20%,var(--surface))}
-/* The tall cash ledgers must not trap vertical scrolling on touch screens. */
-#cashVisuals .plot-scrub svg{touch-action:pan-y pinch-zoom}
+.cash-summary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:10px 0;border-block:1px solid var(--line);padding:8px 0}.cash-summary div{min-width:0}.cash-summary span{display:block;font-size:.76rem;color:var(--muted)}.cash-summary strong{display:block;font-size:1rem;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.cash-ribbon{opacity:.53}.cash-ribbon:hover{opacity:.82}#cashVisuals .plot-scrub svg{touch-action:pan-y pinch-zoom}

@@ -441,30 +441,63 @@ export function cashYearBreakdown(route,year,parameters,views){
  return {income,expenses,deposits,withdrawals,incomeTotal,expenseTotal,difference,investmentTotal,unfunded:inc[11],repaid:out[11]};
 }
 
+// The fixed income → budget → allocation topology needs only proportional
+// ribbons, not a general graph layout. Both sides conserve the same quantity.
+const cashShortLabels={
+ "税前工资（含奖金）":"税前工资","雇主退休金供款":"雇主供款","股息现金收入":"股息收入",
+ "房租及持房成本":"住房成本","生活及一次性支出":"生活/其他","KiwiSaver 供款":"KiwiSaver",
+ "AU Super 税前供款净额":"Super 税前","AU Super 税后供款（NCC）":"Super NCC",
+ "本期新增未融资缺口":"未融资缺口","偿还之前的资金缺口":"回补缺口"
+};
+export function cashFlowLayout(data){
+ const left=[],right=[];
+ const add=(rows,source)=>rows.forEach(r=>(source===(r.value>=0)?left:right).push({...r,width:Math.abs(r.value)}));
+ add(data.income,true);add(data.expenses,false);add(data.deposits,false);
+ add(data.withdrawals.filter(r=>r.value!==0),true);
+ const gap=(label,value,color)=>({label,value,color});
+ if(data.unfunded)add([gap("本期新增未融资缺口",data.unfunded,seriesColor("未融资缺口（非收入）"))],true);
+ if(data.repaid)add([gap("偿还之前的资金缺口",data.repaid,seriesColor("回补缺口"))],false);
+ const total=rows=>rows.reduce((v,r)=>v+r.width,0),imbalance=total(left)-total(right);
+ if(Math.abs(imbalance)>1e-6)add([gap("未对账差额",Math.abs(imbalance),seriesColor("未融资缺口（非收入）"))],imbalance<0);
+ const amount=Math.max(total(left),total(right)),height=Math.max(248,34*Math.max(left.length,right.length)+24);
+ const span=height-30,slot=(r,k)=>Math.max(28,r.width*k),extent=(rows,k)=>rows.reduce((v,r)=>v+slot(r,k),0)+Math.max(0,rows.length-1)*4;
+ let lo=0,hi=amount?span/amount:0;
+ for(let i=0;i<22;i++){const k=(lo+hi)/2;if(Math.max(extent(left,k),extent(right,k))<=span)lo=k;else hi=k;}
+ const middle=(height-amount*lo)/2;
+ const layout=rows=>{
+  let y=(height-extent(rows,lo))/2,centre=middle;
+  return rows.map(r=>{
+   const h=r.width*lo,box=slot(r,lo),node={...r,h,y:y+box/2,centre};
+   y+=box+4;centre+=h;return node;
+  });
+ };
+ return {left:layout(left),right:layout(right),height,middle,band:amount*lo,amount,imbalance};
+}
+function cashFlowPlot(data,unit,label,divisor){
+ const {left,right,height,middle,band,amount,imbalance}=cashFlowLayout(data);
+ const points=[],colors=[],labels=[],ribbons=[];
+ const number=v=>{const exact=format(v/divisor,1);return exact.length>13?axisNumber.format(v/divisor):exact;};
+ const ribbon=(x,y,X,Y,h)=>{const m=(x+X)/2;return `M${x},${y} C${m},${y} ${m},${Y} ${X},${Y} L${X},${Y+h} C${m},${Y+h} ${m},${y+h} ${x},${y+h} Z`;};
+ for(const [rows,source] of [[left,true],[right,false]])for(const r of rows){
+  const i=points.length,x=source?104:252,y=r.y-r.h/2,tx=source?98:266,anchor=source?"end":"start";
+  const short=cashShortLabels[r.label]??(r.label.endsWith("退回")?(cashShortLabels[r.label.slice(0,-2)]??r.label.slice(0,-2))+"退回":r.label);
+  points.push([r.y,r.label,[["金额",r.value/divisor]],x+4]);colors.push([r.color]);
+  if(r.h>0){
+   const path=source?ribbon(x+8,y,176,r.centre,r.h):ribbon(184,r.centre,x,y,r.h);
+   ribbons.push(`<path data-flow-index="${i}" d="${path}" fill="${r.color}" class="cash-ribbon"/>`);
+  }
+  labels.push(`<g data-flow-index="${i}"><rect x="${x}" y="${y}" width="8" height="${r.h}" rx="1" fill="${r.color}"/><text x="${tx}" y="${r.y-2}" text-anchor="${anchor}" fill="var(--muted)">${short}</text><text x="${tx}" y="${r.y+11}" text-anchor="${anchor}" fill="var(--ink)" font-weight="${r.width?600:400}">${number(r.value)}</text></g>`);
+ }
+ const svg=`<svg viewBox="0 0 360 ${height}" font-size="11.5"><text x="98" y="12" text-anchor="end" fill="var(--muted)" font-weight="600">资金来源</text><text x="266" y="12" fill="var(--muted)" font-weight="600">资金去向</text>${ribbons.join("")}<rect x="176" y="${middle}" width="8" height="${band}" rx="2" fill="var(--muted)"/>${labels.join("")}</svg>`;
+ return scrubPlot(label,unit,svg,points,{axis:"flow",colors})+(amount===0?'<p class="muted">本年无现金流。</p>':"")+(Math.abs(imbalance)>1e-6?'<p class="muted">存在未对账差额，请核对现金流。</p>':"");
+}
 function cashBreakdownChart(data,year,route,views,monthly){
  const divisor=monthly?12:1,amount=v=>format(v/divisor,1);
  const label=monthly?"月均现金流":"年度现金流",unit=views.currency+(monthly?"/月":"/年")+(views.real?" · 今天购买力":"");
  const title=label+" · "+route.id+" · 第 "+year+" 年";
- const groups=[["收入",data.income],["支出（不含投资）",data.expenses],["投资投入",data.deposits]];
- if(data.withdrawals.some(r=>r.value!==0))groups.push(["投资提款（非收入）",data.withdrawals.filter(r=>r.value!==0)]);
- if(data.unfunded||data.repaid)groups.push(["资金缺口调整（非收入）",[
-   ...(data.unfunded?[{label:"本期新增未融资缺口",value:data.unfunded,color:seriesColor("未融资缺口")}]:[]),
-   ...(data.repaid?[{label:"偿还之前的资金缺口",value:data.repaid,color:seriesColor("回补缺口")}]:[])
- ]]);
- const bound=Math.max(1,...groups.flatMap(([,rows])=>rows.map(r=>Math.abs(r.value))));
- let y=0;const points=[],colors=[],marks=[];
- for(const [heading,rows] of groups){
-  y+=21;marks.push('<text x="4" y="'+y+'" fill="var(--ink)" font-weight="700">'+heading+'</text>');y+=6;
-  for(const r of rows){
-   y+=20;
-   marks.push('<text x="4" y="'+y+'" fill="var(--muted)">'+r.label+'</text><text x="356" y="'+y+'" text-anchor="end" fill="var(--ink)">'+amount(r.value)+'</text><rect x="4" y="'+(y+5)+'" width="352" height="6" rx="3" fill="var(--line)"/><rect x="4" y="'+(y+5)+'" width="'+(352*Math.abs(r.value)/bound)+'" height="6" rx="3" fill="'+r.color+'"/>');
-   points.push([y+8,r.label,[["金额",r.value/divisor]]]);colors.push([r.color]);y+=14;
-  }
- }
- const svg='<svg viewBox="0 0 360 '+(y+6)+'" font-size="13">'+marks.join("")+'</svg>';
  const stat=(name,value,color="var(--ink)")=>'<div><span>'+name+'</span><strong style="color:'+color+'">'+amount(value)+'</strong></div>';
  const summary='<div class="cash-summary">'+stat("收入合计",data.incomeTotal)+stat("支出合计",data.expenseTotal)+stat("收入 − 支出",data.difference,signedColor(data.difference))+stat("净投资合计",data.investmentTotal,signedColor(data.investmentTotal))+'</div>';
- return frame(title,unit,summary+scrubPlot(label,unit,svg,points,{axis:"y",start:0,end:360,colors})+(year===0?'<p class="muted">第 0 年为模拟起点，尚无现金流。</p>':""));
+ return frame(title,unit,summary+cashFlowPlot(data,unit,label,divisor)+(data.withdrawals.some(r=>r.value!==0)||data.unfunded||data.repaid?'<p class="muted">投资提款（非收入）和未融资缺口不计收入；净投资已扣提款。</p>':""));
 }
 
 export function renderCash(elements,results,year,parameters,views){
