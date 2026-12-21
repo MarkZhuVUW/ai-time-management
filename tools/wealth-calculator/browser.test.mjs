@@ -355,7 +355,7 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
    await page.locator("#themeToggle").click();
    themes.add(await page.locator("html").getAttribute("data-theme"));
    assert.equal(await focusedCash.evaluate(svg=>{
-     const data=JSON.parse(svg.parentElement.dataset.scrub),nodes=[...svg.querySelectorAll("g[data-flow-index] rect")],ribbons=[...svg.querySelectorAll("path.cash-ribbon")];
+     const data=JSON.parse(svg.parentElement.dataset.scrub),nodes=[...svg.querySelectorAll("g[data-flow-index] .cash-node")],ribbons=[...svg.querySelectorAll("path.cash-ribbon")];
      return nodes.length===data.points.length&&nodes.every((node,j)=>node.getAttribute("fill")===data.colors[j][0])&&ribbons.length>0&&ribbons.every(path=>path.getAttribute("fill")===data.colors[Number(path.dataset.flowIndex)][0]);
    }),true,"cash flow nodes and ribbons retain consistent category colours");
   }
@@ -384,7 +384,7 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
   });
   const lastLabel=(await cashPoints(page,1)).at(-1)[1];assert.ok((await cashTrend.getAttribute("aria-valuetext")).startsWith(lastLabel));
   await cashTrend.press("Escape");
-  const incomeNode=cashTrend.locator('g[data-flow-index="0"] text').first();
+  const incomeNode=cashTrend.locator('g[data-flow-index="0"] .cash-hit');
   await incomeNode.click();assert.match(await cashTrend.getAttribute("aria-valuetext"),/^税前工资/);
   await cashTrend.press("Escape");
   assert.equal(await cashTrend.evaluate(svg=>[...svg.querySelectorAll("g[data-flow-index] text")].every(t=>{const b=t.getBBox();return b.x>=-1&&b.x+b.width<=svg.viewBox.baseVal.width+1;})),true,"direct flow labels fit mobile graph");

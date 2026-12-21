@@ -486,7 +486,7 @@ function cashFlowPlot(data,unit,label,divisor){
    const path=source?ribbon(x+8,y,176,r.centre,r.h):ribbon(184,r.centre,x,y,r.h);
    ribbons.push(`<path data-flow-index="${i}" d="${path}" fill="${r.color}" class="cash-ribbon"/>`);
   }
-  labels.push(`<g data-flow-index="${i}"><rect x="${x}" y="${y}" width="8" height="${r.h}" rx="1" fill="${r.color}"/><text x="${tx}" y="${r.y-2}" text-anchor="${anchor}" fill="var(--muted)">${short}</text><text x="${tx}" y="${r.y+11}" text-anchor="${anchor}" fill="var(--ink)" font-weight="${r.width?600:400}">${number(r.value)}</text></g>`);
+  labels.push(`<g data-flow-index="${i}"><rect class="cash-hit" x="${source?0:260}" y="${r.y-14}" width="${source?104:100}" height="28" fill="transparent"/><rect class="cash-node" x="${x}" y="${y}" width="8" height="${r.h}" rx="1" fill="${r.color}"/><text x="${tx}" y="${r.y-2}" text-anchor="${anchor}" fill="var(--muted)">${short}</text><text x="${tx}" y="${r.y+11}" text-anchor="${anchor}" fill="var(--ink)" font-weight="${r.width?600:400}">${number(r.value)}</text></g>`);
  }
  const svg=`<svg viewBox="0 0 360 ${height}" font-size="11.5"><text x="98" y="12" text-anchor="end" fill="var(--muted)" font-weight="600">资金来源</text><text x="266" y="12" fill="var(--muted)" font-weight="600">资金去向</text>${ribbons.join("")}<rect x="176" y="${middle}" width="8" height="${band}" rx="2" fill="var(--muted)"/>${labels.join("")}</svg>`;
  return scrubPlot(label,unit,svg,points,{axis:"flow",colors})+(amount===0?'<p class="muted">本年无现金流。</p>':"")+(Math.abs(imbalance)>1e-6?'<p class="muted">存在未对账差额，请核对现金流。</p>':"");
