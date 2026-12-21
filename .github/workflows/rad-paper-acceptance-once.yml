@@ -1,4 +1,4 @@
-name: RadTrader Paper native recovery diagnostic
+name: RadTrader Paper native UI acceptance
 on:
   workflow_dispatch:
   push:
@@ -30,11 +30,14 @@ jobs:
           tags: tag:rad-deploy
           log-mode: quiet
           use-cache: false
-      - name: Verify actual Paper native bridge recovery without clearing global halt
+      - name: Verify actual Paper gateway permissions and full isolated strategy workflow
         env:
           RAD_DEPLOY_HOST: ${{ secrets.RAD_DEPLOY_HOST }}
           RAD_DEPLOY_JUMP_HOST: ${{ secrets.RAD_DEPLOY_JUMP_HOST }}
           RAD_DEPLOY_SSH_KEY: ${{ secrets.RAD_DEPLOY_SSH_KEY }}
           RAD_DEPLOY_KNOWN_HOSTS: ${{ secrets.RAD_DEPLOY_KNOWN_HOSTS }}
           RAD_OCI_ADMIN_SSH_KEY: ${{ secrets.RAD_OCI_ADMIN_SSH_KEY }}
-        run: python .github/scripts/rad_paper_acceptance_once.py
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq tesseract-ocr
+          python .github/scripts/rad_paper_acceptance_once.py
