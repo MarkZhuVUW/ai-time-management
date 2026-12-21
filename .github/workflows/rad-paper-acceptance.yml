@@ -35,6 +35,10 @@ jobs:
         run: python deploy/build_gateway_agent.py "$RUNNER_TEMP/paper-agent" "$GITHUB_SHA"
       - name: Install integrity-pinned official IB Gateway
         run: PYTHONPATH=.:deploy python tests/paper_credentialed_browser.py install "$RUNNER_TEMP/paper-isolated"
+      - name: Prepare fixed native bridge socket on the disposable runner
+        run: |
+          test ! -e /run/rad-gateway-login
+          sudo install -d -m 0700 -o "$(id -un)" -g "$(id -gn)" /run/rad-gateway-login
       - name: Fresh authenticated Paper browser acceptance (no order writes)
         env:
           RAD_PAPER_ACCEPTANCE_CREDENTIALS: ${{ secrets.RAD_PAPER_ACCEPTANCE_CREDENTIALS }}
@@ -44,4 +48,6 @@ jobs:
             python tests/paper_credentialed_browser.py acceptance "$RUNNER_TEMP/paper-isolated" --agent "$RUNNER_TEMP/paper-agent/gateway-agent.jar"
       - name: Clean isolated simulator files
         if: always()
-        run: rm -rf -- "$RUNNER_TEMP/paper-isolated" "$RUNNER_TEMP/paper-agent"
+        run: |
+          rm -rf -- "$RUNNER_TEMP/paper-isolated" "$RUNNER_TEMP/paper-agent"
+          if test -d /run/rad-gateway-login; then sudo rmdir /run/rad-gateway-login; fi

@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import secrets
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -35,6 +36,8 @@ STAGE = "guard"
 # identical bytes from both official IBKR download hosts before pinning.
 # This test-only pin does not update or restart the production ARM Gateway.
 PAPER_GATEWAY_SHA256 = "b542186e2d78aab1877de7164720b4c389c08f7115d31207d31e026f4cea3c51"
+# The reviewed native agent intentionally refuses other socket paths.
+BRIDGE_SOCKET = Path("/run/rad-gateway-login/control.sock")
 
 
 def stage(value):
@@ -72,7 +75,11 @@ class LocalRuntime:
     """Owns one fresh sandbox process; never contacts the production controller."""
     def __init__(self, root, installation, agent):
         self.root, self.installation, self.agent = root, installation, agent
-        self.socket = root / "control.sock"
+        self.socket = BRIDGE_SOCKET
+        info = self.socket.parent.lstat()
+        check(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
+              and info.st_mode & 0o077 == 0 and not self.socket.exists()
+              and not self.socket.is_symlink(), "Unsafe or occupied isolated bridge directory")
         self.process = None
         self.env = dict(os.environ)
         self.env["HOME"] = str(root / "home")
@@ -123,6 +130,7 @@ class LocalRuntime:
             except subprocess.TimeoutExpired:
                 os.killpg(process.pid, signal.SIGKILL)
                 process.wait(timeout=5)
+        self.socket.unlink(missing_ok=True)
 
 
 def install(destination):
