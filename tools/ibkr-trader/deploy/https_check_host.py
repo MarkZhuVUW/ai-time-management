@@ -40,9 +40,9 @@ def hostname(address):
     return "rad-trader." + str(ip).replace(".", "-") + ".sslip.io"
 
 
-WEALTH_ROUTE = """  # BEGIN WEALTH AKAHU OWNER ONLY
+WEALTH_ROUTE_TEMPLATE = """  # BEGIN WEALTH AKAHU OWNER ONLY
   handle_path /wealth-calculator/* {
-    @wealth_outside not remote_ip 10.250.251.1/32
+    @wealth_outside not remote_ip __ARM_SOURCE__/32
     respond @wealth_outside 403
     reverse_proxy 127.0.0.1:8098 {
       header_up -Cookie
@@ -51,15 +51,26 @@ WEALTH_ROUTE = """  # BEGIN WEALTH AKAHU OWNER ONLY
   }
   # END WEALTH AKAHU OWNER ONLY
 """
+WEALTH_ROUTE = WEALTH_ROUTE_TEMPLATE.replace("__ARM_SOURCE__", "10.250.251.1")
+
+def exact_wealth_route(text):
+    import ipaddress
+    pattern=re.escape(WEALTH_ROUTE_TEMPLATE).replace(re.escape("__ARM_SOURCE__"),r"(?P<arm>[0-9.]+)")
+    matches=list(re.finditer(pattern,text))
+    if len(matches)!=1 or text.count("WEALTH AKAHU OWNER ONLY")!=2:
+        raise ValueError("Unexpected Wealth route")
+    arm=ipaddress.IPv4Address(matches[0].group("arm"))
+    if not any(arm in ipaddress.IPv4Network(n) for n in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16")):
+        raise ValueError("Unexpected Wealth source")
+    return matches[0].group()
+
 
 def site_block(original, host):
     # Copy the actual host's broker-only routes, including the existing
     # private backend destination. The TLS ingress may be a separate host.
     # Privacy: never copy the personal expenses route onto the CI relay.
     if "WEALTH AKAHU OWNER ONLY" in original:
-        if original.count(WEALTH_ROUTE)!=1:
-            raise ValueError("Unexpected Wealth route")
-        original=original.replace(WEALTH_ROUTE,"",1)
+        original=original.replace(exact_wealth_route(original),"",1)
     lines=original.splitlines()
     header=re.compile(r"^\s*(?:https://)?"+re.escape(host)+r"\s*\{\s*$")
     starts=[i for i,line in enumerate(lines) if header.fullmatch(line)]

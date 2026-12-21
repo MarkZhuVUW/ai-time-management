@@ -60,13 +60,30 @@ def main():
     files, version = package(os.environ["WEALTH_STAGE"])
     data = {
         "host": "rad-trader." + str(public).replace(".", "-") + ".sslip.io",
+        "arm": host,
         "files": files, "version": version,
         "app": os.environ["WEALTH_AKAHU_APP_TOKEN"], "user": os.environ["WEALTH_AKAHU_USER_TOKEN"],
         "service": base64.b64encode((HERE / "expense_service.py").read_bytes()).decode(),
         "unit": base64.b64encode((HERE / "wealth-akahu.service").read_bytes()).decode(),
     }
     template = (HERE / "remote_install.py").read_text()
-    script = template.replace("DATA = None", "DATA = json.loads(" + repr(json.dumps(data, separators=(",", ":"))) + ")", 1)
+    def remote_script(payload):
+        return template.replace("DATA = None", "DATA = json.loads(" + repr(json.dumps(payload, separators=(",", ":"))) + ")", 1)
+    probe = template + """
+try:
+    host=__HOST__
+    version=__VERSION__
+    existing_health(host,address=ALIASED)
+    year=datetime.now(ZoneInfo("Pacific/Auckland")).year
+    status,_,_,body=tls_get(host,"/wealth-calculator/release.json")
+    if status != 200 or json.loads(body).get("version")!=version:raise ValueError("Revision mismatch")
+    verify_report(*tls_get(host,f"/wealth-calculator/api/expenses?year={year}"),year)
+    status,mime,_,body=tls_get(host,"/wealth-calculator/expenses.html")
+    if status!=200 or "html" not in mime or b'expenseStatus' not in body:raise ValueError("Expense page unavailable")
+except Exception:
+    raise SystemExit(36) from None
+"""
+    probe=probe.replace("__HOST__",repr(data["host"])).replace("__VERSION__",repr(version))
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
         key, known = root / "operator", root / "known_hosts"
@@ -75,15 +92,25 @@ def main():
         known.touch(mode=0o600)
         known.write_text(os.environ["RAD_DEPLOY_KNOWN_HOSTS"])
         options = proxy_options(root, host, jump, key, known, os.environ["RAD_DEPLOY_SSH_KEY"])
-        command = ["ssh", *options, "-i", str(key), "-o", "BatchMode=yes",
-                   "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=yes",
-                   "-o", "UserKnownHostsFile=" + str(known), "-o", "ConnectTimeout=15",
-                   "ubuntu@" + host, "sudo -n python3 -"]
-        result = subprocess.run(command, input=script.encode(), capture_output=True, timeout=350)
-        if result.returncode:
-            # Only the stage code is non-sensitive; no raw output is emitted.
-            code = result.returncode if 20 <= result.returncode <= 39 else 39
-            raise SystemExit(code)
+        base = ["-i", str(key), "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
+                "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=" + str(known),
+                "-o", "ConnectTimeout=15"]
+        edge = ["ssh", *base, "ubuntu@" + jump, "sudo -n python3 -"]
+        arm = ["ssh", *options, *base, "ubuntu@" + host, "python3 -"]
+        def run(command, script, timeout):
+            return subprocess.run(command,input=script.encode(),capture_output=True,timeout=timeout).returncode
+        first=run(edge,remote_script(data),350)
+        if first:
+            raise SystemExit(first if 20 <= first <= 39 else 39)
+        try:
+            result=run(arm,probe,130)
+            if result:raise ValueError("Private relay acceptance failed")
+            confirmed=run(edge,remote_script({"phase":"confirm"}),60)
+            if confirmed:raise ValueError("Private acceptance confirmation failed")
+        except Exception:
+            reverted=run(edge,remote_script({"phase":"rollback"}),60)
+            raise SystemExit(37 if reverted else 36) from None
+
 
 
 if __name__ == "__main__":

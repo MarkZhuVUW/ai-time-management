@@ -9,14 +9,15 @@ HOST="rad-trader.192-0-2-1.sslip.io"
 class Deployment(unittest.TestCase):
     def test_route_only_exact_host_and_idempotent(self):
         base=HOST+" {\n  handle {\n    reverse_proxy 127.0.0.1:8787\n  }\n}\nother.example {\n respond 404\n}\n"
-        changed=config_with_route(base,HOST)
-        self.assertEqual(changed.replace(ROUTE,""),base)
-        self.assertEqual(config_with_route(changed,HOST),changed)
-        self.assertIn("not remote_ip",changed)
+        changed=config_with_route(base,HOST,"10.0.0.2")
+        self.assertEqual(changed.replace(ROUTE.replace("__ARM_SOURCE__","10.0.0.2"),""),base)
+        self.assertEqual(config_with_route(changed,HOST,"10.0.0.2"),changed)
+        self.assertIn("not remote_ip 10.0.0.2/32",changed)
+        with self.assertRaises(ValueError):config_with_route(base,HOST,"8.8.8.8")
         self.assertIn("header_up -Cookie",changed)
         self.assertIn("header_up -Authorization",changed)
         for bad in (base+base,changed.replace("403","200"),base.replace(HOST,"wrong.example")):
-            with self.assertRaises(ValueError):config_with_route(bad,HOST)
+            with self.assertRaises(ValueError):config_with_route(bad,HOST,"10.0.0.2")
 
     def test_live_verification_requires_nonempty_valid_data_and_no_store(self):
         sample={"year":2026,"accounts":2,"transactionAccounts":2,"items":[{"amount":12,"date":"2026-01-01","merchant":"Mock","category":"Mock","group":"","currency":"NZD","refund":False}]}

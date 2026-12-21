@@ -1,6 +1,7 @@
 """Owner-approved, fail-closed private deployment. This file never logs records."""
 import base64
 import http.client
+import ipaddress
 import json
 import os
 import re
@@ -25,7 +26,7 @@ START = "  # BEGIN WEALTH AKAHU OWNER ONLY"
 END = "  # END WEALTH AKAHU OWNER ONLY"
 ROUTE = """  # BEGIN WEALTH AKAHU OWNER ONLY
   handle_path /wealth-calculator/* {
-    @wealth_outside not remote_ip 10.250.251.1/32
+    @wealth_outside not remote_ip __ARM_SOURCE__/32
     respond @wealth_outside 403
     reverse_proxy 127.0.0.1:8098 {
       header_up -Cookie
@@ -56,11 +57,20 @@ def atomic(path, data, mode):
         Path(name).unlink(missing_ok=True)
 
 
-def config_with_route(original, host):
+def private_source(value):
+    source=ipaddress.IPv4Address(value)
+    if not any(source in ipaddress.IPv4Network(n) for n in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16")):
+        raise ValueError("Expected private ARM source")
+    return str(source)
+
+
+def config_with_route(original, host, arm=ALIASED):
+    route=ROUTE.replace("__ARM_SOURCE__",private_source(arm))
+
     if START in original or END in original:
-        if original.count(START) != 1 or original.count(END) != 1 or original.count(ROUTE) != 1:
+        if original.count(START) != 1 or original.count(END) != 1 or original.count(route) != 1:
             raise ValueError("Unexpected Wealth route")
-        original = original.replace(ROUTE, "", 1)
+        original = original.replace(route, "", 1)
     if "/wealth-calculator" in original:
         raise ValueError("Conflicting private route")
     header = re.compile(r"(?m)^\s*(?:https://)?" + re.escape(host) + r"\s*\{[^\S\n]*\n")
@@ -68,7 +78,7 @@ def config_with_route(original, host):
     if len(matches) != 1:
         raise ValueError("Expected existing one HTTPS site")
     end = matches[0].end()
-    return original[:end] + ROUTE + original[end:]
+    return original[:end] + route + original[end:]
 
 
 def tls_get(host, path, port=443, address=ALIASED, limit=3_000_000):
@@ -84,12 +94,12 @@ def tls_get(host, path, port=443, address=ALIASED, limit=3_000_000):
             return response.status, response.getheader("Content-Type",""), response.getheader("Cache-Control",""), data
 
 
-def existing_health(host):
+def existing_health(host, address="127.0.0.1"):
     suffix = host.removeprefix("rad-trader.")
-    status, _, _, _ = tls_get(host, "/api/dashboard")
+    status, _, _, _ = tls_get(host, "/api/dashboard", address=address)
     if status not in (401, 403):
         raise ValueError("Existing broker auth changed")
-    status, _, _, body = tls_get("ferry-" + suffix, "/", limit=100_000)
+    status, _, _, body = tls_get("ferry-" + suffix, "/", address=address, limit=100_000)
     if status != 200 or b"Ferry Express" not in body:
         raise ValueError("Existing Ferry unavailable")
 
@@ -109,28 +119,84 @@ def verify_report(status, mime, cache, body, year):
             raise ValueError("Unexpected private report schema")
 
 
-def preflight(host):
+def preflight(host, arm):
     if os.geteuid() != 0:
         raise ValueError("Privileged operator required")
-    aliases = json.loads(run("/usr/sbin/ip","-j","-4","address","show","dev","lo"))
-    if not any(a.get("local") == ALIASED and a.get("prefixlen") == 32
-               for interface in aliases for a in interface.get("addr_info", [])):
-        raise ValueError("Private route absent")
+    # The selected host is the existing Caddy edge, not the ARM WARP alias.
+    # Require the previously installed edge firewall and confirm its exact
+    # ingress exception for ARM. No firewall rules or listener ports change.
+    run("systemctl","is-active","--quiet","caddy.service")
+    run("systemctl","is-active","--quiet","oracle-private-ingress.service")
+    run("/usr/sbin/iptables","-w","5","-C","ORACLE_PRIVATE_EDGE","-s",private_source(arm)+"/32",
+        "-p","tcp","-m","multiport","--dports","22,443","-j","RETURN")
+    run("/usr/sbin/iptables","-w","5","-C","ORACLE_PRIVATE_EDGE","-j","DROP")
+    if b"-j ORACLE_PRIVATE_EDGE" not in run("/usr/sbin/iptables","-S","INPUT"):
+        raise ValueError("Private edge fence not attached")
+    mem=Path("/proc/meminfo").read_text()
+    available=re.search(r"(?m)^MemAvailable:\s+(\d+) kB",mem)
+    if not available or int(available.group(1))<100_000:
+        raise ValueError("Insufficient available edge memory")
     existing_health(host)
     original = CADDY.read_bytes()
-    candidate = config_with_route(original.decode(), host).encode()
+    candidate = config_with_route(original.decode(), host, arm).encode()
     return original, candidate
+
+
+PENDING=BASE / ".pending.json"
+
+def write_pending(original,candidate,saved,old_link,was_active):
+    state={"original":base64.b64encode(original).decode(),"candidate":base64.b64encode(candidate).decode(),
+           "saved":{str(p):None if old is None else [base64.b64encode(old[0]).decode(),old[1]] for p,old in saved.items()},
+           "site":old_link,"active":was_active}
+    atomic(PENDING,json.dumps(state).encode(),0o600)
+
+
+def rollback_pending():
+    if not PENDING.is_file() or PENDING.is_symlink():
+        raise ValueError("No safe rollback state")
+    state=json.loads(PENDING.read_text())
+    original,candidate=(base64.b64decode(state[key]) for key in ("original","candidate"))
+    current=CADDY.read_bytes()
+    if current not in (original,candidate):
+        raise ValueError("Concurrent proxy change; refuse overwrite")
+    if current!=original:
+        atomic(CADDY,original,0o644)
+        run("systemctl","reload","caddy")
+    subprocess.run(["systemctl","stop",SERVICE],capture_output=True,check=False)
+    allowed={str(CRED),str(BASE/"expense_service.py"),str(UNIT)}
+    if set(state["saved"])!=allowed:
+        raise ValueError("Invalid rollback paths")
+    for name,old in state["saved"].items():
+        p=Path(name)
+        if old is None:p.unlink(missing_ok=True)
+        else:atomic(p,base64.b64decode(old[0]),old[1])
+    site=BASE/"site"
+    if site.exists() and not site.is_symlink():
+        raise ValueError("Unsafe rollback site")
+    site.unlink(missing_ok=True)
+    if state["site"]:site.symlink_to(state["site"])
+    run("systemctl","daemon-reload")
+    if state["active"]:run("systemctl","restart",SERVICE)
+    PENDING.unlink()
+
+
+def confirm_pending():
+    if not PENDING.is_file() or PENDING.is_symlink():
+        raise ValueError("No pending release")
+    run("systemctl","enable",SERVICE)
+    PENDING.unlink()
 
 
 def deploy(data):
     global stage
     stage = 22
     host, version = data["host"], data["version"]
+    arm=private_source(data["arm"])
     if not re.fullmatch(r"rad-trader\.[0-9-]+\.sslip\.io", host) or not re.fullmatch(r"[0-9a-f]{12}",version):
         raise ValueError("Unexpected release or host")
     if not re.fullmatch(r"app_token_[a-zA-Z0-9]+", data["app"]) or not re.fullmatch(r"user_token_[a-zA-Z0-9]+", data["user"]):
         raise ValueError("Missing Akahu secrets")
-    original, candidate = preflight(host)
+    original, candidate = preflight(host,arm)
     stage = 23
     BASE.mkdir(mode=0o755,exist_ok=True)
     if BASE.is_symlink() or BASE.stat().st_uid != 0:
@@ -173,7 +239,8 @@ def deploy(data):
             raise ValueError("Unexpected symlink")
     saved = {p: (p.read_bytes(), p.stat().st_mode & 0o777) if p.exists() else None for p in (CRED,source,UNIT)}
     was_active = subprocess.run(["systemctl","is-active","--quiet",SERVICE],check=False).returncode == 0
-    config_changed=False
+    if PENDING.exists() or PENDING.is_symlink():raise ValueError("Resolve pending private deployment first")
+    write_pending(original,candidate,saved,old_link,was_active)
     year=datetime.now(ZoneInfo("Pacific/Auckland")).year
     try:
         stage=24
@@ -210,45 +277,37 @@ def deploy(data):
             try:
                 run("caddy","validate","--adapter","caddyfile","--config",str(config_path))
                 atomic(CADDY,candidate,0o644)
-                config_changed=True
+                stage=29
                 run("systemctl","reload","caddy")
             finally:
                 config_path.unlink(missing_ok=True)
         stage=28
         existing_health(host)
-        status, _, _, body=tls_get(host,"/wealth-calculator/release.json")
-        if status!=200 or json.loads(body).get("version")!=version:
-            raise ValueError("Private frontend revision mismatch")
-        verify_report(*tls_get(host,f"/wealth-calculator/api/expenses?year={year}"),year)
-        status,mime,_,body=tls_get(host,"/wealth-calculator/expenses.html")
-        if status!=200 or "html" not in mime or b'expenseStatus' not in body:
-            raise ValueError("Private expense page missing")
-        # Existing CI HTTPS relay is not a personal-data route.
+        # The edge itself and the ordinary CI HTTPS relay must not be able to
+        # retrieve private reports through the Caddy route. Only ARM is allowed.
+        status,mime,_,body=tls_get(host,f"/wealth-calculator/api/expenses?year={year}",address="127.0.0.1")
+        if status!=403:
+            raise ValueError("Expected denial outside ARM tunnel")
         try:
-            status, mime, _, body=tls_get(host,f"/wealth-calculator/api/expenses?year={year}",17443,"127.0.0.1")
+            status,mime,_,body=tls_get(host,f"/wealth-calculator/api/expenses?year={year}",17443,"127.0.0.1")
         except (ConnectionRefusedError,TimeoutError):
             pass
         else:
             if status==200 and ("json" in mime or b'"transactionAccounts"' in body):
-                raise ValueError("Private expense data leaked to CI relay")
-        run("systemctl","enable",SERVICE)
+                raise ValueError("Private expenses accessible through CI-only relay")
+        # Runner must next verify the actual private ARM TLS relay, and either
+        # confirm or roll back the root-only pending state.
     except Exception:
-        if config_changed:
-            atomic(CADDY,original,0o644)
-            run("systemctl","reload","caddy")
-        subprocess.run(["systemctl","stop",SERVICE],capture_output=True,check=False)
-        for p, old in saved.items():
-            if old is None:p.unlink(missing_ok=True)
-            else:atomic(p,*old)
-        site.unlink(missing_ok=True)
-        if old_link:site.symlink_to(old_link)
-        run("systemctl","daemon-reload")
-        if was_active: run("systemctl","restart",SERVICE)
+        rollback_pending()
         raise
 
 
 if __name__=="__main__" and DATA is not None:
     try:
-        deploy(DATA)
+        phase=DATA.get("phase","install")
+        if phase=="rollback":rollback_pending()
+        elif phase=="confirm":confirm_pending()
+        elif phase=="install":deploy(DATA)
+        else:raise ValueError("Unknown phase")
     except Exception:
         raise SystemExit(stage) from None

@@ -74,9 +74,9 @@ def proxy(host):
   }
 }
 """
-WEALTH_ROUTE = """  # BEGIN WEALTH AKAHU OWNER ONLY
+WEALTH_ROUTE_TEMPLATE = """  # BEGIN WEALTH AKAHU OWNER ONLY
   handle_path /wealth-calculator/* {
-    @wealth_outside not remote_ip 10.250.251.1/32
+    @wealth_outside not remote_ip __ARM_SOURCE__/32
     respond @wealth_outside 403
     reverse_proxy 127.0.0.1:8098 {
       header_up -Cookie
@@ -85,6 +85,19 @@ WEALTH_ROUTE = """  # BEGIN WEALTH AKAHU OWNER ONLY
   }
   # END WEALTH AKAHU OWNER ONLY
 """
+WEALTH_ROUTE = WEALTH_ROUTE_TEMPLATE.replace("__ARM_SOURCE__", "10.250.251.1")
+
+def exact_wealth_route(text):
+    import ipaddress
+    pattern=re.escape(WEALTH_ROUTE_TEMPLATE).replace(re.escape("__ARM_SOURCE__"),r"(?P<arm>[0-9.]+)")
+    matches=list(re.finditer(pattern,text))
+    if len(matches)!=1 or text.count("WEALTH AKAHU OWNER ONLY")!=2:
+        raise ValueError("Unexpected Wealth route")
+    arm=ipaddress.IPv4Address(matches[0].group("arm"))
+    if not any(arm in ipaddress.IPv4Network(n) for n in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16")):
+        raise ValueError("Unexpected Wealth source")
+    return matches[0].group()
+
 
 def proxy_fence_matches(actual,host):
     """Allow the exact Rad fence, optionally with the reviewed Ferry vhost.
@@ -95,8 +108,9 @@ def proxy_fence_matches(actual,host):
     """
     # The exact owner-only Wealth subpath is separate from the broker. Only
     # that reviewed block may be removed when checking the existing fence.
-    wealth=WEALTH_ROUTE.encode()
     if b"WEALTH AKAHU OWNER ONLY" in actual:
+        try:wealth=exact_wealth_route(actual.decode()).encode()
+        except (ValueError,UnicodeError):return False
         expected=proxy(host).split("\n",1)[0].encode()+b"\n"+wealth
         if actual.count(wealth)!=1 or expected not in actual:return False
         actual=actual.replace(wealth,b"",1)
