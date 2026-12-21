@@ -8,9 +8,9 @@ const pointers = new Map();
 let visible;
 
 // All chart types share the same D3 nearest-point lookup and accessible readout.
-export function scrubPlot(name,unit,svg,points,{axis="x",start=0,end=0,initial=0,colors=[],line=false}={}){
+export function scrubPlot(name,unit,svg,points,{axis="x",start=0,end=0,initial=0,colors=[],line=false,patternKey=0}={}){
  const i=Math.max(0,Math.min(points.length-1,initial)), label=points[i]?.[1]??"";
- const settings=escape(JSON.stringify({points,axis,start,end,unit,colors,line}));
+ const settings=escape(JSON.stringify({points,axis,start,end,unit,colors,line,patternKey}));
  return `<div class="plot-scrub" data-axis="${axis}" data-scrub="${settings}">${svg.replace("<svg",`<svg role="slider" tabindex="0" aria-label="${escape(name)}" aria-valuemin="0" aria-valuemax="${Math.max(0,points.length-1)}" aria-valuenow="${i}" aria-valuetext="${escape(label)}"`).replace("</svg>",'<path class="plot-scrub-marker" visibility="hidden"/><g class="plot-scrub-dots" pointer-events="none" visibility="hidden"/></svg>')}<div class="plot-scrub-tip" hidden></div></div>`;
 }
 
@@ -103,7 +103,7 @@ function select(data,i,keyboard=false){
    const row=doc.createElement("div"),name=doc.createElement("span"),amount=doc.createElement("b");
    row.className="plot-tip-row";name.className="plot-tip-name";name.textContent=series||"数值";
    const color=inks[j];
-   if(color){const dot=doc.createElement("i");dot.style.background=color;if(line)dot.dataset.line=svg.querySelector("polyline").dataset.pattern??j;name.prepend(dot);}
+   if(color){const dot=doc.createElement("i");dot.style.background=color;if(line)dot.dataset.line=svg.querySelectorAll("polyline")[j]?.dataset.pattern??j;name.prepend(dot);}
    amount.textContent=typeof value==="number"?number.format(value):String(value);
    row.append(name,amount);return row;
   });

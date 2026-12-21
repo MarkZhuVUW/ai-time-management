@@ -21,11 +21,11 @@ function draw(){
  $("fiChartUnit").textContent="万 "+cur+(real?" · 今天购买力":" · 名义金额");
  $("fiCompareUnit").textContent=$("fiChartUnit").textContent+" · 辞职后第0–"+n+"年";
  const chartOptions={metric:"total",currency:cur,real,yearOffset:result.workYears,snapshotYear:selected>=result.workYears&&selected<=result.workYears+n?selected-result.workYears:null};
- renderChart($("fiCompareChart"),routeDefs.map((route,i)=>({...routeResults[i],...route,annual:routeResults[i].annual})),{...p,years:n},chartOptions);
+ renderChart($("fiCompareChart"),routeDefs.map((route,i)=>({...routeResults[i],...route,annual:routeResults[i].annual})),{...p,years:n},{...chartOptions,selectedRoute:p.fiRoute});
 
  const taxHorizon=result.workYears+n,taxYear=Math.min(taxHorizon,state.views.snapshotYear??taxHorizon);
  const taxRoutes=routeResults.map((r,i)=>({...routeDefs[i],annual:r.fullAnnual,months:r.fullMonths}));
- updateContent($("fiTaxComparison"),taxComparisonMarkup(taxRoutes,p,{currency:cur,real,snapshotYear:taxYear},{workYears:result.workYears}));
+ updateContent($("fiTaxComparison"),taxComparisonMarkup(taxRoutes,p,{currency:cur,real,snapshotYear:taxYear,selectedRoute:p.fiRoute},{workYears:result.workYears}));
 
  updateContent($("fiSnapshot"),point?`<span>统一对比时点 · ${selected===0?"当前":`第 ${selected} 年`} · ${p.start+selected} 年底 · ${selected<result.workYears?"工作阶段":"退休阶段"}</span><strong>${at(point.total,selected)} 万 ${cur}</strong><span>可动用 ${at(point.liquid,selected)} 万 ${cur} · 中国资产余值 ${at(point.china??0,selected)} 万 ${cur}</span>`:`<span>统一对比时点 · 第 ${selected} 年</span><strong>超出本页模拟范围</strong><small>本页模拟至从现在起第 ${result.workYears+result.retirementYears} 年；可增加退休模拟年限，原参数不会自动修改。</small>`);
  $("fiPeriod").textContent=`基于 ${routeDefs[p.fiRoute].id} · ${routeDefs[p.fiRoute].name}；工作 ${result.workYears} 年，${result.retirementStartYear} 年1月辞职，退休第 ${n} 年末为 ${last.calendarYear} 年底（主页面模拟年限不限制此页）。${real?` 今天购买力（年通胀${p.inflation??2}%）。`:" 名义金额。"}`;

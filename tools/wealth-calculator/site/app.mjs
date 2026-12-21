@@ -110,6 +110,7 @@ function renderOptions() {
     currency: elements.currency.value,
     real: elements.real.checked,
     metric: "total",
+    selectedRoute: views.detailRoute,
     snapshotYear: Number(elements.snapshotYear.value),
   };
 }
@@ -346,6 +347,7 @@ function init() {
     views=normalizeViews({detailRoute:Number(select.value)},parameters,views);
     elements.detailRoute.value=elements.cashRoute.value=String(views.detailRoute);
     showSaveStatus();if(results.length){
+      renderOverview(elements,results,calculated,renderOptions());
       renderAssetAnalytics(elements.assetVisuals,results[views.detailRoute],calculated,views);
       renderCash(elements,results,views.cashYear,calculated,views);
     }

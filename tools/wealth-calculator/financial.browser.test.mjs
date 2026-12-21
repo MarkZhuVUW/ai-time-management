@@ -125,6 +125,18 @@ test("each independent mock profile through rendered UI: all route cards, asset/
      if(expected.fund!==undefined)close(point(breakdown,i)[taxes[4][0]],expected.fund/10000,name+" independent contribution tax");
     }
     await page.locator("#detailRoute").selectOption(String(i));
+    const patterns=[0,1,2,3].map(j=>String(j===i?0:j===0?i:j));
+    for(const container of ["#summaryChart","#taxComparison .tax-charts article:first-child","#kpis"]){
+     const curves=await page.locator(container+" polyline").evaluateAll(nodes=>nodes.map(n=>[n.dataset.pattern,n.hasAttribute("stroke-dasharray")]));
+     assert.deepEqual(curves,patterns.map(pattern=>[pattern,pattern!=="0"]),name+" selected route line patterns");
+    }
+    for(const selector of ["#summaryChartLegend","#taxComparison .tax-charts article:first-child .analytics-legend"]){
+     assert.deepEqual(await page.locator(selector+" i[data-line]").evaluateAll(nodes=>nodes.map(n=>n.dataset.line)),patterns);
+    }
+    for(const [j,amount] of totals.entries()){
+     const delta=page.locator("#kpis .kpi").nth(j).locator("dl div").filter({hasText:"\u76f8\u5bf9 "+routeDefs[i].id+" \u5dee\u989d"});
+     close(fmt(await delta.locator("dd").innerText()),sc(amount-totals[i],p.years),name+" selected-route delta",.0500001);
+    }
     const note=page.locator("#assetVisuals [data-ncc-note]");
     assert.equal(await note.count(),i>=2?1:0);
     if(i>=2){
@@ -174,6 +186,13 @@ test("each independent mock profile through rendered UI: all route cards, asset/
    const four=await chart(page,"#fiCompareChart","财务自由四条路线长期净资产");
    assert.equal(four.points.length,p.fiYears+1);
    for(const [i,r] of retired.entries())for(const [y,row] of r.annual.entries())close(point(four,y)[routeDefs[i].id],sc(row.total,y+r.workYears),name+" retirement compare");
+   for(const i of [0,1,2,3,p.fiRoute]){
+    await page.locator('[data-key="fiRoute"]').selectOption(String(i));
+    const patterns=[0,1,2,3].map(j=>String(j===i?0:j===0?i:j));
+    for(const selector of ["#fiCompareChart","#fiTaxComparison .tax-charts article:first-child"]){
+     assert.deepEqual(await page.locator(selector+" polyline").evaluateAll(nodes=>nodes.map(n=>[n.dataset.pattern,n.hasAttribute("stroke-dasharray")])),patterns.map(pattern=>[pattern,pattern!=="0"]));
+    }
+   }
    const selected=retired[p.fiRoute],now=selected.annual[0],last=selected.annual.at(-1),kpis=await page.locator("#fiCards article strong").allTextContents();
    for(const [j,value] of [now.total,now.liquid,last.total,last.liquid].entries())close(fmt(kpis[j].split(" 万 ")[0]),sc(value,j<2?p.fiWorkYears:p.fiWorkYears+p.fiYears),name+" retirement card",.0500001);
    const retirement=await chart(page,"#fiChart","辞职后的净资产和可动用资产走势"),gap=await chart(page,"#fiVisuals","退休资金缺口与可动用资产");
