@@ -211,12 +211,18 @@ def change_read_only(desktop,guard):
             menu=unique(ls,"Configure",lambda x,y: 510<x<640 and 100<y<160)
             # Current actual Paper Gateway shows the Configure menu without
             # a read-only warning. Use only verified labels and positions.
-            if menu is None:raise UIError("verified_paper_settings_not_found")
-            desktop.click(*menu)
-            time.sleep(.5)
-            ls=words(desktop)
-            diagnostic(ls,"configure_menu_open")
-            candidates=[p for t in ("Settings","Global Configuration","Global Configuration...") if (p:=unique(ls,t,lambda x,y: 500<x<800 and 130<y<280)) is not None]
+            api=unique(ls,"API",lambda x,y: 465<x<600 and 165<y<245)
+            if api is None:
+                if menu is None:raise UIError("verified_paper_settings_not_found")
+                desktop.click(*menu)
+                time.sleep(.5)
+                ls=words(desktop);diagnostic(ls,"configure_menu_open")
+                api=unique(ls,"API",lambda x,y: 465<x<600 and 165<y<245)
+            if api is not None:
+                desktop.move(*api)
+                time.sleep(.65)
+                ls=words(desktop);diagnostic(ls,"api_submenu")
+            candidates=[p for t in ("Settings","Global Configuration","Global Configuration...","API Settings") if (p:=unique(ls,t,lambda x,y: 500<x<1000 and 130<y<400)) is not None]
             if len(set(candidates))!=1:raise UIError("verified_settings_item_not_found")
             desktop.click(*candidates[0])
         desktop.move(10,desktop.height-10)
