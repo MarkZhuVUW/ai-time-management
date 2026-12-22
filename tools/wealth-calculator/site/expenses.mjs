@@ -4,29 +4,35 @@ import {loadSettings,normalizeViews,storeSettings,storageKey} from "./parameters
 import {arc,pie} from "./d3-charts.mjs";
 import {scrubPlot} from "./chart-interaction.mjs";
 
-const $=id=>document.getElementById(id),today=nzToday(),thisYear=Number(today.slice(0,4));
+// The same renderer can be mounted in a simulator tab or the legacy URL.
+function mountExpenses(root,embedded=false){
+const $=id=>root.querySelector("#"+id),today=nzToday(),thisYear=Number(today.slice(0,4));
 const create=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==null)n.textContent=text;if(cls)n.className=cls;return n;};
 // Cash flow shares only the display currency and validated reference rates.
 // Bank records and the calendar-year/month selection never enter simulator settings.
-let currency="NZD",reference={},report=null,month=null,request=null,detailRows=[],incomeRows=null;
+let currency="NZD",reference={},report=null,month=null,request=null,detailRows=[],incomeRows=null,displayKey;
 const money=v=>new Intl.NumberFormat("zh-CN",{style:"currency",currency:currency==="RMB"?"CNY":currency,currencyDisplay:"code",minimumFractionDigits:2,maximumFractionDigits:2}).format(v);
 for(let y=thisYear;y>=thisYear-2;y--)$("expenseYear").append(new Option(String(y),String(y)));
 function reloadDisplay(){
  const settings=loadSettings();
  currency=settings.views.currency;
  reference=settings.parameters;
- $("expenseCurrency").value=currency;
- render();
+ if(!embedded)$("expenseCurrency").value=currency;
+ const key=JSON.stringify([currency,reference.fx,reference.rmbfx,reference.usdfx]);
+ if(displayKey!==key){displayKey=key;render();}
 }
-$("expenseCurrency").addEventListener("change",e=>{
+if(!embedded)$("expenseCurrency").addEventListener("change",e=>{
  const settings=loadSettings();
  settings.views=normalizeViews({currency:e.target.value},settings.parameters,settings.views);
  storeSettings(settings);
  reloadDisplay();
 });
 window.addEventListener("storage",e=>{if(e.key===storageKey||e.key===null)reloadDisplay();});
-// The theme is local to this page; it must not alter shared simulator preferences.
-let themeMode="system";const systemTheme=matchMedia("(prefers-color-scheme: dark)");
+window.addEventListener("wealth-settings-changed",reloadDisplay);
+window.addEventListener("pageshow",reloadDisplay);
+// An embedded tab uses the existing host theme and controls.
+if(!embedded){
+let themeMode=loadSettings().views.theme;const systemTheme=matchMedia("(prefers-color-scheme: dark)");
 function renderTheme(){
  document.documentElement.dataset.theme=themeMode==="system"?(systemTheme.matches?"dark":"light"):themeMode;
  $("themeToggle").textContent={system:"◐ 跟随系统",light:"☀ 浅色",dark:"☾ 深色"}[themeMode];
@@ -34,6 +40,7 @@ function renderTheme(){
 $("themeToggle").addEventListener("click",()=>{themeMode={system:"light",light:"dark",dark:"system"}[themeMode];renderTheme();});
 systemTheme.addEventListener("change",renderTheme);
 renderTheme();
+}
 $("expenseAll").addEventListener("click",()=>{month=null;render();$("expenseAll").focus();});
 $("expenseYear").addEventListener("change",()=>{month=null;load();});
 $("expenseRefresh").addEventListener("click",()=>load(true));
@@ -200,4 +207,29 @@ async function load(force=false){
  }catch(error){if(request===controller)$("expenseStatus").textContent=controller.signal.aborted?"读取超时，请重试。":error.message;}
  finally{clearTimeout(timer);if(request===controller){request=null;$("expenseRefresh").disabled=false;}}
 }
-reloadDisplay();connectFx(reloadDisplay);load();
+reloadDisplay();if(!embedded)connectFx(reloadDisplay);load();
+}
+const mounts=new WeakMap();
+export function openExpensePanel(host){
+ if(mounts.has(host))return mounts.get(host);
+ const task=(async()=>{
+  const page=await fetch(new URL("./expenses.html",location.href),{cache:"no-store",credentials:"same-origin"});
+  if(!page.ok)throw Error("现金流暂时无法加载，请联网重试。");
+  // Use only the report panel. The host's existing currency and FX controls
+  // stay mounted, and the bank records never enter localStorage or offline cache.
+  const doc=new DOMParser().parseFromString(await page.text(),"text/html");
+  const section=doc.querySelector(".expense-main");
+  if(doc.querySelector('meta[name="release"]')?.content!==document.querySelector('meta[name="release"]')?.content||!section||!section.querySelector("#expenseYear"))throw Error("有新版本，请刷新后重试。");
+  const note=doc.createElement("p");note.className="muted expense-nominal";
+  note.textContent="银行实际入账金额；随上方全局币种展示，不作通胀调整。";
+  section.querySelector(".expense-heading").after(note);
+  await new Promise((resolve,reject)=>{
+    const link=document.createElement("link");link.rel="stylesheet";link.href=new URL("./expenses.css",import.meta.url).href;
+    link.onload=resolve;link.onerror=()=>{link.remove();reject(Error("现金流样式暂不可用，请重试。"));};document.head.append(link);
+  });
+  host.replaceChildren(document.importNode(section,true));
+  mountExpenses(host,true);
+ })().catch(error=>{mounts.delete(host);throw error;});
+ mounts.set(host,task);return task;
+}
+if(document.getElementById("expenseCurrency"))mountExpenses(document);

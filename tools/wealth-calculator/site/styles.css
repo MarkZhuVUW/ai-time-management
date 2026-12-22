@@ -954,3 +954,6 @@ i[data-line="3"]{mask:repeating-linear-gradient(to right,black 0 9px,transparent
 #fiFields{margin-block:0 10px;padding-block:0}
 #fiFields .field:last-child{grid-column:1/-1}
 @media(min-width:900px){#fiFields{grid-template-columns:repeat(4,minmax(0,1fr))}#fiFields .field:first-child,#fiFields .field:last-child{grid-column:auto}}
+/* The actual cashflow view shares the mounted simulator shell and FX controls. */
+.show-actual-expenses [data-sim-only],.show-actual-expenses #draftStatus,.show-actual-expenses #nextMissing,.show-actual-expenses #modelStatus,.show-actual-expenses main>section:not(.fx-panel):not(#actualExpenses){display:none!important}
+.show-actual-expenses #actualExpenses{padding:0;background:transparent;border:0;box-shadow:none}

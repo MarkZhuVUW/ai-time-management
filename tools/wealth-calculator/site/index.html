@@ -230,7 +230,7 @@
         </p>
         <h1>澳新复利计算器</h1>
         <p>比较四条居住路线下的长期净资产、每月现金流和房贷。</p>
-        <nav class="page-tabs" aria-label="页面导航"><a class="button secondary" href="./index.html" data-view="annual" aria-current="page">年度资产构成</a><a class="button secondary" href="./expenses.html">现金流</a><a class="button secondary" href="./retirement.html">财务自由</a><a class="button secondary" href="#compare" data-view="compare">参数修改</a></nav><div class="quick-links"><a href="#parameters" id="parameterLink">调整参数 ↓</a></div>
+        <nav class="page-tabs" aria-label="页面导航"><a class="button secondary" href="./index.html" data-view="annual" aria-current="page">年度资产构成</a><a class="button secondary" href="#cash" data-view="actual">现金流</a><a class="button secondary" href="./retirement.html">财务自由</a><a class="button secondary" href="#compare" data-view="compare">参数修改</a></nav><div class="quick-links"><a href="#parameters" id="parameterLink">调整参数 ↓</a></div>
         <p class="release"><span id="offlineStatus" role="status">正在检查离线缓存…</span> <button type="button" id="pipReplay" class="pip-replay" aria-label="重播 Pip-Boy 启动动画">☢ 重播动画</button></p>
       </div>
     </header>
@@ -258,8 +258,9 @@
                 <option value="USD">USD</option>
               </select>
             </label>
-            <div id="cashInflationSlot" hidden><p id="cashInflationStatus" class="muted" role="status" hidden></p></div><label class="toggle"><input type="checkbox" id="real" /><span id="inflationLabel">以今天购买力显示（2% 通胀）</span></label></div>
+            <div id="cashInflationSlot" hidden><p id="cashInflationStatus" class="muted" role="status" hidden></p></div><label class="toggle" data-sim-only><input type="checkbox" id="real" /><span id="inflationLabel">以今天购买力显示（2% 通胀）</span></label></div>
 </section>
+      <section id="actualExpenses" class="panel" hidden><p role="status">正在加载现金流…</p></section>
       <p id="startup" class="notice" role="status">正在加载计算器…</p>
       <p id="draftStatus" class="notice" role="status" hidden></p><button id="nextMissing" class="secondary" type="button" hidden></button>
       <p id="modelStatus" class="notice" role="status" hidden></p>

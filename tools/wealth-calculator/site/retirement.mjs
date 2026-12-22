@@ -66,3 +66,13 @@ bindYearSlider(yearSlider,year=>{
 window.addEventListener("wealth-theme-change",e=>{state.views=normalizeViews({theme:e.detail},state.parameters,state.views);storeSettings(state);});
 window.addEventListener("resize",draw);window.addEventListener("pageshow",e=>{if(e.persisted){state=loadSettings();sync();recalc();}});window.addEventListener("storage",e=>{if(e.key===storageKey||e.key===null){state=loadSettings();sync();recalc();}});sync();recalc();
 connectFx(()=>{state=loadSettings();sync();recalc();});
+
+function showExpenseView(){
+ const actual=location.hash==="#cash",host=$("actualExpenses");
+ document.body.classList.toggle("show-actual-expenses",actual);host.hidden=!actual;
+ for(const [selector,active] of [["[data-expense-tab]",actual],["[data-fi-tab]",!actual]]){
+  const tab=document.querySelector(selector);active?tab.setAttribute("aria-current","page"):tab.removeAttribute("aria-current");
+ }
+ if(actual)import("./expenses.mjs").then(m=>m.openExpensePanel(host)).catch(error=>{host.textContent=error.message||"现金流暂不可用，联网后切换重试。";});
+}
+window.addEventListener("hashchange",showExpenseView);showExpenseView();

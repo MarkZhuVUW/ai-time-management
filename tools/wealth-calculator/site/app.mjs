@@ -62,10 +62,10 @@ function showBaseline() {
 
 function showView(){
   const hash=location.hash.slice(1);
-  // Legacy bookmarks open the replacement, actual-spending tab. The model
-  // cash detail remains a non-menu diagnostic deep link for regression audits.
-  if(hash==="cash"){location.replace(new URL("./expenses.html",location.href));return;}
-  const active=hash==="parameters"||hash==="compare"?"compare":hash==="model-cash"?"cash":hash==="sensitivity"?"sensitivity":"annual";
+  const active=hash==="cash"?"actual":hash==="parameters"||hash==="compare"?"compare":hash==="model-cash"?"cash":hash==="sensitivity"?"sensitivity":"annual";
+  const actual=active==="actual",host=elements.actualExpenses;
+  document.body.classList.toggle("show-actual-expenses",actual);host.hidden=!actual;
+  if(actual)import("./expenses.mjs").then(m=>m.openExpensePanel(host)).catch(error=>{host.textContent=error.message||"现金流暂不可用，联网后切换重试。";});
   const yearSlot=active==="sensitivity"?elements.sensitivityYearSlot:elements.snapshotYearSlot;
   if(elements.snapshotYearControl.parentElement!==yearSlot)yearSlot.append(elements.snapshotYearControl);
   const inflation=inputs.get("inflation")?.closest("label");
