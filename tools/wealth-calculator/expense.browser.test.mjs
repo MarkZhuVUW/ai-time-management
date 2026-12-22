@@ -24,12 +24,11 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, in
     {date:year+"-01-01",category:"salary",amount:1000,currency:"NZD"},
     {date:year+"-01-01",category:"invest",amount:-300,currency:"NZD"},
     {date:year+"-01-01",category:"transfer_out",amount:-333,currency:"NZD"},
-    {date:year+"-01-01",category:"spend",amount:-30,currency:"NZD"},
-    {date:year+"-01-05",category:"spend",amount:5,currency:"NZD"},
+    {date:year+"-01-01",category:"spend",amount:-25,currency:"NZD"},
     {date:year+"-02-01",category:"rent",amount:150,currency:"NZD"},
     {date:year+"-02-01",category:"spend",amount:-20,currency:"NZD"}],items:[
-    {date:year+"-01-01",category:"Mock food",merchant:"Mock shop <script>",amount:30,currency:"NZD",card:"amex"},
-    {date:year+"-01-05",category:"Mock food",merchant:"Mock refund",amount:-5,currency:"NZD",refund:true,card:"amex"},
+    {date:year+"-01-01",category:"Mock food",merchant:"Mock shop <script>",amount:25,currency:"NZD",card:"amex"},
+    {date:year+"-01-05",category:"退款（已剔除）",merchant:"Mock refund",amount:-5,currency:"NZD",refund:true,card:"amex"},
     {date:year+"-02-01",category:"Mock travel",merchant:"Mock bus",amount:20,currency:"NZD",card:"platinum"},
     {date:year+"-01-01",category:"投资",merchant:"Mock investment",amount:300,currency:"NZD"},
     {date:year+"-01-02",category:"内部转账（已剔除）",merchant:"Mock own transfer",amount:333,currency:"NZD"},
@@ -114,15 +113,16 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, in
   assert.equal(await p.locator("#cardSpend").isVisible(),false);
   const originalTotals=await p.locator(".flow-kpis strong").allTextContents();
   await p.locator("#expenseFilter").selectOption("Mock food");
-  assert.match(await p.locator("#expenseMatch").innerText(),/2 \/ 4/);
+  assert.match(await p.locator("#expenseMatch").innerText(),/1 \/ 3/);
   assert.equal(await p.locator(".expense-category").count(),1);
   await p.locator("#expenseSort").selectOption("amount-asc");
   await p.locator(".expense-category summary").click();
-  assert.match(await p.locator(".expense-transaction").first().innerText(),/Mock refund/);
+  assert.match(await p.locator(".expense-transaction").first().innerText(),/Mock shop/);
+  assert.equal(await p.locator(".expense-transaction").filter({hasText:"Mock refund"}).count(),0);
   await p.locator("#expenseSearch").fill("bus");
-  assert.match(await p.locator("#expenseMatch").innerText(),/0 \/ 4/);
+  assert.match(await p.locator("#expenseMatch").innerText(),/0 \/ 3/);
   await p.locator("#expenseFilter").selectOption("");
-  assert.match(await p.locator("#expenseMatch").innerText(),/1 \/ 4/);
+  assert.match(await p.locator("#expenseMatch").innerText(),/1 \/ 3/);
   assert.deepEqual(await p.locator(".flow-kpis strong").allTextContents(),originalTotals);
   await p.locator("#expenseSearch").fill("");
   await p.locator("#expenseSort").selectOption("date-desc");
@@ -145,14 +145,14 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, in
   assert.match(await p.locator("#cardSpendTotal").innerText(),/1月.*25.00/);
   await p.locator(".expense-category summary").filter({hasText:"Mock food"}).click();
   await p.locator(".expense-transaction").first().waitFor({state:"visible"});
-  assert.equal(await p.locator(".expense-transaction").count(),2);
+  assert.equal(await p.locator(".expense-transaction").count(),1);
   assert.equal(await p.locator(".expense-transaction script").count(),0);
   assert.ok((await p.locator(".expense-transaction").allTextContents()).join("").includes("Mock shop <script>"));
-  assert.match(await p.locator(".expense-transaction").filter({hasText:"Mock shop"}).locator("b").innerText(),/NZD\s+30\.00/);
-  assert.match(await p.locator(".expense-transaction").filter({hasText:"Mock refund"}).locator("b").innerText(),/NZD\s+5\.00/);
+  assert.match(await p.locator(".expense-transaction").filter({hasText:"Mock shop"}).locator("b").innerText(),/NZD\s+25\.00/);
+  assert.equal(await p.locator(".expense-transaction").filter({hasText:"Mock refund"}).count(),0);
   await p.locator("#expenseCurrency").selectOption("AUD");
   assert.match(await p.locator("#expenseMonthTotal").textContent(),/20\.00/);
-  assert.match(await p.locator(".expense-transaction").filter({hasText:"Mock shop"}).innerText(),/NZD 30\.00/);
+  assert.match(await p.locator(".expense-transaction").filter({hasText:"Mock shop"}).innerText(),/NZD 25\.00/);
   await p.locator("#expenseCurrency").selectOption("NZD");
   assert.equal(await p.evaluate(key=>localStorage.getItem(key),settingsKey),simulatorSettings);
   assert.equal(await p.evaluate(key=>localStorage.getItem(key),fxKey),simulatorFx);

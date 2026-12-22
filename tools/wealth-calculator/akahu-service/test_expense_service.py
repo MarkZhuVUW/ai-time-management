@@ -226,7 +226,7 @@ class Tests(unittest.TestCase):
                 txn("received","b",70,type="CREDIT CARD",description="Payment received"),
                 txn("real","a",-70,"Dining"),txn("unknown","c",-250),txn("unclassified","a",-6,category=None)]
         result=normalized_expenses(aa,data,YEAR)
-        self.assertAlmostEqual(sum(x["amount"] for x in result["items"] if "已剔除" not in x["category"]),152)
+        self.assertAlmostEqual(sum(x["amount"] for x in result["items"] if "已剔除" not in x["category"]),157)
         self.assertEqual(result["accounts"],3)
         self.assertEqual(result["unsupportedAccounts"],1)
         self.assertEqual(result["excludedTransfers"],3)
@@ -266,11 +266,11 @@ class Tests(unittest.TestCase):
                 txn("gift","a",21,"Unclassified",type="DIRECT CREDIT")]
         result = normalized_expenses(aa,data,YEAR)
         sums = {(r["category"],r["currency"]):r["amount"] for r in result["cashFlows"]}
-        self.assertEqual(sums,{("salary","NZD"):3100,("rent","NZD"):520,("spend","NZD"):-90,
+        self.assertEqual(sums,{("salary","NZD"):3100,("rent","NZD"):520,("spend","NZD"):-100,
             ("invest","NZD"):-500,("invest","AUD"):-250,("broker_out","NZD"):40,
             ("loan","NZD"):-900,("tax","NZD"):-25,("transfer_out","NZD"):-60,
             ("unknown_out","NZD"):-9,("other_in","NZD"):21})
-        self.assertEqual(sum(row["amount"] for row in result["items"] if row["category"] not in ("投资",) and "已剔除" not in row["category"]),1024)
+        self.assertEqual(sum(row["amount"] for row in result["items"] if row["category"] not in ("投资",) and "已剔除" not in row["category"]),1034)
         self.assertEqual({r["merchant"] for r in result["items"] if r["category"]=="投资"},{"Interactive Brokers LLC","Moomoo NZ","IBKR withdrawal"})
         self.assertTrue(all(set(row)=={"date","currency","category","amount"} for row in result["cashFlows"]))
         self.assertNotIn("IBKR",json.dumps(result["cashFlows"]))
@@ -559,7 +559,7 @@ class Tests(unittest.TestCase):
             txn("reversal","cash",99,category=None,description="Example recipient (Reversal)",type="CREDIT")]
         result=normalized_expenses(aa,data,YEAR)
         card=[r for r in result["items"] if r.get("card")=="platinum"]
-        self.assertEqual({r["category"] for r in card},{"信用卡退款","信用卡返现及抵扣"})
+        self.assertEqual({r["category"] for r in card},{"退款（已剔除）","信用卡返现及抵扣（已剔除）"})
         self.assertAlmostEqual(sum(r["amount"] for r in card),-35.12)
         self.assertFalse(any(r["date"]=="2026-01-01" and r["category"]=="unknown_out" for r in result["cashFlows"]))
         self.assertEqual(sum(r["category"]=="内部转账（已剔除）" for r in result["items"]),1)
@@ -627,12 +627,13 @@ class Tests(unittest.TestCase):
         result=normalized_expenses(aa,items,YEAR)
         card=[r for r in result["items"] if r.get("card")=="amex"]
         self.assertEqual(len(card),3)
-        self.assertAlmostEqual(sum(r["amount"] for r in card),17.56)
+        self.assertAlmostEqual(sum(r["amount"] for r in card if "已剔除" not in r["category"]),21.06)
         refund=next(r for r in card if r["amount"]==-674.19)
         self.assertTrue(refund["refund"])
-        self.assertEqual(refund["category"],"Travel")
+        self.assertEqual(refund["category"],"退款（已剔除）")
         flows={(r["date"],r["category"]):r["amount"] for r in result["cashFlows"]}
-        self.assertEqual(flows["2026-06-10","spend"],674.19)
+        self.assertNotIn(("2026-06-10","spend"),flows)
+        self.assertAlmostEqual(flows["2026-06-01","spend"],-21.06)
         self.assertNotIn(("2026-06-10","other_in"),flows)
         self.assertEqual(flows["2026-06-21","other_in"],50)
         review=loan_review_payload(aa,items,YEAR,6,amex_only=True)
@@ -642,6 +643,35 @@ class Tests(unittest.TestCase):
         self.assertAlmostEqual(sum(r["amount"] for r in review["rows"]),57.44)
 
 
+
+    def test_refund_pairs_exclude_fully_refunded_expenses_and_keep_unambiguous_partial(self):
+        aa=[account("card",name="Amex",type="CREDITCARD",connection={"name":"American Express"}),account("cash")]
+        def item(id_,amount,label,day,account_id="card"):
+            return txn(id_,account_id,amount,"Shopping",description=label,
+                       type="CREDIT CARD" if account_id=="card" else "EFTPOS",date=day+"T12:00:00+12:00")
+        data=[item("full",-126,"Synthetic retailer","2026-03-01"),
+              item("credit",126,"Synthetic retailer refund","2026-04-02"),
+              item("partial",-100,"Synthetic hotel","2026-03-03"),
+              item("partcredit",35,"Synthetic hotel","2026-04-03"),
+              item("other",-70,"Other merchant","2026-04-03"),
+              item("ambig1",-20,"Repeated merchant","2026-03-10"),
+              item("ambig2",-20,"Repeated merchant","2026-03-11"),
+              item("ambigcredit",20,"Repeated merchant refund","2026-04-05"),
+              item("isolated",19,"Prior purchase refund","2026-04-06"),
+              item("cash",-55,"Cash retailer","2026-04-10","cash"),
+              item("cashrefund",55,"Cash retailer refund","2026-04-12","cash")]
+        result=normalized_expenses(aa,list(reversed(data)),YEAR)
+        spending=[r for r in result["items"] if "已剔除" not in r["category"]]
+        self.assertEqual(sorted(r["amount"] for r in spending),[20,20,65,70])
+        self.assertEqual(sum(r["amount"] for r in spending),175)
+        self.assertEqual(len([r for r in result["items"] if r["refund"]]),5)
+        cash=result["cashFlows"]
+        self.assertEqual(sum(r["amount"] for r in cash),-175)
+        self.assertTrue(all(r["amount"]<0 for r in cash))
+        self.assertEqual(sum(r["amount"] for r in cash if r["date"].startswith("2026-03")),-105)
+        self.assertEqual(sum(r["amount"] for r in cash if r["date"].startswith("2026-04")),-70)
+        self.assertEqual(result["incomeItems"],[])
+        self.assertEqual(result,normalized_expenses(aa,data,YEAR))
 
     def test_pagination_full_and_repeat_cursor(self):
         class Fixture(Akahu):

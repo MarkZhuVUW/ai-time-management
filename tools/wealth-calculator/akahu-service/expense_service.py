@@ -355,6 +355,55 @@ def card_merchant_refunds(records, accounts):
     return refunds
 
 
+def is_purchase_refund(row, merchant_refunds):
+    return row["amount"] > 0 and not (
+        row["transfer"] or row["internal"] or row["broker"] or row["financing"]
+        or row["loan_ledger"] or CARD_PAYMENT.search(row["description"])
+    ) and (row["id"] in merchant_refunds or bool(REFUND.search(row["description"])))
+
+
+def reconcile_purchase_refunds(records, merchant_refunds):
+    """Exclude refunds from consumption, applying a credit to a charge only
+    when the merchant, account, currency and amount evidence is unambiguous.
+    Never allocate an unrelated refund by amount alone.
+    """
+    def keys(row):
+        return {k for value in (row["description"],row["merchant"])
+                if (k:=merchant_key(REFUND.sub("",value))) and len(k)>=5
+                and k not in {"purchase","misc","credit","payment"}}
+    charges={}
+    for row in records:
+        if row["amount"]>=0 or any(row[k] for k in ("transfer","internal","broker","mortgage","financing","loan_ledger")):
+            continue
+        if CARD_PAYMENT.search(row["description"]) or cash_category(row) not in {"spend","unknown_out"}:
+            continue
+        for key in keys(row):
+            charges.setdefault((row["account"],row["currency"],key),[]).append(row)
+    refunds={r["id"] for r in records if is_purchase_refund(r,merchant_refunds)}
+    candidates,reverse={},{}
+    for row in records:
+        if row["id"] not in refunds or CARD_CREDIT.search(row["description"]):
+            continue
+        possible={charge["id"]:charge for key in keys(row)
+                  for charge in charges.get((row["account"],row["currency"],key),[])
+                  if charge["day"]<=row["day"]
+                  and (datetime.fromisoformat(row["day"])-datetime.fromisoformat(charge["day"])).days<=90
+                  and row["amount"]<=-charge["amount"]}
+        # Exact amount outranks a larger charge for a potential partial refund.
+        exact={k:v for k,v in possible.items() if -v["amount"]==row["amount"]}
+        possible=exact or possible
+        candidates[row["id"]]=possible
+        for charge_id in possible:reverse.setdefault(charge_id,[]).append(row["id"])
+    adjusted={}
+    for row in records:
+        possible=candidates.get(row["id"],{})
+        if len(possible)!=1:continue
+        charge_id,charge=next(iter(possible.items()))
+        if len(reverse[charge_id])!=1:continue
+        adjusted[charge_id]=row["amount"]
+    return refunds,adjusted
+
+
 def normalized_expenses(accounts, transactions, year, mortgage_refs=(), rent_rules=()):
     ids = {a["_id"]: a for a in accounts if isinstance(a, dict) and isinstance(a.get("_id"), str)}
     if len(ids) != len(accounts):
@@ -592,6 +641,7 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=(), rent_rul
                 positive["transfer"]=True
                 positive["internal"]=True
                 matched.add(positive["id"])
+    refund_ids,refund_offsets=reconcile_purchase_refunds(records,merchant_refunds)
     matched_internal = [(a,b) for a,b in matched_internal if int(a["day"][:4])==year or int(b["day"][:4])==year]
     records = [r for r in records if int(r["day"][:4])==year]
     expenses, income, excluded, excluded_financing = [], [], 0, 0
@@ -639,10 +689,21 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=(), rent_rul
                                  "merchant": label, "amount": float(-r["amount"]),
                                   "currency": r["currency"], "refund": False, **trace})
             continue
-        refund = r["amount"] > 0 and not (r["transfer"] or r["broker"] or CARD_PAYMENT.search(r["description"])) and (
-            r["id"] in merchant_refunds or bool(REFUND.search(r["description"])))
-        if refund and r["id"] in merchant_refunds:
-            r["category"],r["group"] = merchant_refunds[r["id"]]
+        if r["id"] in refund_ids:
+            refund_label="信用卡返现及抵扣" if CARD_CREDIT.search(r["description"]) else "退款"
+            expenses.append({"date":r["day"],"category":refund_label+"（已剔除）","group":r["group"],
+                             "merchant":label,"amount":float(-r["amount"]),"currency":r["currency"],
+                             "refund":True,"card":r["card"],**trace})
+            continue
+        if r["id"] in refund_offsets:
+            remainder=r["amount"]+refund_offsets[r["id"]]
+            if not remainder:
+                expenses.append({"date":r["day"],"category":"已退款支出（已剔除）","group":r["group"],
+                                 "merchant":label,"amount":float(-r["amount"]),"currency":r["currency"],
+                                 "refund":False,"card":r["card"],**trace})
+                continue
+            r={**r,"amount":remainder}
+        refund=False
         # Aggregate by date/currency/category only. No account identifiers,
         # descriptions, payees or individual income details in the pie feed.
         if r["amount"]:

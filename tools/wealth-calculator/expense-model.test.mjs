@@ -138,3 +138,20 @@ test("income details keep native incoming values, split bonds, filter and sort b
  assert.equal(summarizeIncomeDetails(source,settings,{currency:"NZD"}),null);
  assert.throws(()=>summarizeIncomeDetails({...input,incomeItems:[{...input.incomeItems[0],amount:-1}]},settings,{currency:"NZD"}));
 });
+
+test("refund and refunded purchase audit rows stay out of every cash-flow and card view",async()=>{
+ const {summarizeCashFlows,summarizeCardSpend,filterExpenseDetails}=await import("./site/expense-model.mjs");
+ const report={year:2025,firstDate:"2025-03-01",items:[
+  {date:"2025-03-01",category:"已退款支出（已剔除）",merchant:"Returned purchase",amount:75,currency:"NZD",card:"amex"},
+  {date:"2025-04-01",category:"退款（已剔除）",merchant:"Returned purchase refund",amount:-75,currency:"NZD",refund:true,card:"amex"},
+  {date:"2025-03-02",category:"Travel",merchant:"Partially refunded",amount:15,currency:"NZD",card:"amex"},
+  {date:"2025-04-02",category:"退款（已剔除）",merchant:"Partial refund",amount:-5,currency:"NZD",refund:true,card:"amex"}
+ ],cashFlows:[{date:"2025-03-02",category:"spend",amount:-15,currency:"NZD"}]};
+ const x=summarizeExpenses(report,settings,{currency:"NZD"},today);
+ assert.equal(x.total,15);assert.equal(x.rows.length,1);
+ assert.equal(summarizeCardSpend(x.rows).total,15);
+ assert.equal(filterExpenseDetails(x.rows,{query:"refund"}).count,1);
+ assert.equal(summarizeCashFlows(report,settings,{currency:"NZD"},3,today).outflow,15);
+ const april=summarizeCashFlows(report,settings,{currency:"NZD"},4,today);
+ assert.equal(april.income,0);assert.equal(april.outflow,0);
+});
