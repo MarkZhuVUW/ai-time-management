@@ -4,6 +4,8 @@ export const nzToday=()=>{
  return p.year+"-"+p.month+"-"+p.day;
 };
 const rates=p=>({NZD:1,AUD:Number.isFinite(p.fx)&&p.fx>0?1/p.fx:null,RMB:Number.isFinite(p.rmbfx)&&p.rmbfx>0?p.rmbfx:null,USD:Number.isFinite(p.usdfx)&&p.usdfx>0?p.usdfx:null});
+const isExcluded=row=>String(row.category??"").includes("已剔除");
+export const isSpendingCategory=category=>category!=="投资"&&!String(category??"").includes("已剔除");
 const monthSerial=d=>Number(d.slice(0,4))*12+Number(d.slice(5,7))-1;
 function conversion(row,p,views,today){
  const rate=rates(p),from=row.currency==="CNY"?"RMB":row.currency;
@@ -19,12 +21,12 @@ export function summarizeExpenses(report,p,views,today=nzToday()){
  let missingFx=0;
  for(const row of report.items){
   if(!row||typeof row.category!=="string"||typeof row.merchant!=="string"||typeof row.date!=="string"||!/^\d{4}-(0[1-9]|1[0-2])-\d{2}$/.test(row.date)||Number(row.date.slice(0,4))!==report.year||!Number.isFinite(row.amount))throw Error("Invalid transaction");
+  if(isExcluded(row))continue; // Excluded transfers/refinance are not spending details.
   const amount=conversion(row,p,views,today);
   if(amount===null){missingFx++;continue;}
   const m=months[Number(row.date.slice(5,7))-1];m.rows.push({...row,displayAmount:amount});
-  // Investment and excluded transfer/refinance rows stay visible in the
-  // detail list under their own category, never in spending totals.
-  if(row.category!=="投资"&&!row.category.includes("已剔除")){m.total+=amount;m.count++;}
+  // Broker investments are displayed separately, not part of spending totals.
+  if(isSpendingCategory(row.category)){m.total+=amount;m.count++;}
  }
  const first=typeof report.firstDate==="string"&&report.firstDate.startsWith(String(report.year))?Number(report.firstDate.slice(5,7)):null;
  const currentYear=Number(today.slice(0,4)),end=report.year<currentYear?12:report.year===currentYear?Number(today.slice(5,7)):0;
@@ -36,6 +38,7 @@ export function summarizeExpenses(report,p,views,today=nzToday()){
 export function groupExpenses(rows){
  const groups=new Map();
  for(const row of rows){
+  if(isExcluded(row))continue;
   const key=row.category||"未分类",entry=groups.get(key)??{name:key,total:0,rows:[]};
   entry.total+=row.displayAmount;entry.rows.push(row);groups.set(key,entry);
  }
@@ -80,7 +83,7 @@ export function summarizeCashFlows(report,p,views,month=null,today=nzToday()){
 // Details filters never feed the full-period cash-flow totals.
 export function filterExpenseDetails(rows,{category="",query="",sort="amount-desc"}={}){
  const needle=String(query).trim().toLocaleLowerCase();
- const filtered=rows.filter(row=>(!category||row.category===category)&&(!needle||
+ const filtered=rows.filter(row=>!isExcluded(row)&&(!category||row.category===category)&&(!needle||
   [row.merchant,row.category,row.group,row.date].some(value=>String(value??"").toLocaleLowerCase().includes(needle))));
  const groups=groupExpenses(filtered),sortRows=(a,b)=>{
   if(sort==="date-asc")return a.date.localeCompare(b.date)||b.displayAmount-a.displayAmount;

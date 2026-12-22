@@ -66,15 +66,16 @@ test("one-sided and ambiguous transfers are visible but excluded from confirmed 
  const ambiguous=summarizeCashFlows({...base,cashFlows:[...base.cashFlows,{date:"2025-03-01",category:"transfer_in",amount:300,currency:"NZD"}]},settings,{currency:"NZD"},3,today);assert.equal(ambiguous.income,500);assert.equal(ambiguous.outflow,0);assert.equal(ambiguous.unresolved.length,2);
 });
 
-test("investment and excluded transfer/refinance rows stay listed but out of spending totals",()=>{
+test("excluded transfer/refinance rows disappear from spending details; investments stay separate",()=>{
  const input={year:2025,firstDate:"2025-03-01",items:[
   {date:"2025-03-01",category:"Groceries",merchant:"Original statement text",amount:50,currency:"NZD"},
   {date:"2025-03-02",category:"投资",merchant:"Tiger Brokers NZ",amount:800,currency:"NZD"},
   {date:"2025-03-03",category:"内部转账（已剔除）",merchant:"Transfer to own account",amount:300000,currency:"NZD"},
   {date:"2025-03-04",category:"再融资（已剔除）",merchant:"Home loan payout",amount:300000,currency:"NZD"}]};
  const x=summarizeExpenses(input,settings,{currency:"NZD",real:false},today);
- assert.equal(x.total,50);assert.equal(x.months[2].total,50);assert.equal(x.rows.length,4);
- assert.deepEqual(groupExpenses(x.rows).map(g=>g.name).sort(),["Groceries","内部转账（已剔除）","再融资（已剔除）","投资"].sort());
+ assert.equal(x.total,50);assert.equal(x.months[2].total,50);assert.equal(x.rows.length,2);
+ assert.deepEqual(groupExpenses(x.rows).map(g=>g.name).sort(),["Groceries","投资"].sort());
+ assert.equal(groupExpenses(input.items.map(r=>({...r,displayAmount:r.amount}))).length,2);
 });
 
 test("Amex and Westpac Platinum card spend combine by month, repayments absent",async()=>{

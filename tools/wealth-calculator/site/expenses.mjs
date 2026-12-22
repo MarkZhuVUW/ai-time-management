@@ -1,6 +1,6 @@
 import {connectFx} from "./fx.mjs";
 import {loadSettings,storeSettings,normalizeViews,storageKey} from "./parameters.mjs";
-import {nzToday,summarizeExpenses,filterExpenseDetails,summarizeCashFlows,summarizeCardSpend} from "./expense-model.mjs";
+import {nzToday,summarizeExpenses,filterExpenseDetails,summarizeCashFlows,summarizeCardSpend,isSpendingCategory} from "./expense-model.mjs";
 import {arc,pie} from "./d3-charts.mjs";
 import {scrubPlot} from "./chart-interaction.mjs";
 
@@ -28,10 +28,13 @@ $("expenseRefresh").addEventListener("click",()=>load(true));
 for(const id of ["expenseFilter","expenseSort","expenseSearch"])$(id).addEventListener(id==="expenseSearch"?"input":"change",renderDetails);
 function detail(group,denominator){
  const d=create("details",null,"expense-category"),summary=create("summary",null),name=create("span",group.name),value=create("b",money(group.total)),note=create("small",group.rows.length+" 笔"+(group.total<0?" · 净退款":denominator>0?" · "+(100*Math.max(0,group.total)/denominator).toFixed(1)+"%":""));
- const track=create("div",null,"expense-share"),fill=create("i",null);fill.style.width=(denominator>0?Math.min(100,100*Math.max(0,group.total)/denominator):0)+"%";track.append(fill);track.setAttribute("aria-hidden","true");summary.append(name,value,note,track);d.append(summary);
+ const track=create("div",null,"expense-share"),fill=create("i",null);fill.style.width=(denominator>0?Math.min(100,100*Math.max(0,group.total)/denominator):0)+"%";track.append(fill);track.setAttribute("aria-hidden","true");summary.append(name,value,note);if(isSpendingCategory(group.name))summary.append(track);d.append(summary);
  // Materialize category transactions only on demand; no full-year DOM explosion.
  d.addEventListener("toggle",()=>{if(!d.open||d.dataset.rows)return;d.dataset.rows="loaded";for(const item of group.rows){
   const row=create("div",null,"expense-transaction"),name=create("span",item.merchant),date=create("small",item.date+(item.refund?" · 退款":"")),amount=create("b",money(item.displayAmount),item.refund?"expense-refund":null);
+  const bank={westpac:"Westpac",anz:"ANZ",wise:"Wise",amex:"Amex",asb:"ASB",bnz:"BNZ",kiwibank:"Kiwibank",tsb:"TSB",hsbc:"HSBC"}[item.sourceBank];
+  if(bank)date.textContent+=" · "+bank;
+  if(item.loanEvidence&&item.category==="房贷及贷款还款")date.textContent+=" · "+({loan_reference:"已核对贷款编号",linked_loan:"已连接贷款账户",explicit_loan:"原账单明确标注还贷"}[item.loanEvidence]??"");
   row.append(name,date,amount);if(item.currency!==(settings.views.currency==="RMB"?"CNY":settings.views.currency))date.textContent+=" · "+item.currency+" "+item.amount.toFixed(2);d.append(row);
  }});
  return d;
@@ -85,13 +88,18 @@ function renderDetails(){
  $("expenseMatch").textContent="匹配 "+count+" / "+detailRows.length+" 笔 · 仅筛选明细，不改变饼图";
  const opened=new Set([...categories.querySelectorAll("details[open] summary span")].map(n=>n.textContent));
  categories.replaceChildren();
- const denominator=groups.reduce((n,g)=>n+Math.max(0,g.total),0);
+ const denominator=groups.filter(g=>isSpendingCategory(g.name)).reduce((n,g)=>n+Math.max(0,g.total),0);
  if(!groups.length)categories.append(create("p",detailRows.length?"没有匹配的交易。":"所选期间暂无可显示的支出记录。","muted"));
- for(const group of groups){const d=detail(group,denominator);categories.append(d);if(opened.has(group.name))d.open=true;}
+ for(const group of groups){const d=detail(group,isSpendingCategory(group.name)?denominator:null);categories.append(d);if(opened.has(group.name))d.open=true;}
 }
 function renderCardSpend(rows){
  const target=$("cardSpend");target.replaceChildren();
  const card=summarizeCardSpend(rows);
+ const counts=report.cardAccounts;
+ if(counts){
+  if(!counts.amex||!counts.platinum)target.append(create("p","未识别到全部目标信用卡账户；只统计已确认的信用卡，不用转账余额推算。","muted"));
+  if(counts.unclassifiedWestpac)target.append(create("p","有 "+counts.unclassifiedWestpac+" 个 Westpac 信用卡无法从账户名称识别 Platinum，未计入。","muted"));
+ }
  if(!card.months.some(m=>m.count)){target.append(create("p","暂无 Amex / Westpac Platinum 消费记录。","muted"));return;}
  const table=create("table",null,"fx-table card-spend-table");
  const head=create("thead",null),hr=create("tr",null);

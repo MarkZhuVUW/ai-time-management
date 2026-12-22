@@ -31,9 +31,9 @@ for name in ASSETS + ONLINE_ASSETS:
 # Preserve token-separating whitespace and quoted strings verbatim; the source
 # remains readable, and the worker caches the exact staged resource.
 css_file = assets / 'styles.css'
-css = css_file.read_text()
+css = css_file.read_text(encoding='utf-8')
 tokens = re.compile(r"""(?s)"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|/\*.*?\*/|\\.|[ \t\r\n\f]+""")
-css_file.write_text(tokens.sub(lambda m: ' ' if m.group()[0].isspace() or m.group().startswith('/*') and not m.group().startswith('/*!') else m.group(), css))
+css_file.write_text(tokens.sub(lambda m: ' ' if m.group()[0].isspace() or m.group().startswith('/*') and not m.group().startswith('/*!') else m.group(), css), encoding='utf-8', newline='\n')
 # Minify release JS; retain readable sources. Exact offline bundle bytes
 # must still match the staged release and meet the unchanged 90 KB gate.
 candidates = [SITE.parent/'node_modules', Path.cwd()/'tools/wealth-calculator/node_modules',
@@ -53,7 +53,7 @@ const terser=require(process.argv[1]+'/terser');
  }
 })().catch(error=>{console.error(error);process.exitCode=1});
 """, str(module_root.resolve()), str(assets.resolve()), *[name for name in ASSETS + ONLINE_ASSETS if name.endswith(('.js','.mjs'))]],check=True)
-index = (SITE / 'index.html').read_text()
+index = (SITE / 'index.html').read_text(encoding='utf-8')
 updater_source = index.split('<script>', 1)[1].split('</script>', 1)[0]
 # Use the same pinned minifier for the identical inline update coordinator on
 # both offline pages. Keep debug sources readable, preserve the byte budget.
@@ -64,30 +64,30 @@ terser.minify(fs.readFileSync(0,'utf8'),{compress:{passes:2},mangle:true,format:
 }).catch(e=>{console.error(e);process.exitCode=1});
 """, str(module_root.resolve())], input=updater_source, text=True)
 for name in PAGES:
-    page = (SITE / name).read_text().replace('name="release" content="dev"', f'name="release" content="{version}"')
+    page = (SITE / name).read_text(encoding='utf-8').replace('name="release" content="dev"', f'name="release" content="{version}"')
     if name == 'index.html':
         page = page.replace(updater_source, updater, 1)
     else:
         page = page.replace('</head>', f'<script>{updater}</script></head>')
     for entry in ['app.mjs', 'retirement.mjs', 'styles.css', 'theme.js']:
         page = page.replace(f'="./{entry}"', f'="./assets/{version}/{entry}"')
-    (target / name).write_text(page)
-    (assets / name).write_text(page)
+    (target / name).write_text(page, encoding='utf-8', newline='\n')
+    (assets / name).write_text(page, encoding='utf-8', newline='\n')
 for name in ONLINE_PAGES:
-    page = (SITE / name).read_text().replace('name="release" content="dev"', f'name="release" content="{version}"')
+    page = (SITE / name).read_text(encoding='utf-8').replace('name="release" content="dev"', f'name="release" content="{version}"')
     for entry in ['expenses.mjs', 'expenses.css', 'styles.css', 'theme.js']:
         page = page.replace(f'="./{entry}"', f'="./assets/{version}/{entry}"')
-    (target / name).write_text(page)
+    (target / name).write_text(page, encoding='utf-8', newline='\n')
 # Old bookmarks serve the comparison page, not a third tab or cached document.
 shutil.copyfile(target / 'index.html', target / 'overview.html')
-(target / 'release.json').write_text(json.dumps({'version': version, 'worker': f'sw-{version}.js'}))
+(target / 'release.json').write_text(json.dumps({'version': version, 'worker': f'sw-{version}.js'}), encoding='utf-8', newline='\n')
 files = [f'assets/{version}/{name}' for name in PAGES + ASSETS]
 types = {'.html': 'text/html; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8'}
 # Put the two pages last so their shared updater remains in the gzip window.
 packing_order = ['theme.js','index.html','retirement.html','fx.mjs','parameters.mjs','app.mjs',
                  'sensitivity.mjs','retirement.mjs','chart-interaction.mjs','chart-colors.mjs','d3-charts.mjs','view.mjs','investment.mjs','model.mjs',
                  'tax.mjs','tax-data.mjs','styles.css']
-bundle = {name: {'body': (target / name).read_text(), 'type': types[Path(name).suffix]}
+bundle = {name: {'body': (target / name).read_text(encoding='utf-8'), 'type': types[Path(name).suffix]}
           for name in sorted(files, key=lambda path: packing_order.index(Path(path).name))}
 alphabet = ''.join(chr(i) for i in range(33, 127) if i not in (34, 92, 96))
 def encode91(data):
@@ -115,7 +115,7 @@ if any(chr(0) in part for part in parts):
 payload = chr(0).join(parts).encode('utf-8')
 # Strip standalone comments and indentation from the worker template only.
 # Never rewrite the bundled release assets.
-template = '\n'.join(line.strip() for line in (SITE / 'sw.js').read_text().splitlines()
+template = '\n'.join(line.strip() for line in (SITE / 'sw.js').read_text(encoding='utf-8').splitlines()
                      if line.strip() and not line.lstrip().startswith(('//', '/* Generated')))
 # Compact only the executable template before inserting the exact bundle.
 # Force double-quoted strings because the payload alphabet excludes double
@@ -147,9 +147,9 @@ if len(worker.encode()) >= 90000:
 if len(worker.encode()) >= 90000:
     raise SystemExit(f'Compressed offline worker exceeds its 90,000-byte limit ({len(worker.encode())} bytes)')
 print(f'Offline worker: {len(worker.encode())} bytes; raw bundle: {sum(len(v["body"].encode()) for v in bundle.values())} bytes')
-(target / 'sw.js').write_text(worker)
-(target / f'sw-{version}.js').write_text(worker)
+(target / 'sw.js').write_text(worker, encoding='utf-8', newline='\n')
+(target / f'sw-{version}.js').write_text(worker, encoding='utf-8', newline='\n')
 # A pre-versioning home-screen bookmark may still bootstrap from the old module URL.
 (target / 'app.mjs').write_text(f'const u = new URL(location.href); u.searchParams.set("v","{version}");'
-                               'if (u.href !== location.href) location.replace(u.href);')
+                               'if (u.href !== location.href) location.replace(u.href);', encoding='utf-8', newline='\n')
 print(version)

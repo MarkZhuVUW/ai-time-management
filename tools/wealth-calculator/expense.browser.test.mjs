@@ -29,7 +29,10 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
     {date:year+"-02-01",category:"spend",amount:-20,currency:"NZD"}],items:[
     {date:year+"-01-01",category:"Mock food",merchant:"Mock shop <script>",amount:30,currency:"NZD",card:"amex"},
     {date:year+"-01-05",category:"Mock food",merchant:"Mock refund",amount:-5,currency:"NZD",refund:true,card:"amex"},
-    {date:year+"-02-01",category:"Mock travel",merchant:"Mock bus",amount:20,currency:"NZD",card:"platinum"}]}));return;
+    {date:year+"-02-01",category:"Mock travel",merchant:"Mock bus",amount:20,currency:"NZD",card:"platinum"},
+    {date:year+"-01-01",category:"投资",merchant:"Mock investment",amount:300,currency:"NZD"},
+    {date:year+"-01-02",category:"内部转账（已剔除）",merchant:"Mock own transfer",amount:333,currency:"NZD"},
+    {date:year+"-01-03",category:"再融资（已剔除）",merchant:"Mock refinance",amount:900000,currency:"NZD"}]}));return;
   }
   try{const p=resolve(root,"."+url.pathname);if(!p.startsWith(root+sep))throw Error("path");
    const file=await readFile(p);res.writeHead(200,{"Content-Type":mime[extname(p)]??"text/plain"});res.end(file);
@@ -50,6 +53,11 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
   await p.locator("#expenseReport").waitFor({state:"visible"});
   await p.locator("#expenseAll").click();
   assert.match(await p.locator("#expenseAnnual").textContent(),/45.00/);
+  assert.equal(await p.locator(".expense-category").count(),3);
+  assert.doesNotMatch(await p.locator("#expenseFilter").innerText(),/已剔除/);
+  assert.match(await p.locator(".expense-category summary").filter({hasText:"Mock food"}).innerText(),/55\.6%/);
+  assert.match(await p.locator(".expense-category summary").filter({hasText:"Mock travel"}).innerText(),/44\.4%/);
+  assert.doesNotMatch(await p.locator(".expense-category summary").filter({hasText:"投资"}).innerText(),/%/);
   assert.match(await p.locator("#expenseStatus").textContent(),/3 个账户/);
   assert.deepEqual((await p.locator(".flow-kpis strong").allTextContents()).map(value=>Number(value.replace(/[^0-9.]/g,""))),[1150,345,805]);
   assert.match(await p.locator(".cash-unresolved").innerText(),/333.00/);
@@ -59,15 +67,15 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
   assert.match(cardText,/全年[\s\S]*45.00/);
   const originalTotals=await p.locator(".flow-kpis strong").allTextContents();
   await p.locator("#expenseFilter").selectOption("Mock food");
-  assert.match(await p.locator("#expenseMatch").innerText(),/2 \/ 3/);
+  assert.match(await p.locator("#expenseMatch").innerText(),/2 \/ 4/);
   assert.equal(await p.locator(".expense-category").count(),1);
   await p.locator("#expenseSort").selectOption("amount-asc");
   await p.locator(".expense-category summary").click();
   assert.match(await p.locator(".expense-transaction").first().innerText(),/Mock refund/);
   await p.locator("#expenseSearch").fill("bus");
-  assert.match(await p.locator("#expenseMatch").innerText(),/0 \/ 3/);
+  assert.match(await p.locator("#expenseMatch").innerText(),/0 \/ 4/);
   await p.locator("#expenseFilter").selectOption("");
-  assert.match(await p.locator("#expenseMatch").innerText(),/1 \/ 3/);
+  assert.match(await p.locator("#expenseMatch").innerText(),/1 \/ 4/);
   assert.deepEqual(await p.locator(".flow-kpis strong").allTextContents(),originalTotals);
   await p.locator("#expenseSearch").fill("");
   await p.locator("#expenseSort").selectOption("date-desc");
@@ -86,7 +94,7 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
   assert.match(await p.locator(".flow-kpis strong").last().innerText(),/675.00/);
   assert.equal(await p.locator('[data-category="rent"]').count(),0);
   assert.match(await p.locator("#expenseMonthTotal").textContent(),/25.00/);
-  await p.locator(".expense-category summary").click();
+  await p.locator(".expense-category summary").filter({hasText:"Mock food"}).click();
   await p.locator(".expense-transaction").first().waitFor({state:"visible"});
   assert.equal(await p.locator(".expense-transaction").count(),2);
   assert.equal(await p.locator(".expense-transaction script").count(),0);

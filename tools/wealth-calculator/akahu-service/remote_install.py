@@ -112,16 +112,29 @@ def verify_report(status, mime, cache, body, year, require_cash=False):
         raise ValueError("Akahu not connected")
     if not isinstance(report.get("transactionAccounts"), int) or report["transactionAccounts"] < 1:
         raise ValueError("No transaction-capable connections")
+    if "cardAccounts" in report:
+        cards=report["cardAccounts"]
+        if (not isinstance(cards,dict) or set(cards)!={"amex","platinum","unclassifiedWestpac"}
+            or any(type(v) is not int or v < 0 or v > report["transactionAccounts"] for v in cards.values())
+            or sum(cards.values()) > report["transactionAccounts"]):
+            raise ValueError("Unexpected private card account summary")
     if not report.get("items") or not isinstance(report["items"], list):
         raise ValueError("No actual transactions to validate")
     item_fields = {"date", "category", "group", "merchant", "amount", "currency", "refund"}
     for row in report["items"]:
-        if not isinstance(row, dict) or set(row) not in (item_fields, item_fields | {"card"}):
+        optional_fields = {"card", "sourceBank", "loanEvidence"}
+        if not isinstance(row, dict) or not item_fields <= set(row) <= item_fields | optional_fields:
             raise ValueError("Unexpected private report schema")
         # Ordinary purchases may include a bounded card category. Excluded
         # transfers and financing rows retain the original schema.
         if "card" in row and row["card"] not in ("", "amex", "platinum"):
             raise ValueError("Unexpected private card category")
+        if "sourceBank" in row and row["sourceBank"] not in (
+            "westpac","anz","wise","amex","asb","bnz","kiwibank","tsb","hsbc"):
+            raise ValueError("Unexpected private source institution")
+        if "loanEvidence" in row and row["loanEvidence"] not in (
+            "loan_reference","linked_loan","explicit_loan","own_transfer","unverified"):
+            raise ValueError("Unexpected private loan evidence")
     if require_cash:
         cash = report.get("cashFlows")
         kinds = {"salary","rent","other_in","broker_out","transfer_in","spend","invest",

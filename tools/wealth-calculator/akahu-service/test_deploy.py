@@ -40,8 +40,8 @@ class Deployment(unittest.TestCase):
         from test_expense_service import account, txn
         accounts = [
             account("cash", connection={"name": "Example Bank"}),
-            account("amex", name="Amex", type="CREDIT_CARD"),
-            account("platinum", name="Westpac Platinum", type="CREDIT_CARD"),
+            account("amex", name="Amex", type="CREDIT_CARD", connection={"name":"American Express"}),
+            account("platinum", name="Westpac Platinum", type="CREDIT_CARD", connection={"name":"Westpac"}),
         ]
         txns = [
             txn("grocery", "cash", -23),
@@ -68,6 +68,20 @@ class Deployment(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate()
         del row["private_account_id"]
+        row["sourceBank"]="westpac"
+        row["loanEvidence"]="linked_loan"
+        validate()
+        for field,bad in (("sourceBank","private-account-id"),("loanEvidence","arbitrary identifier")):
+            old=row[field];row[field]=bad
+            with self.assertRaises(ValueError):
+                validate()
+            row[field]=old
+        validate()
+        old=sample["cardAccounts"]["platinum"]
+        sample["cardAccounts"]["platinum"]=-1
+        with self.assertRaises(ValueError):
+            validate()
+        sample["cardAccounts"]["platinum"]=old
         validate()
 
     def test_stage_rejects_missing_private_or_unrelated_files(self):

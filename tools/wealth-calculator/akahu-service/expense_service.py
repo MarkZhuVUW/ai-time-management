@@ -70,13 +70,18 @@ def is_loan_account(account):
     return safe_text(account.get("type")).upper() == "LOAN" or bool((account.get("meta") or {}).get("loan_details"))
 
 
+def is_credit_card(account):
+    return re.sub(r"[^A-Z]","",safe_text(account.get("type")).upper()) == "CREDITCARD"
+
+
 def card_label(account):
-    """Amex / Westpac Platinum card accounts, for the combined card-spend view."""
-    text = " ".join((safe_text((account.get("connection") or {}).get("name")),
-                     safe_text(account.get("name")), safe_text(account.get("type")))).lower()
-    if "amex" in text or "american express" in text:
+    """Classify only matching issuer + credit-card type; nicknames can be ambiguous."""
+    if not is_credit_card(account):
+        return ""
+    provider = provider_key(account)
+    if provider == "amex":
         return "amex"
-    if "platinum" in text:
+    if provider == "westpac" and re.search(r"\bplatinum\b",safe_text(account.get("name")),re.I):
         return "platinum"
     return ""
 
@@ -183,7 +188,8 @@ def conversion_key(meta):
 def reconcile_transfers(records):
     """Pair only evidence-backed, mutually unique transfers across own accounts."""
     def eligible(row):
-        return not any(row[k] for k in ("mortgage","loan_ledger","broker","financing")) and not row["ordinary"]
+        return (not any(row[k] for k in ("loan_ledger","broker","financing"))
+                and row["loan_evidence"] not in ("loan_reference","linked_loan") and not row["ordinary"])
     def keys(row):
         key=(row["currency"],abs(row["amount"]))
         return {key,row["conversion"]} if row["conversion"] else {key}
@@ -230,6 +236,10 @@ def reconcile_transfers(records):
             continue
         r["internal"]=r["transfer"]=True
         p["internal"]=p["transfer"]=True
+        for leg in (r,p):
+            if leg["loan_evidence"]:
+                leg["loan_evidence"]="own_transfer"
+            leg["mortgage"]=False
         matched.append((r,p))
     return matched
 
@@ -243,7 +253,8 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=()):
     mortgage_refs = set(mortgage_refs)
     account_refs = {a["_id"]:identifiers(a) for a in accounts}
     providers = {a["_id"]:provider_key(a) for a in accounts}
-    loan_numbers = set(mortgage_refs).union(*(identifiers(a) for a in accounts if is_loan_account(a)))
+    loan_accounts = {a["_id"] for a in accounts if is_loan_account(a)}
+    loan_numbers = set(mortgage_refs).union(*(account_refs[aid] for aid in loan_accounts))
     # Keep a small year-boundary window so transfers crossing New Year match
     # before the report is sliced to its selected calendar year.
     records, seen = [], set()
@@ -275,19 +286,30 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=()):
         card = card_label(account)
         hint = " ".join((name, group, description, merchant))
         financing = bool(FINANCING.search(hint)) or (a>0 and kind=="LOAN" and not REFUND.search(description))
-        ref_match = a < 0 and not loan_ledger and (other in mortgage_refs or any(reference_in_text(field, mortgage_refs) for field in match_fields))
-        mortgage = a < 0 and not loan_ledger and (
-            ref_match or kind == "LOAN" or bool(LOAN.search(hint)) or other in loan_numbers or
-            any(reference_in_text(field,loan_numbers) for field in match_fields))
         targets={aid for aid,refs in account_refs.items() if aid!=t["_account"] and
                  (other in refs or any(reference_in_text(field,refs) for field in match_fields))}
+        own_cash_target = bool(targets - loan_accounts) and other not in loan_numbers
+        ref_match = a < 0 and not loan_ledger and not own_cash_target and (
+            other in mortgage_refs or any(reference_in_text(field, mortgage_refs) for field in match_fields))
+        loan_target = other in loan_numbers or any(reference_in_text(field,loan_numbers) for field in match_fields)
+        explicit_loan = bool(LOAN.search(description))
+        loan_signal = kind == "LOAN" or bool(LOAN.search(hint)) or loan_target
+        # A derived Akahu category/type alone is not evidence of a payment to a
+        # mortgage. An exact own cash-account destination wins over bank labels.
+        # Unidentified loan-like transfers are unresolved until paired or verified.
+        mortgage = a < 0 and not loan_ledger and not own_cash_target and (loan_target or explicit_loan)
+        loan_evidence = ("loan_reference" if ref_match else "linked_loan" if loan_target else
+                         "explicit_loan" if explicit_loan else "unverified") if mortgage else (
+                         "own_transfer" if own_cash_target else "unverified" if loan_signal and a < 0 else "")
         internal = kind == "TRANSFER" or bool(targets) or name.lower() in {"internal transfer", "internal transfers", "inter-account transfer", "inter-account transfers"}
-        # A known mortgage repayment is an observable cash outflow on the
+        # A verified mortgage repayment is an observable cash outflow on the
         # cash-account side. The receiving loan ledger side is excluded.
         if mortgage:
             internal = False
-        broker = bool(BROKER.search(description + " " + merchant)) and not internal and not mortgage
-        transfer = (internal or bool(TRANSFER.fullmatch(name))) and not mortgage
+        broker = bool(BROKER.search(description + " " + merchant)) and not own_cash_target and not mortgage
+        if broker:
+            internal = False
+        transfer = (internal or bool(TRANSFER.fullmatch(name)) or (loan_signal and a < 0)) and not mortgage
         transferish = transfer or bool(TRANSFER_HINT.search(hint)) or bool(CARD_PAYMENT.search(description))
         ordinary = bool(SALARY.search(hint) or RENT.search(hint) or REFUND.search(description)) or kind in {"INTEREST","FEE","TAX","ATM"}
         # An unmatched payment explicitly naming another linked institution is
@@ -298,7 +320,7 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=()):
             transfer=True
         records.append(dict(id=t["_id"], migrated=t.get("_migrated"), account=t["_account"], day=day,
                             amount=a, currency=currency, category=name, group=group,
-                            merchant=merchant, description=description, type=kind, transfer=transfer, internal=internal, broker=broker, mortgage=mortgage, financing=financing, loan_ledger=loan_ledger, ref_match=ref_match, targets=targets, provider=providers[t["_account"]], hint=hint, refs=transfer_reference(meta), conversion=conversion_key(meta), transferish=transferish, ordinary=ordinary, card=card))
+                            merchant=merchant, description=description, type=kind, transfer=transfer, internal=internal, broker=broker, mortgage=mortgage, financing=financing, loan_ledger=loan_ledger, ref_match=ref_match, targets=targets, provider=providers[t["_account"]], hint=hint, refs=transfer_reference(meta), conversion=conversion_key(meta), transferish=transferish, ordinary=ordinary, card=card, loan_evidence=loan_evidence))
     # Dedup migration irrespective of source order, while retaining the new record.
     migrated = {r["migrated"] for r in records if isinstance(r["migrated"], str)}
     records = [r for r in records if r["id"] not in migrated]
@@ -309,13 +331,15 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=()):
         for ref in refs:
             owner.setdefault(ref, aid)
     canonical = {aid: min((owner[ref] for ref in refs), default=aid) for aid, refs in account_refs.items()}
-    seen_rows, deduped = set(), []
+    duplicate_rows = {}
     for r in records:
         key = (canonical[r["account"]], r["day"], r["amount"], r["currency"], r["description"], r["type"])
-        if canonical[r["account"]] != r["account"] and key in seen_rows:
-            continue
-        seen_rows.add(key); deduped.append(r)
-    records = deduped
+        duplicate_rows.setdefault(key, {}).setdefault(r["account"], []).append(r)
+    # Same-account repeated payments are legitimate. Across two connections to
+    # the same account, keep the largest observed multiplicity, independently
+    # of API order or which connection currently has the most complete feed.
+    records = [r for copies in duplicate_rows.values()
+               for r in max(copies.values(), key=len)]
     # Match a clearly identified drawdown to a single same-account mortgage
     # payout by exact amount/currency within three days. Never match arbitrary
     # expenditures, split payouts or ambiguous equal-valued repayments.
@@ -364,6 +388,12 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=()):
         # category. Internal transfers and refinance principal stay visible
         # under their own category but never enter income/expense totals.
         label = original_text(r["description"])
+        # Private trace fields contain only an enumerated institution and
+        # classification evidence, never an account or transaction identifier.
+        trace = {"sourceBank": r["provider"]} if r["provider"] in {
+            "westpac","anz","wise","amex","asb","bnz","kiwibank","tsb","hsbc"} else {}
+        if r["loan_evidence"]:
+            trace["loanEvidence"] = r["loan_evidence"]
         if r["financing"] or r["loan_ledger"]:
             excluded_financing += 1
             if not r["loan_ledger"]:
@@ -376,7 +406,7 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=()):
                 excluded += 1
                 expenses.append({"date": r["day"], "category": "内部转账（已剔除）", "group": r["group"],
                                  "merchant": label, "amount": float(-r["amount"]),
-                                 "currency": r["currency"], "refund": False})
+                                  "currency": r["currency"], "refund": False, **trace})
             continue
         refund = r["amount"] > 0 and bool(REFUND.search(r["description"])) and r["category"] != "未分类"
         # Aggregate by date/currency/category only. No account identifiers,
@@ -395,21 +425,29 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=()):
                 excluded += 1
                 expenses.append({"date": r["day"], "category": "内部转账（已剔除）", "group": r["group"],
                                  "merchant": label, "amount": float(-r["amount"]),
-                                 "currency": r["currency"], "refund": False})
+                                  "currency": r["currency"], "refund": False, **trace})
             continue
         if r["amount"] >= 0 and not refund:
             continue
         expenses.append({"date": r["day"], "category": "房贷及贷款还款" if r["mortgage"] else r["category"], "group": r["group"],
                          "merchant": label, "amount": float(-r["amount"]),
-                         "currency": r["currency"], "refund": refund, "card": r["card"]})
+                         "currency": r["currency"], "refund": refund, "card": r["card"], **trace})
     cash_flows = [{"date": day, "currency": currency, "category": category, "amount": float(value)}
                   for (day, currency, category), value in sorted(cash.items()) if value]
     expenses.sort(key=lambda row: (row["date"], row["merchant"], row["amount"]), reverse=True)
     transaction_accounts = [a for a in accounts if "TRANSACTIONS" in (a.get("attributes") or [])]
+    card_accounts = {"amex":0,"platinum":0,"unclassifiedWestpac":0}
+    for a in transaction_accounts:
+        label=card_label(a)
+        if label:
+            card_accounts[label]+=1
+        elif provider_key(a)=="westpac" and is_credit_card(a):
+            card_accounts["unclassifiedWestpac"]+=1
     refreshed = [(a.get("refreshed") or {}).get("transactions") for a in transaction_accounts]
     stamps = sorted(s for s in refreshed if isinstance(s, str) and s)
     first = min((r["day"] for r in records), default=None)
-    return {"items": expenses, "cashFlows": cash_flows, "accounts": len(accounts), "transactionAccounts": len(transaction_accounts),
+    return { "items": expenses, "cashFlows": cash_flows, "accounts": len(accounts), "transactionAccounts": len(transaction_accounts),
+            "cardAccounts": card_accounts,
             "unsupportedAccounts": len(unsupported), "inactiveAccounts": sum(a.get("status") == "INACTIVE" for a in accounts),
             "unreadyAccounts": len(refreshed) - len(stamps), "oldestRefresh": stamps[0] if stamps else None,
             "firstDate": first, "excludedTransfers": excluded, "excludedFinancing": excluded_financing,

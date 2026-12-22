@@ -68,7 +68,7 @@ class Tests(unittest.TestCase):
                 txn("broker-return","a",40,description="IBKR withdrawal",type="DIRECT CREDIT"),
                 txn("own","b",-99,meta={"other_account":"12-4567-1234567-00"},description="IBKR budget"),
                 txn("internal","a",100,type="TRANSFER"),
-                txn("mortgage","a",-900,"Mortgage",type="LOAN"),
+                txn("mortgage","a",-900,"Mortgage",description="Home loan repayment",type="LOAN"),
                 txn("tax","a",-25,"Tax",type="TAX"),
                 txn("transfer","a",-60,"Transfers",description="Unresolved payee",type="PAYMENT"),
                 txn("unknown","a",-9,category=None),
@@ -110,11 +110,50 @@ class Tests(unittest.TestCase):
         self.assertNotIn('"merchant": "45678901-2345"',json.dumps(report))
         with self.assertRaises(FeedError):configured_refs("not a reference")
 
+    def test_loan_category_does_not_override_own_account_or_unverified_transfer(self):
+        # Synthetic cross-bank and same-bank cases, not the owner's transactions.
+        aa=[account("cash",connection={"name":"Westpac"},formatted_account="12-3456-7890123-00"),
+            account("savings",connection={"name":"Westpac"},formatted_account="12-3456-7890124-00"),
+            account("anz",connection={"name":"ANZ"},formatted_account="01-2345-7654321-00"),
+            account("loan",connection={"name":"Westpac"},type="LOAN",formatted_account="76543210-4321")]
+        data=[
+            txn("wrong","cash",-620,"Mortgage",description="Online transfer",type="LOAN",
+                meta={"other_account":"12-3456-7890124-00"}),
+            txn("credit","savings",620,"Transfers",description="Own transfer",type="DIRECT CREDIT"),
+            txn("weak","cash",-380,"Mortgage",description="Online bank transfer",type="PAYMENT"),
+            txn("paired","cash",-170,"Home loan",description="Transfer to ANZ",type="PAYMENT"),
+            txn("paired-credit","anz",170,"Transfers",description="Westpac transfer",type="DIRECT CREDIT"),
+            txn("known","cash",-210,"Transfers",description="Online transfer",type="TRANSFER",
+                meta={"other_account":"76543210-4321"}),
+            txn("loan-mirror","loan",210,description="Payment received",type="TRANSFER"),
+            txn("explicit","cash",-85,"Mortgage",description="Home loan repayment",type="LOAN"),
+            txn("broker","cash",-47,"Transfers",description="Interactive Brokers",type="TRANSFER"),
+            txn("spend","cash",-29,"Groceries",description="Example shop"),
+        ]
+        report=normalized_expenses(aa,data,YEAR)
+        totals={r["category"]:r["amount"] for r in report["cashFlows"]}
+        self.assertEqual(totals,{"loan":-295,"invest":-47,"spend":-29,"transfer_out":-380})
+        loans=[r for r in report["items"] if r["category"]=="房贷及贷款还款"]
+        self.assertEqual({r["loanEvidence"] for r in loans},{"linked_loan","explicit_loan"})
+        self.assertEqual({r["sourceBank"] for r in loans},{"westpac"})
+        self.assertEqual(sum(r["amount"] for r in loans),295)
+        self.assertNotIn("76543210-4321",json.dumps(report))
+        self.assertEqual(report["matchedInternalPairs"],2)
+
+    def test_duplicate_connections_are_order_independent_and_keep_real_repeats(self):
+        aa=[account("a",formatted_account="12-3456-7890123-00"),
+            account("b",formatted_account="12-3456-7890123-00")]
+        data=[txn("duplicate","b",-28),txn("original","a",-28),txn("second","a",-28)]
+        for rows in (data,list(reversed(data))):
+            result=normalized_expenses(aa,rows,YEAR)
+            self.assertEqual(result["cashFlows"],[{"date":"2026-01-01","category":"spend","currency":"NZD","amount":-56}])
+            self.assertEqual(len(result["items"]),2)
+
     def test_ambiguous_drawdown_does_not_suppress_real_repayments(self):
         aa=[account("cash")]
         data=[txn("draw","cash",100,"Loan drawdown",description="Loan drawdown"),
-              txn("one","cash",-100,"Mortgage",type="LOAN"),
-              txn("two","cash",-100,"Mortgage",type="LOAN")]
+              txn("one","cash",-100,"Mortgage",description="Home loan repayment",type="LOAN"),
+              txn("two","cash",-100,"Mortgage",description="Home loan repayment",type="LOAN")]
         report=normalized_expenses(aa,data,YEAR)
         self.assertEqual(report["excludedFinancing"],1)
         self.assertEqual(report["cashFlows"],[{"date":"2026-01-01","category":"loan","currency":"NZD","amount":-200}])
@@ -204,12 +243,22 @@ class Tests(unittest.TestCase):
         self.assertEqual([r["merchant"] for r in result["items"] if r["category"]=="Groceries"],["Example Market •••"])
         self.assertEqual(sum(r["category"]=="再融资（已剔除）" for r in result["items"]),2)
 
+    def test_card_product_requires_issuer_card_type_and_known_name(self):
+        aa=[account("a",connection={"name":"American Express"},type="CREDITCARD",name="Everyday"),
+            account("w",connection={"name":"Westpac"},type="CREDIT CARD",name="Koru Platinum Mastercard"),
+            account("nick",connection={"name":"Westpac"},type="CREDITCARD",name="Household"),
+            account("other",connection={"name":"ANZ"},type="CREDITCARD",name="Platinum Visa"),
+            account("saver",connection={"name":"Westpac"},type="SAVINGS",name="Platinum savings")]
+        result=normalized_expenses(aa,[txn("txn"+a["_id"],a["_id"],-25) for a in aa],YEAR)
+        self.assertEqual(result["cardAccounts"],{"amex":1,"platinum":1,"unclassifiedWestpac":1})
+        self.assertEqual(sorted(r["card"] for r in result["items"]),["","","","amex","platinum"])
+
     def test_amex_and_westpac_platinum_repayments_not_double_counted(self):
         # Card purchases count once as spend; repaying Amex / Westpac Platinum
         # from a bank account is an internal transfer, never a second expense.
         aa=[account("bank",connection={"name":"Westpac"}),
-            account("amex",connection={"name":"American Express"}),
-            account("plat",connection={"name":"Westpac"},name="Westpac Platinum")]
+            account("amex",connection={"name":"American Express"},type="CREDITCARD"),
+            account("plat",connection={"name":"Westpac"},name="Westpac Platinum",type="CREDITCARD")]
         data=[txn("amex-buy","amex",-120,"Dining",description="Example Restaurant",type="CREDIT CARD"),
               txn("plat-buy","plat",-80,"Groceries",description="Example Market",type="CREDIT CARD"),
               txn("amex-pay","bank",-120,"Transfers",description="AMEX payment",type="PAYMENT"),
