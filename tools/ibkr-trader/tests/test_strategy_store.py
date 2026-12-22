@@ -26,6 +26,33 @@ class StrategyStoreTests(unittest.TestCase):
         self.store.set_global_halt(scope, False, "RESUME PAPER STRATEGIES")
         self.store.transition_strategy(scope, strategy_id, "ENABLE")
 
+    def test_halt_reason_preserves_first_trigger_and_resets_on_resume(self):
+        scope = "synthetic-owner"
+        self.assertEqual(self.store.control_state(scope)["halt_reason"], "not_armed")
+        self.store.set_global_halt(scope, False, "RESUME PAPER STRATEGIES")
+        self.store.clock = lambda: 200
+        self.store.set_global_halt(scope, True, reason="reconciliation_error")
+        self.store.clock = lambda: 300
+        self.store.set_global_halt(scope, True, reason="manual_stop")
+        persisted = StrategyStore(self.path).control_state(scope)
+        self.assertEqual((persisted["halt_reason"], persisted["halted_at"]), ("reconciliation_error", 200))
+        self.assertIsNone(persisted["alert"])
+        self.assertEqual(self.store.control_state("another-owner")["halt_reason"], "not_armed")
+        self.store.set_global_halt(scope, False, "RESUME PAPER STRATEGIES")
+        self.assertIsNone(self.store.control_state(scope)["halt_reason"])
+        self.store.clock = lambda: 400
+        self.store.terminate_all(scope)
+        self.assertEqual(self.store.control_state(scope)["halt_reason"], "leverage_limit")
+        self.assertEqual(self.store.control_state(scope)["halted_at"], 400)
+
+    def test_historical_halt_does_not_invent_reason(self):
+        scope = "synthetic-legacy"
+        self.store.set_global_halt(scope, True)
+        with self.store._connection() as connection:
+            connection.execute("UPDATE strategy_audit SET details=? WHERE event='GLOBAL_HALT'", ('{"global_halt":true}',))
+        self.assertEqual(self.store.control_state(scope)["halt_reason"], "unknown")
+        self.assertEqual(self.store.control_state(scope)["halted_at"], 100)
+
     def test_create_persists_disabled_config_and_initial_capital(self):
         item = self.store.create("synthetic-owner", config(1))
         self.assertEqual(item["status"], "DISABLED")

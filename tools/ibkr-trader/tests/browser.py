@@ -447,7 +447,7 @@ def run():
                 row={'id':'mock','name':'Marked','type':'Overnight','exchange':'NASDAQ','symbol':'TEST',
                      'currency':'ZZZ','status':'HALTED','trading_mode':'PAPER','net_allocated_capital':'200',
                      'cash_balance':'80','position':position}
-                control={'global_halt':True}
+                control={'global_halt':True,'halt_reason':'reconciliation_mismatch','halted_at':1797855410.0}
                 actions=[]
                 def simulated_control(route):
                     actions.append(route.request.post_data_json)
@@ -465,6 +465,8 @@ def run():
                 page.locator('[data-page="overview"]').click()
                 page.locator('[data-page="strategies"]').click()
                 expect(card).to_contain_text('Marked')
+                expect(page.locator('#strategy-safety')).to_contain_text('Broker orders / executions could not be reconciled')
+                expect(page.locator('#strategy-safety')).to_contain_text('First stopped')
                 expect(page.locator('#strategy-combined-return')).to_have_text('N/A')
                 expect(page.locator('#strategy-valuation-note')).to_be_visible()
                 card.locator('.strategy-more summary').click()

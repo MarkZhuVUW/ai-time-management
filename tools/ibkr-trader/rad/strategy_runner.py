@@ -91,9 +91,17 @@ class StrategyRunner:
     def reconcile(self):
         try:
             return self._reconcile()
-        except Exception:
+        except Exception as error:
             if not self.store.control_state(self.scope)["global_halt"]:
-                self.store.set_global_halt(self.scope, True, mode=self.mode)
+                # Only known, non-sensitive machine codes enter persistent audit.
+                # Never include the broker exception text or account information.
+                error_code = getattr(error, "code", None)
+                reason = {
+                    "broker_disconnected": "broker_disconnected",
+                    "gateway_api_read_only": "gateway_api_read_only",
+                    "sdk_connect_failed": "broker_connection_failed",
+                }.get(error_code if isinstance(error_code, str) else None, "reconciliation_error")
+                self.store.set_global_halt(self.scope, True, mode=self.mode, reason=reason)
             raise
 
     def _reconcile(self):
@@ -221,7 +229,7 @@ class StrategyRunner:
             # mismatch persists across consecutive reconciliations.
             self._lag_streak += 1
         elif not self.store.control_state(self.scope)["global_halt"]:
-            self.store.set_global_halt(self.scope, True, mode=self.mode)
+            self.store.set_global_halt(self.scope, True, mode=self.mode, reason="reconciliation_mismatch")
         self._reconciled = healthy
         return healthy
 
@@ -254,8 +262,10 @@ class StrategyRunner:
             raise Rejected("找不到策略")
         contract = self.broker.strategy_contract(strategy["symbol"], strategy["currency"])
         snapshot = self._snapshot()
-        if self._unknown_open_orders(snapshot) or not self._position_matches(snapshot, contract["conid"]):
-            self.store.set_global_halt(self.scope, True, mode=self.mode)
+        unknown_orders = self._unknown_open_orders(snapshot)
+        if unknown_orders or not self._position_matches(snapshot, contract["conid"]):
+            self.store.set_global_halt(self.scope, True, mode=self.mode,
+                                       reason="open_orders_mismatch" if unknown_orders else "position_mismatch")
             raise Rejected("账户订单或持仓尚未完成核对；已触发全局停止")
         return True
 
@@ -267,7 +277,7 @@ class StrategyRunner:
         for strategy in self.store.list(self.scope):
             contract = self.broker.strategy_contract(strategy["symbol"], strategy["currency"])
             if not self._position_matches(snapshot, contract["conid"]):
-                self.store.set_global_halt(self.scope, True, mode=self.mode)
+                self.store.set_global_halt(self.scope, True, mode=self.mode, reason="position_mismatch")
                 raise Rejected("券商持仓与策略账本不一致；全局停止保持启用")
         return True
 
@@ -290,7 +300,7 @@ class StrategyRunner:
                 if not healthy:
                     raise Rejected("券商对账未完成，不能清除全局停止")
                 self.verify_all()
-            state = self.store.set_global_halt(self.scope, halted, confirmation, mode=self.mode)
+            state = self.store.set_global_halt(self.scope, halted, confirmation, mode=self.mode, reason="manual_stop")
             if not halted:
                 self._wake.set()
             if halted:
@@ -542,7 +552,7 @@ class StrategyRunner:
     def _preflight(self, strategy, action, conid):
         snapshot = self._snapshot()
         if not self._position_matches(snapshot, conid):
-            self.store.set_global_halt(self.scope, True, mode=self.mode)
+            self.store.set_global_halt(self.scope, True, mode=self.mode, reason="position_mismatch")
             raise Rejected("券商持仓与策略账本不一致；已触发全局停止")
         if self._unknown_open_orders(snapshot):
             raise Rejected("账户存在未完成订单，策略订单暂缓")
@@ -572,7 +582,7 @@ class StrategyRunner:
         contract = self.broker.strategy_contract(strategy["symbol"], strategy["currency"])
         self._strategy_contracts[contract["conid"]] = contract
         if contract["conid"] != position["conid"]:
-            self.store.set_global_halt(self.scope, True, mode=self.mode)
+            self.store.set_global_halt(self.scope, True, mode=self.mode, reason="contract_mismatch")
             raise Rejected("策略持仓与当前证券合约不匹配；已触发全局停止")
         self._preflight(strategy, "EXIT", contract["conid"])
         self._submit(strategy, day, "EXIT", contract, int(number(position["quantity"])))
@@ -617,5 +627,5 @@ class StrategyRunner:
         except Exception:
             self.store.update_order(self.scope, order["order_ref"], "SUBMISSION_UNKNOWN")
             if not self.store.control_state(self.scope)["global_halt"]:
-                self.store.set_global_halt(self.scope, True, mode=self.mode)
+                self.store.set_global_halt(self.scope, True, mode=self.mode, reason="submission_unknown")
             raise

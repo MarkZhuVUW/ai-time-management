@@ -125,17 +125,36 @@ class StrategyRunnerTests(unittest.TestCase):
         self.assertEqual(order["status"], "SUBMISSION_UNKNOWN")
         self.assertTrue(self.store.control_state(self.scope)["global_halt"])
 
+        self.assertEqual(self.store.control_state(self.scope)["halt_reason"], "submission_unknown")
         restarted = StrategyRunner(
             self.store, self.broker, self.scope, clock=lambda: self.now
         )
         self.assertFalse(restarted.reconcile())
         self.assertEqual(len(self.broker.rows), 0)
 
+    def test_reconciliation_records_safe_gateway_error_code(self):
+        for code, expected in [("broker_disconnected", "broker_disconnected"),
+                               ("gateway_api_read_only", "gateway_api_read_only"),
+                               ("sdk_connect_failed", "broker_connection_failed"),
+                               ("unrecognized", "reconciliation_error")]:
+            with self.subTest(code=code):
+                self.store.set_global_halt(self.scope, False, "RESUME PAPER STRATEGIES")
+                error = Rejected("synthetic sensitive detail")
+                error.code = code
+                with patch.object(self.broker, "ready", side_effect=error):
+                    with self.assertRaises(Rejected):
+                        self.runner.reconcile()
+                control = self.store.control_state(self.scope)
+                self.assertTrue(control["global_halt"])
+                self.assertEqual(control["halt_reason"], expected)
+                self.assertNotIn("synthetic sensitive detail", str(self.store.audit_history(self.scope)))
+
     def test_malformed_broker_state_persists_global_halt(self):
         self.broker.rows = [None]
         with self.assertRaises(AttributeError):
             self.runner.reconcile()
         self.assertTrue(self.store.control_state(self.scope)["global_halt"])
+        self.assertEqual(self.store.control_state(self.scope)["halt_reason"], "reconciliation_error")
 
     def test_restart_revalidates_contracts_for_persisted_orders_before_fills(self):
         intent = self.store.begin_order(

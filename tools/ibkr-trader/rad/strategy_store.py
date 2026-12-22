@@ -36,6 +36,14 @@ _ORDER_TRANSITIONS = {
 _UNRESOLVED_ORDER_STATES = {"INTENT", "SUBMISSION_UNKNOWN", "ACCEPTED", "PARTIALLY_FILLED", "CANCEL_PENDING"}
 
 
+_HALT_REASONS = frozenset({
+    "manual_stop", "reconciliation_error", "reconciliation_mismatch",
+    "open_orders_mismatch", "position_mismatch", "contract_mismatch",
+    "submission_unknown", "leverage_limit", "unknown",
+    "broker_disconnected", "gateway_api_read_only", "broker_connection_failed",
+})
+
+
 class StrategyStore:
     def __init__(self, path, clock=time.time):
         self.path = Path(path)
@@ -326,23 +334,58 @@ class StrategyStore:
     def control_state(self, scope):
         scope_hash = self._scope(scope)
         with self._connection() as connection:
+            connection.execute("BEGIN")
             row = connection.execute(
                 "SELECT global_halt, updated_at, alert FROM strategy_controls WHERE scope_hash = ?",
                 (scope_hash,),
             ).fetchone()
+            # The first stop after the last explicit resume is the cause of
+            # this halt episode. Follow-up verification can add audit events
+            # without replacing the original trigger. No schema change needed.
+            halted = row is None or bool(row["global_halt"])
+            reason = "not_armed" if row is None else None
+            halted_at = None
+            if row is not None and halted:
+                first = connection.execute(
+                    "SELECT event, details, created_at FROM strategy_audit "
+                    "WHERE scope_hash=? AND event IN ('GLOBAL_HALT','LEVERAGE_LIMIT_TERMINATED') "
+                    "AND id>COALESCE((SELECT MAX(id) FROM strategy_audit "
+                    "WHERE scope_hash=? AND event='GLOBAL_RESUME'),0) ORDER BY id LIMIT 1",
+                    (scope_hash, scope_hash),
+                ).fetchone()
+                reason = "unknown"
+                if first is not None:
+                    halted_at = first["created_at"]
+                    if first["event"] == "LEVERAGE_LIMIT_TERMINATED":
+                        reason = "leverage_limit"
+                    else:
+                        try:
+                            details = json.loads(first["details"])
+                        except (TypeError, ValueError):
+                            details = {}
+                        candidate = details.get("reason") if isinstance(details, dict) else None
+                        if isinstance(candidate, str) and candidate in _HALT_REASONS:
+                            reason = candidate
+                else:
+                    halted_at = row["updated_at"]
         return {
-            "global_halt": True if row is None else bool(row["global_halt"]),
+            "global_halt": halted,
             "updated_at": None if row is None else row["updated_at"],
             "alert": None if row is None else row["alert"],
+            "halt_reason": reason,
+            "halted_at": halted_at,
         }
 
-    def set_global_halt(self, scope, halted, confirmation=None, mode="PAPER"):
+    def set_global_halt(self, scope, halted, confirmation=None, mode="PAPER", *, reason="unknown"):
         scope_hash = self._scope(scope)
         mode = self._mode(mode)
         if type(halted) is not bool:
             raise Rejected("全局紧急停止参数无效")
         if not halted and confirmation != self.RESUME_CONFIRMATIONS[mode]:
             raise Rejected("清除全局紧急停止需要明确确认")
+        details = {"global_halt": halted}
+        if halted:
+            details["reason"] = reason if isinstance(reason, str) and reason in _HALT_REASONS else "unknown"
         now = float(self.clock())
         with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -361,7 +404,7 @@ class StrategyStore:
             connection.execute(
                 "INSERT INTO strategy_audit(scope_hash, event, details, created_at) VALUES(?, ?, ?, ?)",
                 (scope_hash, "GLOBAL_HALT" if halted else "GLOBAL_RESUME",
-                 json.dumps({"global_halt": halted}, separators=(",", ":")), now),
+                 json.dumps(details, separators=(",", ":")), now),
             )
             connection.commit()
         return self.control_state(scope)

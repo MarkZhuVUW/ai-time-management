@@ -670,7 +670,7 @@ def handler(app):
                             state=runner.set_global_halt(halted,body.get("confirmation"))
                         elif halted:
                             state=target.strategy_store.set_global_halt(
-                                scope,True,body.get("confirmation"),mode=mode)
+                                scope,True,body.get("confirmation"),mode=mode,reason="manual_stop")
                         else:
                             raise Rejected("策略执行尚未在私有配置中启用")
                         return self.output(200,{"control":state,"mode":mode})

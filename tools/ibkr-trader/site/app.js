@@ -1054,6 +1054,12 @@ function renderStrategyFigures(){
   }
   if(expires!==null)strategyExpiry=setTimeout(renderStrategyFigures,Math.ceil((expires-now)*1000)+1);
 }
+function globalHaltNote(control){
+  const reasons={not_armed:"Not yet armed",manual_stop:"Emergency Stop requested by owner",reconciliation_error:"IBKR reconciliation failed",broker_disconnected:"IBKR connection was lost",gateway_api_read_only:"IB Gateway API is read-only; order reconciliation unavailable",broker_connection_failed:"IBKR connection could not be established",reconciliation_mismatch:"Broker orders / executions could not be reconciled",open_orders_mismatch:"Unrecognized broker open orders",position_mismatch:"Broker position does not match strategy ledger",contract_mismatch:"Broker contract does not match strategy position",submission_unknown:"Order acknowledgement was uncertain",leverage_limit:"Cash / capital limit exceeded"};
+  const reason=Object.hasOwn(reasons,control.halt_reason)?reasons[control.halt_reason]:"Unknown (reason not recorded)";
+  const time=Number.isFinite(control.halted_at)?new Date(control.halted_at*1000).toLocaleString("en-NZ"):"";
+  return "Stop reason: "+reason+(time?" · First stopped "+time:"");
+}
 function renderStrategies(){
   renderStrategyStatus();
   $('strategy-eyebrow').textContent=!strategyLoaded?'EXECUTION STATUS UNVERIFIED':strategyMode+' · INDEPENDENT CAPITAL · '+(strategyExecutionEnabled?'EXECUTION CONFIGURED':'EXECUTION DEFAULT OFF');
@@ -1071,10 +1077,12 @@ function renderStrategies(){
     }
   }else if(!strategyExecutionEnabled){
     safety.hidden=false;safety.append(node('strong',(strategyMode==='LIVE'?'LIVE':'PAPER')+' execution is not configured.'));
+    if(strategyControl.global_halt)safety.append(node("p",globalHaltNote(strategyControl),"footnote"));
     if(strategyControl.alert)safety.append(node('p','⚠ '+strategyControl.alert+' Strategies are halted; manual resume confirmation is required.','footnote'));
     safety.append(node('p','No orders can be submitted.','footnote'));
   }else if(strategyControl.global_halt){
     safety.hidden=false;safety.append(node('strong','Global emergency stop is active.'));
+    if(strategyControl.global_halt)safety.append(node("p",globalHaltNote(strategyControl),"footnote"));
     if(strategyControl.alert)safety.append(node('p','⚠ '+strategyControl.alert+' Strategies are halted (exits remain eligible); manual resume confirmation is required.','footnote'));
     safety.append(node('p','New entries blocked; exits remain eligible.','footnote'));
     const clear=node('button','Clear Global Stop','secondary');clear.type='button';clear.dataset.requiresAccount='true';
