@@ -14,6 +14,10 @@ on:
         description: Explicitly test one-share Paper simulated order, cancellation and fills only (never Live)
         type: boolean
         default: false
+      prepare_simulated_usd:
+        description: Optional Paper-only funding conversion of 200 simulated NZD if independently verified USD is absent
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -92,6 +96,7 @@ jobs:
         if: inputs.execute_simulated_order == true && inputs.diagnose_order_blockers == false
         env:
           RAD_PAPER_ACCEPTANCE_CREDENTIALS: ${{ secrets.RAD_PAPER_ACCEPTANCE_CREDENTIALS }}
+          RAD_PAPER_PREPARE_USD: ${{ inputs.prepare_simulated_usd }}
         run: |
           ulimit -c 0
           PYTHONPATH=.:tests xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \

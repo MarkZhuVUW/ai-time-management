@@ -112,6 +112,158 @@ def blocked_categories(data):
                            "other") for text in data.get("blockers", [])))
 
 
+def verify_raw_ledgers(reader):
+    """Cross-check the SDK account stream against IBKR's per-currency summary.
+    Only presence/settlement booleans leave the disposable runner.
+    """
+    with reader.lock:
+        verify_paper(reader)
+        session=reader.session
+        req=session.quote_sequence;session.quote_sequence+=1
+        values={}
+        done=threading.Event()
+        invalid=[]
+        old_summary=session.accountSummary
+        old_end=session.accountSummaryEnd
+        def summary(req_id,account,tag,value,currency):
+            if req_id!=req:return old_summary(req_id,account,tag,value,currency)
+            if account!=reader.account:
+                invalid.append(True);return
+            if currency in {"USD","NZD"}:
+                values[(tag.removeprefix("$LEDGER-"),currency)]=value
+        def end(req_id):
+            if req_id==req:done.set()
+            else:old_end(req_id)
+        try:
+            with patch.object(session,"accountSummary",side_effect=summary),patch.object(session,"accountSummaryEnd",side_effect=end):
+                session.client.reqAccountSummary(req,"All","$LEDGER:ALL")
+                reader._wait_event(done)
+        finally:
+            session.client.cancelAccountSummary(req)
+        check(not invalid,"Unexpected account in ledger summary")
+        cash=reader.manual_snapshot()["cash"]
+        def flags(currency):
+            tags={tag for tag,ccy in values if ccy==currency}
+            row=cash.get(currency,{})
+            def positive_field(data,key):
+                try:return Decimal(data[key])>0
+                except Exception:return False
+            return {"stream_currency_present":bool(row),
+                    "stream_settled_positive":positive_field(row,"settled"),
+                    "summary_currency_present":bool(tags),
+                    "summary_cash_positive":any(positive_field(values,(tag,currency)) for tag in ("CashBalance","TotalCashBalance","TotalCashValue")),
+                    "summary_settled_positive":positive_field(values,("SettledCash",currency))}
+        report("ledger_sources",usd=flags("USD"),nzd=flags("NZD"))
+        return cash,values
+
+
+def prepare_simulated_usd(reader):
+    """One manually dispatched Paper-only currency conversion, not app trading.
+    Never borrow, reset cash, change Live settings, or retry an uncertain order.
+    """
+    cash,summary=verify_raw_ledgers(reader)
+    if "USD" in cash and min(Decimal(cash["USD"]["settled"]),Decimal(cash["USD"]["balance"]))>=Decimal(25):
+        report("paper_usd_already_settled"); return
+    raw_usd=[Decimal(value) for (tag,ccy),value in summary.items() if ccy=="USD"
+             and tag in {"CashBalance","TotalCashBalance","TotalCashValue","SettledCash"}]
+    if "USD" in cash:raw_usd.append(Decimal(cash["USD"]["balance"]))
+    check(all(value>=0 for value in raw_usd),"Negative USD simulation cash; do not convert")
+    if any(value>0 for value in raw_usd):
+        # If another broker source has USD, do not convert unnecessarily.
+        # A positive but unsettled USD entry requires settlement or parser review.
+        report("usd_reported_by_summary_check_settlement")
+        raise RuntimeError("USD reported independently; do not perform duplicate conversion")
+    nzd=cash.get("NZD")
+    check(nzd and min(Decimal(nzd["settled"]),Decimal(nzd["balance"]))>=Decimal(250),
+          "No verified settled NZD simulation funds for conversion")
+    check(all(min(Decimal(row["balance"]),Decimal(row["settled"]))>=0 for row in cash.values()),
+          "Negative Paper cash; no simulated funding trade")
+    with reader.lock:
+        verify_paper(reader)
+        check(not reader.manual_snapshot()["open_orders"],"Existing Paper orders; do not prepare funds")
+        sess=reader.session
+        contract=reader._sdk_object("ibapi.contract","Contract")
+        contract.symbol,contract.secType,contract.currency,contract.exchange="NZD","CASH","USD","IDEALPRO"
+        req=sess.quote_sequence;sess.quote_sequence+=1
+        query={"event":threading.Event(),"rows":[],"error":None}
+        sess.contract_requests[req]=query
+        try:
+            sess.client.reqContractDetails(req,contract)
+            reader._wait_event(query["event"])
+        finally:sess.contract_requests.pop(req,None)
+        candidates={c.conId:c for c in query["rows"] if getattr(c,"secType",None)=="CASH"
+                    and getattr(c,"symbol",None)=="NZD" and getattr(c,"currency",None)=="USD"
+                    and type(getattr(c,"conId",None)) is int and c.conId>0}
+        check(not query["error"] and len(candidates)==1,"Unverified NZD/USD contract")
+        contract.conId=next(iter(candidates))
+        def next_order():
+            with sess.mutex:
+                check(sess.next_order_id is not None,"Missing Paper order ID")
+                oid=sess.next_order_id;sess.next_order_id+=1
+                return oid
+        def conversion(whatif,ref):
+            order=reader._sdk_object("ibapi.order","Order")
+            order.account=reader.account
+            order.action,order.orderType,order.totalQuantity,order.lmtPrice,order.tif="SELL","LMT",Decimal(200),0.5300,"DAY"
+            order.whatIf,order.transmit,order.orderRef=whatif,True,ref
+            return order
+        preview_id=next_order()
+        preview={"account":reader.account,"conid":str(contract.conId),"state":None,"error":None,"event":threading.Event()}
+        sess.manual_previews[preview_id]=preview;sess.preview_order_ids.add(preview_id)
+        try:
+            verify_paper(reader)
+            sess.client.placeOrder(preview_id,contract,conversion(True,"rad-paper-funding-preview"))
+            reader._wait_event(preview["event"])
+        finally:sess.manual_previews.pop(preview_id,None)
+        state=preview["state"]
+        check(state is not None and not preview["error"] and not getattr(state,"rejectReason",""),
+              "Paper currency conversion preview not accepted")
+        ccy=getattr(state,"commissionAndFeesCurrency","")
+        estimate=Decimal(str(getattr(state,"commissionAndFees",-1)))
+        maximum=Decimal(str(getattr(state,"maxCommissionAndFees",estimate)))
+        if maximum>Decimal("1e15"):maximum=estimate
+        check(ccy in {"NZD","USD"} and 0<=estimate<=maximum<=10,
+              "Paper conversion fee not safely verified")
+        warning=getattr(state,"warningText","") or ""
+        check(not warning or bool(re.search(r"odd lot|below.*minimum",warning,re.I)),
+              "Paper funding preview has an unreviewed broker warning")
+        verify_paper(reader)
+        oid=next_order();ref="rad-paper-funding-"+secrets.token_hex(12)
+        with sess.mutex:
+            sess.order_state[oid]={"id":str(oid),"ref":ref,"status":"","symbol":"NZD",
+                "account":reader.account,"conid":str(contract.conId),"currency":"USD",
+                "type":"LMT","side":"SELL","quantity":"200","filled":"0","price":"0.5300"}
+        sess.client.placeOrder(oid,contract,conversion(False,ref))
+        report("simulated_currency_conversion_submitted")
+        deadline=time.monotonic()+45
+        filled=False
+        try:
+            while time.monotonic()<deadline:
+                with sess.mutex:row=dict(sess.order_state.get(oid,{}))
+                if row.get("ref")==ref and row.get("status")=="Filled":filled=True;break
+                if row.get("status") in reader._TERMINAL_ORDER_STATES:break
+                time.sleep(.25)
+        finally:
+            if not filled:
+                with sess.mutex:row=dict(sess.order_state.get(oid,{}))
+                if row.get("ref")==ref and row.get("status") not in reader._TERMINAL_ORDER_STATES:
+                    verify_paper(reader)
+                    sess.client.cancelOrder(oid,reader._sdk_object("ibapi.order_cancel","OrderCancel"))
+                    report("simulated_currency_conversion_cancel_requested")
+        check(filled,"Simulated funding conversion did not fill; no retry")
+        report("simulated_currency_conversion_filled")
+    # Paper may mirror settlement delays. Never treat unsettled currency as cash.
+    deadline=time.monotonic()+45
+    while time.monotonic()<deadline:
+        verify_paper(reader)
+        wallet=reader.manual_snapshot()["cash"].get("USD",{})
+        if Decimal(wallet.get("settled","0"))>=25 and Decimal(wallet.get("balance","0"))>=25:
+            report("simulated_usd_settled");return
+        time.sleep(2)
+    report("simulated_usd_waiting_for_settlement")
+    raise RuntimeError("Paper FX filled but USD has not settled")
+
+
 def market_session():
     now = datetime.now(ZoneInfo("America/New_York"))
     minutes = now.hour*60 + now.minute
@@ -168,6 +320,12 @@ def run_browser(origin, owner, credentials, runtime, targets, scope):
         baseline=lambda side:sum(1 for row in baseline_recent.get("rows",[])
                                   if row["symbol"]==SYMBOL and row["side"]==side)
         page.locator('[data-page="trade"]').click()
+        if os.environ.get("RAD_PAPER_PREPARE_USD")=="true":
+            # Non-executing WhatIf also performs the existing Paper-only native
+            # read-only API settings repair before the funding check.
+            known=bound.manual_contract("MU")
+            bound.manual_whatif({"symbol":"MU","side":"BUY","quantity":1,"type":"LMT","price":"775","session":"EXTENDED","tif":"DAY"},known)
+            prepare_simulated_usd(reader)
         session=market_session()
         report("test_session",session=session)
 
@@ -216,7 +374,7 @@ def run_browser(origin, owner, credentials, runtime, targets, scope):
             raise RuntimeError("Expected Paper order status not observed")
 
         stage("paper_simulated_cancel")
-        pending=ticket("BUY","11.90")
+        pending=ticket("BUY","12.40")
         row=wait_status(pending,{"PreSubmitted","Submitted","Filled"},15)
         check(row["status"]!="Filled","Nonmarketable cancellation fixture unexpectedly filled")
         page.locator("#trade-refresh").click()
