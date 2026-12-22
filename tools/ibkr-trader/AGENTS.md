@@ -6,7 +6,11 @@
 - Preserve the private account-bound report archive and secure device access. Keep the existing portfolio and account API read-only; any new strategy trading path must be separately authenticated and default-off; Paper and Live execution each require their own explicit private-config opt-in plus the global-halt confirmation, per the owner's 2026-12-21 reviewed scope. No raw reports, credentials, cookies, account identifiers or financial values in CI logs or Git.
 
 ## Credentialed Paper acceptance
-Before delivering trading/login/strategy-control changes, run the separate manual
+Trading Strategies is retired from production by the owner. Do not run
+credentialed strategy acceptance for the retirement or routine read-only
+changes; keep the isolated regression suites intact. Only if active strategy
+execution is explicitly reinstated by the owner, before delivering
+trading/login/strategy-control changes, run the separate manual
 **RadTrader isolated real Paper acceptance** workflow on the exact reviewed
 master revision, in addition to ordinary CI and production HTTPS checks.
 The credentialed job uses a fresh disposable GitHub-hosted runner, a pinned

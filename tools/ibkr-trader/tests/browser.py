@@ -729,6 +729,24 @@ def run():
                 expect(page.locator('#ibkr-username')).to_have_value('');expect(page.locator('#ibkr-password')).to_have_value('')
                 assert not errors,errors
                 app.history_path=str(history);broker.offline=False
+                # The retired production build never exposes a Strategies tab,
+                # even if the owner previously saved it as the selected page.
+                legacy_store=app.strategy_store
+                app.strategy_store=None
+                try:
+                    page.evaluate("localStorage.setItem('rad-trader-ui-v1',JSON.stringify({page:'strategies'}))")
+                    page.reload()
+                    expect(page.locator('[data-page="strategies"]')).to_have_count(0)
+                    page.locator('#password').fill('test-pass')
+                    page.get_by_role('button',name='进入终端').click()
+                    expect(page.locator('[data-view="overview"]')).to_be_visible()
+                    expect(page.locator('[data-view="strategies"]')).to_be_hidden()
+                    expect(page.locator('#nav')).not_to_have_text('—')
+                    assert context.request.get(app.origin+'/api/strategies').status==409
+                    assert broker.submit_calls==0
+                    assert not errors,errors
+                finally:
+                    app.strategy_store=legacy_store
                 context.close();browser.close();print(f'{browser_name}: readonly HTTP, forged-write denial, chart touch, embedded Gateway, mobile sizing, expiry, offline, logout, empty state PASS')
         finally:server.shutdown();server.server_close();thread.join()
 

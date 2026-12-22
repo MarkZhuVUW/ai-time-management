@@ -36,7 +36,10 @@ def main():
                 if not re.fullmatch(r"[a-f0-9]{40}",expected_release) or response.headers.get("X-Rad-Release")!=expected_release:
                     raise ValueError("Production release does not match tested revision")
                 summary["release_verified"]=True
-            mode=json.load(response).get("login_mode")
+            health=json.load(response)
+            assert health.get("strategies_available") is False
+            summary["strategies_retired"]=True
+            mode=health.get("login_mode")
         if mode=="broker":
             from live_tenants import run
             return run(origin)
@@ -61,6 +64,7 @@ def main():
                 page.locator("#password").fill(password)
                 page.locator("#entry-button").click()
                 expect(page.locator("#workspace")).to_be_visible(timeout=30000)
+                expect(page.locator('[data-page="strategies"]')).to_have_count(0)
                 stage="real_account"
                 expect(page.locator("#connection")).to_have_text("只读已连接",timeout=75000)
                 snapshot=context.request.get(origin+"/api/dashboard")

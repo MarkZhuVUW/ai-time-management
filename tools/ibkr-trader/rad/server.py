@@ -436,7 +436,7 @@ def handler(app):
                     return self.output(200, (SITE / name).read_bytes(), mime)
                 if self.path == "/health":
                     return self.output(200, {"service": "rad-trader", "version": 2, "read_only": True,
-                                             "live_static": SITE == PRODUCTION_SITE,"login_mode":"broker" if app.tenant_pool is not None else "private","owner_gate":bool(app.owner_key),"captcha_sitekey":app.captcha.sitekey if app.captcha else None,"device_authorized":app.owner_device(self.device_token()),"resident_gateway":isinstance(app.tenant_pool,ResidentPool),"gateway_ready":not isinstance(app.tenant_pool,ResidentPool) or app.tenant_pool.warmed is not None or bool(app.tenant_pool.leases)})
+                                             "live_static": SITE == PRODUCTION_SITE,"login_mode":"broker" if app.tenant_pool is not None else "private","owner_gate":bool(app.owner_key),"captcha_sitekey":app.captcha.sitekey if app.captcha else None,"device_authorized":app.owner_device(self.device_token()),"resident_gateway":isinstance(app.tenant_pool,ResidentPool),"strategies_available":app.strategy_store is not None,"gateway_ready":not isinstance(app.tenant_pool,ResidentPool) or app.tenant_pool.warmed is not None or bool(app.tenant_pool.leases)})
                 if self.path == "/api/session" and app.tenant_pool is None and app.tailnet_user is not None:
                     # Tailscale Serve strips incoming identity headers and injects the
                     # authenticated user. Bind only to loopback; never use this behind Funnel.
@@ -818,20 +818,23 @@ def configured_broker(config):
                   strategy_execution_enabled=strategy_execution_enabled)
 
 
+def production_read_only_config(config):
+    """Retire automatic trading irrespective of stale private opt-in flags.
+
+    Do not delete the private strategy ledger, cancel orders, liquidate
+    positions, or change authentication. The service can only read IBKR.
+    The strategy implementation remains available solely to isolated tests.
+    """
+    return {**config, "strategy_execution_enabled": False, "live_strategy_execution_enabled": False}
+
+
 def main():
     from types import SimpleNamespace
-    config = json.loads(Path(os.environ["RAD_CONFIG"]).read_text())
+    config = production_read_only_config(json.loads(Path(os.environ["RAD_CONFIG"]).read_text()))
     broker=configured_broker(config)
     paper_execution_enabled, live_execution_enabled = execution_flags(config)
     reader = SimpleNamespace(broker=broker, lock=threading.RLock())
     private=Path(os.environ["RAD_CONFIG"]).parent
-    strategy_store=StrategyStore(private/"strategies.sqlite3")
-    strategy_runner=None
-    if getattr(broker,"account",None):
-        _mode="PAPER" if paper_account_id(broker.account) else "LIVE"
-        _enabled=getattr(broker,"execution_enabled",None)
-        if callable(_enabled) and _enabled(_mode) is True and config.get("tenant_slots") is None:
-            strategy_runner=StrategyRunner(strategy_store,broker,broker.account,mode=_mode)
     history_store=PrivateHistory(private/"history")
     # Per-account Flex configurations in every runtime: live and paper each
     # keep their own token/query and history scope, never overwriting or
@@ -840,8 +843,7 @@ def main():
     flex_sync=AccountFlex(private/"flex-accounts",history_store,legacy=private/"flex-sync.json")
     flex_sync.start()
     app = App(reader, os.environ["RAD_PASSWORD"], config["origin"], config.get("history_file"), config.get("tailnet_user"), GatewayLogin(),
-              history_store=history_store, benchmark_cache=BenchmarkCache(fx_fetch=fetch_fx_rates),flex_sync=flex_sync,
-              strategy_store=strategy_store,strategy_runner=strategy_runner)
+              history_store=history_store, benchmark_cache=BenchmarkCache(fx_fetch=fetch_fx_rates),flex_sync=flex_sync)
     slots=config.get("tenant_slots")
     if slots is not None:
         # Explicitly provisioned, isolated local runtimes only. No default
@@ -853,10 +855,8 @@ def main():
         def make_target(bound):
             target=App(SimpleNamespace(broker=bound,lock=threading.RLock()),secrets.token_urlsafe(32),
                        config["origin"],gateway_login=bound,history_store=history_store,
-                       benchmark_cache=benchmarks,flex_sync=account_flex,strategy_store=strategy_store)
+                       benchmark_cache=benchmarks,flex_sync=account_flex)
             bound.snapshot_observer=target.observe_pnl
-            bound.on_verified=target.ensure_strategy_runner
-            bound.on_close=target.stop_strategy_runner
             return target
         ports=set();paths=set();prepared=[]
         for slot in slots:
@@ -895,13 +895,7 @@ def main():
         app.tenant_pool.start_reaper()
     app.benchmark_cache.read()  # asynchronous public-data warmup
     start_memory_monitor()
-    if strategy_runner is not None:
-        strategy_runner.start()
-    try:
-        BoundedHTTPServer(("127.0.0.1", config.get("port", 8787)), handler(app)).serve_forever()
-    finally:
-        if strategy_runner is not None:
-            strategy_runner.stop()
+    BoundedHTTPServer(("127.0.0.1", config.get("port", 8787)), handler(app)).serve_forever()
 
 
 if __name__ == "__main__":

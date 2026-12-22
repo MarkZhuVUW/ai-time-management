@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import Mock
 from unittest.mock import patch
 from http.server import ThreadingHTTPServer
-from rad.server import App, handler, main, configured_broker
+from rad.server import App, handler, main, configured_broker, production_read_only_config
 from rad.engine import Engine
 from rad.journal import Journal
 from rad.risk import Rejected
@@ -341,6 +341,35 @@ class HTTPTests(unittest.TestCase):
             broker.request('DELETE','/iserver/account/DU123/order/abc')
         with self.assertRaises(Rejected):
             broker.request('POST','/iserver/account/DU123/orders/whatif',{'orders':[ticket]})
+
+    def test_production_retirement_overrides_both_stale_opt_ins_and_preserves_ledger(self):
+        config={"broker_kind":"tws","account":"DU123",
+                "strategy_execution_enabled":True,"live_strategy_execution_enabled":True}
+        readonly=production_read_only_config(config)
+        self.assertTrue(config["strategy_execution_enabled"])
+        self.assertTrue(config["live_strategy_execution_enabled"])
+        broker=configured_broker(readonly)
+        self.assertFalse(broker.paper_execution_enabled)
+        self.assertFalse(broker.live_execution_enabled)
+        self.assertFalse(broker.execution_enabled("PAPER"))
+        self.assertFalse(broker.execution_enabled("LIVE"))
+        store=self.app.strategy_store
+        self.app.strategy_store=None
+        self.b.paper=True
+        self.assertFalse(self.request('/health')[2]['strategies_available'])
+        self.login()
+        for endpoint, body in (
+            ('/api/strategies',None),('/api/strategy-control',None),
+            ('/api/strategies',{"name":"Test","symbol":"TEST"}),
+            ('/api/strategy-control',{"halted":False}),
+            ('/api/strategies/synthetic/lifecycle',{"action":"START"}),
+        ):
+            with self.subTest(endpoint=endpoint,body=body):
+                self.assertEqual(self.request(endpoint,body)[0],409)
+        self.assertIsNone(self.app.ensure_strategy_runner())
+        self.assertEqual(self.b.submit_calls,0)
+        self.assertTrue(store.path.is_file())
+        self.assertEqual(self.request('/api/dashboard')[0],200)
 
     def test_strategy_api_requires_session_csrf_and_scopes_records_to_account(self):
         self.assertEqual(self.request('/api/strategies')[0],401)

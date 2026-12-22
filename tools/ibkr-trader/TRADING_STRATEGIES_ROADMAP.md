@@ -1,3 +1,11 @@
+# Status: retired from production (2026-12-23)
+
+At the owner's request, the Strategies tab and automated strategy execution
+have been removed from the production dashboard. This document records
+historical development and isolated regression tests, not a current
+production feature. Existing private strategy records are retained without
+opening or modifying the ledger. No order or position changes are authorized.
+
 # Trading Strategies — Roadmap and Progress
 
 Last reviewed 2026-12-21 (Paper overnight settings)

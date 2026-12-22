@@ -12,21 +12,14 @@ python -m unittest discover -s deploy/tests -v
 
 CI additionally covers both browser engines, Java gateway bridge, OCI guards, packaging and network boundaries. Trading and production deployment require separate explicit configuration and acceptance.
 
-The Trading Strategies feature and its current implementation status are
-tracked in [TRADING_STRATEGIES_ROADMAP.md](TRADING_STRATEGIES_ROADMAP.md).
-Existing portfolio operations remain read-only. The login form has a
-Paper Trading toggle: ticked logs into the Paper account (dashboard and
-strategies then show that account), unticked logs into the live account.
-Strategy execution for both Paper and Live exists behind separate
-private-config opt-ins and is disabled by default; see the roadmap. The owner can enable one saved strategy directly; broker reconciliation and the same cash/position guards run before the atomic start. Stop All Strategies halts entries without deleting configurations. Other stopped strategies never restart automatically. A background read-only broker connection interruption with no unresolved orders blocks new orders while fresh reconciliation retries (up to 90 minutes for Paper, five minutes for Live); ambiguous orders, unknown errors, expired recovery, and explicit stops remain halted.
-In resident mode, closing the browser or locking RadTrader leaves the already
-authenticated Gateway and strategy scheduler running on the server. Explicitly
-disconnecting IBKR ends execution until the broker is authenticated again.
-[IBKR Auto Restart](https://www.interactivebrokers.com/support/faq/content/ib-gateway-41571362)
-is the supported daily unattended restart mechanism; weekly or broker-requested
-reauthentication still requires the account owner. Do not store or replay
-credentials, bypass MFA, or claim unattended connectivity when the native
-Gateway setting has not been verified.
+Trading Strategies has been retired from the production dashboard at the
+owner's request. The service ignores stale Paper/Live execution opt-ins,
+does not open the strategy ledger, does not start a strategy scheduler, and
+rejects strategy API requests. The existing ledger is retained privately
+without modification; no positions are liquidated and no broker orders are
+submitted or cancelled as part of this change. The login modes and read-only
+portfolio, performance, and history functions are unchanged. The legacy
+strategy implementation is retained solely for isolated regression tests.
 Existing functionality has Paper parity: dashboard, performance history,
 P&L calendar/ranking, benchmarks and diagnostics all follow the logged-in
 account. P&L Calendar and P&L Ranking are computed over the entire
@@ -46,11 +39,6 @@ NAV less cash flow as Calendar. Attributed gains/losses and unattributed net
 are disclosed independently; principal return uses verified cumulative deposited
 capital. Historical report selection maximizes nonoverlapping coverage and
 archive replay recovers previously excluded cash MTM.
-No strategy order may use margin: a pre-trade cash guard requires the full
-estimated cost (including commission reserve and pending orders) to fit
-available settled cash and allocated capital, fails closed on stale or
-missing data, and terminates all strategies with a UI alert if the cash
-limit would be exceeded.
 
 ## Data correctness and recovery
 

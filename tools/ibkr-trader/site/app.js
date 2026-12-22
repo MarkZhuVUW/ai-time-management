@@ -88,7 +88,11 @@ function showOwnerProof(recover=false){
   // Do not await a network script from within the submit handler.
   ensureCaptcha();entryControls();
 }
-let brokerOnly=false,ownerUnlock=false,ownerReauth=false,residentMode=false;
+let brokerOnly=false,ownerUnlock=false,ownerReauth=false,residentMode=false,strategiesAvailable=false;
+function setStrategyNavHidden(hidden){
+  const link=document.querySelector('[data-page="strategies"]');
+  if(link)link.hidden=hidden;
+}
 let csrf='',account=null,accountPaper=null,historyEpoch=0,history={portfolio:[],benchmarks:[]},currentRange=preferences.range||'ALL',plotted=[],poll=null,busy=false,selectedPoint=0,selectedChartDate=null;
 let strategyRows=[],strategyControl={global_halt:true},strategyExecutionEnabled=false,strategyMode=null,strategyRequest=false,strategyReloadPending=false,strategyEpoch=0;
 let strategyExpiry=null,strategyReconciliation=false,strategyReconciliationEpoch=0,strategyRecovering=false;
@@ -274,7 +278,7 @@ function clearAccount(message='账户未连接',checking=false){
 }
 function clearPrivate(){
   selectPage('overview');$('pnl-detail').hidden=true;document.querySelector('[data-page="calendar"]').hidden=true;document.querySelector('[data-page="ranking"]').hidden=true;rankingMode=preferences.rankingMode||'gains';$('ranking-period').value=preferences.rankingPeriod||'ALL';calendarDate=preferences.calendarDate||'';calendarSelected=preferences.calendarSelected||'';
-  document.querySelector('[data-page="strategies"]').hidden=true;strategyEpoch++;strategyRequest=false;strategyReloadPending=false;strategyRows=[];strategyControl={global_halt:true};strategyExecutionEnabled=false;strategyRecovering=false;strategyMode=null;strategyLoading=false;strategyLoaded=false;strategyLoadError='';strategyUpdatedAt=null;strategyOffline=false;renderStrategies();
+  setStrategyNavHidden(true);strategyEpoch++;strategyRequest=false;strategyReloadPending=false;strategyRows=[];strategyControl={global_halt:true};strategyExecutionEnabled=false;strategyRecovering=false;strategyMode=null;strategyLoading=false;strategyLoaded=false;strategyLoadError='';strategyUpdatedAt=null;strategyOffline=false;renderStrategies();
   resetRecovery();csrf='';clearTimeout(poll);cancelReads();manualHistoryPending=false;clearAccount();lastHistoryRead=0;history={portfolio:[],benchmarks:[]};renderChart();renderRanking();
   $('flex-token').value='';$('flex-query').value='';$('flex-status').textContent='';$('history-source').textContent='';$('diagnostics-output').textContent='尚未检查';
   for(const dialog of document.querySelectorAll('dialog[open]'))dialog.close();
@@ -583,7 +587,7 @@ $('login-form').addEventListener('submit',event=>{event.preventDefault();action(
   }
   finally{entrySubmitting=false;$('password').value='';if((ownerUnlock||ownerReauth)&&captchaSitekey&&!captchaToken&&!captchaLoading&&captchaWidget!==null&&$('captcha-retry').hidden)resetCaptcha();entryControls();}
   csrf=data.csrf;$('password').value='';
-  $('login-card').hidden=true;$('workspace').hidden=false;document.querySelector('[data-page="calendar"]').hidden=false;document.querySelector('[data-page="ranking"]').hidden=false;document.querySelector('[data-page="strategies"]').hidden=false;$('gateway-open').hidden=false;notify('');selectPage(preferences.page||'overview');
+  $('login-card').hidden=true;$('workspace').hidden=false;document.querySelector('[data-page="calendar"]').hidden=false;document.querySelector('[data-page="ranking"]').hidden=false;setStrategyNavHidden(!strategiesAvailable);$('gateway-open').hidden=false;notify('');selectPage(preferences.page||'overview');
   await resumeWorkspace(data,true);
 });});
 document.querySelectorAll('[data-gateway-open]').forEach(button=>button.addEventListener('click',()=>{
@@ -1182,7 +1186,7 @@ function renderStrategies(){
   protectStrategyControls();
 }
 async function loadStrategies(){
-  if(!csrf)return;
+  if(!csrf||!strategiesAvailable)return;
   if(strategyRequest){strategyReloadPending=true;return;}
   strategyRequest=true;const epoch=strategyEpoch;
   do{
@@ -1303,6 +1307,7 @@ function strategyConfigFromForm(){
   };
 }
 function selectPage(page){
+  if(page==='strategies'&&!strategiesAvailable)page='overview';
   const previous=document.querySelector('[data-page][aria-current="page"]')?.dataset.page;
   document.querySelectorAll('[data-view]').forEach(el=>el.hidden=el.dataset.view!==page);
   document.querySelectorAll('[data-page]').forEach(el=>{el.classList.remove('pnl-positive','pnl-negative');if(el.dataset.page===page)el.setAttribute('aria-current','page');else el.removeAttribute('aria-current');});
@@ -1541,7 +1546,7 @@ addEventListener('unhandledrejection',()=>{if(!startupComplete)startupFailure('c
 async function boot(){
   renderChart();let h;
   try{
-    h=await api('/health',undefined,10000);captchaSitekey=h.captcha_sitekey||null;brokerOnly=h.login_mode==='broker';residentMode=h.resident_gateway&&h.owner_gate;$('disconnect-ibkr').hidden=!residentMode;$('logout').textContent=residentMode?'锁定 RadTrader（保留后台连接）':'退出 Rad Trader';
+    h=await api('/health',undefined,10000);captchaSitekey=h.captcha_sitekey||null;brokerOnly=h.login_mode==='broker';residentMode=h.resident_gateway&&h.owner_gate;strategiesAvailable=h.strategies_available===true;if(!strategiesAvailable)document.querySelector('[data-page="strategies"]')?.remove();$('disconnect-ibkr').hidden=!residentMode;$('logout').textContent=residentMode?'锁定 RadTrader（保留后台连接）':'退出 Rad Trader';
     if(brokerOnly){
       $('password-label').hidden=true;$('password').required=false;$('password').disabled=true;
       $('entry-description').textContent=h.resident_gateway?'IBKR Gateway 常驻运行。更换浏览器时验证网站密码即可恢复；旧网页会话将退出，其他访客无法读取账户。':'直接登录自己的 IBKR 账户。每个连接使用独立的认证会话。';
@@ -1552,7 +1557,7 @@ async function boot(){
       $('gateway-finish').hidden=true;
     }
     else{$('password-label').hidden=false;$('password').disabled=false;$('password').required=true;}
-    const s=await api('/api/session');csrf=s.csrf;$('login-card').hidden=true;$('workspace').hidden=false;document.querySelector('[data-page="calendar"]').hidden=false;document.querySelector('[data-page="ranking"]').hidden=false;document.querySelector('[data-page="strategies"]').hidden=false;$('gateway-open').hidden=brokerOnly;selectPage(preferences.page||'overview');
+    const s=await api('/api/session');csrf=s.csrf;$('login-card').hidden=true;$('workspace').hidden=false;document.querySelector('[data-page="calendar"]').hidden=false;document.querySelector('[data-page="ranking"]').hidden=false;setStrategyNavHidden(!strategiesAvailable);$('gateway-open').hidden=brokerOnly;selectPage(preferences.page||'overview');
     entryReady=true;entryControls();finishStartup();
     await resumeWorkspace(s);
   }catch(error){

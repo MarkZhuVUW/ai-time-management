@@ -26,10 +26,13 @@ def run(origin):
                         assert context.request.get(origin+"/api/"+route).status==401
                     assert context.request.post(origin+"/api/login",data={"password":"synthetic-only"},headers={"Origin":origin}).status==405
                 health=a.request.get(origin+"/health").json()
+                assert health.get("strategies_available") is False
+                result["strategies_retired"]=True
                 expected=captcha_expectation(health,os.environ.get("RAD_TURNSTILE_SITEKEY"))
                 stage="entry_widget"
                 for screen in (page,guest):
                     screen.goto(origin,wait_until="domcontentloaded")
+                    expect(screen.locator('[data-page="strategies"]')).to_have_count(0)
                     if health.get("owner_gate"):
                         expect(screen.locator("#password")).to_be_visible(timeout=20000)
                         expect(screen.locator("#entry-button")).not_to_have_text("登录 IBKR")
