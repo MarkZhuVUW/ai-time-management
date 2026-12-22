@@ -560,8 +560,20 @@ def run_browser(origin, owner, credentials, runtime, targets):
             check({row["id"]:row["status"] for row in rows} ==
                   {strategy_id:"HALTED",peer_id:"HALTED"}, "CAP did not stop both strategies")
             stage("paper_cap_stops_all_strategies")
+        stage("paper_cap_reload_started")
         page.reload(wait_until="domcontentloaded")
-        page.locator('[data-page="strategies"]').click()
+        stage("paper_cap_reload_document_ready")
+        nav = page.locator('[data-page="strategies"]')
+        expect(nav).to_have_attribute("aria-current", "page", timeout=45000)
+        expect(page.locator('[data-view="strategies"]')).to_be_visible(timeout=45000)
+        expect(page.locator("#strategy-safety")).to_contain_text("No margin or leverage", timeout=45000)
+        check(page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth"),
+              "CAP warning overflowed mobile viewport")
+        # The actual mobile navigation must remain actionable after refresh
+        # even with the longer CAP stop warning; do not force clicks.
+        page.locator('[data-page="overview"]').click()
+        nav.click()
+        stage("paper_cap_reload_navigation_verified")
         expect(page.locator("#strategy-safety")).to_contain_text("Global emergency stop is active", timeout=45000)
         expect(page.locator("#strategy-safety")).to_contain_text("No margin or leverage", timeout=45000)
         expect(page.locator(".strategy-card .strategy-state")).to_have_text(["Halted","Halted"], timeout=45000)

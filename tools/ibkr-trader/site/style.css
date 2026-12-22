@@ -202,8 +202,8 @@ nav button{display:flex;align-items:center;gap:8px;min-height:48px;border:1px so
 .strategy-card .strategy-history-row small{color:var(--muted);max-width:45%;overflow:hidden;text-overflow:ellipsis}
 .strategy-card .strategy-state{display:inline-flex;align-items:center;gap:7px;font-size:11px;color:var(--muted)}
 .strategy-card .strategy-state::before{content:"";width:7px;height:7px;border-radius:50%;background:#7f8c91}
-.strategy-safety{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-bottom:16px;border-color:#785c35}
-.strategy-safety p{margin:0 auto 0 0}
+.strategy-safety{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:14px;margin-bottom:16px;border-color:#785c35;min-width:0}
+.strategy-safety p{margin:0 auto 0 0;min-width:0;overflow-wrap:anywhere}
 .strategy-safety .secondary,.strategy-safety .danger{width:auto;margin:0}
 .strategy-dialog{width:min(520px,calc(100% - 28px));max-height:calc(100dvh - 32px);overflow:auto}
 .strategy-dialog .strategy-heading{align-items:center}
@@ -219,7 +219,7 @@ nav button{display:flex;align-items:center;gap:8px;min-height:48px;border:1px so
 .strategy-dialog .form-row label{min-width:0}
 .strategy-dialog .footnote{margin:18px 0}
 .strategy-dialog .primary{width:100%;margin-top:8px}
-@media(max-width:650px){.strategy-metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:18px 12px}.strategy-list-heading{align-items:flex-start}.strategy-list-heading .primary{flex:none;padding-inline:12px}.strategy-dialog .form-row{grid-template-columns:1fr}.strategy-card .strategy-actions{flex-wrap:wrap}}
+@media(max-width:650px){.strategy-safety{flex-direction:column;align-items:stretch;gap:8px}.strategy-safety p{margin:0}.strategy-safety .danger{width:100%}.strategy-metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:18px 12px}.strategy-list-heading{align-items:flex-start}.strategy-list-heading .primary{flex:none;padding-inline:12px}.strategy-dialog .form-row{grid-template-columns:1fr}.strategy-card .strategy-actions{flex-wrap:wrap}}
 
 .paper-toggle{display:flex;align-items:center;justify-content:space-between;gap:14px;margin:14px 0;padding:12px 2px;border-top:1px solid var(--line,#2a2f3a);border-bottom:1px solid var(--line,#2a2f3a);cursor:pointer}
 .paper-toggle-text{display:flex;flex-direction:column;gap:2px}

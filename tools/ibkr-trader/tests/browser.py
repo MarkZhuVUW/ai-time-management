@@ -545,6 +545,20 @@ def run():
                 expect(card.locator('.strategy-state')).to_have_text('Halted')
                 expect(card.get_by_role('button',name='Enable',exact=True)).to_be_visible()
                 assert actions==[{'action':'START'},{'halted':True}]
+                # Real CAP warning is longer than a manual-stop notice. It
+                # must not enlarge the mobile viewport or cover bottom tabs.
+                control['halt_reason']='leverage_limit'
+                control['alert']='Strategy order would exceed available cash / allocated capital; all strategies terminated. No margin or leverage is permitted.'
+                page.reload(wait_until='domcontentloaded')
+                nav=page.locator('[data-page="strategies"]')
+                expect(nav).to_have_attribute('aria-current','page')
+                expect(page.locator('[data-view="strategies"]')).to_be_visible()
+                expect(page.locator('#strategy-safety')).to_contain_text('No margin or leverage')
+                expect(card.locator('.strategy-state')).to_have_text('Halted')
+                assert page.evaluate('document.documentElement.scrollWidth<=document.documentElement.clientWidth'), 'CAP warning overflowed mobile viewport'
+                page.locator('[data-page="overview"]').click()
+                nav.click()
+                expect(card.locator('.strategy-state')).to_have_text('Halted')
                 page.unroute('**/api/strategy-control',simulated_stop)
                 page.unroute('**/api/strategies/mock/lifecycle',simulated_resume)
                 page.unroute('**/api/strategies/mock/performance',simulated_mark)
