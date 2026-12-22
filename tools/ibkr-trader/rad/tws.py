@@ -219,6 +219,19 @@ def settled_currency_cash(ledger,currency,now):
     return min(estimates) if estimates else None
 
 
+def manual_currency_cash(ledger,currency,value,now,paper):
+    """Paper's simulator may omit all settlement tags; it never clears trades.
+    Use actual *native Paper cash only*, explicitly labelled. Live always
+    requires real settlement data; an explicit zero or malformed value is
+    never replaced by the balance, even in Paper.
+    """
+    settled=settled_currency_cash(ledger,currency,now)
+    if settled is not None:return settled,"broker_settled"
+    missing=all((tag,currency) not in ledger for tag in ("SettledCash","SettledCashByDate"))
+    if paper is True and missing:return number(value),"paper_cash_balance"
+    return number(0),"unverified"
+
+
 def failure(code,message):
     error=Rejected(message)
     error.code=code
@@ -1736,10 +1749,16 @@ class TWSReader:
                     if not re.fullmatch(r"[A-Z]{3}", ccy):
                         continue
                     fx = "1" if ccy == "NZD" else ledger.get(("ExchangeRate", ccy))
-                    settled = settled_currency_cash(ledger,ccy,self.clock())
+                    if force_orders:
+                        settled,source=manual_currency_cash(ledger,ccy,value,self.clock(),
+                            self.paper is True and self.port==self.paper_port and paper_account_id(self.account))
+                    else:
+                        settled=settled_currency_cash(ledger,ccy,self.clock())
+                        source="broker_settled" if settled is not None else "unverified"
                     cash[ccy] = {
                         "balance": str(number(value)),
                         "settled": str(settled) if settled is not None else "0",
+                        "settled_source":source,
                         "fx_nzd": str(positive(fx)) if fx is not None else None,
                     }
             if not cash:

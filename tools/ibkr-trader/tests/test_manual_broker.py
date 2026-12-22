@@ -2,7 +2,7 @@
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
-from rad.tws import Session, TWSReader, failure, settled_currency_cash
+from rad.tws import Session, TWSReader, failure, settled_currency_cash, manual_currency_cash
 from rad.tenant import BoundBroker
 from rad.risk import Rejected
 from rad.manual_trade import normalize
@@ -121,6 +121,14 @@ class ManualBrokerTests(unittest.TestCase):
         for malformed in ("bad","20261222:100;20261222:200","20261322:1","20261222:NaN"):
             ledger[("SettledCashByDate","USD")]=malformed
             self.assertIsNone(settled_currency_cash(ledger,"USD",now))
+
+    def test_paper_missing_settlement_uses_only_native_simulated_cash(self):
+        now=1797981800
+        self.assertEqual(manual_currency_cash({},"NZD","500",now,True),(500,"paper_cash_balance"))
+        self.assertEqual(manual_currency_cash({},"NZD","500",now,False),(0,"unverified"))
+        self.assertEqual(manual_currency_cash({("SettledCash","NZD"):"0"},"NZD","500",now,True),(0,"broker_settled"))
+        self.assertEqual(manual_currency_cash({("SettledCashByDate","NZD"):"malformed"},"NZD","500",now,True),(0,"unverified"))
+        self.assertEqual(manual_currency_cash({},"NZD","-10",now,True),(-10,"paper_cash_balance"))
 
     def test_manual_snapshot_requires_complete_gross_and_settlement_data(self):
         reader,session,client=make_reader(manual_enabled=True)

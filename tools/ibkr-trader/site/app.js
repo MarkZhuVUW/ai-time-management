@@ -1407,7 +1407,7 @@ function renderManualPreview(data){
   for(const [label,value] of [
     ['Order',data.order.side+' '+data.order.quantity+' '+data.order.symbol+' · '+data.order.type],
     ['Estimated amount',fmtVal(data.notional)],['IBKR estimated commission',fmtVal(data.estimated_fee,data.fee_currency)],
-    ['Cash fee reserve',fmtVal(data.fee_reserve,data.fee_currency)],['Available settlement cash',fmtVal(data.cash_available)],
+    ['Cash fee reserve',fmtVal(data.fee_reserve,data.fee_currency)],[(data.paper&&data.settled_cash_source==='paper_cash_balance')?'Available simulated Paper cash':'Available settlement cash',fmtVal(data.cash_available)],
     ['Estimated cash after',fmtVal(data.cash_after_estimate)],['Estimated leverage',data.projected_leverage==null?'—':Number(data.projected_leverage).toFixed(3)+'×'],
     ['Would use leverage',data.would_use_leverage?'Yes':'No'],
     ['Available long shares',data.available_shares??'—'],
@@ -1415,6 +1415,7 @@ function renderManualPreview(data){
   ])list.append(node('dt',label),node('dd',String(value)));
   $('trade-preview-panel').hidden=false;
   $('trade-preview-blockers').textContent=data.allowed?'Preview valid for up to 30 seconds. Final submission rechecks the broker.':data.blockers.join(' · ');
+  if(data.paper&&(data.settled_cash_source==='paper_cash_balance'||data.fee_cash_source==='paper_cash_balance'))$('trade-preview-blockers').textContent+=' · Paper simulator: IBKR did not provide settlement fields; uses its verified native cash only. Live requires actual settled cash.';
   $('trade-submit').disabled=!data.allowed||!data.token;
   $('trade-submit').textContent='Submit '+(data.paper?'Paper':'Live')+' order';
 }

@@ -88,6 +88,7 @@ def assess(order, contract, snapshot, fee, quote, now):
                 "currency":ccy,"fee_currency":fee_ccy,"estimated_price":str(price),"notional":str(ceil_cent(notional)),
                 "estimated_fee":str(estimate),"fee_reserve":None,"cash_available":None,
                 "cash_after_estimate":None,"available_shares":None,"projected_leverage":None,
+                "settled_cash_source":None,"fee_cash_source":None,
                 "margin_impact":fee.get("margin_impact"),"margin_currency":fee.get("margin_currency"),
                 "would_use_leverage":True}
     fx = positive(ledger[ccy]["fx_nzd"])
@@ -173,6 +174,8 @@ def assess(order, contract, snapshot, fee, quote, now):
             "estimated_price": str(price), "notional": str(ceil_cent(notional)),
             "estimated_fee": str(estimate), "fee_currency":fee_ccy, "fee_reserve": str(reserve),
             "cash_available": str(available),
+            "settled_cash_source":ledger[ccy].get("settled_source","broker_settled"),
+            "fee_cash_source":ledger[fee_ccy].get("settled_source","broker_settled"),
             "cash_after_estimate": str(available - notional - order_fee if order["side"] == "BUY"
                                        else available + notional - order_fee),
             "available_shares": str(max(Decimal(0), held-reserved_shares)),
