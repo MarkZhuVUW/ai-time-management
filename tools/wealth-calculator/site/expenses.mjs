@@ -1,10 +1,10 @@
-import {nzToday,summarizeExpenses,filterExpenseDetails,summarizeCashFlows,summarizeCardSpend,isSpendingCategory,expenseFxEndpoint,parseExpenseFx,expenseRates} from "./expense-model.mjs";
+import {nzToday,summarizeExpenses,summarizeIncomeDetails,filterExpenseDetails,summarizeCashFlows,summarizeCardSpend,isSpendingCategory,expenseFxEndpoint,parseExpenseFx,expenseRates} from "./expense-model.mjs";
 import {arc,pie} from "./d3-charts.mjs";
 import {scrubPlot} from "./chart-interaction.mjs";
 
 const $=id=>document.getElementById(id),today=nzToday(),thisYear=Number(today.slice(0,4));
 const create=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==null)n.textContent=text;if(cls)n.className=cls;return n;};
-let currency="NZD",reference={},report=null,month=null,request=null,detailRows=[];
+let currency="NZD",reference={},report=null,month=null,request=null,detailRows=[],incomeRows=null;
 const money=v=>new Intl.NumberFormat("zh-CN",{style:"currency",currency:currency==="RMB"?"CNY":currency,currencyDisplay:"code",minimumFractionDigits:2,maximumFractionDigits:2}).format(v);
 for(let y=thisYear;y>=thisYear-2;y--)$("expenseYear").append(new Option(String(y),String(y)));
 $("expenseCurrency").value=currency;
@@ -34,12 +34,12 @@ $("expenseAll").addEventListener("click",()=>{month=null;render();$("expenseAll"
 $("expenseYear").addEventListener("change",()=>{month=null;load();});
 $("expenseRefresh").addEventListener("click",()=>load(true));
 for(const id of ["expenseFilter","expenseSort","expenseSearch"])$(id).addEventListener(id==="expenseSearch"?"input":"change",renderDetails);
-function detail(group,denominator){
- const d=create("details",null,"expense-category"),summary=create("summary",null),name=create("span",group.name),value=create("b",money(group.total)),note=create("small",group.rows.length+" 笔"+(group.total<0?" · 净退款":denominator>0?" · "+(100*Math.max(0,group.total)/denominator).toFixed(1)+"%":""));
- const track=create("div",null,"expense-share"),fill=create("i",null);fill.style.width=(denominator>0?Math.min(100,100*Math.max(0,group.total)/denominator):0)+"%";track.append(fill);track.setAttribute("aria-hidden","true");summary.append(name,value,note);if(isSpendingCategory(group.name))summary.append(track);d.append(summary);
+function detail(group,denominator,isIncome=false){
+ const d=create("details",null,isIncome?"income-category":"expense-category"),summary=create("summary",null),name=create("span",group.name),value=create("b",money(group.total)),note=create("small",group.rows.length+" 笔"+(group.total<0?" · 净退款":denominator>0?" · "+(100*Math.max(0,group.total)/denominator).toFixed(1)+"%":""));
+ const track=create("div",null,"expense-share"),fill=create("i",null);fill.style.width=(denominator>0?Math.min(100,100*Math.max(0,group.total)/denominator):0)+"%";track.append(fill);track.setAttribute("aria-hidden","true");summary.append(name,value,note);if(isIncome||isSpendingCategory(group.name))summary.append(track);d.append(summary);
  // Materialize category transactions only on demand; no full-year DOM explosion.
  d.addEventListener("toggle",()=>{if(!d.open||d.dataset.rows)return;d.dataset.rows="loaded";for(const item of group.rows){
-  const row=create("div",null,"expense-transaction"),name=create("span",item.merchant),date=create("small",item.date+(item.refund?" · 退款":"")),amount=create("b",money(item.displayAmount),item.refund?"expense-refund":null);
+  const row=create("div",null,isIncome?"income-transaction expense-transaction":"expense-transaction"),name=create("span",item.merchant),date=create("small",item.date+(item.refund?" · 退款":"")),amount=create("b",money(item.displayAmount),item.refund?"expense-refund":null);
   const bank={westpac:"Westpac",anz:"ANZ",wise:"Wise",amex:"Amex",asb:"ASB",bnz:"BNZ",kiwibank:"Kiwibank",tsb:"TSB",hsbc:"HSBC"}[item.sourceBank];
   if(bank)date.textContent+=" · "+bank;
   if(item.loanEvidence&&item.category==="房贷及贷款还款")date.textContent+=" · "+({loan_reference:"已核对贷款编号",linked_loan:"已连接贷款账户",explicit_loan:"原账单明确标注还贷"}[item.loanEvidence]??"");
@@ -76,7 +76,7 @@ function renderCashFlow(){
  const legend=create("div",null,"cash-flow-legend");
  for(const [direction,label] of [["in","流入"],["out","流出"]]){
   const section=create("section",null);section.append(create("h4",label));
-  for(const g of groups.filter(g=>g.direction===direction)){
+  for(const g of groups.filter(g=>g.direction===direction).sort((a,b)=>b.value-a.value||a.label.localeCompare(b.label))){
    const row=create("div",null,"cash-flow-row"),dot=create("i",null),name=create("span",g.label),value=create("b",(direction==="in"?"+":"−")+money(g.value));
    dot.style.background=g.color;row.dataset.category=g.key;row.append(dot,name,value);section.append(row);
   }
@@ -86,14 +86,22 @@ function renderCashFlow(){
  layout.append(legend);target.append(layout);
 }
 function renderDetails(){
- const categories=$("expenseCategories"),filter=$("expenseFilter"),selected=filter.value;
- const names=[...new Set(detailRows.map(r=>r.category))].sort((a,b)=>a.localeCompare(b));
+ const categories=$("expenseCategories"),incoming=$("incomeCategories"),filter=$("expenseFilter"),selected=filter.value;
+ const names=[...new Set([...detailRows,...(incomeRows??[])].map(r=>r.category))].sort((a,b)=>a.localeCompare(b));
  const options=["",...names];
  if(options.join("\0")!==[...filter.options].map(o=>o.value).join("\0")){
   filter.replaceChildren(...options.map(name=>new Option(name||"全部类别",name)));
   filter.value=options.includes(selected)?selected:"";
  }
- const {groups,count}=filterExpenseDetails(detailRows,{category:filter.value,query:$("expenseSearch").value,sort:$("expenseSort").value});
+ const optionsForRows={category:filter.value,query:$("expenseSearch").value,sort:$("expenseSort").value};
+ const {groups,count}=filterExpenseDetails(detailRows,optionsForRows);
+ const incomeGroups=filterExpenseDetails(incomeRows??[],optionsForRows);
+ const incomeOpen=new Set([...incoming.querySelectorAll("details[open] summary span")].map(n=>n.textContent));
+ incoming.replaceChildren();
+ $("incomeMatch").textContent=incomeRows===null?"\u6682\u65e0\u6536\u5165\u660e\u7ec6":incomeGroups.count+" / "+incomeRows.length+" \u7b14";
+ if(!incomeGroups.groups.length)incoming.append(create("p","\u6682\u65e0\u5339\u914d\u7684\u6536\u5165\u660e\u7ec6","muted"));
+ const incomeDenominator=incomeGroups.groups.reduce((n,g)=>n+g.total,0);
+ for(const group of incomeGroups.groups){const d=detail(group,incomeDenominator,true);incoming.append(d);if(incomeOpen.has(group.name))d.open=true;}
  $("expenseMatch").textContent="匹配 "+count+" / "+detailRows.length+" 笔";
  const opened=new Set([...categories.querySelectorAll("details[open] summary span")].map(n=>n.textContent));
  categories.replaceChildren();
@@ -135,7 +143,9 @@ function render(){
  if(!report)return;
  let summary;try{summary=summarizeExpenses(report,reference,{currency},today)}catch{$("expenseReport").hidden=true;$("expenseStatus").textContent="交易数据格式异常，无法安全显示。";return;}
  const displayed=month===null?summary.rows:summary.months[month-1].rows;
- detailRows=displayed;
+ try{incomeRows=summarizeIncomeDetails(report,reference,{currency},month)?.rows??null;}catch{incomeRows=null;}
+ // Older backend may not provide income details; preserve its previous display.
+ detailRows=incomeRows===null?displayed:displayed.filter(r=>!(r.category==="\u6295\u8d44"&&r.amount<0));
  const total=month===null?summary.total:summary.months[month-1].total, active=month===null?null:summary.months[month-1];
  const hasData=summary.rows.length>0||(!summary.missingFx&&summary.months.some(m=>m.known));
  const knownMonths=summary.months.filter(m=>m.known).length;

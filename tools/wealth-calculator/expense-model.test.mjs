@@ -118,3 +118,23 @@ test("Amex and Westpac Platinum card spend combine by month, repayments absent",
  assert.equal(x.months[3].total,50);assert.equal(x.total,230);
  assert.equal(x.amex,100);assert.equal(x.platinum,130);
 });
+
+test("income details keep native incoming values, split bonds, filter and sort by amount without changing expenses",async()=>{
+ const {summarizeIncomeDetails,filterExpenseDetails}=await import("./site/expense-model.mjs");
+ const input={...source,incomeItems:[
+ {date:"2025-03-01",category:"rent",merchant:"Mock tenant",amount:200,currency:"NZD"},
+ {date:"2025-03-01",category:"bond_in",merchant:"Mock tenant",amount:600,currency:"NZD"},
+ {date:"2025-03-07",category:"rent",merchant:"Mock tenant",amount:120,currency:"NZD"},
+ {date:"2025-04-01",category:"salary",merchant:"Mock employer",amount:2200,currency:"AUD"}
+ ]};
+ const march=summarizeIncomeDetails(input,settings,{currency:"NZD"},3);
+ assert.equal(march.rows.length,3);assert.equal(march.missingFx,0);
+ const sorted=filterExpenseDetails(march.rows);
+ assert.deepEqual(sorted.groups.map(g=>g.total),[600,320]);
+ assert.deepEqual(sorted.groups[1].rows.map(r=>r.amount),[200,120]);
+ assert.deepEqual(filterExpenseDetails(march.rows,{sort:"amount-asc"}).groups.map(g=>g.total),[320,600]);
+ assert.equal(summarizeIncomeDetails(input,settings,{currency:"NZD"},4).rows[0].displayAmount,2750);
+ assert.equal(summarizeExpenses(input,settings,{currency:"NZD"},today).total,81);
+ assert.equal(summarizeIncomeDetails(source,settings,{currency:"NZD"}),null);
+ assert.throws(()=>summarizeIncomeDetails({...input,incomeItems:[{...input.incomeItems[0],amount:-1}]},settings,{currency:"NZD"}));
+});

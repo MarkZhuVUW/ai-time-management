@@ -143,9 +143,19 @@ def verify_report(status, mime, cache, body, year, require_cash=False):
         if "loanEvidence" in row and row["loanEvidence"] not in (
             "loan_reference","linked_loan","explicit_loan","own_transfer","unverified"):
             raise ValueError("Unexpected private loan evidence")
+    if "incomeItems" in report:
+        incoming=report["incomeItems"]
+        if not isinstance(incoming,list):
+            raise ValueError("Unexpected income details")
+        for row in incoming:
+            required={"date","category","merchant","amount","currency"}
+            if not isinstance(row,dict) or not required<=set(row)<=required|{"sourceBank"} or row["category"] not in {"salary","rent","other_in","broker_out","bond_in","recurring_in"} or not isinstance(row["amount"],(float,int)) or row["amount"]<=0:
+                raise ValueError("Unexpected income detail schema")
+            if "sourceBank" in row and row["sourceBank"] not in ("westpac","anz","wise","amex","asb","bnz","kiwibank","tsb","hsbc"):
+                raise ValueError("Unexpected income source institution")
     if require_cash:
         cash = report.get("cashFlows")
-        kinds = {"salary","rent","other_in","broker_out","transfer_in","spend","invest",
+        kinds = {"salary","rent","other_in","broker_out","bond_in","recurring_in","transfer_in","spend","invest",
                  "loan","tax","unknown_out","transfer_out"}
         if not isinstance(cash,list) or not cash:
             raise ValueError("No actual cash flow")
@@ -266,6 +276,9 @@ def deploy(data):
         raise ValueError("Unexpected prior site")
     old_link = os.readlink(site) if site.is_symlink() else None
     source = BASE / "expense_service.py"
+    raw_rents=data.get("rent_rules","")
+    if not isinstance(raw_rents,str) or not re.fullmatch(r"[A-Za-z0-9+/=]{0,12000}",raw_rents):
+        raise ValueError("Invalid private rental configuration format")
     raw_refs = data.get("mortgage_refs","")
     if not isinstance(raw_refs,str) or not re.fullmatch(r"[0-9, -]{0,600}",raw_refs):
         raise ValueError("Invalid private mortgage reference format")
@@ -287,7 +300,7 @@ def deploy(data):
         atomic(source,base64.b64decode(data["service"]),0o644)
         atomic(UNIT,base64.b64decode(data["unit"]),0o644)
         atomic(CRED,("AKAHU_APP_TOKEN="+data["app"]+"\nAKAHU_USER_TOKEN="+data["user"]+
-                     "\nAKAHU_MORTGAGE_REFS="+raw_refs+"\nWEALTH_PRIVATE_ORIGIN=https://"+host+"\n").encode(),0o600)
+                     "\nAKAHU_MORTGAGE_REFS="+raw_refs+"\nAKAHU_RENT_RULES="+raw_rents+"\nWEALTH_PRIVATE_ORIGIN=https://"+host+"\n").encode(),0o600)
         temporary=BASE / ".new-site"
         temporary.unlink(missing_ok=True)
         temporary.symlink_to(release)

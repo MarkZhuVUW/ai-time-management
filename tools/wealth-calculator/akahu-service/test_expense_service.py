@@ -1,4 +1,6 @@
 import json
+import base64
+import hashlib
 import tempfile
 import threading
 import unittest
@@ -7,7 +9,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from http.server import ThreadingHTTPServer
-from expense_service import Akahu, Reports, FeedError, NZ, date_range, normalized_expenses, handler_for, configured_refs, loan_review_payload, account_finance_snapshot
+from expense_service import Akahu, Reports, FeedError, NZ, date_range, normalized_expenses, handler_for, configured_refs, loan_review_payload, account_finance_snapshot, configured_rents
 
 YEAR = 2026
 def account(id_, currency="NZD", **kwargs):
@@ -663,3 +665,46 @@ class Tests(unittest.TestCase):
                 server.shutdown();server.server_close();thread.join()
 
 if __name__=="__main__": unittest.main()
+
+class IncomeDetailTests(unittest.TestCase):
+    def test_private_rent_exact_payer_and_bond_split_preserve_cash_and_details(self):
+        payer="Mock Tenant"
+        rule={"bank":"westpac","currency":"NZD","payer":hashlib.sha256(payer.casefold().encode()).hexdigest(),
+              "from":"2026-02-01","bond":{"date":"2026-02-01","total":960,"amount":720}}
+        token=base64.b64encode(json.dumps([rule]).encode()).decode()
+        a=[account("private-cash",connection={"name":"Westpac"},formatted_account="12-1234-1234567-01"),
+           account("private-own",connection={"name":"ANZ"},formatted_account="01-1234-1234567-01")]
+        def t(id_,amount,day,text=payer,**kw):
+            return txn(id_,"private-cash",amount,description=text,date=f"2026-{day}T12:00:00+13:00",type="PAYMENT",**kw)
+        ts=[t("bond",960,"02-01"),t("rent",240,"02-08"),t("partial",140,"02-15"),
+            txn("mislabelled","private-cash",105,description=payer,date="2026-02-16T12:00:00+13:00",type="TRANSFER"),
+            t("nonmatch",240,"02-08","Mock Tenant Other"),t("before",99,"01-15"),
+            t("wage",1200,"02-05","Mock Salary"),t("own",240,"02-19",meta={"other_account":"01-1234-1234567-01"}),
+            t("debit",-30,"02-20","Mock Shop"),
+            t("broker",33,"02-21","IBKR withdrawal")]
+        report=normalized_expenses(a,ts,2026,rent_rules=configured_rents(token))
+        sums={}
+        for row in report["incomeItems"]:
+            sums[row["category"]]=sums.get(row["category"],0)+row["amount"]
+            self.assertNotIn("account",row)
+            self.assertNotIn("id",row)
+        self.assertEqual(sums,{"rent":725,"bond_in":720,"salary":1200,"other_in":339,"broker_out":33})
+        for kind,v in sums.items():
+            self.assertEqual(sum(x["amount"] for x in report["cashFlows"] if x["category"]==kind),v)
+        self.assertFalse(any(x["merchant"]==payer and x["amount"]>0 for x in report["items"]))
+        self.assertEqual(normalized_expenses(a,ts,2026)["incomeItems"][0]["category"],"broker_out")
+        for bad in ("notbase64",base64.b64encode(b"[]bad").decode(),base64.b64encode(json.dumps([rule,rule]).encode()).decode()):
+            with self.assertRaises(FeedError):configured_rents(bad)
+
+    def test_historical_explicit_rent_and_unlabelled_recurring_credits_review(self):
+        a=[account("cash",connection={"name":"Example Bank"})]
+        rows=[txn("airbnb","cash",155,description="Payoneer Inc Airbnb Payou T mock",type="DIRECT CREDIT"),
+              txn("bond","cash",300,description="Mock Room Bond",type="DIRECT CREDIT"),
+              txn("stockbond","cash",50,description="Corporate bond interest",type="DIRECT CREDIT")]
+        for idx,day in enumerate(("01","08","15")):
+            rows.append(txn(f"repeat{idx}","cash",98 if idx==1 else 120,description="Mock regular payer",date=f"2026-02-{day}T12:00:00+13:00",type="PAYMENT"))
+        report=normalized_expenses(a,rows,2026)
+        values={}
+        for row in report["cashFlows"]:values[row["category"]]=values.get(row["category"],0)+row["amount"]
+        self.assertEqual(values,{"rent":155,"bond_in":300,"other_in":50,"recurring_in":338})
+        self.assertEqual(sum(x["amount"] for x in report["incomeItems"]),sum(values.values()))

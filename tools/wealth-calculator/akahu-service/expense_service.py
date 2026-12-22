@@ -1,5 +1,6 @@
 """Owner-only, read-only Akahu expense feed. Never serve this behind public ingress."""
 import json
+import base64
 import hashlib
 import sqlite3
 import unicodedata
@@ -25,7 +26,8 @@ TRANSFER_HINT = re.compile(r"\b(?:transfers?|top[ -]?ups?|add(?:ed)? money|own a
 CARD_PAYMENT = re.compile(r"credit card (?:payment|repayment)|card repayment|payment received|thank you for (?:your )?payment|\b(?:amex|american express)\b|westpac\s+platinum|platinum\s+(?:card\s+)?(?:payment|repayment)", re.I)
 BROKER = re.compile(r"(?<![a-z])(?:ibkr|ib\s+llc|interactive\s+brokers?|moomoo|futu(?:\s+securities)?|tiger\s*brokers?)\b|老虎(?:证券)?", re.I)
 SALARY = re.compile(r"\b(?:salary|salaries|wages?|payroll)\b", re.I)
-RENT = re.compile(r"\b(?:rent|rental income)\b", re.I)
+RENT = re.compile(r"\b(?:rent|rental income)\b|\bairbnb\s+pay\s*ou\s*t\b", re.I)
+RENT_BOND = re.compile(r"\b(?:room|flat|rental|tenancy|housing|property)\s+bond\b",re.I)
 LOAN = re.compile(r"\b(?:mortgage|home loan|loan repayments?)\b", re.I)
 FINANCING = re.compile(r"\b(?:loan\s+(?:drawdowns?|draw[ -]downs?|advances?|disbursements?|settlements?|discharge|payout)|mortgage\s+(?:drawdowns?|advances?|settlements?|discharge|payout)|home\s+loan\s+(?:drawdowns?|advances?|settlements?)|refinanc(?:e|ed|ing)|loan\s+settlement|settlement\s+of\s+(?:loan|mortgage))\b|再融资|转贷|房贷放款", re.I)
 TAX = re.compile(r"\b(?:tax(?:es)?|rates|ird)\b", re.I)
@@ -73,6 +75,44 @@ def configured_refs(value):
     if "" in refs or len(refs) > 20:
         raise FeedError("Invalid private loan reference configuration")
     return refs
+
+
+def configured_rents(value):
+    """Optional private, exact payer rules; no real names or amounts in source."""
+    if not value:
+        return ()
+    try:
+        raw=json.loads(base64.b64decode(value,validate=True))
+        if not isinstance(raw,list) or len(raw)>20:
+            raise ValueError()
+        rules=[]
+        for rule in raw:
+            if set(rule)-{"bank","currency","payer","from","bond"}:
+                raise ValueError()
+            bank,currency,payer,start=(rule[k] for k in ("bank","currency","payer","from"))
+            if not re.fullmatch(r"[a-z]{2,20}",bank) or currency not in CURRENCIES or not isinstance(payer,str) or not re.fullmatch(r"[0-9a-f]{64}",payer):
+                raise ValueError()
+            if datetime.fromisoformat(start).date().isoformat()!=start:
+                raise ValueError()
+            bond=rule.get("bond")
+            if bond is not None:
+                if set(bond)!={"date","total","amount"} or datetime.fromisoformat(bond["date"]).date().isoformat()!=bond["date"] or bond["date"]<start:
+                    raise ValueError()
+                bond=(bond["date"],money(bond["total"]),money(bond["amount"]))
+                if not 0<bond[2]<=bond[1]: raise ValueError()
+            rules.append((bank,currency,payer,start,bond))
+        if len({r[:3] for r in rules})!=len(rules):
+            raise ValueError()
+        return tuple(rules)
+    except (ValueError,TypeError,KeyError,AttributeError,FeedError):
+        raise FeedError("Invalid private rental classification configuration") from None
+
+
+def rent_rule(record, rules):
+    if record["amount"]<=0 or record["loan_ledger"] or record["card"] or record["targets"] or record["broker"] or record["financing"]:
+        return None
+    payer=hashlib.sha256(unicodedata.normalize("NFKC",record["description"]).strip().casefold().encode()).hexdigest()
+    return next((rule for rule in rules if rule[:3]==(record["provider"],record["currency"],payer) and record["day"]>=rule[3]),None)
 
 
 def reference_in_text(text, refs):
@@ -160,6 +200,8 @@ def cash_category(record, refund=False):
     if credit:
         if SALARY.search(hint):
             return "salary"
+        if RENT_BOND.search(hint):
+            return "bond_in"
         if RENT.search(hint):
             return "rent"
         return "other_in"
@@ -309,7 +351,7 @@ def card_merchant_refunds(records, accounts):
     return refunds
 
 
-def normalized_expenses(accounts, transactions, year, mortgage_refs=()):
+def normalized_expenses(accounts, transactions, year, mortgage_refs=(), rent_rules=()):
     ids = {a["_id"]: a for a in accounts if isinstance(a, dict) and isinstance(a.get("_id"), str)}
     if len(ids) != len(accounts):
         raise FeedError("Invalid or duplicate connected account")
@@ -386,7 +428,7 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=()):
                 (CASH_ADVANCE.search(description) and ADVANCE_COST.search(description))):
             name="银行费用及利息"
         transferish = transfer or bool(TRANSFER_HINT.search(hint)) or bool(CARD_PAYMENT.search(description))
-        ordinary = bool(SALARY.search(hint) or RENT.search(hint) or REFUND.search(description)) or kind in {"INTEREST","FEE","TAX","ATM"}
+        ordinary = bool(SALARY.search(hint) or RENT.search(hint) or RENT_BOND.search(hint) or REFUND.search(description)) or kind in {"INTEREST","FEE","TAX","ATM"}
         # An unmatched payment explicitly naming another linked institution is
         # a transfer candidate, not consumption; keep it visible as unresolved.
         provider_transfer=any(mentions_provider(hint,p) for aid,p in providers.items()
@@ -492,6 +534,16 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=()):
         if len(options)==1 and sum(distribution_match(options[0],other) for other in distributions)==1:
             d["financing"]=True
 
+    # Protect verified external payers from heuristic transfer pairing,
+    # while respecting explicit own-account routes and financing exclusions.
+    for r in records:
+        r["rent_rule"]=rent_rule(r,rent_rules)
+        if r["rent_rule"]:
+            # Exact verified external payer + no linked-account target takes
+            # priority over a bank's generic TRANSFER type/category.
+            r["ordinary"]=True
+            r["internal"]=False
+            r["transfer"]=False
     matched_internal = reconcile_transfers(records)
     merchant_refunds = card_merchant_refunds(records, ids)
     positives = {}
@@ -532,7 +584,25 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=()):
                 matched.add(positive["id"])
     matched_internal = [(a,b) for a,b in matched_internal if int(a["day"][:4])==year or int(b["day"][:4])==year]
     records = [r for r in records if int(r["day"][:4])==year]
-    expenses, excluded, excluded_financing = [], 0, 0
+    expenses, income, excluded, excluded_financing = [], [], 0, 0
+    bond_candidates={}
+    for r in records:
+        rule=r["rent_rule"]
+        if rule and rule[4] and (r["day"],r["amount"])==rule[4][:2] and not (r["internal"] or r["transfer"] or r["id"] in matched):
+            bond_candidates[rule]=bond_candidates.get(rule,0)+1
+    # Recurring unidentified external credits deserve their own review bucket:
+    # never silently label them rental income just because amounts repeat.
+    recurring={}
+    for r in records:
+        if r["amount"]>0 and not (r["internal"] or r["transfer"] or r["card"] or r["loan_ledger"] or r["financing"] or r["broker"] or r["rent_rule"] or r["targets"] or r["id"] in matched or r["id"] in merchant_refunds or REFUND.search(r["description"])) and cash_category(r)=="other_in":
+            key=(r["provider"],r["currency"],unicodedata.normalize("NFKC",r["description"]).strip().casefold())
+            recurring.setdefault(key,[]).append(r)
+    recurring_ids=set()
+    for rows in recurring.values():
+        days=sorted({datetime.fromisoformat(r["day"]) for r in rows})
+        gaps=[(b-a).days for a,b in zip(days,days[1:])]
+        if len(days)>=3 and any(sum(lo<=gap<=hi for gap in gaps)>=2 for lo,hi in ((5,9),(12,16),(25,35))):
+            recurring_ids.update(r["id"] for r in rows)
     cash = {}
     for r in records:
         # Detail rows keep the original statement text; we only add a
@@ -567,8 +637,24 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=()):
         # descriptions, payees or individual income details in the pie feed.
         if r["amount"]:
             category = cash_category(r, refund)
-            key = (r["day"], r["currency"], category)
-            cash[key] = cash.get(key, Decimal(0)) + r["amount"]
+            if category=="other_in" and r["id"] in recurring_ids: category="recurring_in"
+            parts=[(category,r["amount"])]
+            rule=r["rent_rule"]
+            if rule and r["amount"]>0 and not refund and category in ("rent","other_in","bond_in"):
+                bond=rule[4]
+                if bond and (r["day"],r["amount"])==bond[:2]:
+                    # Ambiguous duplicate matching must not invent rent/bond splits.
+                    if bond_candidates.get(rule)==1:
+                        parts=[("rent",r["amount"]-bond[2]),("bond_in",bond[2])]
+                else:
+                    parts=[("rent",r["amount"])]
+            for kind,amount in parts:
+                if not amount: continue
+                key=(r["day"],r["currency"],kind)
+                cash[key]=cash.get(key,Decimal(0))+amount
+                if amount>0 and kind in {"salary","rent","other_in","broker_out","bond_in","recurring_in"} and not refund:
+                    income.append({"date":r["day"],"category":kind,"merchant":label,
+                                   "amount":float(amount),"currency":r["currency"],**({"sourceBank":trace["sourceBank"]} if "sourceBank" in trace else {})})
         if r["broker"]:
             expenses.append({"date": r["day"], "category": "投资", "group": r["group"],
                              "merchant": label, "amount": float(-r["amount"]),
@@ -600,7 +686,7 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=()):
     refreshed = [(a.get("refreshed") or {}).get("transactions") for a in transaction_accounts]
     stamps = sorted(s for s in refreshed if isinstance(s, str) and s)
     first = min((r["day"] for r in records), default=None)
-    return { "items": expenses, "cashFlows": cash_flows, "accounts": len(accounts), "transactionAccounts": len(transaction_accounts),
+    return { "items": expenses, "incomeItems": sorted(income,key=lambda row:(row["date"],row["merchant"]),reverse=True), "cashFlows": cash_flows, "accounts": len(accounts), "transactionAccounts": len(transaction_accounts),
             "cardAccounts": card_accounts,
             "unsupportedAccounts": len(unsupported), "inactiveAccounts": sum(a.get("status") == "INACTIVE" for a in accounts),
             "unreadyAccounts": len(refreshed) - len(stamps), "oldestRefresh": stamps[0] if stamps else None,
@@ -784,12 +870,13 @@ class History:
 
 
 class Akahu:
-    def __init__(self, app, user, opener=None, mortgage_refs=(), history_path=None, now=lambda: datetime.now(NZ)):
+    def __init__(self, app, user, opener=None, mortgage_refs=(), history_path=None, now=lambda: datetime.now(NZ), rent_rules=()):
         if not app or not user:
             raise FeedError("Akahu not configured")
         self.headers = {"X-Akahu-Id": app, "Authorization": "Bearer " + user, "Accept": "application/json"}
         self.opener = opener or build_opener(NoRedirect())
         self.mortgage_refs = mortgage_refs
+        self.rent_rules = rent_rules
         self.now = now
         self.history = History(history_path, hashlib.sha256(json.dumps([app,user,sorted(mortgage_refs)]).encode()).hexdigest()) if history_path else None
 
@@ -840,7 +927,7 @@ class Akahu:
         # No persistent store is needed by in-memory fixtures/standalone use.
         accounts = self.get_accounts()
         transactions = self.get_transactions(date_range(year,padding_days=3))
-        summary = normalized_expenses(accounts, transactions, year, getattr(self,"mortgage_refs",()))
+        summary = normalized_expenses(accounts, transactions, year, getattr(self,"mortgage_refs",()), getattr(self,"rent_rules",()))
         summary.update(year=year, fetchedAt=datetime.now(NZ).isoformat(timespec="seconds"))
         return summary
 
@@ -867,7 +954,7 @@ class Akahu:
         saved = None if force else self.history.read(year)
         self.history.reset = False
         if saved and saved["cutoff"] == end.date().isoformat():
-            result = normalized_expenses(saved["accounts"], saved["transactions"], year, self.mortgage_refs)
+            result = normalized_expenses(saved["accounts"], saved["transactions"], year, self.mortgage_refs, self.rent_rules)
             result.update(year=year, fetchedAt=saved["fetchedAt"],cacheMode="archive",
                           historicalThrough=f"{year}-12-31")
             return result
@@ -889,7 +976,7 @@ class Akahu:
         if not all(isinstance(t,dict) and isinstance(t.get("_id"),str) and t.get("_account") in account_ids for t in fresh):
             raise FeedError("Invalid or unrecognized transaction")
         transactions = transactions + [project_transaction(t) for t in fresh if cutoff.date().isoformat() <= as_date(t.get("date")) < end.date().isoformat()]
-        result = normalized_expenses(accounts, transactions, year, self.mortgage_refs)
+        result = normalized_expenses(accounts, transactions, year, self.mortgage_refs, self.rent_rules)
         stamp = now.isoformat(timespec="seconds")
         # Don't freeze an unsynced active account's history. A later read
         # retries the unsealed period; manual refresh can repair old postings.
@@ -1013,6 +1100,6 @@ if __name__ == "__main__":
     site = Path(os.environ["WEALTH_SITE"]).resolve(strict=True)
     if not (site / "release.json").is_file():
         raise SystemExit("Require staged Wealth site")
-    client = Akahu(os.environ["AKAHU_APP_TOKEN"], os.environ["AKAHU_USER_TOKEN"], mortgage_refs=configured_refs(os.environ.get("AKAHU_MORTGAGE_REFS","")), history_path=Path(os.environ["STATE_DIRECTORY"])/"history-v1.sqlite3")
+    client = Akahu(os.environ["AKAHU_APP_TOKEN"], os.environ["AKAHU_USER_TOKEN"], mortgage_refs=configured_refs(os.environ.get("AKAHU_MORTGAGE_REFS","")), history_path=Path(os.environ["STATE_DIRECTORY"])/"history-v1.sqlite3", rent_rules=configured_rents(os.environ.get("AKAHU_RENT_RULES","")))
     ThreadingHTTPServer(("127.0.0.1", int(os.environ.get("WEALTH_PORT", "8098"))),
                         handler_for(Reports(client), site, origin)).serve_forever()

@@ -20,7 +20,7 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, in
    if(fail){res.writeHead(503,{"Content-Type":"application/json","Cache-Control":"no-store"});res.end("{}");return;}
    const year=Number(url.searchParams.get("year"));
    res.writeHead(200,{"Content-Type":"application/json","Cache-Control":"no-store"});
-   res.end(JSON.stringify({year,accounts:3,transactionAccounts:2,excludedTransfers:1,firstDate:year+"-01-01",cacheMode:year===Number(new Intl.DateTimeFormat("en",{timeZone:"Pacific/Auckland",year:"numeric"}).format(new Date()))?"incremental":"archive",historicalThrough:year+"-02-01",fetchedAt:year+"-03-01T00:00:00Z",cashFlows:[
+   res.end(JSON.stringify({year,accounts:3,transactionAccounts:2,excludedTransfers:1,firstDate:year+"-01-01",cacheMode:year===Number(new Intl.DateTimeFormat("en",{timeZone:"Pacific/Auckland",year:"numeric"}).format(new Date()))?"incremental":"archive",historicalThrough:year+"-02-01",fetchedAt:year+"-03-01T00:00:00Z",incomeItems:[{date:year+"-01-01",category:"salary",merchant:"Mock employer",amount:1000,currency:"NZD"},{date:year+"-02-01",category:"rent",merchant:"Mock tenant",amount:150,currency:"NZD"}],cashFlows:[
     {date:year+"-01-01",category:"salary",amount:1000,currency:"NZD"},
     {date:year+"-01-01",category:"invest",amount:-300,currency:"NZD"},
     {date:year+"-01-01",category:"transfer_out",amount:-333,currency:"NZD"},
@@ -81,6 +81,15 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, in
   await p.locator("#expenseAll").click();
   assert.match(await p.locator("#expenseAnnual").textContent(),/45.00/);
   assert.equal(await p.locator(".expense-category").count(),3);
+  assert.equal(await p.locator(".income-category").count(),2);
+  assert.match(await p.locator(".income-category summary").first().innerText(),/1000|1,000/);
+  await p.locator("#expenseSort").selectOption("amount-asc");
+  assert.match(await p.locator(".income-category summary").first().innerText(),/150.00/);
+  await p.locator(".income-category summary").first().click();
+  assert.match(await p.locator(".income-transaction").first().innerText(),/Mock tenant/);
+  await p.locator("#expenseSort").selectOption("amount-desc");
+  await p.locator(".income-category[open] summary").click();
+
   assert.doesNotMatch(await p.locator("#expenseFilter").innerText(),/已剔除/);
   assert.match(await p.locator(".expense-category summary").filter({hasText:"Mock food"}).innerText(),/55\.6%/);
   assert.match(await p.locator(".expense-category summary").filter({hasText:"Mock travel"}).innerText(),/44\.4%/);

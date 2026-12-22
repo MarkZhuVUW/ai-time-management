@@ -140,3 +140,5 @@ Browser regressions cover historical/current freshness, disclosure controls, res
 Actual cashflow isolation regressions verify nominal native amounts, independent reference FX/display currency, unchanged simulator settings and the private month-scoped loan ledger review without raw account identities.
 
 Reconciliation regression: fictional revolving credit used as a transaction account, fixed repayment vs mirror, own savings round trips, mismatched bank drawdown label with contribution evidence, net settlement versus actual non-refinance payments, ATM/advance principal vs fee, masked-card payment mirrors, broker prefixes and merchant credit refunds. Month-scoped raw audit uses anonymous aliases on the private endpoint, not test fixtures with actual user data.
+
+Income classification regression: exact private payer fingerprints, accommodation payouts, bond splitting, mislabelled recurring rental receipts, ambiguous periodic external credits, and income detail FX/filter/amount order are verified independently; mocked browser workflow tests income group sorting, item drill-down and preserved expense totals.

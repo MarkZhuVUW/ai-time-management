@@ -64,6 +64,7 @@ def main():
         "files": files, "version": version,
         "app": os.environ["WEALTH_AKAHU_APP_TOKEN"], "user": os.environ["WEALTH_AKAHU_USER_TOKEN"],
         "mortgage_refs": os.environ.get("WEALTH_AKAHU_MORTGAGE_REFS", ""),
+        "rent_rules": os.environ.get("WEALTH_AKAHU_RENT_RULES", ""),
         "service": base64.b64encode((HERE / "expense_service.py").read_bytes()).decode(),
         "unit": base64.b64encode((HERE / "wealth-akahu.service").read_bytes()).decode(),
     }

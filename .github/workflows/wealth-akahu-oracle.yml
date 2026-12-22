@@ -149,6 +149,7 @@ jobs:
           WEALTH_AKAHU_APP_TOKEN: ${{ secrets.WEALTH_AKAHU_APP_TOKEN }}
           WEALTH_AKAHU_USER_TOKEN: ${{ secrets.WEALTH_AKAHU_USER_TOKEN }}
           WEALTH_AKAHU_MORTGAGE_REFS: ${{ secrets.WEALTH_AKAHU_MORTGAGE_REFS }}
+          WEALTH_AKAHU_RENT_RULES: ${{ secrets.WEALTH_AKAHU_RENT_RULES }}
           WEALTH_STAGE: dist/wealth-calculator
         run: bash .github/scripts/private-run.sh python3 tools/wealth-calculator/akahu-service/deploy.py
   diagnose:

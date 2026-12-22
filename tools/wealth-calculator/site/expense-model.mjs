@@ -67,12 +67,26 @@ export function groupExpenses(rows){
 // never a negative pie slice. Deposits/withdrawals are not investment gains.
 export const cashKinds = {
  salary:["工资","in","light-dark(#287a3e,#83df98)"],rent:["房租收入","in","light-dark(#007f79,#5bdac8)"],
+ recurring_in:["\u5468\u671f\u6027\u5165\u8d26\uff08\u5f85\u6838\u5bf9\uff09","in","light-dark(#436b8c,#abc8e7)"],
+ bond_in:["租房押金","in","light-dark(#725428,#d9bc7c)"],
  other_in:["其他入账","in","light-dark(#2458b8,#729cf1)"],broker_out:["投资转回","in","light-dark(#7243ba,#bd9bff)"],
  transfer_in:["其他转入","in","light-dark(#52657b,#a6b8d0)"],
  spend:["消费","out","light-dark(#b22b2d,#e77570)"],invest:["投资","out","light-dark(#707817,#c8d771)"],
  loan:["房贷及贷款还款","out","light-dark(#a75504,#ffb45b)"],tax:["税费","out","light-dark(#ad3156,#d590b2)"],
  unknown_out:["未分类支出","out","light-dark(#526389,#b3a5d4)"],transfer_out:["其他转出","out","light-dark(#52657b,#9aa3a8)"]
 };
+export function summarizeIncomeDetails(report,p,views,month=null){
+ if(!Array.isArray(report.incomeItems))return null;
+ const rows=[];let missingFx=0;
+ for(const row of report.incomeItems){
+  if(!row||!["salary","rent","other_in","broker_out","bond_in","recurring_in"].includes(row.category)||typeof row.merchant!=="string"||
+     typeof row.date!=="string"||!/^\d{4}-(0[1-9]|1[0-2])-\d{2}$/.test(row.date)||Number(row.date.slice(0,4))!==report.year||!Number.isFinite(row.amount)||row.amount<=0)throw Error("Invalid income detail");
+  if(month!==null&&Number(row.date.slice(5,7))!==month)continue;
+  const amount=conversion(row,p,views);if(amount===null){missingFx++;continue;}
+  rows.push({...row,category:cashKinds[row.category][0],displayAmount:amount});
+ }
+ return {rows,missingFx};
+}
 export function summarizeCashFlows(report,p,views,month=null,today=nzToday()){
  if(!Array.isArray(report.cashFlows))return null; // Older backend: do not invent missing income.
  const totals=new Map();let missingFx=0,records=0;
