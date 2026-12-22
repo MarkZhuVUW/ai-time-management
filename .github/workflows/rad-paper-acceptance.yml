@@ -6,6 +6,10 @@ on:
         description: Verify official IBKR TCP connectivity without credentials or login
         type: boolean
         default: false
+      diagnose_order_blockers:
+        description: Run the same no-write Paper acceptance and log redacted blocker categories
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -72,10 +76,13 @@ jobs:
       - name: Fresh authenticated Paper browser acceptance (no order writes)
         env:
           RAD_PAPER_ACCEPTANCE_CREDENTIALS: ${{ secrets.RAD_PAPER_ACCEPTANCE_CREDENTIALS }}
+          RAD_ORDER_DIAGNOSTIC: ${{ inputs.diagnose_order_blockers }}
         run: |
           ulimit -c 0
+          script=tests/paper_credentialed_browser.py
+          if [ "$RAD_ORDER_DIAGNOSTIC" = true ]; then script=../../.github/scripts/rad-paper-preview-diagnostic.py; fi
           PYTHONPATH=.:tests xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
-            python tests/paper_credentialed_browser.py acceptance "$RUNNER_TEMP/paper-isolated" --agent "$RUNNER_TEMP/paper-agent/gateway-agent.jar"
+            python "$script" acceptance "$RUNNER_TEMP/paper-isolated" --agent "$RUNNER_TEMP/paper-agent/gateway-agent.jar"
       - name: Clean isolated simulator files
         if: always()
         run: |
