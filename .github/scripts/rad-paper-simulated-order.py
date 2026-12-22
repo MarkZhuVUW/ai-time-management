@@ -126,10 +126,10 @@ def verify_raw_ledgers(reader):
         # The official EWrapper stores bound Session callbacks when the
         # SDK socket starts; patch that wrapper, not the Session instance.
         wrapper=session.client.wrapper
-        old_summary=wrapper.accountSummary
-        old_end=wrapper.accountSummaryEnd
-        def summary(req_id,account,tag,value,currency):
-            if req_id!=req:return old_summary(req_id,account,tag,value,currency)
+        old_summary=wrapper.accountUpdateMulti
+        old_end=wrapper.accountUpdateMultiEnd
+        def summary(req_id,account,model,tag,value,currency):
+            if req_id!=req:return old_summary(req_id,account,model,tag,value,currency)
             if account!=reader.account:
                 invalid.append(True);return
             if currency in {"USD","NZD"}:
@@ -138,13 +138,16 @@ def verify_raw_ledgers(reader):
             if req_id==req:done.set()
             else:old_end(req_id)
         try:
-            with patch.object(wrapper,"accountSummary",side_effect=summary),patch.object(wrapper,"accountSummaryEnd",side_effect=end):
-                session.client.reqAccountSummary(req,"All","$LEDGER:ALL")
-                report("all_currency_summary_requested")
+            with patch.object(wrapper,"accountUpdateMulti",side_effect=summary),patch.object(wrapper,"accountUpdateMultiEnd",side_effect=end):
+                # Account-specific lightweight currency-ledger subscription,
+                # rather than the All-accounts aggregate summary.
+                session.client.reqAccountUpdatesMulti(req,reader.account,"",True)
+                report("account_specific_currency_ledger_requested")
                 reader._wait_event(done)
         finally:
-            session.client.cancelAccountSummary(req)
-        check(not invalid,"Unexpected account in ledger summary")
+            session.client.cancelAccountUpdatesMulti(req)
+        report("account_specific_ledger_received",target_currency_rows=bool(values),unexpected_account_rows=bool(invalid))
+        check(not invalid and values,"Selected Paper ledger not returned; no funding trade")
         cash=reader.manual_snapshot()["cash"]
         def flags(currency):
             tags={tag for tag,ccy in values if ccy==currency}
