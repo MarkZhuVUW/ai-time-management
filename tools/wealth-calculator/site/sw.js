@@ -66,7 +66,7 @@ self.addEventListener("fetch",event=>{
  }else if(req.mode==="navigate"&&u.pathname===new URL("expenses.html",self.registration.scope).pathname){
   // Bank reports are network-only. Give a clear offline page without
   // fetching private data, caching the report, or surfacing a rejected navigation.
-  event.respondWith(fetch(req).catch(()=>new Response('<!doctype html><meta name="viewport" content="width=device-width"><p>实际支出需要联网及私网连接。</p><a href="./index.html">返回模拟器</a>',{status:503,headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store"}})));
+  event.respondWith(fetch(req,{cache:"no-store"}).catch(()=>new Response('<!doctype html><meta name="viewport" content="width=device-width"><p>实际支出需要联网及私网连接。</p><a href="./index.html">返回模拟器</a>',{status:503,headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store"}})));
  }else if(req.mode==="navigate"&&page){
   event.respondWith((async()=>{const cache=await caches.open(CACHE);const hit=await cache.match(urlFor(pageCachePath(page)));if(hit)return hit;
    const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),4000);

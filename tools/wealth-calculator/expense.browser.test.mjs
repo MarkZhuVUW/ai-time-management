@@ -2,7 +2,10 @@ import {test} from "node:test";
 import {testParameters} from "./test-fixtures.mjs";
 import assert from "node:assert/strict";
 import {createServer} from "node:http";
-import {readFile,mkdir} from "node:fs/promises";
+import {readFile,mkdir,mkdtemp,cp,rm,writeFile} from "node:fs/promises";
+import {spawn} from "node:child_process";
+import {once} from "node:events";
+import {tmpdir} from "node:os";
 import {extname,resolve,sep} from "node:path";
 import {chromium,webkit,devices} from "playwright";
 const browserType=process.env.WEALTH_BROWSER==="webkit"?webkit:chromium;
@@ -265,4 +268,68 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
   assert.match(await missingPage.locator("#expenseStatus").innerText(),/缺失汇率/);
   await missing.close();
  }finally{await browser.close();await new Promise(r=>server.close(r));}
+});
+
+
+test("retained old expense shell initializes after new deployment, then opens latest no-store shell", {timeout:60000},async()=>{
+ const work=await mkdtemp(resolve(tmpdir(),"wealth-static-")),releases=resolve(work,"releases");
+ const version=JSON.parse(await readFile(resolve(root,"release.json"),"utf8")).version;
+ const old=version==="aaaaaaaaaaaa"?"bbbbbbbbbbbb":"aaaaaaaaaaaa";
+ const current=resolve(releases,version),previous=resolve(releases,old);
+ let server,browser;
+ try{
+  await mkdir(releases,{recursive:true});
+  await cp(root,current,{recursive:true});
+  await mkdir(resolve(previous,"assets"),{recursive:true});
+  await cp(resolve(current,"assets",version),resolve(previous,"assets",old),{recursive:true});
+  const latestHTML=await readFile(resolve(current,"expenses.html"),"utf8");
+  const cachedHTML=latestHTML.replaceAll(version,old).replace("全局币种","显示币种（旧版）");
+  await writeFile(resolve(previous,"expenses.html"),cachedHTML);
+  // Start the actual production static/API HTTP handler, not a duplicate of
+  // its asset resolution logic in the test server. Only synthetic records.
+  const source=`
+import sys
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+sys.path.insert(0,sys.argv[1])
+from expense_service import handler_for
+class Report:
+    def year(self,year,force=False):
+        return {"year":year,"accounts":1,"transactionAccounts":1,"excludedTransfers":0,"firstDate":f"{year}-01-01","items":[{"date":f"{year}-01-01","category":"Mock food","merchant":"Mock","amount":40,"currency":"NZD"}],"cashFlows":[{"date":f"{year}-01-01","category":"spend","amount":-40,"currency":"NZD"}]}
+server=ThreadingHTTPServer(("127.0.0.1",0),handler_for(Report(),Path(sys.argv[2]),"https://private.example"))
+print(server.server_port,flush=True)
+server.serve_forever()
+`;
+  server=spawn("python3",["-u","-c",source,resolve("tools/wealth-calculator/akahu-service"),current],{stdio:["ignore","pipe","pipe"]});
+  const port=await Promise.race([
+   once(server.stdout,"data").then(([data])=>Number(String(data).trim())),
+   once(server,"exit").then(()=>{throw Error("static fixture exited");})]);
+  assert.ok(Number.isInteger(port)&&port>0);
+  browser=await browserType.launch(launch);
+  const c=await browser.newContext({...process.env.WEALTH_MOBILE==="1"?iphone:{},serviceWorkers:"block"});
+  await c.route("https://**/*",route=>route.abort());
+  await c.addInitScript(()=>{const original=window.fetch.bind(window);window.fetch=(input,options)=>String(input).startsWith("https://")?Promise.reject(new Error("offline FX fixture")):original(input,options);});
+  const p=await c.newPage(),url="http://127.0.0.1:"+port+"/expenses.html";
+  // Simulate an already cached older document just after the site symlink
+  // changed. All its old dependency URLs go to the real new HTTP server.
+  await p.route(url,route=>route.fulfill({contentType:"text/html",body:cachedHTML}),{times:1});
+  await p.goto(url);
+  await p.locator("#expenseReport").waitFor({state:"visible"});
+  assert.equal(await p.locator('meta[name="release"]').getAttribute("content"),old);
+  assert.match(await p.locator("#expenseAnnual").innerText(),/NZD\s+40\.00/);
+  assert.equal(await p.locator(".expense-kpis").evaluate(el=>getComputedStyle(el).display),"grid");
+  assert.ok(await p.locator("#expenseYear option").count()>0);
+  // Cold refresh must return the current shell with a complete graph.
+  const fresh=await p.reload();
+  assert.match(fresh.headers()["cache-control"],/no-store/);
+  await p.locator("#expenseReport").waitFor({state:"visible"});
+  assert.equal(await p.locator('meta[name="release"]').getAttribute("content"),version);
+  assert.match(await p.locator(".expense-display").innerText(),/全局币种/);
+  assert.match(await p.locator("#expenseAnnual").innerText(),/NZD\s+40\.00/);
+  assert.equal(await p.locator(".expense-kpis").evaluate(el=>getComputedStyle(el).display),"grid");
+ }finally{
+  if(browser)await browser.close();
+  if(server&&server.exitCode===null){server.kill();await once(server,"exit");}
+  await rm(work,{recursive:true,force:true});
+ }
 });

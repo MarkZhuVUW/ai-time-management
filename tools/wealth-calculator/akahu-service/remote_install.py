@@ -94,6 +94,28 @@ def tls_get(host, path, port=443, address=ALIASED, limit=3_000_000, timeout=30):
             return response.status, response.getheader("Content-Type",""), response.getheader("Cache-Control",""), data
 
 
+def verify_expense_shell(get, version):
+    """Accept the current HTML and its live immutable module/style entrypoints."""
+    status, mime, cache, body = get("/expenses.html")
+    if (status != 200 or "html" not in mime or "no-store" not in cache
+            or b'expenseFilter' not in body or b'cashFlowPie' not in body
+            or f'name="release" content="{version}"'.encode() not in body):
+        raise ValueError("Expense shell is stale or unavailable")
+    links = set(re.findall(rb'(?:src|href)="(\./assets/[0-9a-f]{12}/[^"]+\.(?:mjs|js|css))"', body))
+    required = {f"./assets/{version}/{name}".encode() for name in ("expenses.mjs", "expenses.css", "styles.css")}
+    if not required <= links or any(not name.startswith(f"./assets/{version}/".encode()) for name in links):
+        raise ValueError("Expense shell release graph mismatch")
+    # Check the entrypoints and every transitive module used by cashflow;
+    # an HTML response alone cannot prove that the iOS page can initialize.
+    for name in links | {f"./assets/{version}/{name}".encode() for name in
+                        ("expense-model.mjs", "fx.mjs", "parameters.mjs", "d3-charts.mjs",
+                         "chart-interaction.mjs", "model.mjs", "tax.mjs", "tax-data.mjs", "investment.mjs")}:
+        status,mime,cache,data = get(name.decode()[1:])
+        kind = "css" if name.endswith(b".css") else "javascript"
+        if status != 200 or kind not in mime or "immutable" not in cache or not data:
+            raise ValueError("Expense release dependency unavailable")
+
+
 def existing_health(host, address="127.0.0.1"):
     suffix = host.removeprefix("rad-trader.")
     status, _, _, _ = tls_get(host, "/api/dashboard", address=address)
@@ -315,6 +337,22 @@ def deploy(data):
                     if r.status==200:break
             except OSError: time.sleep(1)
         else:raise ValueError("Wealth process did not become ready")
+        def local_get(path):
+            with local.open("http://127.0.0.1:8098"+path,timeout=10) as response:
+                return response.status,response.headers.get("Content-Type",""),response.headers.get("Cache-Control",""),response.read(3_000_001)
+        verify_expense_shell(local_get,version)
+        if old_link:
+            previous=(BASE / old_link).resolve()
+            if previous.parent != releases or not re.fullmatch(r"[0-9a-f]{12}",previous.name):
+                raise ValueError("Unexpected previous static release")
+            if previous != release:
+                # Old installed PWA/HTML still references these immutable URLs.
+                for asset in (previous/"assets"/previous.name).iterdir():
+                    if not re.fullmatch(r"[a-zA-Z0-9_.-]+\.(?:mjs|js|css)",asset.name) or not asset.is_file():
+                        continue
+                    status,mime,cache,body=local_get(f"/assets/{previous.name}/{asset.name}")
+                    if status!=200 or "immutable" not in cache or body!=asset.read_bytes():
+                        raise ValueError("Previous release asset no longer served")
         bind=run("/usr/bin/ss","-Hln","-t","sport = :8098").decode().splitlines()
         if not bind or any(line.split()[3]!="127.0.0.1:8098" for line in bind):
             raise ValueError("Unexpected service listener")

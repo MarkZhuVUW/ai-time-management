@@ -1,9 +1,14 @@
 import json
 import tempfile
 import unittest
+import threading
+from http.server import ThreadingHTTPServer
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 from pathlib import Path
-from remote_install import config_with_route, verify_report, ROUTE
+from remote_install import config_with_route, verify_report, verify_expense_shell, ROUTE
 from deploy import package
+from expense_service import handler_for
 
 HOST="rad-trader.192-0-2-1.sslip.io"
 class Deployment(unittest.TestCase):
@@ -104,3 +109,63 @@ class Deployment(unittest.TestCase):
             files,actual=package(root);self.assertEqual(actual,version);self.assertEqual(len(files),11)
             (root/"unexpected.json").write_text("fixture")
             with self.assertRaises(ValueError):package(root)
+
+    def test_stale_shell_keeps_exact_old_release_assets_after_atomic_switch(self):
+        old, new = "a"*12, "b"*12
+        with tempfile.TemporaryDirectory() as folder:
+            releases = Path(folder)/"releases"
+            for version in (old, new):
+                release = releases/version
+                assets = release/"assets"/version
+                assets.mkdir(parents=True)
+                (release/"expenses.html").write_text(
+                    f'<meta name="release" content="{version}"><link href="./assets/{version}/expenses.css">'
+                    f'<link href="./assets/{version}/styles.css"><script type="module" '
+                    f'src="./assets/{version}/expenses.mjs"></script><div id="expenseFilter"></div><div id="cashFlowPie"></div>')
+                (release/"release.json").write_text(json.dumps({"version":version}))
+                (release/"sw.js").write_text("worker "+version)
+                (assets/"expenses.css").write_text("/* CSS "+version+" */")
+                (assets/"expenses.mjs").write_text('import "./expense-model.mjs"; // '+version)
+                (assets/"expense-model.mjs").write_text("// model "+version)
+                for name in ("styles.css","fx.mjs","parameters.mjs","d3-charts.mjs","chart-interaction.mjs","model.mjs","tax.mjs","tax-data.mjs","investment.mjs"):
+                    (assets/name).write_text("/* "+version+" */")
+            # Asset retention must never expose another release's metadata,
+            # arbitrary siblings, or any symlink to a private file.
+            private = Path(folder)/"private.txt"
+            private.write_text("private")
+            (releases/old/"assets"/old/"leak.mjs").symlink_to(private)
+            (releases/old/"assets"/old/"private.json").write_text("private")
+            server = ThreadingHTTPServer(("127.0.0.1", 0), handler_for(None,releases/new,"https://private.example"))
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            base = f"http://127.0.0.1:{server.server_port}"
+            try:
+                def get(path):
+                    with urlopen(base+path) as result:
+                        return result.status,result.headers["Content-Type"],result.headers["Cache-Control"],result.read()
+                verify_expense_shell(get,new)
+                with self.assertRaises(ValueError):
+                    verify_expense_shell(get,old)
+                # Cached old HTML can still load every old transitive import,
+                # while ordinary navigation/relaunch must use the new shell.
+                for version in (old,new):
+                    for name in ("expenses.css","expenses.mjs","expense-model.mjs"):
+                        with urlopen(base+f"/assets/{version}/{name}") as res:
+                            self.assertEqual(res.read(),(releases/version/"assets"/version/name).read_bytes())
+                            self.assertIn("immutable",res.headers["Cache-Control"])
+                            self.assertIn("private",res.headers["Cache-Control"])
+                            self.assertNotIn("text/html",res.headers["Content-Type"])
+                for path in ("/expenses.html","/release.json","/sw.js"):
+                    request = Request(base+path,headers={"If-Modified-Since":"Wed, 31 Dec 2099 00:00:00 GMT"})
+                    with urlopen(request) as res:
+                        self.assertEqual(res.status,200)
+                        self.assertEqual(res.read(),(releases/new/path.lstrip("/")).read_bytes())
+                        self.assertIn("no-store",res.headers["Cache-Control"])
+                for path in (f"/assets/{old}/leak.mjs",f"/assets/{old}/private.json",
+                             f"/assets/{'c'*12}/expenses.mjs",f"/assets/{old}/missing.css"):
+                    with self.assertRaises(HTTPError) as err:
+                        urlopen(base+path)
+                    self.assertEqual(err.exception.code,404)
+                    self.assertIn("no-store",err.exception.headers["Cache-Control"])
+            finally:
+                server.shutdown();server.server_close();thread.join()

@@ -77,8 +77,8 @@ try:
     version=__VERSION__
     existing_health(host,address=ALIASED)
     year=datetime.now(ZoneInfo("Pacific/Auckland")).year
-    status,_,_,body=tls_get(host,"/wealth-calculator/release.json")
-    if status != 200 or json.loads(body).get("version")!=version:raise ValueError("Revision mismatch")
+    status,_,cache,body=tls_get(host,"/wealth-calculator/release.json")
+    if status != 200 or "no-store" not in cache or json.loads(body).get("version")!=version:raise ValueError("Revision mismatch")
     response=tls_get(host,f"/wealth-calculator/api/expenses?year={year}")
     verify_report(*response,year,require_cash=True)
     reports=[json.loads(response[3])]
@@ -90,8 +90,7 @@ try:
         historical=True
     except (ValueError,OSError,TimeoutError):
         pass
-    status,mime,_,body=tls_get(host,"/wealth-calculator/expenses.html")
-    if status!=200 or "html" not in mime or b'expenseFilter' not in body or b'cashFlowPie' not in body:raise ValueError("Expense page unavailable")
+    verify_expense_shell(lambda path:tls_get(host,"/wealth-calculator"+path),version)
     print(json.dumps({"historical":historical,
         "mortgage_reference_seen":any(row.get("matchedMortgageReferences",0)>0 for row in reports),
         "drawdown_excluded":any(row.get("excludedLoanDrawdowns",0)>0 for row in reports),

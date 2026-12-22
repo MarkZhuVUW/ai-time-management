@@ -1118,6 +1118,32 @@ class Reports:
             return report
 
 
+# Build artifacts use a release-scoped content-addressed module graph.
+# A client may still hold the previous HTML (including an installed PWA).
+# Serve its exact old asset bytes rather than redirecting individual imports
+# to the current release, which could combine incompatible module versions.
+_VERSIONED_ASSET = re.compile(r"/assets/([0-9a-f]{12})/([a-zA-Z0-9_.-]+\.(?:mjs|js|css))")
+
+
+def retained_asset(site, request_path):
+    match = _VERSIONED_ASSET.fullmatch(urlsplit(request_path).path)
+    if not match:
+        return None
+    current = Path(site).resolve()
+    if current.parent.name != "releases" or not re.fullmatch(r"[0-9a-f]{12}", current.name):
+        return None
+    version, name = match.groups()
+    candidate = current.parent / version / "assets" / version / name
+    # Only immutable, regular release assets; never follow a symlink or expose
+    # other files in the release parent or the private database/credential dir.
+    try:
+        if candidate.resolve(strict=True) == candidate and candidate.is_file():
+            return candidate
+    except OSError:
+        pass
+    return None
+
+
 def handler_for(reports, site, origin):
     from http.server import SimpleHTTPRequestHandler
     from functools import partial
@@ -1126,7 +1152,28 @@ def handler_for(reports, site, origin):
             # Never log transaction details, URLs, tokens or raw upstream errors.
             pass
 
+        def translate_path(self, path):
+            retained = retained_asset(site, path)
+            return str(retained) if retained is not None else super().translate_path(path)
+
+        def send_response(self, code, message=None):
+            self.response_status = code
+            super().send_response(code, message)
+
+        def send_head(self):
+            # Mutable shells/manifest/worker must always revalidate against
+            # the current publication, even with a previously cached HTML.
+            if not _VERSIONED_ASSET.fullmatch(urlsplit(self.path).path):
+                if "If-Modified-Since" in self.headers:
+                    del self.headers["If-Modified-Since"]
+            return super().send_head()
+
         def end_headers(self):
+            path = urlsplit(self.path).path
+            if not path.startswith("/api/"):
+                immutable = _VERSIONED_ASSET.fullmatch(path) and self.response_status in (200, 304)
+                self.send_header("Cache-Control", "private, max-age=31536000, immutable" if immutable
+                                 else "private, no-store, max-age=0")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("X-Frame-Options", "DENY")

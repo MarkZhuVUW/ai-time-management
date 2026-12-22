@@ -22,7 +22,7 @@ function harness({requested=version,failAfter=Infinity,existing=new Map(),networ
    return {keys:async()=>[...store.keys()],put:async(k,v)=>{if(++puts>failAfter)throw Error("quota");store.set(k,v.clone());},match:async k=>store.get(k)?.clone()};
  }};
  const self={registration:{scope},location:{href:scope+"sw.js?v="+requested,origin:new URL(scope).origin},addEventListener:(name,cb)=>events.set(name,cb),skipWaiting:async()=>{skipped=true;},clients:{claim:async()=>{claimed=true;}}};
- vm.runInNewContext(source,{self,caches,URL,Response,AbortController,DecompressionStream,atob,setTimeout,clearTimeout,fetch:async req=>{net++;if(network)return network(req);throw Error("offline");},console:{error(){}}});
+ vm.runInNewContext(source,{self,caches,URL,Response,AbortController,DecompressionStream,atob,setTimeout,clearTimeout,fetch:async (req,options)=>{net++;if(network)return network(req,options);throw Error("offline");},console:{error(){}}});
  const lifecycle=async name=>{let task;events.get(name)({waitUntil:p=>{task=p;}});await task;};
  const request=async(url,mode="navigate")=>{let result;events.get("fetch")({request:{url,method:"GET",mode},respondWith:p=>{result=p;}});return await result;};
  const message=async(data,{closed=false}={})=>{let result,task;events.get("message")({data,ports:[{postMessage:value=>{if(closed)throw Error("peer closed");result=value;},close(){}}],waitUntil:promise=>{task=promise;}});await task;return result;};
@@ -116,4 +116,17 @@ test("compressed worker budget and public asset privacy allowlist",async()=>{
  assert.ok(Buffer.byteLength(source)<90000,"worker byte budget");
  for(const name of localFiles){const content=await readFile(new URL("assets/"+version+"/"+name,root),"utf8");assert.ok(!/chinaProperties|chinaSummary|chinaPanel|chinaXi|chinaHz|chinaSz|同小区|projcode=|MarkZhuVUW/.test(content),"private data marker in "+name);}
  assert.ok(!(await readdir(root)).some(x=>/test|fixture|private|personal/i.test(x)));
+});
+
+test("installed PWA cold navigation never reuses stale HTTP expense shell",async()=>{
+ const stale="<html>old cashflow shell</html>",fresh="<html>current cashflow shell</html>";
+ const oldCache=prefix+"a".repeat(12),staleResponse=new Response(stale);
+ let mode;
+ const h=harness({existing:new Map([[oldCache,new Map([[scope+"expenses.html",staleResponse]])]]),
+   network:(req,options)=>{mode=options?.cache;return new Response(mode==="no-store"?fresh:stale);}});
+ await h.lifecycle("install");await h.lifecycle("activate");
+ const response=await h.request(scope+"expenses.html");
+ assert.equal(await response.text(),fresh);assert.equal(mode,"no-store");
+ assert.equal(h.storage.has(oldCache),false);
+ assert.equal(h.storage.get(cacheName).has(scope+"expenses.html"),false);
 });
