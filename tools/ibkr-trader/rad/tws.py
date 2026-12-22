@@ -1926,7 +1926,11 @@ class TWSReader:
             impact=getattr(state,"initMarginChange",None)
             try:impact=str(number(impact))
             except Rejected:impact=None
-            return {"commission":str(fee),"maximum":maximum,"currency":getattr(state,"commissionAndFeesCurrency",None),
+            currency=getattr(state,"commissionAndFeesCurrency",None)
+            currency_kind=("order_currency" if currency==info["currency"] else "verified_iso_currency"
+                           if isinstance(currency,str) and re.fullmatch(r"[A-Z]{3}",currency) else "currency_missing")
+            event("manual_preview_check",stage="whatif_currency",outcome=currency_kind)
+            return {"commission":str(fee),"maximum":maximum,"currency":currency,
                     "margin_impact":impact,"margin_currency":getattr(state,"marginCurrency",""),
                     "rejected":bool(getattr(state,"rejectReason","")),
                     "warning":bool(getattr(state,"warningText",""))}

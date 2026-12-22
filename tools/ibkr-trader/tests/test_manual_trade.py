@@ -109,7 +109,7 @@ class ManualTradeTests(unittest.TestCase):
         self.snapshot["authenticated"]=False
         with self.assertRaises(Rejected):self.service.preview(raw())
         self.snapshot["authenticated"]=True
-        self.fee["currency"]="NZD"
+        self.fee["currency"]=""
         with self.assertRaises(Rejected):self.service.preview(raw())
         self.fee["currency"]="USD";self.fee["commission"]="-1"
         with self.assertRaises(Rejected):self.service.preview(raw())
@@ -196,6 +196,33 @@ class ManualTradeTests(unittest.TestCase):
             with self.subTest(change=change),self.assertRaises(Rejected):normalize(raw(**change))
         self.snapshot["timestamp"]="900"
         with self.assertRaises(Rejected):self.service.preview(raw())
+        self.broker.manual_submit.assert_not_called()
+
+    def test_base_currency_commission_keeps_separate_cash_and_leverage(self):
+        self.fee["currency"]="NZD"
+        self.snapshot["cash"]["NZD"]={"settled":"100","balance":"100","fx_nzd":"1"}
+        p=self.service.preview(raw())
+        self.assertTrue(p["allowed"])
+        self.assertEqual(p["fee_currency"],"NZD")
+        self.assertEqual(p["estimated_fee"],"1")
+        self.assertEqual(p["cash_after_estimate"],"300")
+        self.assertEqual(p["fee_reserve"],"4.20")
+        self.assertEqual(p["projected_leverage"],"0.8235")
+        self.snapshot["cash"]["NZD"].update(settled="1",balance="1")
+        p=self.service.preview(raw())
+        self.assertFalse(p["allowed"]);self.assertTrue(p["would_use_leverage"])
+        self.assertIn("Insufficient NZD settled cash for commission",p["blockers"])
+        self.assertFalse(self.service.preview(raw(side="SELL"))["allowed"])
+        del self.snapshot["cash"]["NZD"]
+        p=self.service.preview(raw())
+        self.assertFalse(p["allowed"]);self.assertEqual(p["estimated_fee"],"1")
+        self.assertIsNone(p["fee_reserve"])
+
+    def test_preview_currency_change_requires_new_confirmation(self):
+        p=self.service.preview(raw())
+        self.snapshot["cash"]["NZD"]={"settled":"100","balance":"100","fx_nzd":"1"}
+        self.fee["currency"]="NZD"
+        with self.assertRaises(Rejected):self.service.submit(p["token"],"SUBMIT PAPER ORDER")
         self.broker.manual_submit.assert_not_called()
 
 if __name__ == "__main__":

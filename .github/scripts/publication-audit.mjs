@@ -42,6 +42,19 @@ export function inspectDirectory(root) {
   }
   return {files:names.length,findings};
 }
+// These two immutable historical test blobs accidentally used seven-digit
+// synthetic account fixtures. Their source was reviewed and corrected. Keep
+// current snapshots and every other finding under the full privacy rules;
+// no mutable path, wildcard account identifier, or real-data exemption.
+export function historicalFixtureFinding(name,sha,finding) {
+  if(finding.category!=="broker-account-identity")return false;
+  return (name==="tools/ibkr-trader/tests/test_trade_history.py"
+      && sha==="8c66cb77a651612817759c4949c55d36d198afe2"
+      && [6,53,60].includes(finding.line))
+    || (name==="tools/ibkr-trader/tests/test_trade_history_scope.py"
+      && sha==="31c561367fdfcb83be0a947ca06bada7ca2516e0"
+      && finding.line===11);
+}
 // Each unique path/blob pair is inspected once. Never check out historical code.
 export function inspectHistory(root) {
   const git = (...args) => execFileSync("git",args,{cwd:root,encoding:"utf8",maxBuffer:16*1024*1024});
@@ -57,7 +70,7 @@ export function inspectHistory(root) {
       seen.add(key);
       if(type!=="blob" || !["100644","100755"].includes(mode))findings.push({path:name,line:1,category:"non-regular-file"});
       else if(Number(size)>1024*1024)findings.push({path:name,line:1,category:"oversized-source"});
-      else findings.push(...inspectFile(name,git("cat-file","blob",sha)));
+      else findings.push(...inspectFile(name,git("cat-file","blob",sha)).filter(finding=>!historicalFixtureFinding(name,sha,finding)));
     }
   }
   return {revisions:revisions.length,files:seen.size,findings};

@@ -1403,11 +1403,11 @@ function manualTicket(){
 }
 function renderManualPreview(data){
   const list=$('trade-preview-values');list.replaceChildren();
-  const fmtVal=value=>value==null?'—':data.currency+' '+fmt.format(Number(value));
+  const fmtVal=(value,currency=data.currency)=>value==null?'—':currency+' '+fmt.format(Number(value));
   for(const [label,value] of [
     ['Order',data.order.side+' '+data.order.quantity+' '+data.order.symbol+' · '+data.order.type],
-    ['Estimated amount',fmtVal(data.notional)],['IBKR estimated commission',fmtVal(data.estimated_fee)],
-    ['Cash fee reserve',fmtVal(data.fee_reserve)],['Available settlement cash',fmtVal(data.cash_available)],
+    ['Estimated amount',fmtVal(data.notional)],['IBKR estimated commission',fmtVal(data.estimated_fee,data.fee_currency)],
+    ['Cash fee reserve',fmtVal(data.fee_reserve,data.fee_currency)],['Available settlement cash',fmtVal(data.cash_available)],
     ['Estimated cash after',fmtVal(data.cash_after_estimate)],['Estimated leverage',data.projected_leverage==null?'—':Number(data.projected_leverage).toFixed(3)+'×'],
     ['Would use leverage',data.would_use_leverage?'Yes':'No'],
     ['Available long shares',data.available_shares??'—'],
@@ -1461,7 +1461,7 @@ $('trade-submit').addEventListener('click',event=>{
   const preview=manualPreview;
   const order=preview.order;
   const desc=order.side+' '+order.quantity+' '+order.symbol+' '+(order.type==='LMT'?'limit USD '+order.price:'at market')+' · '+order.session;
-  if(!confirm((preview.paper?'PAPER SIMULATION':'LIVE — REAL MONEY')+'\n'+desc+'\nEstimated commission '+preview.currency+' '+preview.estimated_fee+'\nSubmit this order?'))return;
+  if(!confirm((preview.paper?'PAPER SIMULATION':'LIVE — REAL MONEY')+'\n'+desc+'\nEstimated commission '+preview.fee_currency+' '+preview.estimated_fee+'\nSubmit this order?'))return;
   action(async()=>{
     manualTradeBusy=true;const token=preview.token;invalidateManualPreview();$('trade-message').textContent='Submitting once…';
     try{

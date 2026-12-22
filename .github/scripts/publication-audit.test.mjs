@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {inspectFile,inspectDirectory,inspectHistory} from "./publication-audit.mjs";
+import {inspectFile,inspectDirectory,inspectHistory,historicalFixtureFinding} from "./publication-audit.mjs";
 
 test("private exports and runtime state are rejected",()=>{
   for(const name of ["history-data/source-chat.zip.part000","private/source.json","data/evidence.json","reports/summary.json","tools/app/PROGRESS.md",".env.production","runtime.sqlite3.gz","screenshot.png","capture.har"])
@@ -70,4 +70,18 @@ test("directory audit covers clean, oversized, symlinked and private tracked fil
     assert.ok(result.findings.some(x=>x.path==="link.md"&&x.category==="non-regular-file"));
     assert.ok(!result.findings.some(x=>x.path==="README.md"));
   }finally{fs.rmSync(root,{recursive:true,force:true})}
+});
+
+
+test("historical synthetic account exception permits only exact immutable lines",()=>{
+  const name="tools/ibkr-trader/tests/test_trade_history.py", sha="8c66cb77a651612817759c4949c55d36d198afe2";
+  const finding={path:name,line:6,category:"broker-account-identity"};
+  assert.equal(historicalFixtureFinding(name,sha,finding),true);
+  assert.equal(historicalFixtureFinding(name,"a".repeat(40),finding),false);
+  assert.equal(historicalFixtureFinding("other.py",sha,finding),false);
+  assert.equal(historicalFixtureFinding(name,sha,{...finding,line:7}),false);
+  assert.equal(historicalFixtureFinding(name,sha,{...finding,category:"credential"}),false);
+  assert.ok(inspectFile(name,"DU"+"1".repeat(7)).length);
+  assert.equal(historicalFixtureFinding("tools/ibkr-trader/tests/test_trade_history_scope.py",
+      "31c561367fdfcb83be0a947ca06bada7ca2516e0",{...finding,line:11}),true);
 });

@@ -525,8 +525,10 @@ def run_browser(origin, owner, credentials, runtime, targets, manual=False):
                 data=result.value.json()
                 check(data["paper"] is True and data["order"]["session"]==session,
                       "Manual preview account or session mismatch")
-                check("estimated_fee" in data and type(data["would_use_leverage"]) is bool,
-                      "Actual commission or cash risk missing")
+                check("estimated_fee" in data and isinstance(data.get("fee_currency"),str)
+                      and re.fullmatch(r"[A-Z]{3}",data["fee_currency"])
+                      and type(data["would_use_leverage"]) is bool,
+                      "Actual commission currency or cash risk missing")
                 expect(page.locator("#trade-preview-values")).to_contain_text("IBKR estimated commission")
                 # Do not click submit. The user must personally confirm orders;
                 # the independent synthetic browser test covers submission/cancel.

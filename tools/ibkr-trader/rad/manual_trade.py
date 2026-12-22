@@ -66,7 +66,8 @@ def assess(order, contract, snapshot, fee, quote, now):
     qty = number(order["quantity"])
     ccy = contract["currency"]
     ledger = snapshot["cash"]
-    if fee.get("currency") != ccy:
+    fee_ccy=fee.get("currency")
+    if not isinstance(fee_ccy,str) or not re.fullmatch(r"[A-Z]{3}",fee_ccy):
         raise Rejected("Broker commission currency is not verified for this order")
     if order["type"] == "MKT":
         _fresh(quote["timestamp"], now)
@@ -77,18 +78,23 @@ def assess(order, contract, snapshot, fee, quote, now):
     else:
         price = positive(order["price"])
     notional = qty * price
-    estimate, reserve = _fee_reserve(fee, notional)
-    if ccy not in ledger:
-        return {"allowed":False,"blockers":[f"No verified {ccy} settlement cash; fund the currency first"],
-                "currency":ccy,"estimated_price":str(price),"notional":str(ceil_cent(notional)),
-                "estimated_fee":str(estimate),"fee_reserve":str(reserve),"cash_available":None,
+    # IBKR WhatIf may quote fees in the account base currency while a stock
+    # settles in USD. Keep the original quoted currency; verify both
+    # ledgers and never silently assume a currency conversion or borrowing.
+    missing=[currency for currency in dict.fromkeys((ccy,fee_ccy)) if currency not in ledger]
+    if missing:
+        estimate,_=_fee_reserve(fee,Decimal(0))
+        return {"allowed":False,"blockers":[f"No verified {currency} settlement cash; fund the currency first" for currency in missing],
+                "currency":ccy,"fee_currency":fee_ccy,"estimated_price":str(price),"notional":str(ceil_cent(notional)),
+                "estimated_fee":str(estimate),"fee_reserve":None,"cash_available":None,
                 "cash_after_estimate":None,"available_shares":None,"projected_leverage":None,
                 "margin_impact":fee.get("margin_impact"),"margin_currency":fee.get("margin_currency"),
-                "would_use_leverage":order["side"]=="BUY"}
+                "would_use_leverage":True}
     fx = positive(ledger[ccy]["fx_nzd"])
+    fee_fx=positive(ledger[fee_ccy]["fx_nzd"])
+    estimate,reserve=_fee_reserve(fee,notional*fx/fee_fx)
     cash = _cash(ledger[ccy])
     reserves = {}
-    reserved_cash = Decimal(0)
     reserved_shares = Decimal(0)
     pending_gross = Decimal(0)
     blockers = []
@@ -108,8 +114,11 @@ def assess(order, contract, snapshot, fee, quote, now):
             pending_gross += cost * positive(other["fx_nzd"])
             reserve_for_order=ceil_cent(cost + max(cost * Decimal(".01") + 1, Decimal(1)))
             reserves[active["currency"]]=reserves.get(active["currency"],Decimal(0))+reserve_for_order
-            if active["currency"] == ccy:
-                reserved_cash += reserve_for_order
+            # Another outstanding buy's exact fee currency is not known;
+            # reserve an additional converted fee buffer if different.
+            if active["currency"]!=fee_ccy:
+                extra=ceil_cent(max(cost*positive(other["fx_nzd"])/fee_fx*Decimal(".01")+1,Decimal(1)))
+                reserves[fee_ccy]=reserves.get(fee_ccy,Decimal(0))+extra
         elif active.get("side") == "SELL":
             if not str(active.get("conid","")).isdigit():
                 if order["side"]=="SELL":blockers.append("An open sell has an unverified contract")
@@ -117,21 +126,27 @@ def assess(order, contract, snapshot, fee, quote, now):
                 reserved_shares += remaining
         else:
             blockers.append("An open order has unverified side")
-    debit = notional + reserve if order["side"] == "BUY" else reserve
-    available = cash - reserved_cash
+    same_fee_currency=fee_ccy==ccy
+    order_fee=reserve if same_fee_currency else Decimal(0)
+    debit = notional + order_fee if order["side"] == "BUY" else order_fee
+    available = cash - reserves.get(ccy,Decimal(0))
+    fee_available=_cash(ledger[fee_ccy])-reserves.get(fee_ccy,Decimal(0))
+    fee_shortfall=not same_fee_currency and fee_available<reserve
     positions = snapshot["positions"]
     held = number(positions.get(str(contract["conid"]), "0"))
     nav = positive(snapshot["nav_nzd"])
     gross = number(snapshot["gross_nzd"])
     if gross < 0:
         raise Rejected("Broker gross position value is unavailable")
-    denominator = nav - reserve * fx
+    denominator = nav - reserve * fee_fx
     if denominator <= 0:
         raise Rejected("Equity after fees is unavailable")
     sign = 1 if order["side"] == "BUY" else -1
     leverage = max(Decimal(0), gross + pending_gross + sign * notional * fx) / denominator
     negative_cash=any(_cash(row) < 0 for row in ledger.values())
     pending_shortfall=any(total>_cash(ledger[currency]) for currency,total in reserves.items())
+    if fee_shortfall:
+        blockers.append(f"Insufficient {fee_ccy} settled cash for commission")
     if order["side"] == "BUY":
         if pending_shortfall:
             blockers.append("Existing buy orders exceed verified cash")
@@ -148,7 +163,7 @@ def assess(order, contract, snapshot, fee, quote, now):
     else:
         if qty > held - reserved_shares or held <= 0:
             blockers.append("Sell quantity exceeds available long shares (short selling is disabled)")
-        if available < reserve and (order["type"]=="MKT" or notional < reserve):
+        if same_fee_currency and available < reserve and (order["type"]=="MKT" or notional < reserve):
             blockers.append("Insufficient cash for commissions; use a funded limit sell")
     if fee.get("rejected"):
         blockers.append("IBKR did not accept the order preview")
@@ -156,15 +171,15 @@ def assess(order, contract, snapshot, fee, quote, now):
         blockers.append("IBKR raised an order warning; review it in IBKR")
     return {"allowed": not blockers, "blockers": list(dict.fromkeys(blockers)), "currency": ccy,
             "estimated_price": str(price), "notional": str(ceil_cent(notional)),
-            "estimated_fee": str(estimate), "fee_reserve": str(reserve),
+            "estimated_fee": str(estimate), "fee_currency":fee_ccy, "fee_reserve": str(reserve),
             "cash_available": str(available),
-            "cash_after_estimate": str(available - notional - reserve if order["side"] == "BUY"
-                                       else available + notional - reserve),
+            "cash_after_estimate": str(available - notional - order_fee if order["side"] == "BUY"
+                                       else available + notional - order_fee),
             "available_shares": str(max(Decimal(0), held-reserved_shares)),
             "projected_leverage": str(leverage.quantize(Decimal(".0001"))),
             "margin_impact": fee.get("margin_impact"), "margin_currency":fee.get("margin_currency"),
-            "would_use_leverage": bool(order["side"] == "BUY" and
-                (available < ceil_cent(debit) or leverage > 1 or negative_cash or pending_shortfall))}
+            "would_use_leverage": bool(fee_shortfall or (order["side"] == "BUY" and
+                (available < ceil_cent(debit) or leverage > 1 or negative_cash or pending_shortfall)))}
 
 
 class ManualJournal:
@@ -277,7 +292,8 @@ class ManualTrade:
             result, contract = self._checks(preview["order"])
             if not result["allowed"] or contract != preview["contract"]:
                 raise Rejected("Broker or cash state changed; preview again")
-            if number(result["fee_reserve"]) > number(preview["result"]["fee_reserve"]):
+            if (result["fee_currency"]!=preview["result"]["fee_currency"] or
+                    number(result["fee_reserve"]) > number(preview["result"]["fee_reserve"])):
                 raise Rejected("Commission changed; preview again")
             if preview["order"]["side"]=="BUY" and number(result["notional"]) > number(preview["result"]["notional"]):
                 raise Rejected("Price increased; preview again")
