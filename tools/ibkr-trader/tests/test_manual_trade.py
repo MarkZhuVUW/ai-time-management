@@ -43,6 +43,17 @@ class ManualTradeTests(unittest.TestCase):
         self.broker.manual_submit.assert_called_once()
         self.assertFalse(self.service.preview(raw())["allowed"])  # broker has not confirmed order in list yet
 
+    def test_acknowledgement_persists_host_order_id_privately(self):
+        self.broker.manual_submit.return_value={"order_id":"123","status":"Submitted","perm_id":"456"}
+        preview=self.service.preview(raw())
+        result=self.service.submit(preview["token"],"SUBMIT PAPER ORDER")
+        self.assertEqual(result,{"state":"accepted","order_id":"123","status":"Submitted"})
+        saved=ManualJournal(self.journal.path).data["requests"][preview["token"]]
+        self.assertEqual(saved["perm_id"],"456")
+        self.assertNotIn("perm_id",result)
+        self.assertEqual(self.service.submit(preview["token"],"SUBMIT PAPER ORDER"),result)
+        self.broker.manual_submit.assert_called_once()
+
     def test_cash_and_gross_leverage_are_independent(self):
         self.snapshot["cash"]["USD"].update(settled="100",balance="100")
         p=self.service.preview(raw())
@@ -70,6 +81,17 @@ class ManualTradeTests(unittest.TestCase):
         with self.assertRaises(Rejected):self.service.preview(raw(tif="GTC"))
         self.broker.manual_quote.return_value["timestamp"]="900"
         with self.assertRaises(Rejected):self.service.preview(market)
+
+    def test_delayed_market_quote_is_indicative_and_never_relaxes_leverage(self):
+        self.broker.manual_quote.return_value={"bid":"20","ask":"20","timestamp":"1000","quote_source":"delayed"}
+        market=raw(type="MKT",price=None,session="REGULAR")
+        p=self.service.preview(market)
+        self.assertEqual(p["price_source"],"delayed")
+        self.assertFalse(p["allowed"])
+        sell=self.service.preview({**market,"side":"SELL"})
+        self.assertEqual(sell["price_source"],"delayed")
+        self.assertTrue(sell["allowed"])
+        self.broker.manual_submit.assert_not_called()
 
     def test_changed_cash_mode_expiry_and_fee_are_rechecked(self):
         p=self.service.preview(raw())
@@ -155,7 +177,7 @@ class ManualTradeTests(unittest.TestCase):
         with self.assertRaises(Rejected):self.service.cancel("123","CANCEL PAPER ORDER")
         ref=self.broker.manual_submit.call_args.args[2]
         row={"id":"123","status":"Submitted","ref":ref,"active":True,"side":"BUY","filled":"0",
-             "quantity":"1","currency":"USD","type":"LMT","price":"20","conid":"101"}
+             "quantity":"10","currency":"USD","type":"LMT","price":"20","conid":"101"}
         self.snapshot["orders"]=[row];self.snapshot["open_orders"]=[row]
         self.assertTrue(self.service.preview(raw(quantity="1"))["allowed"])
         self.assertTrue(self.journal.data["requests"][p["token"]]["reconciled"])

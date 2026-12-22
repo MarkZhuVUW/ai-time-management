@@ -13,6 +13,10 @@ class PaperAcceptanceGuards(unittest.TestCase):
         allowed = {"GITHUB_REPOSITORY_ID":"1493607562", "GITHUB_REF":"refs/heads/master",
                    "GITHUB_EVENT_NAME":"workflow_dispatch", "RUNNER_ENVIRONMENT":"github-hosted"}
         validate_runner(allowed)
+        pushed={**allowed,"GITHUB_EVENT_NAME":"push"}
+        with self.assertRaises(ValueError):validate_runner(pushed)
+        validate_runner(pushed,allow_push=True)
+        with self.assertRaises(ValueError):validate_runner({**pushed,"GITHUB_REF":"refs/heads/untrusted"},allow_push=True)
         for key, invalid in (("GITHUB_REPOSITORY_ID","1"), ("GITHUB_REF","refs/heads/other"),
                              ("GITHUB_EVENT_NAME","pull_request"), ("RUNNER_ENVIRONMENT","self-hosted")):
             with self.subTest(key=key), self.assertRaises(ValueError):

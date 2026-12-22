@@ -7,6 +7,7 @@ from decimal import Decimal
 
 from .risk import Rejected, number, positive, ceil_cent
 from .eventlog import event
+from .manual_monitor import ACKNOWLEDGED, reconcile, unresolved, requires_monitor, verified_perm_id
 
 
 def normalize(raw):
@@ -77,6 +78,9 @@ def assess(order, contract, snapshot, fee, quote, now):
         price = ask if order["side"] == "BUY" else bid
     else:
         price = positive(order["price"])
+    price_source=quote.get("quote_source","real_time") if order["type"]=="MKT" else "limit"
+    if price_source not in {"real_time","delayed","limit"}:
+        raise Rejected("Broker quote source is not verified")
     notional = qty * price
     # IBKR WhatIf may quote fees in the account base currency while a stock
     # settles in USD. Keep the original quoted currency; verify both
@@ -85,7 +89,7 @@ def assess(order, contract, snapshot, fee, quote, now):
     if missing:
         estimate,_=_fee_reserve(fee,Decimal(0))
         return {"allowed":False,"blockers":[f"No verified {currency} settlement cash; fund the currency first" for currency in missing],
-                "currency":ccy,"fee_currency":fee_ccy,"estimated_price":str(price),"notional":str(ceil_cent(notional)),
+                "currency":ccy,"fee_currency":fee_ccy,"estimated_price":str(price),"price_source":price_source,"notional":str(ceil_cent(notional)),
                 "estimated_fee":str(estimate),"fee_reserve":None,"cash_available":None,
                 "cash_after_estimate":None,"available_shares":None,"projected_leverage":None,
                 "settled_cash_source":None,"fee_cash_source":None,
@@ -171,7 +175,7 @@ def assess(order, contract, snapshot, fee, quote, now):
     if fee.get("warning"):
         blockers.append("IBKR raised an order warning; review it in IBKR")
     return {"allowed": not blockers, "blockers": list(dict.fromkeys(blockers)), "currency": ccy,
-            "estimated_price": str(price), "notional": str(ceil_cent(notional)),
+            "estimated_price": str(price), "price_source":price_source, "notional": str(ceil_cent(notional)),
             "estimated_fee": str(estimate), "fee_currency":fee_ccy, "fee_reserve": str(reserve),
             "cash_available": str(available),
             "settled_cash_source":ledger[ccy].get("settled_source","broker_settled"),
@@ -199,8 +203,12 @@ class ManualJournal:
             if not isinstance(self.data.get("requests"),dict):
                 raise Rejected("Invalid manual order state")
     def put(self,key,value):
+        self.put_many({key:value})
+
+    def put_many(self,values):
+        if not values:return
         from .history_import import atomic_json
-        data={"requests":{**self.data["requests"],key:dict(value)}}
+        data={"requests":{**self.data["requests"],**{key:dict(value) for key,value in values.items()}}}
         atomic_json(self.path,data)
         self.data=data
 
@@ -214,6 +222,60 @@ class ManualTrade:
         self.broker, self.journal, self.clock = broker, journal, clock
         self.lock = threading.RLock()
         self.previews = {}
+        self.monitor_last_attempt=None
+        self.monitor_state=None
+
+    def _record_monitor_state(self, state):
+        if self.monitor_state!=state:
+            event("manual_order_monitor",stage="snapshot",outcome=state)
+            self.monitor_state=state
+
+    def _reconcile(self,snapshot):
+        if snapshot.get("authenticated") is not True:
+            raise Rejected("Broker account not authenticated")
+        _fresh(snapshot["timestamp"],self.clock())
+        changes,summary=reconcile(self.journal.data["requests"],snapshot.get("orders"))
+        self.journal.put_many(changes)
+        for record in changes.values():
+            event("manual_order_monitor",stage="reconciliation",outcome=record.get("monitor_issue") or "confirmed",
+                  state=record["status"] if record.get("status") in ACKNOWLEDGED else "unknown")
+        self._record_monitor_state(summary["state"])
+        return {**summary,"checked_at":self.clock()}
+
+    def monitor(self):
+        """Read broker orders and persist confirmed observations only."""
+        with self.lock:
+            self.monitor_last_attempt=self.clock()
+            try:
+                lookup=getattr(self.broker,"manual_orders_snapshot",None)
+                snapshot=lookup() if callable(lookup) else self.broker.manual_snapshot()
+                summary=self._reconcile(snapshot)
+                pending={record["ref"] for record in self.journal.data["requests"].values() if record.get("cancel_pending") and record.get("ref")}
+                orders=[{**row,"cancel_pending":row.get("ref") in pending} for row in snapshot["orders"]]
+                return {"orders":orders,"monitor":summary,"paper":self.broker.paper}
+            except Exception:
+                self._record_monitor_state("unavailable")
+                count=sum(unresolved(record) for record in self.journal.data["requests"].values())
+                return {"orders":[],"monitor":{"state":"unavailable","unresolved":count,
+                        "alerts":[{"code":"broker_unavailable","count":count}],"checked_at":None},"paper":self.broker.paper}
+
+    def background_monitor(self):
+        # Resident maintenance invokes this on an existing verified session.
+        # Throttle and never delay an attended order or trigger login.
+        if not self.lock.acquire(blocking=False):return
+        try:
+            if not any(requires_monitor(r) for r in self.journal.data["requests"].values()):return
+            now=self.clock()
+            if self.monitor_last_attempt is not None and now-self.monitor_last_attempt<30:return
+            self.monitor()
+        finally:self.lock.release()
+
+    def note_monitor_unavailable(self):
+        if not self.lock.acquire(blocking=False):return
+        try:
+            if any(requires_monitor(r) for r in self.journal.data["requests"].values()):
+                self._record_monitor_state("unavailable")
+        finally:self.lock.release()
 
     def _checks(self, order):
         stage = "contract"
@@ -240,18 +302,10 @@ class ManualTrade:
             if not hasattr(exc,"code"):exc.code="manual_"+stage+"_"+code
             raise
         event("manual_preview_check",stage="risk",outcome="allowed" if result["allowed"] else "blocked")
-        # Reconcile a prior uncertain submission only with matching broker
-        # evidence. Never infer a missing order was not transmitted.
-        for key, record in list(self.journal.data["requests"].items()):
-            if record.get("reconciled"):
-                continue
-            matched = [row for row in snapshot["orders"] if row.get("ref") == record["ref"]]
-            if len(matched) == 1 and (not record.get("order_id") or str(matched[0]["id"]) == record["order_id"]):
-                self.journal.put(key, {**record, "state": "accepted", "order_id": str(matched[0]["id"]),
-                                       "status": matched[0]["status"], "reconciled": True})
-            else:
-                result["allowed"] = False
-                result["blockers"].append("Previous submission is not yet reconciled; check IBKR orders")
+        summary=self._reconcile(snapshot)
+        if summary["unresolved"]:
+            result["allowed"] = False
+            result["blockers"].append("Previous submission is not yet reconciled; check IBKR orders")
         return result, contract
 
     def preview(self, raw):
@@ -272,13 +326,37 @@ class ManualTrade:
         with self.lock:
             if confirmation != ("CANCEL PAPER ORDER" if self.broker.paper else "CANCEL LIVE ORDER"):
                 raise Rejected("Confirm the exact account mode")
-            if not isinstance(order_id,str) or not re.fullmatch(r"[0-9]{1,20}",order_id):
+            if not isinstance(order_id,str) or not re.fullmatch(r"[1-9][0-9]{0,19}",order_id):
                 raise Rejected("Invalid order ID")
             snapshot=self.broker.manual_snapshot()
-            matches=[r for r in snapshot["open_orders"] if r.get("id")==order_id and str(r.get("ref","")).startswith("rad-manual-")]
+            matches=[r for r in snapshot["open_orders"] if r.get("id")==order_id and r.get("observed") is not False and re.fullmatch(r"rad-manual-[a-f0-9]{32}",str(r.get("ref","")))]
             if len(matches)!=1:
                 raise Rejected("No matching active RadTrader manual order")
-            return self.broker.manual_cancel(order_id,matches[0]["ref"])
+            row=matches[0]
+            requests=self.journal.data["requests"]
+            key=row["ref"].removeprefix("rad-manual-")
+            record=requests.get(key,{"state":"accepted","ref":row["ref"],"time":self.clock(),"order_id":order_id,"status":row.get("status","Submitted")})
+            if record.get("cancel_pending"):
+                raise Rejected("Cancellation is already pending; check IBKR Orders")
+            if record.get("perm_id") and verified_perm_id(row.get("perm_id"))!=record["perm_id"]:
+                raise Rejected("Broker order identity changed; check IBKR Orders")
+            if record.get("order_id") and record["order_id"]!=order_id and not (
+                    record.get("perm_id") and verified_perm_id(row.get("perm_id"))==record["perm_id"]):
+                raise Rejected("Broker order identity changed; check IBKR Orders")
+            if any(record.get(field) is not None and str(record[field])!=str(row.get(field))
+                   for field in ("conid","currency","side")):
+                raise Rejected("Broker order identity changed; check IBKR Orders")
+            if record.get("quantity") is not None and number(record["quantity"])!=number(row.get("quantity")):
+                raise Rejected("Broker order quantity changed; check IBKR Orders")
+            if verified_perm_id(row.get("perm_id")):record={**record,"perm_id":verified_perm_id(row["perm_id"])}
+            self.journal.put(key,{**record,"order_id":order_id,"cancel_pending":True})
+            event("manual_order_monitor",stage="cancel",outcome="requested")
+            try:
+                return (self.broker.manual_cancel(order_id,row["ref"],record["perm_id"]) if record.get("perm_id")
+                        else self.broker.manual_cancel(order_id,row["ref"]))
+            except Exception:
+                event("manual_order_monitor",stage="cancel",outcome="unknown")
+                raise Rejected("Cancellation result unknown. Check IBKR Orders; do not repeat.") from None
 
     def submit(self, token, confirmation):
         with self.lock:
@@ -305,7 +383,8 @@ class ManualTrade:
             if preview["expires"] < self.clock():
                 raise Rejected("Preview expired during recheck")
             ref = "rad-manual-" + token
-            record = {"state":"pending","ref":ref,"time":self.clock()}
+            record = {"state":"pending","ref":ref,"time":self.clock(),"quantity":str(preview["order"]["quantity"]),
+                      "side":preview["order"]["side"],"currency":contract["currency"],"conid":str(contract["conid"])}
             self.journal.put(token, record)
             try:
                 response = self.broker.manual_submit(preview["order"], contract, ref)
@@ -314,7 +393,11 @@ class ManualTrade:
                     raise Rejected("Unconfirmed order")
             except Exception:
                 self.journal.put(token, {**record,"state":"unknown"})
+                event("manual_order_monitor",stage="submit",outcome="unknown")
                 raise Rejected("Broker result unknown. Check IBKR Orders; do not re-submit.") from None
             accepted = {**record,"state":"accepted","order_id":str(response["order_id"]),"status":response["status"]}
+            perm_id=verified_perm_id(response.get("perm_id"))
+            if perm_id:accepted["perm_id"]=perm_id
             self.journal.put(token, accepted)
+            event("manual_order_monitor",stage="submit",outcome="acknowledged")
             return {k:accepted[k] for k in ("state","order_id","status")}

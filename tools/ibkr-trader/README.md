@@ -105,3 +105,47 @@ separately. Unknown order acknowledgements are durably fenced rather than
 replayed. Orders and cancellations require the owner to click and confirm.
 The deployment gate requires actual isolated Paper acceptance for the
 exact revision, distinct from synthetic submit/cancel regression tests.
+
+
+### Manual order status monitoring
+Order submissions use an account-scoped durable idempotency fence. The
+existing resident worker checks unresolved orders at most once every 30
+seconds per service, including while the owner's browser is closed/parked.
+It uses only verified current Gateway open/completed order evidence, never
+restarts login, replays a submission, or sends a cancel. Active Trade view
+refreshes status every 15 seconds. Matching reference, order identifier,
+contract, side, currency and quantity are required where recorded. Missing
+or contradictory acknowledgement remains unresolved and blocks new previews.
+A confirmed terminal cancellation is not evidence of zero fills; an unknown
+final fill count is labelled explicitly. Cancel requests themselves remain
+pending until confirmed by broker status. Recent order windows and
+disconnections do not erase the private journal or its idempotency fences.
+Structured `manual_order_monitor` transition events contain only fixed
+outcome/status categories, not account IDs, order refs, prices or amounts.
+Owner-only Trade view displays the latest query status and alerts; no external
+notification service or paid monitoring infrastructure is required.
+
+### Release validation
+Master changes to this project automatically run isolated credentialed Paper
+browser acceptance (no order writes); the deployment gate requires a pass on
+the exact revision. Actual Paper simulated fills and cancellations run only by
+explicit dispatch, never on a push. Paper and Live share broker request and
+risk code, except simulated-native-cash fallback when the broker omits
+settlement entirely. Live only accepts independently broker-verified
+settlement. No real-time data subscription is purchased; a delayed market
+quote is labelled indicative, and margin-account Market buys remain blocked.
+
+The production resident performs one read-only Live release dry-run when an
+already authenticated owner Live lease is idle. It verifies dashboard,
+holdings, recent history, contract identity, IBKR WhatIf fees, settlement and
+risk. It never logs in, generates a submit token, transmits a real order,
+changes Gateway permissions, or restarts the broker. A private redacted
+receipt records the verified/blocked stage; the existing encrypted diagnostic
+workflow can read that receipt. No current Live session or missing broker
+evidence means not verified, never a simulated pass.
+
+Order reconciliation retains the private IBKR Host identifier (permId),
+distinct from the client-specific API order ID. A changed API order ID after
+reconnect is reconciled only with the verified Host ID and original reference
+and recorded order fields. The Host ID is never emitted in the dashboard or
+logs and cannot be used as a cancellation ID.

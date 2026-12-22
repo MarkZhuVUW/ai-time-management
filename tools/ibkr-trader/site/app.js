@@ -1378,12 +1378,12 @@ function selectPage(page){
   }
 }
 // Manual order interaction is user-initiated only. No timer submits orders.
-let manualPreview=null,manualTradeBusy=false,manualEpoch=0;
+let manualPreview=null,manualTradeBusy=false,manualEpoch=0,manualOrdersLoading=false;
 function invalidateManualPreview(){
   manualEpoch++;manualPreview=null;$('trade-submit').disabled=true;$('trade-preview-panel').hidden=true;
 }
 function clearManualTrade(){
-  invalidateManualPreview();$('trade-message').textContent='';$('trade-orders-list').textContent='No orders loaded';
+  invalidateManualPreview();$('trade-message').textContent='';$('trade-orders-list').textContent='No orders loaded';$('trade-monitor').textContent='Order status not verified';
   $('trade-form').reset();updateTradeInputs();
 }
 function updateTradeInputs(){
@@ -1393,7 +1393,7 @@ function updateTradeInputs(){
   if(market)$('trade-session').value='REGULAR';
   const all=$('trade-session').value==='ALL_DAY';
   $('trade-tif').querySelector('option[value="GTC"]').disabled=all;if(all)$('trade-tif').value='DAY';
-  $('trade-session-note').textContent=market?'Market orders require a live quote. On margin or unverified accounts, buys must use Limit to cap cash risk.':'Limit orders cap your purchase price; no shorts or borrowed cash.';
+  $('trade-session-note').textContent=market?'Market orders require a broker quote; delayed quotes are indicative. On margin or unverified accounts, buys must use Limit to cap cash risk.':'Limit orders cap your purchase price; no shorts or borrowed cash.';
 }
 function manualTicket(){
   return {symbol:$('trade-symbol').value.trim().toUpperCase(),side:$('trade-side').value,
@@ -1406,7 +1406,7 @@ function renderManualPreview(data){
   const fmtVal=(value,currency=data.currency)=>value==null?'—':currency+' '+fmt.format(Number(value));
   for(const [label,value] of [
     ['Order',data.order.side+' '+data.order.quantity+' '+data.order.symbol+' · '+data.order.type],
-    ['Estimated amount',fmtVal(data.notional)],['IBKR estimated commission',fmtVal(data.estimated_fee,data.fee_currency)],
+    ['Estimated amount'+(data.price_source==='delayed'?' · delayed quote':''),fmtVal(data.notional)],['IBKR estimated commission',fmtVal(data.estimated_fee,data.fee_currency)],
     ['Cash fee reserve',fmtVal(data.fee_reserve,data.fee_currency)],[(data.paper&&data.settled_cash_source==='paper_cash_balance')?'Available simulated Paper cash':'Available settlement cash',fmtVal(data.cash_available)],
     ['Estimated cash after',fmtVal(data.cash_after_estimate)],['Estimated leverage',data.projected_leverage==null?'—':Number(data.projected_leverage).toFixed(3)+'×'],
     ['Would use leverage',data.would_use_leverage?'Yes':'No'],
@@ -1416,22 +1416,29 @@ function renderManualPreview(data){
   $('trade-preview-panel').hidden=false;
   $('trade-preview-blockers').textContent=data.allowed?'Preview valid for up to 30 seconds. Final submission rechecks the broker.':data.blockers.join(' · ');
   if(data.paper&&(data.settled_cash_source==='paper_cash_balance'||data.fee_cash_source==='paper_cash_balance'))$('trade-preview-blockers').textContent+=' · Paper simulator: IBKR did not provide settlement fields; uses its verified native cash only. Live requires actual settled cash.';
+  if(data.price_source==='delayed')$('trade-preview-blockers').textContent+=' · Delayed broker quote: actual market fill price can differ.';
   $('trade-submit').disabled=!data.allowed||!data.token;
   $('trade-submit').textContent='Submit '+(data.paper?'Paper':'Live')+' order';
 }
 async function loadManualOrders(){
-  if(!manualTradingAvailable||!csrf)return;
+  if(!manualTradingAvailable||!csrf||manualOrdersLoading)return;
+  manualOrdersLoading=true;
   $('trade-mode').textContent=account?.authenticated?(account.paper?'PAPER · simulated trading':'LIVE · real money'):'Verify IBKR account';
   const session=csrf,epoch=manualEpoch;
   try{
     const data=await api('/api/manual-order/orders',undefined,30000);
     if(session!==csrf||epoch!==manualEpoch)return;
     const list=$('trade-orders-list');list.replaceChildren();
-    if(!data.orders.length){list.textContent='No recent orders';return;}
+    const monitor=data.monitor;
+    const labels={not_observed:'Order not yet observed by IBKR; do not resubmit',duplicate_reference:'Duplicate broker references; check IBKR',identity_mismatch:'Order identity mismatch; check IBKR',quantity_mismatch:'Order quantity mismatch; check IBKR',fill_mismatch:'Fill count mismatch; check IBKR',status_unconfirmed:'Order acknowledgement not confirmed',cancel_pending:'Cancellation awaiting broker confirmation',terminal_fill_unverified:'Order closed; final fill count unavailable',terminal_conflict:'Terminal order status conflict; check IBKR',fill_unverified:'Fill count not verified',monitor_limit:'Too many unresolved orders; check IBKR',broker_unavailable:'IBKR order status unavailable; do not repeat ambiguous actions'};
+    const status=monitor?.state==='verified'?'Order status checked':monitor?.state==='attention'?'Attention required': 'Order status unavailable';
+    const stamp=monitor?.checked_at?new Date(Number(monitor.checked_at)*1000).toLocaleTimeString():'';
+    $('trade-monitor').textContent=[status,stamp,...(monitor?.alerts||[]).map(a=>(labels[a.code]||'Check IBKR order status')+' ('+a.count+')')].filter(Boolean).join(' · ');
+    if(!data.orders.length){list.textContent=monitor?.state==='unavailable'?'No verified order data':'No recent orders';return;}
     for(const row of data.orders){
       const el=node('div','','manual-order-row');
       el.append(node('span',String(row.symbol||'—')+' · '+String(row.side||'—')+' '+String(row.quantity||'—')),
-                node('span',String(row.status||'—')+(row.price?' · '+row.price:'')));
+                node('span',String(row.status||'—')+(row.price?' · '+row.price:'')+(row.observed===false?' · Last observed':row.filled_verified===false?' · Filled qty unavailable':' · Filled '+String(row.filled??'—')+'/'+String(row.quantity??'—'))));
       if(row.cancellable){
         const cancel=node('button','Cancel','secondary');cancel.type='button';
         cancel.addEventListener('click',event=>{
@@ -1441,7 +1448,8 @@ async function loadManualOrders(){
       }
       list.append(el);
     }
-  }catch(error){if(session===csrf&&epoch===manualEpoch)$('trade-orders-list').textContent=error.message;}
+  }catch(error){if(session===csrf&&epoch===manualEpoch){$('trade-orders-list').textContent='No verified order data';$('trade-monitor').textContent='IBKR order status unavailable; do not repeat ambiguous actions';}}
+  finally{manualOrdersLoading=false;}
 }
 $('trade-form').addEventListener('input',()=>{updateTradeInputs();invalidateManualPreview();});
 $('trade-form').addEventListener('submit',event=>{
@@ -1473,6 +1481,7 @@ $('trade-submit').addEventListener('click',event=>{
   });
 });
 $('trade-refresh').addEventListener('click',()=>void loadManualOrders());
+setInterval(()=>{if(manualTradingAvailable&&csrf&&account&&!document.hidden&&!manualTradeBusy&&!document.querySelector('[data-view="trade"]').hidden)void loadManualOrders();},15000);
 
 document.querySelector('#strategy-add').addEventListener('click',()=>openStrategyEditor());
 document.querySelector('#strategy-close').addEventListener('click',()=>$('strategy-dialog').close());

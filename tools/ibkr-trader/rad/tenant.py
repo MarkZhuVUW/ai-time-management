@@ -145,13 +145,17 @@ class BoundBroker:
                 return self._strategy_broker().manual_whatif(order,contract)
     def manual_snapshot(self):
         return self._strategy_broker().manual_snapshot()
+    def manual_orders_snapshot(self):
+        with self.lock:
+            return self._strategy_broker().manual_orders_snapshot()
     def manual_submit(self,order,contract,reference):
         # Serialize final account/session verification with explicit logout.
         with self.lock:
             return self._strategy_broker().manual_submit(order,contract,reference)
-    def manual_cancel(self,order_id,reference):
+    def manual_cancel(self,order_id,reference,perm_id=None):
         with self.lock:
-            return self._strategy_broker().manual_cancel(order_id,reference)
+            broker=self._strategy_broker()
+            return broker.manual_cancel(order_id,reference,perm_id) if perm_id is not None else broker.manual_cancel(order_id,reference)
     def login_info(self):
         # Only a tracked, attended LOGIN can start the phone approval clock.
         # A resumed account pin and a disabled native form are not proof.
@@ -595,6 +599,7 @@ class ResidentPool(TenantPool):
         self.restoring=True
         self.wake=threading.Event()
         self.background_read_at=0
+        self.live_dry_run=None
     @staticmethod
     def key(token):
         return hashlib.sha256(token.encode()).hexdigest()
@@ -757,10 +762,18 @@ class ResidentPool(TenantPool):
                     if self.parked is not None:resident.append(self.parked)
                 if closing is not None:self._close_lease(closing)
                 for lease in resident:
+                    monitor=getattr(lease.target,"monitor_manual_background",None)
+                    if callable(monitor):monitor()
                     now=self.clock()
                     if lease.target.engine.broker.account and now-lease.touched>30 and now>=self.background_read_at:
                         self.background_read_at=now+30
-                        try:lease.target.engine.broker.snapshot()
+                        try:
+                            bound=lease.target.engine.broker
+                            dashboard=bound.snapshot()
+                            if self.live_dry_run is not None and not lease.releasing and lease.refs==0:
+                                # Session identity cannot change mid-probe.
+                                with bound.lock:
+                                    self.live_dry_run.run(bound,dashboard)
                         except Exception as exc:
                             event("tenant_slot",outcome="background_read_failed",error_type=type(exc).__name__,code=getattr(exc,"code","read_failed"))
             except Exception as exc:

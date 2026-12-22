@@ -95,8 +95,9 @@ class FakeClient:
 
     def placeOrder(self, order_id, requested_contract, order):
         self.placed.append((order_id, requested_contract, order))
+        # A different broker Host order gets its own permanent identifier.
         self.session.orderStatus(order_id, "Submitted", 0, order.totalQuantity,
-                                 0, 3, 0, 0, 73, "", 0)
+                                 0, order_id+10000, 0, 0, 73, "", 0)
 
     def cancelOrder(self, order_id, cancel):
         self.cancelled.append(order_id)

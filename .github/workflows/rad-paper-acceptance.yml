@@ -1,5 +1,11 @@
 name: RadTrader isolated real Paper acceptance
 on:
+  push:
+    branches: [master]
+    paths:
+      - 'tools/ibkr-trader/**'
+      - '.github/workflows/rad-trader-ci.yml'
+      - '.github/workflows/rad-paper-acceptance.yml'
   workflow_dispatch:
     inputs:
       network_only:
@@ -29,7 +35,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   network:
-    if: github.repository_id == '1493607562' && github.ref == 'refs/heads/master' && github.event_name == 'workflow_dispatch'
+    if: github.repository_id == '1493607562' && github.ref == 'refs/heads/master' && (github.event_name == 'workflow_dispatch' || github.event_name == 'push')
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
@@ -54,7 +60,7 @@ jobs:
           PYTHON
   paper:
     needs: network
-    if: github.repository_id == '1493607562' && github.ref == 'refs/heads/master' && github.event_name == 'workflow_dispatch' && inputs.network_only == false
+    if: github.repository_id == '1493607562' && github.ref == 'refs/heads/master' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.network_only == false))
     environment: rad-paper-acceptance
     runs-on: ubuntu-latest
     timeout-minutes: 24
@@ -86,7 +92,7 @@ jobs:
           test ! -e /run/rad-gateway-login
           sudo install -d -m 0700 -o "$(id -un)" -g "$(id -gn)" /run/rad-gateway-login
       - name: Fresh authenticated Paper browser acceptance (no order writes)
-        if: inputs.execute_simulated_order == false
+        if: github.event_name == 'push' || inputs.execute_simulated_order == false
         env:
           RAD_PAPER_ACCEPTANCE_CREDENTIALS: ${{ secrets.RAD_PAPER_ACCEPTANCE_CREDENTIALS }}
           RAD_ORDER_DIAGNOSTIC: ${{ inputs.diagnose_order_blockers }}
@@ -97,7 +103,7 @@ jobs:
           PYTHONPATH=.:tests xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
             python "$script" acceptance "$RUNNER_TEMP/paper-isolated" --agent "$RUNNER_TEMP/paper-agent/gateway-agent.jar"
       - name: Explicit isolated Paper simulated execution acceptance
-        if: inputs.execute_simulated_order == true && inputs.diagnose_order_blockers == false
+        if: github.event_name == 'workflow_dispatch' && inputs.execute_simulated_order == true && inputs.diagnose_order_blockers == false
         env:
           RAD_PAPER_ACCEPTANCE_CREDENTIALS: ${{ secrets.RAD_PAPER_ACCEPTANCE_CREDENTIALS }}
           RAD_PAPER_PREPARE_USD: ${{ inputs.prepare_simulated_usd }}

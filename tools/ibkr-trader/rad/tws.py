@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 from .account_identity import valid_account_id, paper_account_id
 from .risk import Rejected, number, positive
 from .eventlog import event
+from .manual_monitor import verified_perm_id
 from .us_calendar import NY, US_EARLY_CLOSE, US_HOLIDAYS, previous_trading_day, regular_end, trading_day
 
 RECOVERY_GRACE_SECONDS = 60
@@ -322,6 +323,7 @@ class Session:
         self.open_orders_end = threading.Event()
         self.completed_orders_end = threading.Event()
         self.order_window_pending = False
+        self.order_window_generation = 0
         self.order_window_error = None
         self.contract_requests = {}
         self.manual_previews = {}
@@ -605,12 +607,44 @@ class Session:
                     if row["account"] == account and ("amount" in row or "valuation" in row)
                     and 0 <= now-row["received"] <= 60}
 
+    def _order_key(self,order_id,perm_id):
+        # API orderId is client/session-specific, while permId is the Host
+        # order identifier. Completed-order downloads may use orderId=0.
+        # Preserve distinct Host IDs and enrich the same callback record.
+        if perm_id:
+            for key,row in self.order_state.items():
+                if row.get("perm_id")==perm_id:return key
+            current=self.order_state.get(int(order_id))
+            if int(order_id)==0 or (current and current.get("perm_id") not in (None,perm_id)):
+                return ("perm",perm_id)
+        return int(order_id)
+
     def _record_order(self, order_id, contract, order, state):
         with self.mutex:
-            row = self.order_state.setdefault(int(order_id), {})
+            perm_id=verified_perm_id(getattr(order,"permId",None))
+            key=self._order_key(order_id,perm_id)
+            row = self.order_state.setdefault(key,{})
+            incoming_ref=getattr(order,"orderRef","") or ""
+            incoming_account=getattr(order,"account","") or ""
+            if row.get("ref") and incoming_ref and row["ref"]!=incoming_ref:
+                if perm_id and row.get("perm_id")==perm_id:
+                    # A Host ID with contradictory reference is not a
+                    # valid reconciliation observation, even if order IDs
+                    # happen to be identical.
+                    row["identity_conflict"]=True
+                    row=self.order_state.setdefault(("conflict",int(order_id),incoming_ref),{})
+                    row["identity_conflict"]=True
+                else:
+                    # API ID reused without established Host identity.
+                    # Never attach the previous order's permId to this row.
+                    row={}
+                    self.order_state[key]=row
+            if not incoming_ref and perm_id and row.get("perm_id")==perm_id and incoming_account==row.get("account"):
+                incoming_ref=row.get("ref","")
+            if perm_id:row["perm_id"]=perm_id
             row.update({
                 "id": str(int(order_id)),
-                "ref": getattr(order, "orderRef", "") or "",
+                "ref": incoming_ref,
                 "symbol": getattr(contract, "symbol", "") or "",
                 "conid": str(getattr(contract, "conId", "") or ""),
                 "side": getattr(order, "action", "") or "",
@@ -621,7 +655,21 @@ class Session:
                 "price": str(getattr(order, "lmtPrice", "") or "") if getattr(order, "orderType", "") == "LMT" else "",
                 "status": getattr(state, "status", "") or row.get("status", ""),
             })
+            if self.order_window_pending:
+                row["observed_generation"]=self.order_window_generation
+            # Completed orders can include filledQuantity while status-only
+            # callbacks arrive separately. Missing quantity remains unknown;
+            # reserve as zero filled for pre-trade cash checks, but never
+            # present that fallback as a confirmed execution count.
+            try:
+                qty=number(getattr(order,"filledQuantity",None))
+                if qty<0 or qty>number(row["quantity"]):raise Rejected("Invalid fill count")
+                if qty>=number(row.get("filled","0")):
+                    row["filled"]=str(qty)
+                    row["filled_verified"]=True
+            except Rejected:pass
             row.setdefault("filled", "0")
+            row.setdefault("filled_verified",False)
 
     def openOrder(self, order_id, contract, order, state):
         with self.mutex:
@@ -670,12 +718,21 @@ class Session:
         with self.mutex:
             if order_id in self.preview_order_ids:
                 return
-            row = self.order_state.setdefault(int(order_id), {"id": str(int(order_id))})
+            host_id=verified_perm_id(perm_id)
+            row = self.order_state.setdefault(self._order_key(order_id,host_id), {"id": str(int(order_id))})
+            if host_id:row["perm_id"]=host_id
+            row["id"]=str(int(order_id))
             row["status"] = status
+            if self.order_window_pending:
+                row["observed_generation"]=self.order_window_generation
             try:
-                row["filled"] = str(number(filled))
+                qty=number(filled)
+                if qty<0 or qty<number(row.get("filled","0")):raise Rejected("Invalid fill count")
+                row["filled"]=str(qty)
+                row["filled_verified"]=True
             except Rejected:
-                row["filled"] = "0"
+                row.setdefault("filled","0")
+                row["filled_verified"]=False
 
     def execDetails(self, req_id, contract, execution):
         with self.mutex:
@@ -1553,7 +1610,7 @@ class TWSReader:
                 raise Rejected("证券不在已核实列表")
             return self._quote_contract(contract_info, "NASDAQ")
 
-    def _quote_contract(self, contract_info, primary):
+    def _quote_contract(self, contract_info, primary, *, allow_delayed=False):
         with self.lock:
             self.ready()
             conid = contract_info["conid"]
@@ -1571,30 +1628,32 @@ class TWSReader:
                 }
             set_type = getattr(self.session.client, "reqMarketDataType", None)
             try:
-                # Strategy sizing must never use delayed quotes: request live
-                # data for this quote, restore the dashboard mode after.
+                # Attended market preview may display an explicitly delayed
+                # indicative quote; strategy sizing remains live-only.
                 if callable(set_type):
-                    set_type(1)
+                    set_type(3 if allow_delayed else 1)
                 self.session.client.reqMktData(req_id, contract, "", False, False, [])
                 deadline = time.monotonic() + 8
                 while time.monotonic() < deadline:
                     with self.session.mutex:
                         quote = dict(self.session.quotes.get(req_id, {}))
-                    if quote.get("kind") in (2, 3, 4) or (
-                            (quote.get(66) or quote.get(67))
-                            and not (quote.get(1) and quote.get(2))):
-                        raise Rejected("策略订单需要实时行情，延迟行情已阻止下单")
+                    kind=quote.get("kind")
+                    if kind in (2,4) or (not allow_delayed and (kind==3 or (
+                            (quote.get(66) or quote.get(67)) and not (quote.get(1) and quote.get(2))))):
+                        raise Rejected("Market quote is frozen or not permitted for this order")
                     if quote.get("farm_disconnected") or quote.get("error"):
-                        raise Rejected("行情连接已断开，策略订单已阻止")
-                    bid, ask = quote.get(1), quote.get(2)
+                        raise Rejected("Market data unavailable; order preview blocked")
+                    keys=(66,67) if allow_delayed and kind==3 else (1,2)
+                    bid, ask = (quote.get(k) for k in keys)
                     if bid and ask and number(ask) >= number(bid) > 0:
                         ticks = quote.get("times", {})
                         now = self.clock()
-                        if any(key not in ticks or not 0 <= now - ticks[key] <= 15 for key in (1, 2)):
-                            raise Rejected("策略买卖报价时间无法核实")
-                        stamp = min(ticks[1], ticks[2])
-                        return {"bid": str(positive(bid)), "ask": str(positive(ask)),
-                                "timestamp": str(stamp)}
+                        if any(key not in ticks or not 0 <= now - ticks[key] <= 15 for key in keys):
+                            raise Rejected("Broker bid/ask receipt time could not be verified")
+                        stamp = min(ticks[k] for k in keys)
+                        result={"bid":str(positive(bid)),"ask":str(positive(ask)),"timestamp":str(stamp)}
+                        if allow_delayed:result["quote_source"]="delayed" if keys==(66,67) else "real_time"
+                        return result
                     if self.session is None or not self.session.connected():
                         raise failure("broker_disconnected", "IBKR 已断开连接，请重新登录")
                     time.sleep(0.05)
@@ -1627,6 +1686,8 @@ class TWSReader:
                 session.completed_orders_end.clear()
                 session.order_window_error = None
                 session.order_window_pending = True
+                session.order_window_generation += 1
+                generation=session.order_window_generation
             try:
                 def check_permission():
                     with session.mutex:
@@ -1654,10 +1715,12 @@ class TWSReader:
                 if not row.get("id", "").isdigit() or not row.get("status"):
                     continue
                 output.append({
-                    "id": row["id"], "status": row["status"],
+                    "id": row["id"], "status": row["status"],"perm_id":row.get("perm_id"),
                     "active": row["status"] not in self._TERMINAL_ORDER_STATES,
                     "symbol": row.get("symbol", ""), "side": row.get("side", ""),
                     "quantity": row.get("quantity", ""), "filled": row.get("filled", "0"),
+                    "filled_verified":row.get("filled_verified",False),
+                    "observed": row.get("observed_generation")==generation and not row.get("identity_conflict"),
                     "price": row.get("price", ""), "ref": row.get("ref", ""),
                     "type": row.get("type", ""), "currency": row.get("currency", ""),
                     "conid": row.get("conid", ""),
@@ -1729,6 +1792,15 @@ class TWSReader:
         with self.lock:
             self._require_execution()
             return self._cash_order_snapshot()
+
+    def manual_orders_snapshot(self):
+        """Fresh read-only order download, independent of settlement cash."""
+        with self.lock:
+            identity=self.history_identity()
+            if not identity:raise Rejected("Verify the IBKR account first")
+            rows=self.orders(force=True)
+            if self.history_identity()!=identity:raise Rejected("Broker order account identity changed")
+            return {"authenticated":True,"timestamp":str(self.clock()),"orders":rows}
 
     def manual_snapshot(self):
         with self.lock:
@@ -1996,7 +2068,7 @@ class TWSReader:
             self._validate_manual_contract(info)
             if us_market_session(self.clock())!="Regular":
                 raise Rejected("Market order requires an open regular trading session")
-            return self._quote_contract(info,info["primary"])
+            return self._quote_contract(info,info["primary"],allow_delayed=True)
 
     def _manual_ticket(self, order, info, reference, whatif):
         from .manual_trade import normalize
@@ -2035,6 +2107,8 @@ class TWSReader:
         with self.lock:
             self._require_manual()
             contract,ticket=self._manual_ticket(order,info,"rad-manual-"+secrets.token_hex(16),True)
+            if getattr(ticket,"whatIf",None) is not True:
+                raise Rejected("Broker preview must be WhatIf; no order was transmitted")
             session=self.session
             with session.mutex:
                 if session.next_order_id is None or len(session.preview_order_ids)>=10000:
@@ -2109,19 +2183,24 @@ class TWSReader:
                 with session.mutex:
                     row=dict(session.order_state.get(order_id,{}))
                 if row.get("status") in {"Submitted","PreSubmitted","Filled"} and row.get("ref")==reference:
-                    return {"order_id":str(order_id),"status":row["status"]}
+                    result={"order_id":str(order_id),"status":row["status"]}
+                    if row.get("perm_id"):result["perm_id"]=row["perm_id"]
+                    return result
                 if row.get("status") in self._TERMINAL_ORDER_STATES or not session.connected():
                     break
                 time.sleep(.05)
             raise Rejected("Broker acknowledgement uncertain")
 
-    def manual_cancel(self,order_id,reference):
+    def manual_cancel(self,order_id,reference,perm_id=None):
         with self.lock:
             self._require_manual()
-            if (not isinstance(order_id,str) or not re.fullmatch(r"[0-9]{1,20}",order_id)
+            if (not isinstance(order_id,str) or not re.fullmatch(r"[1-9][0-9]{0,19}",order_id)
                     or not re.fullmatch(r"rad-manual-[a-f0-9]{32}",reference)):
                 raise Rejected("Invalid manual order")
-            rows=[r for r in self.orders(force=True) if r["active"] and r["id"]==order_id and r["ref"]==reference]
+            if perm_id is not None and not verified_perm_id(perm_id):
+                raise Rejected("Invalid broker Host order ID")
+            rows=[r for r in self.orders(force=True) if r["active"] and r.get("observed") is not False and r["id"]==order_id and r["ref"]==reference
+                  and (perm_id is None or r.get("perm_id")==verified_perm_id(perm_id))]
             if len(rows)!=1:
                 raise Rejected("The broker order is no longer active")
             cancel=self._sdk_object("ibapi.order_cancel","OrderCancel")

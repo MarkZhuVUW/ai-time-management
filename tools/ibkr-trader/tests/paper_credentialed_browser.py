@@ -47,10 +47,10 @@ def stage(value):
     print(json.dumps({"paper_acceptance_stage": value}), flush=True)
 
 
-def validate_runner(env):
+def validate_runner(env, *, allow_push=False):
     if (env.get("GITHUB_REPOSITORY_ID") != "1493607562"
             or env.get("GITHUB_REF") != "refs/heads/master"
-            or env.get("GITHUB_EVENT_NAME") != "workflow_dispatch"
+            or env.get("GITHUB_EVENT_NAME") not in ({"workflow_dispatch","push"} if allow_push else {"workflow_dispatch"})
             or env.get("RUNNER_ENVIRONMENT") != "github-hosted"):
         raise ValueError("Paper credentialed acceptance must use the owner repository's disposable master runner")
 
@@ -705,7 +705,7 @@ def main():
     parser.add_argument("--agent", type=Path)
     args = parser.parse_args()
     try:
-        validate_runner(os.environ)
+        validate_runner(os.environ,allow_push=True)
         if args.phase == "install":
             stage("pinned_gateway_install")
             install(args.destination)

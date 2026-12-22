@@ -39,6 +39,13 @@ class ManualBrokerTests(unittest.TestCase):
         self.assertFalse(reader.execution_enabled("PAPER")) # does not enable quant strategy writes
         with self.assertRaises(Rejected):reader.submit_strategy_order({})
 
+    def test_whatif_hard_guard_blocks_nonpreview_ticket_before_broker_call(self):
+        reader,session,client=make_reader(manual_enabled=True)
+        info=reader.manual_contract("TEST")
+        with patch.object(reader,"_manual_ticket",return_value=(object(),SimpleNamespace(whatIf=False))),self.assertRaises(Rejected):
+            reader.manual_whatif(normalize(raw()),info)
+        self.assertEqual(client.placed,[])
+
     def test_whatif_waits_for_priced_callback_not_preliminary_state(self):
         reader,session,client=make_reader(manual_enabled=True)
         info=reader.manual_contract("TEST")
@@ -204,6 +211,19 @@ class ManualBrokerTests(unittest.TestCase):
             self.assertEqual(reader.manual_quote(info)["ask"],"101.0")
         with patch("rad.tws.us_market_session",return_value="Regular"),self.assertRaises(Rejected):
             reader.manual_quote({**info,"conid":"999"})
+
+    def test_manual_market_preview_labels_fresh_delayed_broker_quotes(self):
+        reader,session,client=make_reader(manual_enabled=True)
+        info=reader.manual_contract("TEST")
+        def delayed(req_id,*args):
+            session.marketDataType(req_id,3)
+            session.tickPrice(req_id,66,99,SimpleNamespace())
+            session.tickPrice(req_id,67,101,SimpleNamespace())
+        with patch.object(client,"reqMktData",side_effect=delayed):
+            with patch("rad.tws.us_market_session",return_value="Regular"):
+                quote=reader.manual_quote(info)
+            self.assertEqual(quote["quote_source"],"delayed")
+            with self.assertRaises(Rejected):reader._quote_contract(info,info["primary"])
 
     def test_manual_read_only_repair_only_authenticated_paper_preview(self):
         broker=Mock(account="DU123",paper=True,manual_enabled=True)

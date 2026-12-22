@@ -13,6 +13,11 @@ class PaperReleaseGate(unittest.TestCase):
         with self.assertRaises(RuntimeError):check("owner/repo",sha,read)
         jobs.append({"name":"paper","conclusion":"success","steps":[{"name":"Fresh authenticated Paper browser acceptance (no order writes)","conclusion":"success"}]})
         self.assertTrue(check("owner/repo",sha,read))
+        run["event"]="push"
+        self.assertTrue(check("owner/repo",sha,read))
+        run["event"]="pull_request"
+        with self.assertRaises(RuntimeError):check("owner/repo",sha,read)
+        run["event"]="push"
         jobs[-1]["steps"][0]["conclusion"]="skipped"
         with self.assertRaises(RuntimeError):check("owner/repo",sha,read)
         run["head_sha"]="b"*40

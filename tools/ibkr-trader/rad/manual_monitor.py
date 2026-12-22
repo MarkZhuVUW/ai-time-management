@@ -1,0 +1,97 @@
+"""Conservative read-only reconciliation of attended manual orders.
+
+No broker dispatch, automatic retries, or inference from an absent order.
+The private journal retains durable idempotency fences across restarts.
+"""
+import re
+from .risk import Rejected, number
+
+TERMINAL={"Filled","Cancelled","Canceled","ApiCancelled","Rejected"}
+ACKNOWLEDGED={"Submitted","PreSubmitted","PendingCancel"}|TERMINAL
+MAX_TRACKED=200
+
+def verified_perm_id(value):
+    """IBKR Host order identifier (int64); zero and SDK unset are not IDs."""
+    if isinstance(value,bool) or not re.fullmatch(r"[1-9][0-9]{0,18}",str(value or "")):return None
+    return str(value) if int(value)<2**63-1 else None
+
+def unresolved(record):
+    return not record.get("terminal") or record.get("cancel_pending") is True
+
+def requires_monitor(record):
+    return unresolved(record) or bool(record.get("monitor_issue"))
+
+def _match(record, rows):
+    matches=[row for row in rows if row.get("ref")==record.get("ref") and row.get("observed") is not False]
+    if not matches:return None,"not_observed"
+    if len(matches)!=1:return None,"duplicate_reference"
+    row=matches[0]
+    recorded_perm=verified_perm_id(record.get("perm_id"))
+    broker_perm=verified_perm_id(row.get("perm_id"))
+    order_id=str(row.get("id",""))
+    if not order_id.isdigit() or (recorded_perm and recorded_perm!=broker_perm):
+        return None,"identity_mismatch"
+    if record.get("order_id") and order_id!=record["order_id"] and not (recorded_perm and recorded_perm==broker_perm):
+        return None,"identity_mismatch"
+    if order_id=="0" and (not broker_perm or row.get("status") not in TERMINAL):
+        return None,"identity_mismatch"
+    for key in ("side","currency","conid"):
+        if record.get(key) is not None and str(row.get(key))!=str(record[key]):
+            return None,"identity_mismatch"
+    try:
+        qty=number(row.get("quantity"))
+        if qty<=0 or (record.get("quantity") is not None and qty!=number(record["quantity"])):
+            return None,"quantity_mismatch"
+        filled=number(row.get("filled")) if row.get("filled_verified") is not False else None
+        previous=number(record.get("filled","0"))
+        if filled is not None and not previous<=filled<=qty:
+            return None,"fill_mismatch"
+        status=row.get("status")
+        if status not in ACKNOWLEDGED:return None,"status_unconfirmed"
+        if status=="Filled":
+            # Explicit Filled is authoritative even when completion was
+            # downloaded after reconnect and no orderStatus count survives.
+            if filled is not None and filled!=qty:return None,"fill_mismatch"
+            filled=qty
+        terminal=status in TERMINAL
+        updated={**record,"state":"accepted","order_id":order_id if order_id!="0" else record.get("order_id","0"),
+                 "status":status,"reconciled":True,"terminal":terminal,
+                 "filled":str(filled if filled is not None else previous),
+                 "filled_verified":filled is not None}
+        if broker_perm:updated["perm_id"]=broker_perm
+        if terminal:updated["cancel_pending"]=False
+        elif status=="PendingCancel":updated["cancel_pending"]=True
+        issue="cancel_pending" if updated.get("cancel_pending") else (
+            "terminal_fill_unverified" if terminal and filled is None else (
+            "fill_unverified" if filled is None else None))
+        return updated,issue
+    except (Rejected,TypeError,ValueError):
+        return None,"quantity_mismatch"
+
+def reconcile(records, rows):
+    """Return only changed journal rows plus an aggregate privacy-safe status."""
+    if not isinstance(rows,list) or any(not isinstance(row,dict) for row in rows):
+        raise Rejected("Order snapshot malformed")
+    active=[(key,r) for key,r in records.items() if requires_monitor(r)]
+    if len(active)>MAX_TRACKED:
+        return {},{"state":"attention","unresolved":len(active),"alerts":[{"code":"monitor_limit","count":len(active)}]}
+    changed={}; alerts={}; blocked=0
+    for key,record in active:
+        updated,issue=_match(record,rows)
+        if record.get("terminal") and updated is None and issue=="not_observed":
+            # Old terminal records may age out of the broker download; the
+            # cancellation is still confirmed, but its fill count is not.
+            updated=record
+            issue=record.get("monitor_issue") or "terminal_fill_unverified"
+            if issue!="terminal_fill_unverified":blocked+=1
+        elif record.get("terminal") and updated is not None and updated["status"]!=record["status"]:
+            updated={**record,"reconciled":False}
+            issue="terminal_conflict";blocked+=1
+        elif updated is None:
+            updated={**record,"reconciled":False}
+            blocked+=1
+        if issue:alerts[issue]=alerts.get(issue,0)+1
+        updated["monitor_issue"]=issue
+        if updated!=record:changed[key]=updated
+    return changed,{"state":"attention" if alerts else "verified","unresolved":blocked,
+                    "alerts":[{"code":code,"count":count} for code,count in sorted(alerts.items())]}

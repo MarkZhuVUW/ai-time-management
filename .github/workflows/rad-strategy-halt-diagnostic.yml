@@ -5,7 +5,7 @@ on:
       audit_kind:
         description: Read-only diagnostic scope
         type: choice
-        options: [strategies, history]
+        options: [strategies, history, manual_acceptance]
         default: strategies
       recipient_certificate:
         description: One-time diagnosis recipient certificate (base64 PEM, public only)
@@ -281,9 +281,44 @@ jobs:
               results.append(summary)
           print(json.dumps(results,separators=(",",":")))
           """
+          MANUAL_ACCEPTANCE = r"""
+          import json, os, pwd, re, time
+          from pathlib import Path
+          active=Path("/opt/rad-trader/current").resolve(strict=True).name
+          if re.fullmatch(r"[a-f0-9]{40}",active) is None:raise ValueError("Invalid deployed revision")
+          rad=pwd.getpwnam("rad-trader")
+          os.setgroups([])
+          os.setgid(rad.pw_gid)
+          os.setuid(rad.pw_uid)
+          root=Path("/var/lib/rad-trader")
+          def read(name):
+              p=root/name
+              if p.is_symlink() or not p.is_file() or p.stat().st_mode&0o077:
+                  return {}
+              data=json.loads(p.read_text())
+              if not isinstance(data,dict):raise ValueError("Invalid private receipt")
+              return data
+          resident=read("resident-session.json")
+          mode="none"
+          if resident.get("expires",0)>time.time():
+              account=resident.get("account","")
+              if re.fullmatch(r"(?:DU|DUR)[0-9]+",account):mode="paper_session"
+              elif re.fullmatch(r"U[0-9]+",account):mode="live_session"
+          receipt=read("live-dry-run.json")
+          result={"release":active,"resident_mode":mode,"status":"not_observed"}
+          if receipt.get("revision")==active:
+              for k in ("stage","outcome","code"):
+                  v=receipt.get(k)
+                  if not isinstance(v,str) or not re.fullmatch(r"[a-z0-9_]{1,64}",v):
+                      raise ValueError("Invalid dry-run category")
+                  result[k]=v
+              result["status"]="observed"
+          print(json.dumps(result,separators=(",",":")))
+          """
           kind=os.environ.get("AUDIT_KIND") or "strategies"
-          if kind not in {"strategies","history"}:raise ValueError("Unsupported diagnostic scope")
+          if kind not in {"strategies","history","manual_acceptance"}:raise ValueError("Unsupported diagnostic scope")
           if kind=="history":REMOTE=HISTORY
+          if kind=="manual_acceptance":REMOTE=MANUAL_ACCEPTANCE
           target, jump = private_target(os.environ["RAD_DEPLOY_HOST"], os.environ.get("RAD_DEPLOY_JUMP_HOST"))
           with tempfile.TemporaryDirectory() as folder:
               root = Path(folder)

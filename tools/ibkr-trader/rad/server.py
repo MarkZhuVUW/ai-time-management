@@ -198,6 +198,15 @@ class App:
                 self.manual_account=identity
             return self.manual_trade
 
+    def monitor_manual_background(self):
+        """Resident worker callback; no login, order writes or automatic replay."""
+        if self.manual_factory is None:return
+        if not self.history_account():
+            if self.manual_trade is not None:self.manual_trade.note_monitor_unavailable()
+            return
+        try:self.manual_service().background_monitor()
+        except Exception:event("manual_order_monitor",stage="resident",outcome="unavailable")
+
     def strategy_scope(self, target):
         if target.strategy_store is None:
             raise Rejected("策略服务尚未配置")
@@ -545,13 +554,12 @@ def handler(app):
                         return self.output(200,target.recent_trade_history())
                     if path == "/api/manual-order/orders":
                         service=target.manual_service()
-                        with service.lock:
-                            snapshot=service.broker.manual_snapshot()
-                        fields=("id","symbol","side","quantity","filled","price","type","currency","status")
+                        result=service.monitor()
+                        fields=("id","symbol","side","quantity","filled","filled_verified","price","type","currency","status","observed")
                         return self.output(200,{"orders":[{**{k:r[k] for k in fields if k in r},
-                                                       "cancellable":bool(r.get("active") and str(r.get("ref","")).startswith("rad-manual-"))}
-                                                      for r in snapshot["orders"]],
-                                                "paper":service.broker.paper})
+                                                       "cancellable":bool(r.get("active") and str(r.get("id","")).isdigit() and int(r["id"])>0 and not r.get("cancel_pending") and r.get("observed") is not False and re.fullmatch(r"rad-manual-[a-f0-9]{32}",str(r.get("ref",""))))}
+                                                      for r in result["orders"]],
+                                                "monitor":result["monitor"],"paper":result["paper"]})
                     if path == "/api/strategies":
                         scope=target.strategy_scope(target)
                         target.ensure_strategy_runner()
@@ -961,6 +969,12 @@ def main():
                 max_order_nzd=config.get("max_order_nzd","10000"),manual_enabled=manual_enabled))
         app.tenant_pool=ResidentPool(prepared,private/"resident-session.json") if config.get("resident_gateway") is True else TenantPool(prepared)
         if isinstance(app.tenant_pool,ResidentPool):
+            # Private release validation uses only an already verified Live
+            # resident. It never creates an owner session or a submit token.
+            if manual_enabled and RELEASE_ROOT.parent==Path("/opt/rad-trader/releases"):
+                from .live_dry_run import LiveDryRun
+                app.tenant_pool.live_dry_run=LiveDryRun(
+                    RELEASE_ROOT.name,private/"live-dry-run.json",time.time)
             # Separate random signing key, not derived from user password.
             keypath=private/"owner-device.key"
             try:
