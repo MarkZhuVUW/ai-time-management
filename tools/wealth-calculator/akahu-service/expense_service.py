@@ -493,6 +493,57 @@ def account_signature(accounts):
     return hashlib.sha256(json.dumps(sorted(stable,key=lambda a:a["_id"]),sort_keys=True).encode()).hexdigest()
 
 
+def loan_review_payload(accounts, transactions, year, month, mortgage_refs=()):
+    """Owner-only, narrow trace to audit repayment completeness without IDs."""
+    by_id = {a["_id"]:a for a in accounts}
+    aliases = {aid:f"A{i+1:02d}" for i,aid in enumerate(sorted(by_id))}
+    refs = {aid:{n for field in ("formatted_account","account_number") if (n:=account_number(a.get(field)))}
+            for aid,a in by_id.items()}
+    loans = {aid for aid,a in by_id.items() if is_loan_account(a)}
+    known_banks = {"westpac","anz","wise","amex","asb","bnz","kiwibank","tsb","hsbc"}
+    def bank(a):
+        key=provider_key(a)
+        return key if key in known_banks else "other"
+    counts = {aid:0 for aid in by_id}
+    result=[]
+    for t in transactions:
+        aid=t.get("_account")
+        if aid not in by_id:
+            raise FeedError("Unrecognized review account")
+        day=as_date(t.get("date"))
+        if day[:7]!=f"{year}-{month:02d}":
+            continue
+        counts[aid]+=1
+        description=safe_text(t.get("description"))
+        name=safe_text((t.get("merchant") or {}).get("name"))
+        category=safe_text((t.get("category") or {}).get("name"))
+        kind=safe_text(t.get("type")).upper()
+        meta=t.get("meta") or {}
+        other=account_number(meta.get("other_account"))
+        fields=(description,name,*(safe_text(meta.get(k)) for k in ("particulars","code","reference")))
+        targets={target for target,numbers in refs.items() if target!=aid and
+                 (other in numbers or any(reference_in_text(field,numbers) for field in fields))}
+        hint=" ".join((description,name,category))
+        loan_hint=bool(LOAN.search(hint) or FINANCING.search(hint) or kind=="LOAN" or targets&loans or
+                       other in mortgage_refs or any(reference_in_text(field,mortgage_refs) for field in fields))
+        # Include explicitly routed transfers in the implicated banks; their
+        # counterpart may be a loan drawdown or transfer to another own account.
+        relevant=aid in loans or loan_hint or (bank(by_id[aid]) in ("westpac","anz") and
+                  (kind=="TRANSFER" or bool(targets) or TRANSFER_HINT.search(hint)))
+        if relevant:
+            result.append({"date":day,"account":aliases[aid],"bank":bank(by_id[aid]),
+                           "loan":aid in loans,"targets":sorted(aliases[t] for t in targets),
+                           "kind":kind,"description":original_text(description),
+                           "category":original_text(category),"amount":float(money(t.get("amount"))),
+                           "currency":(by_id[aid].get("balance") or {}).get("currency") or by_id[aid].get("currency")})
+    return {"year":year,"month":month,
+            "accounts":[{"account":aliases[aid],"bank":bank(a),"name":original_text(safe_text(a.get("name"))),
+                         "type":safe_text(a.get("type")),"loan":aid in loans,
+                         "transactionAccess":"TRANSACTIONS" in (a.get("attributes") or []),
+                         "records":counts[aid]} for aid,a in sorted(by_id.items()) if aid in loans or bank(a) in ("westpac","anz")],
+            "rows":sorted(result,key=lambda r:(r["date"],r["account"],r["amount"]))}
+
+
 class History:
     """Private service-owned SQLite snapshots, outside the served site.
 
@@ -591,6 +642,18 @@ class Akahu:
         summary.update(year=year, fetchedAt=datetime.now(NZ).isoformat(timespec="seconds"))
         return summary
 
+    def loan_review(self,year,month):
+        begin = datetime(year,month,1,tzinfo=NZ)
+        end = datetime(year+int(month==12),1 if month==12 else month+1,1,tzinfo=NZ)
+        saved = self.history.read(year) if self.history else None
+        if saved and saved["cutoff"]>=end.date().isoformat():
+            accounts,transactions=saved["accounts"],saved["transactions"]
+        else:
+            accounts = self.get_accounts()
+            transactions = self.get_transactions(date_bounds(begin,end))
+        return loan_review_payload(accounts,transactions,year,month,getattr(self,"mortgage_refs",()))
+
+
     def archived_report(self, year, force=False):
         now = self.now()
         begin = datetime(year,1,1,tzinfo=NZ)-timedelta(days=3)
@@ -653,6 +716,11 @@ class Reports:
         self.client, self.ttl, self.clock = client, ttl, clock
         self.cache, self.lock = {}, threading.Lock()
 
+    def loan_review(self,year,month):
+        with self.lock:
+            return self.client.loan_review(year,month)
+
+
     def year(self, year, force=False):
         with self.lock:
             previous = self.cache.get(year)
@@ -701,9 +769,14 @@ def handler_for(reports, site, origin):
             query = parse_qs(u.query)
             values = query.get("year", [])
             now = datetime.now(NZ).year
-            if not set(query) <= {"year","refresh"} or len(values) != 1 or not re.fullmatch(r"\d{4}", values[0]) or not now - 15 <= int(values[0]) <= now or ("refresh" in query and query["refresh"] != ["1"]):
+            if not set(query) <= {"year","refresh","loan_review"} or len(values) != 1 or not re.fullmatch(r"\d{4}", values[0]) or not now - 15 <= int(values[0]) <= now or ("refresh" in query and query["refresh"] != ["1"]):
                 return self._json(400, {"error": "invalid year or refresh"})
+            review=query.get("loan_review")
+            if review is not None and ("refresh" in query or len(review)!=1 or not re.fullmatch(r"(?:[1-9]|1[0-2])",review[0])):
+                return self._json(400,{"error":"invalid loan review month"})
             try:
+                if review is not None:
+                    return self._json(200,reports.loan_review(int(values[0]),int(review[0])))
                 return self._json(200, reports.year(int(values[0]),force="refresh" in query))
             except (FeedError, ValueError, TypeError, AttributeError, sqlite3.Error):
                 return self._json(503, {"error": "交易数据暂不可用，请检查 Akahu 连接后重试"})

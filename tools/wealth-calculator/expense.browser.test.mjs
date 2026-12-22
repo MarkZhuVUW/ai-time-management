@@ -1,4 +1,5 @@
 import {test} from "node:test";
+import {testParameters} from "./test-fixtures.mjs";
 import assert from "node:assert/strict";
 import {createServer} from "node:http";
 import {readFile,mkdir} from "node:fs/promises";
@@ -43,14 +44,27 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
  try{
   const c=await browser.newContext(process.env.WEALTH_MOBILE==="1"?iphone:{});
   const p=await c.newPage();
+  const settingsKey="ai-time-management:wealth-calculator:parameters";
+  await c.addInitScript(({key,parameters})=>{if(!localStorage.getItem(key))localStorage.setItem(key,JSON.stringify({parameters,views:{currency:"USD",real:true}}));},{key:settingsKey,parameters:{...testParameters,currentAge:41,inflation:12}});
   await p.route("https://**/*",route=>route.abort());
   await p.goto("http://127.0.0.1:"+server.address().port+"/index.html");
   await p.locator("#startup").waitFor({state:"hidden"});
   const animation=p.locator(".pip-startup .pip-skip");
   if(await animation.isVisible())await animation.click();
   assert.deepEqual(await p.locator("nav.page-tabs a").allTextContents(),["年度资产构成","现金流","财务自由","参数修改"]);
+  // Simulation fixture intentionally starts with USD and real purchasing-power display.
+  assert.equal(await p.locator("#real").isChecked(),true);
+  assert.equal(await p.locator("#currency").inputValue(),"USD");
+  const simulatorSettings=await p.evaluate(key=>localStorage.getItem(key),settingsKey);
+  const fxKey="wealth-calculator:fx-reference-v1",simulatorFx=await p.evaluate(key=>localStorage.getItem(key),fxKey);
+  await p.route("https://api.frankfurter.dev/**",route=>route.fulfill({headers:{"access-control-allow-origin":"*"},json:[["AUD",.8],["CNY",4],["USD",.5]].map(([quote,rate])=>({date:"2026-01-01",base:"NZD",quote,rate}))}));
   await p.getByRole("link",{name:"现金流"}).click();
   await p.locator("#expenseReport").waitFor({state:"visible"});
+  assert.equal(await p.locator("#expenseReal").count(),0);
+  assert.equal(await p.locator("#expenseCurrency").inputValue(),"NZD");
+  await p.locator("#fxStatus").filter({hasText:"ECB"}).waitFor();
+  await p.locator("#themeToggle").click();
+  assert.match(await p.locator(".expense-nominal").innerText(),/不作通胀调整/);
   await p.locator("#expenseAll").click();
   assert.match(await p.locator("#expenseAnnual").textContent(),/45.00/);
   assert.equal(await p.locator(".expense-category").count(),3);
@@ -112,7 +126,14 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
   assert.equal(await p.locator(".expense-transaction").count(),2);
   assert.equal(await p.locator(".expense-transaction script").count(),0);
   assert.ok((await p.locator(".expense-transaction").allTextContents()).join("").includes("Mock shop <script>"));
+  assert.match(await p.locator(".expense-transaction").filter({hasText:"Mock shop"}).locator("b").innerText(),/NZD\s+30\.00/);
+  assert.match(await p.locator(".expense-transaction").filter({hasText:"Mock refund"}).locator("b").innerText(),/NZD\s+5\.00/);
+  await p.locator("#expenseCurrency").selectOption("AUD");
+  assert.match(await p.locator("#expenseMonthTotal").textContent(),/20\.00/);
+  assert.match(await p.locator(".expense-transaction").filter({hasText:"Mock shop"}).innerText(),/NZD 30\.00/);
   await p.locator("#expenseCurrency").selectOption("NZD");
+  assert.equal(await p.evaluate(key=>localStorage.getItem(key),settingsKey),simulatorSettings);
+  assert.equal(await p.evaluate(key=>localStorage.getItem(key),fxKey),simulatorFx);
   assert.match(await p.locator("#expenseMonthTotal").textContent(),/25.00/);
   assert.match(await p.locator("#cardSpendTotal").innerText(),/1月.*25.00/);
   const wide=await p.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+2);assert.equal(wide,true);
@@ -126,12 +147,25 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
   await p.locator("#expenseYear").selectOption(String(oldYear));
   await p.locator("#expensePeriod").filter({hasText:String(oldYear)}).waitFor({state:"visible"});
   assert.match(await p.locator("#expenseStatus").innerText(),/历史存档/);
+  await p.locator("#expenseAll").click();
+  assert.match(await p.locator("#expenseAnnual").innerText(),/45\.00/);
+  assert.deepEqual((await p.locator(".flow-kpis strong").allTextContents()).map(value=>Number(value.replace(/[^0-9.]/g,""))),[1150,345,805]);
   assert.ok(requests>=2);
   fail=true;await p.locator("#expenseRefresh").click();
   await p.locator("#expenseStatus").filter({hasText:"暂不可用"}).waitFor();
   assert.equal(await p.locator("#expenseReport").isVisible(),false);assert.equal(forced,true);
   await p.locator('nav a[href="./index.html"]').click();await p.locator("#startup").waitFor({state:"hidden"});
-  assert.equal(await p.locator("#currency").inputValue(),"NZD");
+  assert.equal(await p.locator("#currency").inputValue(),"USD");
+  assert.equal(await p.locator("#real").isChecked(),true);
+  await p.unroute("https://api.frankfurter.dev/**");fail=false;
   await p.evaluate(()=>{location.hash="cash"});await p.waitForURL(u=>u.pathname.endsWith("/expenses.html"));
+  await p.locator("#expenseReport").waitFor({state:"visible"});
+  await p.locator("#fxStatus").filter({hasText:"参考汇率暂不可用"}).waitFor();
+  assert.equal(await p.locator("#expenseCurrency").inputValue(),"NZD");
+  await p.locator("#expenseAll").click();
+  assert.match(await p.locator("#expenseAnnual").innerText(),/45\.00/);
+  await p.locator("#expenseCurrency").selectOption("AUD");
+  assert.equal(await p.locator("#expenseAnnual").innerText(),"—");
+  assert.match(await p.locator("#expenseStatus").innerText(),/缺失汇率/);
  }finally{await browser.close();await new Promise(r=>server.close(r));}
 });

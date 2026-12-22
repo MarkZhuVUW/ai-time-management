@@ -7,7 +7,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from http.server import ThreadingHTTPServer
-from expense_service import Akahu, Reports, FeedError, NZ, date_range, normalized_expenses, handler_for, configured_refs
+from expense_service import Akahu, Reports, FeedError, NZ, date_range, normalized_expenses, handler_for, configured_refs, loan_review_payload
 
 YEAR = 2026
 def account(id_, currency="NZD", **kwargs):
@@ -79,6 +79,28 @@ class HistoryTests(unittest.TestCase):
             Reports(self.client(),ttl=0).year(2025,force=True)
         self.assertEqual(Reports(self.client(),ttl=0).year(2025)["items"],first["items"])
 
+    def test_loan_review_only_scoped_month_no_ids_or_unrelated_purchases(self):
+        self.accounts=[account("secret-cash",formatted_account="12-4567-1234567-00",
+                              connection={"name":"Westpac"},name="Example cash"),
+                       account("secret-loan",formatted_account="12-4567-1234567-01",
+                              connection={"name":"Westpac"},type="LOAN",name="Example Loan")]
+        self.transactions=[
+            txn("hidden-id","secret-cash",-120,type="TRANSFER",description="To 12-4567-1234567-01",date="2026-09-18T12:00:00+12:00"),
+            txn("hidden-mirror","secret-loan",120,type="TRANSFER",description="Loan payment",date="2026-09-18T12:00:00+12:00"),
+            txn("hidden-store","secret-cash",-5,description="Not relevant",date="2026-09-19T12:00:00+12:00"),
+            txn("hidden-prev","secret-loan",200,date="2026-08-19T12:00:00+12:00")]
+        Reports(self.client(),ttl=0).year(2026)
+        self.calls.clear()
+        result=Reports(self.client()).loan_review(2026,9)
+        self.assertEqual(self.calls,[])
+        self.assertEqual(len(result["rows"]),2)
+        self.assertEqual({r["amount"] for r in result["rows"]},{-120,120})
+        self.assertEqual(len(result["accounts"]),2)
+        payload=json.dumps(result)
+        for forbidden in ("secret-cash","secret-loan","hidden-id","hidden-mirror","12-4567-1234567-01","Not relevant"):
+            self.assertNotIn(forbidden,payload)
+
+
     def test_historical_http_remains_private_and_store_not_served(self):
         reports=Reports(self.client(),ttl=0)
         reports.year(2025)
@@ -94,7 +116,14 @@ class HistoryTests(unittest.TestCase):
                 self.assertIn("no-store",response.headers["Cache-Control"])
                 self.assertNotIn("_account",json.dumps(payload))
             self.assertEqual(self.calls,[])
-            for path,headers,expected in [("/history.sqlite3",{},404),("/../history.sqlite3",{},404),
+            with urlopen(base+"/api/expenses?year=2025&loan_review=7") as response:
+                review=json.load(response)
+                self.assertEqual(review["month"],7)
+                self.assertIn("no-store",response.headers["Cache-Control"])
+            self.assertEqual(self.calls,[])
+            for path,headers,expected in [("/api/expenses?year=2025&loan_review=13",{},400),
+                    ("/api/expenses?year=2025&loan_review=7",{"Sec-Fetch-Site":"cross-site"},403),
+                    ("/history.sqlite3",{},404),("/../history.sqlite3",{},404),
                     ("/api/expenses?year=2025",{"Sec-Fetch-Site":"cross-site"},403)]:
                 with self.assertRaises(HTTPError) as failure:
                     urlopen(Request(base+path,headers=headers))

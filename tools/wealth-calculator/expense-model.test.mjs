@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {summarizeExpenses,groupExpenses} from "./site/expense-model.mjs";
+import {summarizeExpenses,groupExpenses,parseExpenseFx,expenseRates} from "./site/expense-model.mjs";
 const settings={fx:1.25,rmbfx:4,usdfx:.5,inflation:3};
 const source={year:2025,firstDate:"2025-03-01",items:[
  {date:"2025-03-01",category:"Food",merchant:"Mock shop",amount:50,currency:"NZD"},
@@ -14,7 +14,32 @@ test("actual year, FX, category net refunds and missing months reconcile",()=>{
  assert.equal(x.months[0].known,false);assert.equal(x.months[3].known,true);
  assert.deepEqual(groupExpenses(x.rows).map(g=>[g.name,g.total]),[["Travel",41],["Food",40]]);
  const r=summarizeExpenses(source,settings,{currency:"RMB",real:false},today);assert.equal(r.total,324);
- assert.ok(Math.abs(summarizeExpenses(source,settings,{currency:"NZD",real:true},today).total-(40*1.03+41*1.03**.25))<1e-9);
+  assert.equal(summarizeExpenses(source,settings,{currency:"NZD",real:true},today).total,81);
+ assert.equal(summarizeExpenses(source,{...settings,inflation:25},{currency:"RMB",real:true},today).total,324);
+});
+test("cashflow accepts only coherent positive NZD market reference rates",()=>{
+ const rows=[["AUD",.81234],["USD",.51234],["CNY",4.01234]].map(([quote,rate])=>({date:"2025-03-01",base:"NZD",quote,rate}));
+ const quote=parseExpenseFx(rows),rates=expenseRates(quote);
+ assert.equal(quote.date,"2025-03-01");assert.ok(Math.abs(rates.AUD-.81234)<1e-12);
+ assert.equal(rates.USD,.51234);assert.equal(rates.RMB,4.01234);assert.equal(rates.NZD,1);
+ assert.throws(()=>parseExpenseFx(rows.slice(0,2)));assert.throws(()=>parseExpenseFx([...rows,rows[0]]));
+ assert.throws(()=>parseExpenseFx([{...rows[0],rate:0},...rows.slice(1)]));
+ assert.throws(()=>parseExpenseFx([{...rows[0],date:"2025-04-01"},...rows.slice(1)]));
+});
+test("actual native transactions never use FX or simulated inflation, including CNY/RMB aliases",()=>{
+ const items=[
+  {date:"2025-03-01",category:"Food",merchant:"Native NZ bill",amount:123.45,currency:"NZD"},
+  {date:"2025-03-02",category:"Food",merchant:"Native AU bill",amount:345.67,currency:"AUD"},
+  {date:"2025-03-03",category:"Food",merchant:"Native CN bill",amount:567.89,currency:"CNY"},
+  {date:"2025-03-04",category:"Food",merchant:"Native US bill",amount:90.12,currency:"USD"}
+ ];
+ const report={year:2025,firstDate:"2025-03-01",items};
+ const ratesMissing={fx:null,rmbfx:null,usdfx:null,inflation:50};
+ for(const [currency,amount] of [["NZD",123.45],["AUD",345.67],["RMB",567.89],["CNY",567.89],["USD",90.12]]){
+  const x=summarizeExpenses(report,ratesMissing,{currency,real:true},"2045-03-01");
+  assert.equal(x.missingFx,3);assert.equal(x.rows.length,1);
+  assert.equal(x.rows[0].displayAmount,amount);assert.equal(x.total,amount);
+ }
 });
 test("no transactions, unknown exchange, invalid data and future months are not invented",()=>{
  const empty=summarizeExpenses({year:2026,items:[],firstDate:null},settings,{currency:"NZD"},today);
@@ -37,6 +62,8 @@ test("cash-flow ring uses net broad categories, period, FX and investment withdr
  const march=summarizeCashFlows(input,settings,{currency:"NZD",real:false},3,today);
  assert.equal(march.income,1250);assert.equal(march.outflow,335);assert.equal(march.net,915);assert.equal(march.unresolved[0].value,40);
  assert.equal(march.groups.find(g=>g.key==="invest").value,250);
+ assert.deepEqual(summarizeCashFlows(input,{...settings,inflation:99},{currency:"NZD",real:true},3,"2045-03-01"),march);
+ assert.equal(summarizeCashFlows(input,{fx:null,rmbfx:null,usdfx:null,inflation:99},{currency:"AUD",real:true},3,today).outflow,200);
  assert.equal(march.groups.find(g=>g.key==="spend").value,85);
  const april=summarizeCashFlows(input,settings,{currency:"NZD"},4,today);
  assert.equal(april.net,10);assert.equal(april.groups[0].label,"消费净退款");

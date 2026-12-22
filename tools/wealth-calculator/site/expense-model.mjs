@@ -4,16 +4,33 @@ export const nzToday=()=>{
  return p.year+"-"+p.month+"-"+p.day;
 };
 const rates=p=>({NZD:1,AUD:Number.isFinite(p.fx)&&p.fx>0?1/p.fx:null,RMB:Number.isFinite(p.rmbfx)&&p.rmbfx>0?p.rmbfx:null,USD:Number.isFinite(p.usdfx)&&p.usdfx>0?p.usdfx:null});
+// Independent NZD market reference; never import or update simulator settings.
+export const expenseFxEndpoint="https://api.frankfurter.dev/v2/rates?base=NZD&quotes=AUD,CNY,USD&providers=ecb";
+export const expenseRates=rates;
+export function parseExpenseFx(rows){
+ if(!Array.isArray(rows))throw Error("Invalid FX response");
+ const quotes={};
+ for(const currency of ["AUD","CNY","USD"]){
+  const matching=rows.filter(x=>x?.base==="NZD"&&x?.quote===currency);
+  if(matching.length!==1||!Number.isFinite(matching[0].rate)||matching[0].rate<=0)throw Error("Invalid FX rate");
+  quotes[currency]=matching[0];
+ }
+ const date=quotes.AUD.date;
+ if(typeof date!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(date)||!Number.isFinite(Date.parse(date))||Object.values(quotes).some(q=>q.date!==date))throw Error("Invalid FX date");
+ const fx=1/quotes.AUD.rate;
+ if(!Number.isFinite(fx)||fx<=0)throw Error("Invalid FX reciprocal");
+ return {date,fx,rmbfx:quotes.CNY.rate,usdfx:quotes.USD.rate};
+}
 const isExcluded=row=>String(row.category??"").includes("已剔除");
 export const isSpendingCategory=category=>category!=="投资"&&!String(category??"").includes("已剔除");
-const monthSerial=d=>Number(d.slice(0,4))*12+Number(d.slice(5,7))-1;
-function conversion(row,p,views,today){
- const rate=rates(p),from=row.currency==="CNY"?"RMB":row.currency;
- const source=rate[from],target=rate[views.currency];
+// Actual bills are posted nominal amounts, independent of projected purchasing power.
+function conversion(row,p,views){
+ const rate=rates(p),from=row.currency==="CNY"?"RMB":row.currency,to=views.currency==="CNY"?"RMB":views.currency;
+ if(!Object.hasOwn(rate,from)||!Object.hasOwn(rate,to))return null;
+ if(from===to)return row.amount; // Native currency requires neither CPI nor an exchange rate.
+ const source=rate[from],target=rate[to];
  if(!(source>0&&target>0))return null;
- const inflation=Number.isFinite(p.inflation)?p.inflation:2;
- const elapsed=Math.max(0,monthSerial(today)-monthSerial(row.date))/12;
- return row.amount*target/source*(views.real?Math.pow(1+inflation/100,elapsed):1);
+ return row.amount*target/source;
 }
 export function summarizeExpenses(report,p,views,today=nzToday()){
  if(!report||!Array.isArray(report.items)||!Number.isInteger(report.year))throw Error("Invalid report");
@@ -22,7 +39,7 @@ export function summarizeExpenses(report,p,views,today=nzToday()){
  for(const row of report.items){
   if(!row||typeof row.category!=="string"||typeof row.merchant!=="string"||typeof row.date!=="string"||!/^\d{4}-(0[1-9]|1[0-2])-\d{2}$/.test(row.date)||Number(row.date.slice(0,4))!==report.year||!Number.isFinite(row.amount))throw Error("Invalid transaction");
   if(isExcluded(row))continue; // Excluded transfers/refinance are not spending details.
-  const amount=conversion(row,p,views,today);
+  const amount=conversion(row,p,views);
   if(amount===null){missingFx++;continue;}
   const m=months[Number(row.date.slice(5,7))-1];m.rows.push({...row,displayAmount:amount});
   // Broker investments are displayed separately, not part of spending totals.
@@ -64,7 +81,7 @@ export function summarizeCashFlows(report,p,views,month=null,today=nzToday()){
   if(cashKinds[row.category][1]==="in"&&row.amount<0)throw Error("Invalid cash inflow");
   if(month!==null&&Number(row.date.slice(5,7))!==month)continue;
   records++;
-  const amount=conversion(row,p,views,today);
+  const amount=conversion(row,p,views);
   if(amount===null){missingFx++;continue;}
   totals.set(row.category,(totals.get(row.category)??0)+amount);
  }

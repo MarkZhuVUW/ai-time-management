@@ -1,27 +1,35 @@
-import {connectFx} from "./fx.mjs";
-import {loadSettings,storeSettings,normalizeViews,storageKey} from "./parameters.mjs";
-import {nzToday,summarizeExpenses,filterExpenseDetails,summarizeCashFlows,summarizeCardSpend,isSpendingCategory} from "./expense-model.mjs";
+import {nzToday,summarizeExpenses,filterExpenseDetails,summarizeCashFlows,summarizeCardSpend,isSpendingCategory,expenseFxEndpoint,parseExpenseFx,expenseRates} from "./expense-model.mjs";
 import {arc,pie} from "./d3-charts.mjs";
 import {scrubPlot} from "./chart-interaction.mjs";
 
 const $=id=>document.getElementById(id),today=nzToday(),thisYear=Number(today.slice(0,4));
 const create=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==null)n.textContent=text;if(cls)n.className=cls;return n;};
-let settings=loadSettings(),report=null,month=null,request=null,detailRows=[];
-const money=v=>new Intl.NumberFormat("zh-CN",{style:"currency",currency:settings.views.currency==="RMB"?"CNY":settings.views.currency,currencyDisplay:"code",minimumFractionDigits:2,maximumFractionDigits:2}).format(v);
+let currency="NZD",reference={},report=null,month=null,request=null,detailRows=[];
+const money=v=>new Intl.NumberFormat("zh-CN",{style:"currency",currency:currency==="RMB"?"CNY":currency,currencyDisplay:"code",minimumFractionDigits:2,maximumFractionDigits:2}).format(v);
 for(let y=thisYear;y>=thisYear-2;y--)$("expenseYear").append(new Option(String(y),String(y)));
-function reload(){
- settings=loadSettings();$("expenseCurrency").value=settings.views.currency;$("expenseReal").checked=settings.views.real;
- $("expenseInflationLabel").textContent="以今天购买力显示（"+(settings.parameters.inflation??2)+"% 通胀）";
- render();
+$("expenseCurrency").value=currency;
+$("expenseCurrency").addEventListener("change",e=>{currency=e.target.value;render();});
+// Only public market prices are fetched; no bank records or simulator parameters are sent.
+async function readReferenceFx(){
+ const status=$("fxStatus"),fmt=new Intl.NumberFormat("en-NZ",{minimumFractionDigits:2,maximumFractionDigits:4});
+ const paint=()=>{const rates=expenseRates(reference);for(const [code,rate] of Object.entries(rates))document.querySelector('[data-fx-rate="'+code+'"]').textContent=rate==null?"—":fmt.format(rate);};
+ paint();status.textContent="正在读取参考汇率…";
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),6000);
+ try{
+  const response=await fetch(expenseFxEndpoint,{signal:controller.signal,cache:"no-store",credentials:"omit",referrerPolicy:"no-referrer"});
+  if(!response.ok)throw Error("FX unavailable");
+  reference=parseExpenseFx(await response.json());paint();status.textContent="ECB · "+reference.date;render();
+ }catch{status.textContent="参考汇率暂不可用；仍可查原币账单。";}finally{clearTimeout(timer);}
 }
-function updateViews(key,value){
- settings.views=normalizeViews({[key]:value},settings.parameters,settings.views);storeSettings(settings);reload();
+// The theme is local to this page; it must not alter shared simulator preferences.
+let themeMode="system";const systemTheme=matchMedia("(prefers-color-scheme: dark)");
+function renderTheme(){
+ document.documentElement.dataset.theme=themeMode==="system"?(systemTheme.matches?"dark":"light"):themeMode;
+ $("themeToggle").textContent={system:"◐ 跟随系统",light:"☀ 浅色",dark:"☾ 深色"}[themeMode];
 }
-$("expenseCurrency").addEventListener("change",e=>updateViews("currency",e.target.value));
-$("expenseReal").addEventListener("change",e=>updateViews("real",e.target.checked));
-window.addEventListener("storage",e=>{if(e.key===storageKey||e.key===null)reload();});
-window.addEventListener("pageshow",e=>{if(e.persisted)reload();});
-window.addEventListener("wealth-theme-change",e=>{settings.views=normalizeViews({theme:e.detail},settings.parameters,settings.views);storeSettings(settings);});
+$("themeToggle").addEventListener("click",()=>{themeMode={system:"light",light:"dark",dark:"system"}[themeMode];renderTheme();});
+systemTheme.addEventListener("change",renderTheme);
+renderTheme();
 $("expenseAll").addEventListener("click",()=>{month=null;render();$("expenseAll").focus();});
 $("expenseYear").addEventListener("change",()=>{month=null;load();});
 $("expenseRefresh").addEventListener("click",()=>load(true));
@@ -35,14 +43,14 @@ function detail(group,denominator){
   const bank={westpac:"Westpac",anz:"ANZ",wise:"Wise",amex:"Amex",asb:"ASB",bnz:"BNZ",kiwibank:"Kiwibank",tsb:"TSB",hsbc:"HSBC"}[item.sourceBank];
   if(bank)date.textContent+=" · "+bank;
   if(item.loanEvidence&&item.category==="房贷及贷款还款")date.textContent+=" · "+({loan_reference:"已核对贷款编号",linked_loan:"已连接贷款账户",explicit_loan:"原账单明确标注还贷"}[item.loanEvidence]??"");
-  row.append(name,date,amount);if(item.currency!==(settings.views.currency==="RMB"?"CNY":settings.views.currency))date.textContent+=" · "+item.currency+" "+item.amount.toFixed(2);d.append(row);
+  row.append(name,date,amount);if(item.currency!==(currency==="RMB"?"CNY":currency))date.textContent+=" · "+item.currency+" "+item.amount.toFixed(2);d.append(row);
  }});
  return d;
 }
 function renderCashFlow(){
  const target=$("cashFlowPie");target.replaceChildren();
  $("cashFlowPeriod").textContent=report.year+"年"+(month===null?"全年":month+"月");
- let flows;try{flows=summarizeCashFlows(report,settings.parameters,settings.views,month,today)}catch{flows=null;}
+ let flows;try{flows=summarizeCashFlows(report,reference,{currency},month,today)}catch{flows=null;}
  if(!flows){target.append(create("p","现金流明细暂不可用，请刷新。","muted"));return;}
  if(flows.missingFx)target.append(create("p","⚠ 有部分现金流缺失汇率，以下为可换算金额。","muted"));
  if(flows.unresolved.length){
@@ -63,7 +71,7 @@ function renderCashFlow(){
  const segments=parts.map((part,i)=>'<path class="segment" d="'+arc().innerRadius(49.5).outerRadius(70.5)(part)+'" transform="translate(80 80)" fill="'+groups[i].color+'"/>').join("");
  const svg='<svg viewBox="0 0 160 160">'+segments+'<text x="80" y="77" text-anchor="middle" fill="var(--muted)" font-size="10">现金流</text><text x="80" y="92" text-anchor="middle" fill="var(--ink)" font-size="12" font-weight="700">'+groups.length+' 类</text></svg>';
  const points=parts.map((part,i)=>[part.startAngle/(2*Math.PI),groups[i].label,[["方向",groups[i].direction==="in"?"流入":"流出"],["金额",money(groups[i].value)],["占比",(100*groups[i].value/total).toFixed(1)+"%"]]]);
- graph.innerHTML=scrubPlot("现金流分布",settings.views.currency,svg,points,{axis:"ring",colors:groups.map(g=>g.color)});
+ graph.innerHTML=scrubPlot("现金流分布",currency,svg,points,{axis:"ring",colors:groups.map(g=>g.color)});
  layout.append(graph);
  const legend=create("div",null,"cash-flow-legend");
  for(const [direction,label] of [["in","流入"],["out","流出"]]){
@@ -125,7 +133,7 @@ function renderCardSpend(rows){
 }
 function render(){
  if(!report)return;
- let summary;try{summary=summarizeExpenses(report,settings.parameters,settings.views,today)}catch{$("expenseReport").hidden=true;$("expenseStatus").textContent="交易数据格式异常，无法安全显示。";return;}
+ let summary;try{summary=summarizeExpenses(report,reference,{currency},today)}catch{$("expenseReport").hidden=true;$("expenseStatus").textContent="交易数据格式异常，无法安全显示。";return;}
  const displayed=month===null?summary.rows:summary.months[month-1].rows;
  detailRows=displayed;
  const total=month===null?summary.total:summary.months[month-1].total, active=month===null?null:summary.months[month-1];
@@ -178,4 +186,4 @@ async function load(force=false){
  }catch(error){if(request===controller)$("expenseStatus").textContent=controller.signal.aborted?"读取超时，请重试。":error.message;}
  finally{clearTimeout(timer);if(request===controller){request=null;$("expenseRefresh").disabled=false;}}
 }
-reload();connectFx(reload);load();
+readReferenceFx();load();

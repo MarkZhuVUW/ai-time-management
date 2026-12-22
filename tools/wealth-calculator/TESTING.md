@@ -136,3 +136,5 @@ Synthetic SQLite tests verify restart persistence, bounded current-month retriev
 ### Compact cashflow and Financial Freedom layout
 
 Browser regressions cover historical/current freshness, disclosure controls, responsive monthly chart and credit-card breakdown, keyboard interaction, filter/sort and shared Financial Freedom chart-card styling. Preserve accessible cash flow totals, route comparisons, and funding warnings.
+
+Actual cashflow isolation regressions verify nominal native amounts, independent reference FX/display currency, unchanged simulator settings and the private month-scoped loan ledger review without raw account identities.
