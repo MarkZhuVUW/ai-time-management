@@ -87,20 +87,23 @@ def configured_rents(value):
             raise ValueError()
         rules=[]
         for rule in raw:
-            if set(rule)-{"bank","currency","payer","from","bond"}:
+            if set(rule)-{"bank","currency","payer","from","bond","category"}:
                 raise ValueError()
             bank,currency,payer,start=(rule[k] for k in ("bank","currency","payer","from"))
             if not re.fullmatch(r"[a-z]{2,20}",bank) or currency not in CURRENCIES or not isinstance(payer,str) or not re.fullmatch(r"[0-9a-f]{64}",payer):
                 raise ValueError()
             if datetime.fromisoformat(start).date().isoformat()!=start:
                 raise ValueError()
+            kind=rule.get("category","rent")
+            if kind not in {"rent","salary","transfer_in"}: raise ValueError()
             bond=rule.get("bond")
             if bond is not None:
+                if kind!="rent": raise ValueError()
                 if set(bond)!={"date","total","amount"} or datetime.fromisoformat(bond["date"]).date().isoformat()!=bond["date"] or bond["date"]<start:
                     raise ValueError()
                 bond=(bond["date"],money(bond["total"]),money(bond["amount"]))
                 if not 0<bond[2]<=bond[1]: raise ValueError()
-            rules.append((bank,currency,payer,start,bond))
+            rules.append((bank,currency,payer,start,bond,kind))
         if len({r[:3] for r in rules})!=len(rules):
             raise ValueError()
         return tuple(rules)
@@ -541,9 +544,9 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=(), rent_rul
         if r["rent_rule"]:
             # Exact verified external payer + no linked-account target takes
             # priority over a bank's generic TRANSFER type/category.
-            r["ordinary"]=True
+            r["ordinary"]=r["rent_rule"][5]!="transfer_in"
             r["internal"]=False
-            r["transfer"]=False
+            r["transfer"]=not r["ordinary"]
     matched_internal = reconcile_transfers(records)
     merchant_refunds = card_merchant_refunds(records, ids)
     positives = {}
@@ -642,7 +645,9 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=(), rent_rul
             rule=r["rent_rule"]
             if rule and r["amount"]>0 and not refund and category in ("rent","other_in","bond_in"):
                 bond=rule[4]
-                if bond and (r["day"],r["amount"])==bond[:2]:
+                if rule[5]=="salary":
+                    parts=[("salary",r["amount"])]
+                elif bond and (r["day"],r["amount"])==bond[:2]:
                     # Ambiguous duplicate matching must not invent rent/bond splits.
                     if bond_candidates.get(rule)==1:
                         parts=[("rent",r["amount"]-bond[2]),("bond_in",bond[2])]

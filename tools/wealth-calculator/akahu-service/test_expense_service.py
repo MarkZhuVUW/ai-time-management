@@ -708,3 +708,15 @@ class IncomeDetailTests(unittest.TestCase):
         for row in report["cashFlows"]:values[row["category"]]=values.get(row["category"],0)+row["amount"]
         self.assertEqual(values,{"rent":155,"bond_in":300,"other_in":50,"recurring_in":338})
         self.assertEqual(sum(x["amount"] for x in report["incomeItems"]),sum(values.values()))
+
+    def test_private_salary_and_self_transfer_labels_are_not_rent(self):
+        a=[account("cash",connection={"name":"Example Bank"})]
+        def rule(payer,category):return {"bank":"example bank".replace(" ",""),"currency":"NZD","payer":hashlib.sha256(payer.casefold().encode()).hexdigest(),"from":"2026-01-01","category":category}
+        # Use a recognized institution key in the rule.
+        a=[account("cash",connection={"name":"ANZ"})]
+        rules=[{**rule("Mock employer","salary"),"bank":"anz"},{**rule("Mock owner","transfer_in"),"bank":"anz"}]
+        ts=[txn("employer","cash",320,description="Mock employer",type="CREDIT"),
+            txn("owner","cash",800,description="Mock owner",type="CREDIT")]
+        result=normalized_expenses(a,ts,2026,rent_rules=configured_rents(base64.b64encode(json.dumps(rules).encode()).decode()))
+        self.assertEqual({r["category"]:r["amount"] for r in result["cashFlows"]},{"salary":320,"transfer_in":800})
+        self.assertEqual([r["category"] for r in result["incomeItems"]],["salary"])
