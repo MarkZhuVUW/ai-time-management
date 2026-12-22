@@ -163,7 +163,7 @@ def run():
                     expect(page.locator("#profit")).to_have_text("NZ$ 60.00")
                     expect(page.locator("#profit-return")).to_have_text("+30.00%")
                     expect(page.locator("#daily-pnl-amount")).to_have_text("NZ$ +40.00")
-                    expect(page.locator("#daily-pnl-return")).to_have_text("+18.18%")
+                    expect(page.locator("#daily-pnl-return")).to_have_text("+20.00%") # 40 / 200 cumulative net deposits
                     page.locator("#chart").press("ArrowRight")
                     page.locator("#chart").press("ArrowRight")
                     expect(page.locator("#chart-tooltip")).to_contain_text("2026-01-04 · Portfolio 30.00%")
@@ -175,7 +175,7 @@ def run():
                     broker.nav="242"
                     expect(page.locator('[data-date="2026-01-04"] .pnl-cell-return')).to_have_text("+10.00%",timeout=10000)
                     page.locator('[data-page="overview"]').click()
-                    expect(page.locator("#daily-pnl-return")).to_have_text("+10.00%")
+                    expect(page.locator("#daily-pnl-return")).to_have_text("+11.00%") # 22 / 200 cumulative net deposits
                     expect(page.locator("#profit-return")).to_have_text("+21.00%")
                     broker.estimate=None;broker.nav="250"
                     expect(page.locator("#nav")).to_have_text("250.00",timeout=10000)
@@ -290,7 +290,7 @@ def run():
                     expect(page.locator("#trades")).to_have_count(0)
                     expect(page.locator("#profit")).to_have_text("NZ$ 35.00")
                     expect(page.locator("#daily-pnl-amount")).to_have_text("NZ$ +15.00")
-                    expect(page.locator("#daily-pnl-return")).to_have_text("+6.00%")
+                    expect(page.locator("#daily-pnl-return")).to_have_text("+6.52%") # 15 / 230 confirmed net deposits
                     expect(page.locator("#daily-pnl-detail")).to_contain_text("Confirmed 2026-01-04")
                     expect(page.locator("#profit-detail")).to_contain_text("Net Deposits & Withdrawals NZ$ 230.00")
                     expect(page.locator("#profit-detail")).not_to_contain_text("Intraday (cash flows pending)")
