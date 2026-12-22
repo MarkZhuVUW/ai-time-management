@@ -100,7 +100,12 @@ jobs:
       # Browser and native UI integration follow the low-cost gates.
       - name: Install integrity-pinned official noVNC library for browser verification
         run: python deploy/install_novnc.py --target "${{ runner.temp }}/rad-novnc"
-      - run: python -m playwright install --with-deps chromium webkit
+      - name: Install Chromium and WebKit system dependencies
+        timeout-minutes: 8
+        run: python -m playwright install-deps chromium webkit
+      - name: Install both Playwright browser binaries
+        timeout-minutes: 8
+        run: python -m playwright install chromium webkit
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin

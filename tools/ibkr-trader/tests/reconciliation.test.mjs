@@ -86,3 +86,16 @@ test('no FX field means unavailable, zero-valued verified FX remains zero',()=>{
  assert.equal(reconcilePnl(0,stock,[]).fx,null);
  assert.equal(reconcilePnl(0,stock,[{date:'2026-01-01',components:{mtm:'0',fx_translation:'0'}}]).fx,0);
 });
+
+test('cash-only archive before first stock purchase contributes verified FX, not missing stock profit',()=>{
+ const dates=['2023-01-02','2024-01-02','2025-01-02'];
+ const ranked=rankPnl([
+  {date:dates[0],rows:[{conid:'fx:USD',symbol:'FX cash MTM USD',amount:'1000'}]},
+  {date:dates[1],rows:[{conid:'fx:USD',symbol:'FX cash MTM USD',amount:'-200'}]},
+  {date:dates[2],rows:[{conid:'1',symbol:'SYNTH',amount:'500'},{conid:'fx:USD',symbol:'FX cash MTM USD',amount:'100'}]}
+ ]);
+ assert.equal(ranked.days.length,3);
+ const rec=reconcilePnl(1425,ranked,[{date:dates[2],components:{mtm:'600',fees:'25'}}]);
+ assert.equal(rec.stockNet,500);assert.equal(rec.fxCash,900);assert.equal(rec.ranking,1425);assert.equal(rec.residual,0);
+ assert.equal(rankAccountPnl(ranked,rec).gains[0].symbol,'FX cash MTM USD');
+});
