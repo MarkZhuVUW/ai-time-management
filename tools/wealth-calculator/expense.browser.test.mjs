@@ -11,7 +11,7 @@ const root=resolve("dist/wealth-calculator");
 const mime={".html":"text/html",".js":"text/javascript",".mjs":"text/javascript",".css":"text/css",".json":"application/json"};
 const launch={headless:true,...(browserType===chromium&&process.env.WEALTH_CHROMIUM_EXECUTABLE?{executablePath:process.env.WEALTH_CHROMIUM_EXECUTABLE,args:["--no-sandbox","--disable-dev-shm-usage"]}:{})};
 
-test("actual expense tab: real navigation, all-month and per-month drilldown, shared FX, private data not persisted", {timeout:60000},async()=>{
+test("actual expense tab: real navigation, all-month and per-month drilldown, independent deterministic FX, private data not persisted", {timeout:60000},async()=>{
  let requests=0,fail=false,forced=false;
  const server=createServer(async(req,res)=>{
   const url=new URL(req.url,"http://localhost");
@@ -46,7 +46,20 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
   const p=await c.newPage();
   const settingsKey="ai-time-management:wealth-calculator:parameters";
   await c.addInitScript(({key,parameters})=>{if(!localStorage.getItem(key))localStorage.setItem(key,JSON.stringify({parameters,views:{currency:"USD",real:true}}));},{key:settingsKey,parameters:{...testParameters,currentAge:41,inflation:12}});
-  await p.route("https://**/*",route=>route.abort());
+  // Mock the public FX request in every document before app modules run.
+  // WebKit can bypass page routing for fetches controlled by a service worker.
+  // The native Response exercises the same JSON parsing without live quote drift.
+  await c.addInitScript(()=>{
+   const fetchOriginal=window.fetch.bind(window);
+   window.fetch=(input,...args)=>{
+    const url=typeof input==="string"?input:input instanceof URL?input.href:input.url;
+    if(!String(url).startsWith("https://api.frankfurter.dev/"))return fetchOriginal(input,...args);
+    if(!location.pathname.endsWith("/expenses.html")||sessionStorage.getItem("expense-test-fx-offline")==="1")return Promise.reject(new TypeError("FX offline regression"));
+    const rows=[["AUD",.8],["CNY",4],["USD",.5]].map(([quote,rate])=>({date:"2026-01-01",base:"NZD",quote,rate}));
+    return Promise.resolve(new Response(JSON.stringify(rows),{status:200,headers:{"Content-Type":"application/json"}}));
+   };
+  });
+  await c.route("https://**/*",route=>route.abort());
   await p.goto("http://127.0.0.1:"+server.address().port+"/index.html");
   await p.locator("#startup").waitFor({state:"hidden"});
   const animation=p.locator(".pip-startup .pip-skip");
@@ -57,12 +70,12 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
   assert.equal(await p.locator("#currency").inputValue(),"USD");
   const simulatorSettings=await p.evaluate(key=>localStorage.getItem(key),settingsKey);
   const fxKey="wealth-calculator:fx-reference-v1",simulatorFx=await p.evaluate(key=>localStorage.getItem(key),fxKey);
-  await p.route("https://api.frankfurter.dev/**",route=>route.fulfill({headers:{"access-control-allow-origin":"*"},json:[["AUD",.8],["CNY",4],["USD",.5]].map(([quote,rate])=>({date:"2026-01-01",base:"NZD",quote,rate}))}));
   await p.getByRole("link",{name:"现金流"}).click();
   await p.locator("#expenseReport").waitFor({state:"visible"});
   assert.equal(await p.locator("#expenseReal").count(),0);
   assert.equal(await p.locator("#expenseCurrency").inputValue(),"NZD");
-  await p.locator("#fxStatus").filter({hasText:"ECB"}).waitFor();
+  await p.locator("#fxStatus").filter({hasText:"ECB · 2026-01-01"}).waitFor();
+  assert.equal(await p.locator('[data-fx-rate="AUD"]').innerText(),"0.80");
   await p.locator("#themeToggle").click();
   assert.match(await p.locator(".expense-nominal").innerText(),/不作通胀调整/);
   await p.locator("#expenseAll").click();
@@ -157,7 +170,7 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
   await p.locator('nav a[href="./index.html"]').click();await p.locator("#startup").waitFor({state:"hidden"});
   assert.equal(await p.locator("#currency").inputValue(),"USD");
   assert.equal(await p.locator("#real").isChecked(),true);
-  await p.unroute("https://api.frankfurter.dev/**");fail=false;
+  await p.evaluate(()=>sessionStorage.setItem("expense-test-fx-offline","1"));fail=false;
   await p.evaluate(()=>{location.hash="cash"});await p.waitForURL(u=>u.pathname.endsWith("/expenses.html"));
   await p.locator("#expenseReport").waitFor({state:"visible"});
   await p.locator("#fxStatus").filter({hasText:"参考汇率暂不可用"}).waitFor();

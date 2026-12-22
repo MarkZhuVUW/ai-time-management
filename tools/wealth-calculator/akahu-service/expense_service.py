@@ -2,6 +2,7 @@
 import json
 import hashlib
 import sqlite3
+import unicodedata
 import os
 import re
 import threading
@@ -251,6 +252,38 @@ def reconcile_transfers(records):
     return matched
 
 
+def merchant_key(value):
+    """Normalize statement punctuation without guessing similar merchant names."""
+    return "".join(c for c in unicodedata.normalize("NFKC",safe_text(value)).casefold() if c.isalnum())
+
+
+def card_merchant_refunds(records, accounts):
+    """Recognise a card credit from a previously charged merchant, even if
+    the bank does not use the word refund or the FX amount differs."""
+    charges = {}
+    for row in records:
+        if row["amount"] >= 0 or not is_credit_card(accounts[row["account"]]) or (
+                row["transfer"] or row["internal"] or row["broker"] or row["mortgage"] or row["financing"]):
+            continue
+        for key in {merchant_key(row["description"]),merchant_key(row["merchant"])}-{""}:
+            if len(key)>=5:
+                charges.setdefault((row["account"],key),[]).append(row)
+    refunds = {}
+    for row in records:
+        if row["amount"] <= 0 or not is_credit_card(accounts[row["account"]]) or (
+                row["transfer"] or row["internal"] or row["broker"] or row["financing"] or
+                CARD_PAYMENT.search(row["description"])):
+            continue
+        candidates = [charge for key in {merchant_key(row["description"]),merchant_key(row["merchant"])}-{""}
+                      for charge in charges.get((row["account"],key),[]) if charge["day"]<=row["day"]]
+        if candidates:
+            # The credit's own enriched category may differ; use a unique
+            # original charge category whenever available.
+            categories={(c["category"],c["group"]) for c in candidates if c["category"]!="未分类"}
+            refunds[row["id"]]=next(iter(categories)) if len(categories)==1 else (row["category"],row["group"])
+    return refunds
+
+
 def normalized_expenses(accounts, transactions, year, mortgage_refs=()):
     ids = {a["_id"]: a for a in accounts if isinstance(a, dict) and isinstance(a.get("_id"), str)}
     if len(ids) != len(accounts):
@@ -371,9 +404,10 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=()):
             draw["financing"] = True
 
     matched_internal = reconcile_transfers(records)
+    merchant_refunds = card_merchant_refunds(records, ids)
     positives = {}
     for r in records:
-        if r["amount"] > 0 and not (r["broker"] or r["financing"] or r["loan_ledger"]) and (r["transfer"] or CARD_PAYMENT.search(r["description"]) or r["type"] == "CREDIT CARD"):
+        if r["amount"] > 0 and r["id"] not in merchant_refunds and not (r["broker"] or r["financing"] or r["loan_ledger"]) and (r["transfer"] or CARD_PAYMENT.search(r["description"]) or r["type"] == "CREDIT CARD"):
             positives.setdefault((r["amount"], r["currency"]), []).append(r)
     matched = set()
     for r in records:
@@ -415,7 +449,10 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=()):
                                  "merchant": label, "amount": float(-r["amount"]),
                                   "currency": r["currency"], "refund": False, **trace})
             continue
-        refund = r["amount"] > 0 and bool(REFUND.search(r["description"])) and r["category"] != "未分类"
+        refund = r["amount"] > 0 and not (r["transfer"] or r["broker"] or CARD_PAYMENT.search(r["description"])) and (
+            r["id"] in merchant_refunds or bool(REFUND.search(r["description"])))
+        if refund and r["id"] in merchant_refunds:
+            r["category"],r["group"] = merchant_refunds[r["id"]]
         # Aggregate by date/currency/category only. No account identifiers,
         # descriptions, payees or individual income details in the pie feed.
         if r["amount"]:
@@ -493,7 +530,7 @@ def account_signature(accounts):
     return hashlib.sha256(json.dumps(sorted(stable,key=lambda a:a["_id"]),sort_keys=True).encode()).hexdigest()
 
 
-def loan_review_payload(accounts, transactions, year, month, mortgage_refs=()):
+def loan_review_payload(accounts, transactions, year, month, mortgage_refs=(), amex_only=False):
     """Owner-only, narrow trace to audit repayment completeness without IDs."""
     by_id = {a["_id"]:a for a in accounts}
     aliases = {aid:f"A{i+1:02d}" for i,aid in enumerate(sorted(by_id))}
@@ -530,6 +567,8 @@ def loan_review_payload(accounts, transactions, year, month, mortgage_refs=()):
         # counterpart may be a loan drawdown or transfer to another own account.
         relevant=aid in loans or loan_hint or (bank(by_id[aid]) in ("westpac","anz") and
                   (kind=="TRANSFER" or bool(targets) or TRANSFER_HINT.search(hint)))
+        if amex_only:
+            relevant=card_label(by_id[aid])=="amex"
         if relevant:
             result.append({"date":day,"account":aliases[aid],"bank":bank(by_id[aid]),
                            "loan":aid in loans,"targets":sorted(aliases[t] for t in targets),
@@ -540,7 +579,7 @@ def loan_review_payload(accounts, transactions, year, month, mortgage_refs=()):
             "accounts":[{"account":aliases[aid],"bank":bank(a),"name":original_text(safe_text(a.get("name"))),
                          "type":safe_text(a.get("type")),"loan":aid in loans,
                          "transactionAccess":"TRANSACTIONS" in (a.get("attributes") or []),
-                         "records":counts[aid]} for aid,a in sorted(by_id.items()) if aid in loans or bank(a) in ("westpac","anz")],
+                         "records":counts[aid]} for aid,a in sorted(by_id.items()) if (card_label(a)=="amex" if amex_only else aid in loans or bank(a) in ("westpac","anz"))],
             "rows":sorted(result,key=lambda r:(r["date"],r["account"],r["amount"]))}
 
 
@@ -642,7 +681,7 @@ class Akahu:
         summary.update(year=year, fetchedAt=datetime.now(NZ).isoformat(timespec="seconds"))
         return summary
 
-    def loan_review(self,year,month):
+    def loan_review(self,year,month,amex_only=False):
         begin = datetime(year,month,1,tzinfo=NZ)
         end = datetime(year+int(month==12),1 if month==12 else month+1,1,tzinfo=NZ)
         saved = self.history.read(year) if self.history else None
@@ -651,7 +690,7 @@ class Akahu:
         else:
             accounts = self.get_accounts()
             transactions = self.get_transactions(date_bounds(begin,end))
-        return loan_review_payload(accounts,transactions,year,month,getattr(self,"mortgage_refs",()))
+        return loan_review_payload(accounts,transactions,year,month,getattr(self,"mortgage_refs",()),amex_only)
 
 
     def archived_report(self, year, force=False):
@@ -716,9 +755,9 @@ class Reports:
         self.client, self.ttl, self.clock = client, ttl, clock
         self.cache, self.lock = {}, threading.Lock()
 
-    def loan_review(self,year,month):
+    def loan_review(self,year,month,amex_only=False):
         with self.lock:
-            return self.client.loan_review(year,month)
+            return self.client.loan_review(year,month,amex_only)
 
 
     def year(self, year, force=False):
@@ -769,14 +808,15 @@ def handler_for(reports, site, origin):
             query = parse_qs(u.query)
             values = query.get("year", [])
             now = datetime.now(NZ).year
-            if not set(query) <= {"year","refresh","loan_review"} or len(values) != 1 or not re.fullmatch(r"\d{4}", values[0]) or not now - 15 <= int(values[0]) <= now or ("refresh" in query and query["refresh"] != ["1"]):
+            if not set(query) <= {"year","refresh","loan_review","card_review"} or len(values) != 1 or not re.fullmatch(r"\d{4}", values[0]) or not now - 15 <= int(values[0]) <= now or ("refresh" in query and query["refresh"] != ["1"]):
                 return self._json(400, {"error": "invalid year or refresh"})
-            review=query.get("loan_review")
-            if review is not None and ("refresh" in query or len(review)!=1 or not re.fullmatch(r"(?:[1-9]|1[0-2])",review[0])):
+            amex_only="card_review" in query
+            review=query.get("card_review" if amex_only else "loan_review")
+            if review is not None and ("refresh" in query or ("loan_review" in query and amex_only) or len(review)!=1 or not re.fullmatch(r"(?:[1-9]|1[0-2])",review[0])):
                 return self._json(400,{"error":"invalid loan review month"})
             try:
                 if review is not None:
-                    return self._json(200,reports.loan_review(int(values[0]),int(review[0])))
+                    return self._json(200,reports.loan_review(int(values[0]),int(review[0]),amex_only))
                 return self._json(200, reports.year(int(values[0]),force="refresh" in query))
             except (FeedError, ValueError, TypeError, AttributeError, sqlite3.Error):
                 return self._json(503, {"error": "交易数据暂不可用，请检查 Akahu 连接后重试"})

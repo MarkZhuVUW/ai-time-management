@@ -439,6 +439,35 @@ class Tests(unittest.TestCase):
         excluded=[r for r in result["items"] if r["category"]=="内部转账（已剔除）"]
         self.assertEqual({r["merchant"] for r in excluded},{"AMEX payment","Westpac Platinum"})
 
+    def test_card_credit_matching_merchant_offsets_expense_without_refund_word(self):
+        aa=[account("cash",connection={"name":"Example Bank"}),
+            account("amex",name="Example card",connection={"name":"American Express"},type="CREDITCARD")]
+        items=[
+            txn("hotel-charge","amex",-695.25,"Travel",description="HOTEL B.V. EXAMPLE",type="CREDIT CARD",date="2026-06-01T10:00:00+12:00"),
+            txn("hotel-credit","amex",674.19,category=None,description="HOTEL BV EXAMPLE",type="CREDIT CARD",date="2026-06-10T10:00:00+12:00"),
+            txn("bill-pay","cash",-75,"Transfers",description="AMEX payment",type="PAYMENT",date="2026-06-15T10:00:00+12:00"),
+            txn("card-pay","amex",75,category=None,description="Payment received",type="CREDIT CARD",date="2026-06-15T10:00:00+12:00"),
+            txn("explicit-credit","amex",3.50,category=None,description="Refund misc",type="CREDIT CARD",date="2026-06-20T10:00:00+12:00"),
+            txn("ordinary-credit","cash",50,category=None,description="Example income",type="DIRECT CREDIT",date="2026-06-21T10:00:00+12:00")]
+        result=normalized_expenses(aa,items,YEAR)
+        card=[r for r in result["items"] if r.get("card")=="amex"]
+        self.assertEqual(len(card),3)
+        self.assertAlmostEqual(sum(r["amount"] for r in card),17.56)
+        refund=next(r for r in card if r["amount"]==-674.19)
+        self.assertTrue(refund["refund"])
+        self.assertEqual(refund["category"],"Travel")
+        flows={(r["date"],r["category"]):r["amount"] for r in result["cashFlows"]}
+        self.assertEqual(flows["2026-06-10","spend"],674.19)
+        self.assertNotIn(("2026-06-10","other_in"),flows)
+        self.assertEqual(flows["2026-06-21","other_in"],50)
+        review=loan_review_payload(aa,items,YEAR,6,amex_only=True)
+        self.assertEqual(len(review["accounts"]),1)
+        self.assertEqual(len(review["rows"]),4)
+        self.assertEqual({r["bank"] for r in review["rows"]},{"amex"})
+        self.assertAlmostEqual(sum(r["amount"] for r in review["rows"]),57.44)
+
+
+
     def test_pagination_full_and_repeat_cursor(self):
         class Fixture(Akahu):
             def __init__(self, repeat=False): self.calls=[]; self.repeat=repeat
