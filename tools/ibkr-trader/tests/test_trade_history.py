@@ -3,7 +3,7 @@ import unittest
 from rad.trade_history import read_statements, ArchiveTradeHistory
 from rad.history_import import PrivateHistory
 
-ACCOUNT="DU1234567"
+ACCOUNT="DU123"
 
 def report(start,end,rows="",extra="",section=True,account=ACCOUNT):
     return ('<FlexQueryResponse><FlexStatements><FlexStatement accountId="'+account+'" fromDate="'+start+
@@ -50,14 +50,14 @@ class Trades(unittest.TestCase):
         self.assertEqual(len(d["rows"]),1);self.assertEqual(d["cost_basis"],{})
     def test_no_trades_section_and_wrong_account(self):
         d=read_statements([report("20260101","20260103",section=False),
-                           report("20260101","20260103",account="DU8765432")],ACCOUNT,"2026-01-01")
+                           report("20260101","20260103",account="DU987")],ACCOUNT,"2026-01-01")
         self.assertEqual(d["status"],"not_available");self.assertEqual(d["rows"],[])
     def test_private_archive_and_account_isolation(self):
         with tempfile.TemporaryDirectory() as tmp:
             store=PrivateHistory(tmp)
             store.archive(ACCOUNT,report("20260101","20260101",trade("a","20260101",10,100,-1,"BUY")).decode())
             self.assertEqual(len(store.trades.read(ACCOUNT,"2026-01-01")["rows"]),1)
-            self.assertEqual(store.trades.read("DU8765432","2026-01-01")["rows"],[])
+            self.assertEqual(store.trades.read("DU987","2026-01-01")["rows"],[])
             store.archive(ACCOUNT,report("20260102","20260102",trade("b","20260102",-2,110,-1,"SELL")).decode())
             self.assertEqual(len(store.trades.read(ACCOUNT,"2026-01-01")["rows"]),2)
 

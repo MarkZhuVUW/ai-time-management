@@ -163,7 +163,10 @@ def run():
                 if os.environ.get('RAD_SCREENSHOTS'):
                     out=Path(os.environ['RAD_SCREENSHOTS']);out.mkdir(parents=True,exist_ok=True)
                     page.screenshot(path=str(out/f'{browser_name}-synthetic-overview.png'),full_page=True)
-                expect(page.locator('[data-page]')).to_have_count(4);expect(page.locator('[data-view]')).to_have_count(4)
+                expect(page.locator('[data-page]')).to_have_count(5)
+                expect(page.locator('[data-view]')).to_have_count(6)
+                expect(page.locator('[data-page="trade-history"]')).to_be_visible()
+                expect(page.locator('[data-page="trade"]')).to_have_count(0)
                 page.locator('[data-page="calendar"]').click()
                 expect(page.locator('[data-view="calendar"]')).to_be_visible()
                 for control in ('#pnl-prev','#pnl-next','[data-calendar-view="month"]'):

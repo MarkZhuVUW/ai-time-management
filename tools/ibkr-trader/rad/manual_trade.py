@@ -6,6 +6,7 @@ import time
 from decimal import Decimal
 
 from .risk import Rejected, number, positive, ceil_cent
+from .eventlog import event
 
 
 def normalize(raw):
@@ -197,11 +198,30 @@ class ManualTrade:
         self.previews = {}
 
     def _checks(self, order):
-        contract = self.broker.manual_contract(order["symbol"])
-        quote = self.broker.manual_quote(contract) if order["type"] == "MKT" else None
-        fee = self.broker.manual_whatif(order, contract)
-        snapshot = self.broker.manual_snapshot()
-        result = assess(order, contract, snapshot, fee, quote, self.clock())
+        stage = "contract"
+        try:
+            contract = self.broker.manual_contract(order["symbol"])
+            stage = "quote"
+            quote = self.broker.manual_quote(contract) if order["type"] == "MKT" else None
+            stage = "whatif"
+            fee = self.broker.manual_whatif(order, contract)
+            stage = "snapshot"
+            snapshot = self.broker.manual_snapshot()
+            stage = "risk"
+            result = assess(order, contract, snapshot, fee, quote, self.clock())
+        except Rejected as exc:
+            # Never log broker payloads, prices, account data, or arbitrary messages.
+            reasons = {"Broker commission currency is not verified for this order":"fee_currency",
+                       "Broker fee estimate unavailable":"fee_range",
+                       "金额无效":"invalid_money", "金额超出范围":"money_range",
+                       "数值必须大于零":"nonpositive_money",
+                       "Broker data expired; preview again":"stale_data",
+                       "Broker gross position value is unavailable":"gross_missing"}
+            code = getattr(exc, "code", reasons.get(str(exc),"rejected"))
+            event("manual_preview_check",stage=stage,outcome="rejected",code=code)
+            if not hasattr(exc,"code"):exc.code="manual_"+stage+"_"+code
+            raise
+        event("manual_preview_check",stage="risk",outcome="allowed" if result["allowed"] else "blocked")
         # Reconcile a prior uncertain submission only with matching broker
         # evidence. Never infer a missing order was not transmitted.
         for key, record in list(self.journal.data["requests"].items()):

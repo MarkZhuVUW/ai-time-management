@@ -1912,9 +1912,14 @@ class TWSReader:
             state=request["state"]
             if request["error"]=="gateway_api_read_only":
                 raise failure("gateway_api_read_only","Paper Gateway API is read-only")
+            if request["error"] == "identity_mismatch":
+                raise failure("manual_preview_identity", "IBKR preview identity did not match")
             if request["error"] or state is None:
-                raise Rejected("IBKR did not return a valid commission and margin preview")
-            fee=number(getattr(state,"commissionAndFees",None))
+                raise failure("manual_preview_rejected", "IBKR did not return a valid commission and margin preview")
+            try:
+                fee=number(getattr(state,"commissionAndFees",None))
+            except Rejected:
+                raise failure("manual_preview_fee_missing", "IBKR did not return a valid commission estimate") from None
             maximum=getattr(state,"maxCommissionAndFees",None)
             try:maximum=str(number(maximum))
             except Rejected:maximum=None

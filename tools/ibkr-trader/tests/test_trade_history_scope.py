@@ -8,7 +8,7 @@ from rad.risk import Rejected
 from rad.server import App
 from test_trade_history import ACCOUNT,report,trade
 
-LIVE="U8765432"
+LIVE="U987"
 
 class TradeScope(unittest.TestCase):
     def setUp(self):
