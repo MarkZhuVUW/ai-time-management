@@ -85,11 +85,11 @@ class Scope:
         self.reader = reader
         return ORIGINAL_SUBMIT(reader, order, info, reference)
 
-    def cancel(self, reader, order_id, reference):
+    def cancel(self, reader, order_id, reference, perm_id=None):
         verify_paper(reader)
         check(reference in self.refs and reader is self.reader,
               "Never cancel another Paper order")
-        return ORIGINAL_CANCEL(reader, order_id, reference)
+        return ORIGINAL_CANCEL(reader, order_id, reference, perm_id)
 
     def cleanup(self):
         if not self.reader or not self.refs:
@@ -98,7 +98,15 @@ class Scope:
             verify_paper(self.reader)
             for row in self.reader.orders(force=True):
                 if row.get("active") and row.get("ref") in self.refs:
-                    self.cancel(self.reader, row["id"], row["ref"])
+                    self.cancel(self.reader, row["id"], row["ref"],row.get("perm_id"))
+                    deadline=time.monotonic()+12
+                    while time.monotonic()<deadline:
+                        matches=[r for r in self.reader.orders(force=True) if r.get("ref")==row["ref"] and r.get("observed") is not False]
+                        if len(matches)==1 and matches[0].get("status") in {"Cancelled","Canceled","ApiCancelled","Filled"}:
+                            report("cleanup_terminal_confirmed",status=matches[0]["status"])
+                            break
+                        time.sleep(.5)
+                    else:report("cleanup_unconfirmed",error_type="terminal_status_unavailable")
         except Exception as exc:
             report("cleanup_unconfirmed", error_type=type(exc).__name__)
 
@@ -408,7 +416,22 @@ def run_browser(origin, owner, credentials, runtime, targets, scope):
                   "Prior Paper test is not a single free share; do not duplicate orders")
             report("prior_test_share_verified")
         else:
-            for candidate,(cancel_price,buy_price,sell_price,_,_) in CANDIDATES.items():
+            # Do not buy or sell a user's existing Paper position or duplicate
+            # an earlier unresolved fixture. Repair only this disposable
+            # Paper Gateway, then verify clean pending-order state.
+            verify_paper(reader)
+            with bound.lock:
+                check(reader.configure_paper_api(bound.bridge.configure_paper_api),
+                      "Isolated Paper API settings not verified")
+            verify_paper(reader)
+            before=bound.manual_snapshot()
+            check(not before["open_orders"],"Existing Paper orders; no new test orders")
+            # Prefer a liquid lower-notional ticker for subsequent sessions.
+            for candidate in ("F","SOFI","SGOV"):
+                cancel_price,buy_price,sell_price,_,_=CANDIDATES[candidate]
+                info=bound.manual_contract(candidate)
+                if Decimal(before["positions"].get(info["conid"],"0"))!=0:
+                    continue
                 if preview_ticket(candidate,"BUY",cancel_price) and preview_ticket(candidate,"BUY",buy_price):
                     symbol=candidate;scope.symbol=candidate
                     report("eligible_candidate",ticker=symbol)
@@ -546,7 +569,7 @@ def run(installation, agent):
         thread=threading.Thread(target=server.serve_forever,daemon=True); reaper=None
         def forbidden(*args,**kwargs):raise RuntimeError("Automated strategies are disabled")
         def submit(reader,order,info,ref):return scope.submit(reader,order,info,ref)
-        def cancel(reader,oid,ref):return scope.cancel(reader,oid,ref)
+        def cancel(reader,oid,ref,perm_id=None):return scope.cancel(reader,oid,ref,perm_id)
         try:
             with patch.object(TWSReader,"submit_strategy_order",forbidden),patch.object(TWSReader,"cancel_strategy_order",forbidden),patch.object(TWSReader,"manual_submit",submit),patch.object(TWSReader,"manual_cancel",cancel):
                 pool.warm();check(pool.warmed is not None,"Fresh Gateway could not start")
