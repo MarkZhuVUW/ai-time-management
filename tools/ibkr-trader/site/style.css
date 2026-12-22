@@ -252,3 +252,5 @@ nav button[aria-current="page"]{background:#263d2b;color:var(--accent);border-co
 .strategy-more{margin:8px 0}
 .periods button,.pnl-switch button{min-height:44px}
 button,select,input{min-height:44px}
+
+.ranking-contribution{display:block;text-align:right;font-size:11px;margin-top:5px}.pnl-ranking [hidden]{display:none!important}

@@ -48,7 +48,7 @@ def load(path):
             rows=[];seen_ids=set()
             for row in entry["rows"]:
                 conid,symbol=row["conid"],row["symbol"]
-                if not isinstance(conid,str) or not re.fullmatch(r"[1-9][0-9]{0,15}",conid) or conid in seen_ids or not isinstance(symbol,str) or not 0<len(symbol)<=80:raise Rejected("个股盈亏证券无效")
+                if not isinstance(conid,str) or not re.fullmatch(r"(?:[1-9][0-9]{0,15}|fx:[A-Z]{3}(?:[./][A-Z]{3})?)",conid) or conid in seen_ids or not isinstance(symbol,str) or not 0<len(symbol)<=80:raise Rejected("个股盈亏证券无效")
                 rows.append({"conid":conid,"symbol":symbol,"amount":str(number(row["amount"]))})
                 seen_ids.add(conid)
             if rows:ranking.append({"date":d,**({"start":start} if start!=d else {}),"rows":rows});seen_days.add((start,d))

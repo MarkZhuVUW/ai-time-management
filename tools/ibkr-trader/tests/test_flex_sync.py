@@ -192,7 +192,7 @@ class SyncTests(unittest.TestCase):
             with patch.object(store,"replay_archive",wraps=store.replay_archive) as replay:
                 sync.run_work_once()
                 replay.assert_called_once_with("U123")
-            self.assertEqual(sync.config["archive_replay_schema"],12)
+            self.assertEqual(sync.config["archive_replay_schema"],13)
             self.assertEqual(sync.config["next_due"],3000)
             self.assertEqual(sync.config["ranking_next_due"],3000)
             fetch.assert_not_called()
@@ -376,3 +376,11 @@ class SyncTests(unittest.TestCase):
             sync.run_gap_once.assert_not_called()
             sync.run_work_once()
             sync.run_gap_once.assert_called_once()
+
+class RankingCoverageTests(unittest.TestCase):
+    def test_later_overlap_does_not_discard_annual_report(self):
+        data={"inception":True,"portfolio":[{"date":d} for d in ("2025-01-01","2025-06-01","2025-12-31","2026-01-01")],
+              "ranking_days":[{"start":"2025-01-01","date":"2025-12-31","rows":[{"symbol":"S"}]},
+                              {"start":"2025-12-30","date":"2026-01-01","rows":[{"symbol":"S"}]},
+                              {"date":"2026-01-01","rows":[{"symbol":"S"}]}]}
+        self.assertEqual(ranking_missing(data),[])

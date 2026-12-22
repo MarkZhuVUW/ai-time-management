@@ -60,3 +60,29 @@ test('account-only interval and zero-flow or negative components are ranked corr
  assert.equal(result.profit,5);assert.equal(result.loss,-10);assert.equal(rec.residual,0);
  assert.equal(result.days.length,0);assert.equal(rec.available,true);
 });
+
+test('large overlapping report is retained; matched FX rows and positive fee credits are attributed without duplicate trading FX',()=>{
+ const stock=rankPnl([
+  {start:'2025-01-01',date:'2025-12-31',rows:[{conid:'1',symbol:'AAA',amount:1200},{conid:'fx:USD',symbol:'FX cash MTM USD',amount:200}]},
+  {start:'2025-12-30',date:'2026-01-02',rows:[{conid:'1',symbol:'AAA',amount:15}]},
+  {start:'2026-01-01',date:'2026-01-02',rows:[{conid:'1',symbol:'AAA',amount:10}]}
+ ]);
+ assert.equal(stock.profit,1410);
+ const rec=reconcilePnl(1470,stock,[{start:'2025-01-01',date:'2025-12-31',components:{mtm:'1200',net_fx_trading:'200',fx_translation:'5',fees:'15'}}]);
+ assert.equal(rec.fx,205);assert.equal(rec.stockNet,1210);assert.equal(rec.ranking,1430);assert.equal(rec.residual,40);
+ assert.equal(rec.rows.find(r=>r.key==='fees').label,'Fee credits / adjustments');
+ assert.equal(rec.rows.some(r=>r.key==='net_fx_trading'),false);
+});
+test('principal return uses cumulative deposited principal, not previously accrued investment gain',()=>{
+ const points=[{date:'2026-01-01',value:15000,deposits:10000},{date:'2026-01-02',value:15500,deposits:10000},{date:'2026-01-03',value:18000,deposits:12000}];
+ const p=calendarPeriods(points,true,'2026-01-01',true);
+ assert.equal(p[1].percent,5);
+ assert.equal(calendarTotal(p).percent,50);
+ assert.equal(calendarPeriods(points,true,null,true)[0].percent,null);
+});
+
+test('no FX field means unavailable, zero-valued verified FX remains zero',()=>{
+ const stock=rankPnl([]);
+ assert.equal(reconcilePnl(0,stock,[]).fx,null);
+ assert.equal(reconcilePnl(0,stock,[{date:'2026-01-01',components:{mtm:'0',fx_translation:'0'}}]).fx,0);
+});

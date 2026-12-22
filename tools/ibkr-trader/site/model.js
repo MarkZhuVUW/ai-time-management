@@ -308,11 +308,16 @@ export function path(points, field, width=900, height=300, bounds=null, domainCo
   }).join(' ');
 }
 
+export function principalReturn(amount,principal){
+  if(amount==null||principal==null)return null;
+  try{const p=finite(principal),a=finite(amount);return p>0?a/p*100:null;}catch{return null;}
+}
+
 /** Statement-close P&L, using verified cumulative external cash flows only.
  * Missing dates remain unknown; a multi-day interval is not a daily observation.
  * Calendar return uses simple cash-adjusted capital. Portfolio TWR is linked separately.
  */
-export function calendarPeriods(points,includeIntraday=false,openingDate=null) {
+export function calendarPeriods(points,includeIntraday=false,openingDate=null,principalBased=false) {
   const result=[];
   // A verified zero opening NAV may not have a separate row. Include the
   // first statement's actual P&L only with an explicit inception boundary.
@@ -322,7 +327,7 @@ export function calendarPeriods(points,includeIntraday=false,openingDate=null) {
     if(Number.isInteger(days)&&days>0){
       const ending=finite(first.value),flow=finite(first.deposits),amount=ending-flow;
       result.push({date:first.date,start:openingDate,days,starting:0,ending,flow,amount,
-        percent:flow>0?amount/flow*100:null});
+        percent:flow>0?amount/flow*100:null,...(principalBased?{principal:flow}:{})});
     }
   }
   for(let i=1;i<points.length;i++){
@@ -332,7 +337,7 @@ export function calendarPeriods(points,includeIntraday=false,openingDate=null) {
     if(!Number.isInteger(days)||days<1)continue;
     const starting=finite(a.value),ending=finite(b.value),flow=finite(b.deposits)-finite(a.deposits);
     const amount=ending-starting-flow,capital=starting+flow;
-    result.push({date:b.date,start:a.date,days,starting,ending,flow,amount,percent:capital>0?amount/capital*100:null,...(b.provisional?{provisional:true}:{})});
+    result.push({date:b.date,start:a.date,days,starting,ending,flow,amount,percent:principalBased?principalReturn(amount,openingDate?b.deposits:null):capital>0?amount/capital*100:null,...(principalBased?{principal:openingDate?finite(b.deposits):null}:{}),...(b.provisional?{provisional:true}:{})});
   }
   return result;
 }
@@ -340,7 +345,7 @@ export function calendarTotal(periods) {
   if(!periods.length)return null;
   const first=periods[0],last=periods.at(-1);
   const amount=periods.reduce((n,p)=>n+p.amount,0),flow=periods.reduce((n,p)=>n+p.flow,0),capital=first.starting+flow;
-  return {amount,flow,percent:capital>0?amount/capital*100:null,start:first.start,end:last.date,starting:first.starting,ending:last.ending,count:periods.length,...(periods.some(p=>p.provisional)?{provisional:true}:{})};
+  return {amount,flow,percent:'principal' in last?principalReturn(amount,last.principal):capital>0?amount/capital*100:null,...('principal' in last?{principal:last.principal}:{}),start:first.start,end:last.date,starting:first.starting,ending:last.ending,count:periods.length,...(periods.some(p=>p.provisional)?{provisional:true}:{})};
 }
 export function calendarMonth(year,month) {
   const first=new Date(Date.UTC(year,month-1,1)),length=new Date(Date.UTC(year,month,0)).getUTCDate();
@@ -363,20 +368,34 @@ export function calendarSelection(periods,prefix){
   return {included,excluded:selected.length-included.length,total:calendarTotal(included)};
 }
 
-/** Aggregate broker-supplied daily security MTM in base NZD, never NAV
- * differences. Security IDs prevent collisions between same-ticker listings. */
+/** Select the maximum nonoverlapping report coverage, not merely the
+ * latest interval. A recent overlapping monthly report must not discard an
+ * otherwise complete annual archive. Same algorithm is used by backfill. */
+export function bestReportCoverage(reports){
+  const ordered=[...reports].sort((a,b)=>a.date.localeCompare(b.date)||(a.start||a.date).localeCompare(b.start||b.date));
+  const scores=[0],previous=[],take=[];
+  for(let i=0;i<ordered.length;i++){
+    const r=ordered[i],start=r.start||r.date;
+    let lo=0,hi=i;
+    while(lo<hi){const mid=(lo+hi)>>1;if(ordered[mid].date<start)lo=mid+1;else hi=mid;}
+    previous[i]=lo;
+    const score=scores[lo]+(start===r.date?1:dayNumber(r.date)-dayNumber(start)+1);
+    take[i]=score>scores[i];
+    scores.push(take[i]?score:scores[i]);
+  }
+  const selected=[];
+  for(let i=ordered.length;i>0;){if(take[i-1]){selected.push(ordered[i-1]);i=previous[i-1];}else i--;}
+  return selected.reverse();
+}
+
+/** Aggregate broker-supplied security and FX cash MTM in base NZD. */
 export function rankPnl(days,period='ALL'){
-  const byId=new Map(),covered=new Set(),ranges=[];
-  // Broker totals cover whole inclusive statement intervals. Never split
-  // a multi-day amount across dates or add overlapping intervals.
+  const byId=new Map(),covered=new Set(),ranges=[],fxRanges=[];
   const eligible=days.filter(d=>d.rows.length&&(period==='ALL'||(d.date.startsWith(period)&&(d.start||d.date).startsWith(period))));
-  // Choose latest ending interval, preferring longer coverage at equal end.
-  // Preserve any earlier nonoverlapping statements; report gaps explicitly.
-  eligible.sort((a,b)=>b.date.localeCompare(a.date)||(a.start||a.date).localeCompare(b.start||b.date));
-  for(const day of eligible){
+  for(const day of bestReportCoverage(eligible)){
     const start=day.start||day.date;
-    if(ranges.length&&day.date>=ranges.at(-1).start)continue;
     ranges.push({start,end:day.date});covered.add(day.date);
+    if(day.rows.some(r=>r.conid.startsWith('fx:')))fxRanges.push({start,end:day.date});
     for(const row of day.rows){
       const amount=finite(row.amount),old=byId.get(row.conid);
       byId.set(row.conid,{conid:row.conid,symbol:old?.symbol??row.symbol,amount:(old?.amount||0)+amount});
@@ -386,7 +405,7 @@ export function rankPnl(days,period='ALL'){
   const tie=(a,b)=>a.symbol.localeCompare(b.symbol)||a.conid.localeCompare(b.conid);
   const gains=rows.filter(r=>r.amount>0).sort((a,b)=>b.amount-a.amount||tie(a,b));
   const losses=rows.filter(r=>r.amount<0).sort((a,b)=>a.amount-b.amount||tie(a,b));
-  return {gains,losses,flat:rows.length-gains.length-losses.length,days:[...covered].sort(),ranges:ranges.reverse(),profit:gains.reduce((a,r)=>a+r.amount,0),loss:losses.reduce((a,r)=>a+r.amount,0)};
+  return {gains,losses,flat:rows.length-gains.length-losses.length,days:[...covered].sort(),ranges,fxRanges,profit:gains.reduce((a,r)=>a+r.amount,0),loss:losses.reduce((a,r)=>a+r.amount,0)};
 }
 
 /** Largest absolute per-symbol MTM contributor for a calendar block
@@ -395,7 +414,7 @@ export function rankPnl(days,period='ALL'){
  * label is deterministic. Null when the period has no attribution. */
 export function topMover(days,prefix){
   const {gains,losses}=rankPnl(days,prefix);
-  const best=[gains[0],losses[0]].filter(Boolean)
+  const best=[gains.find(r=>!r.conid.startsWith('fx:')),losses.find(r=>!r.conid.startsWith('fx:'))].filter(Boolean)
     .sort((a,b)=>Math.abs(b.amount)-Math.abs(a.amount)||a.symbol.localeCompare(b.symbol)||a.conid.localeCompare(b.conid))[0];
   return best?{symbol:best.symbol,amount:best.amount}:null;
 }
@@ -536,25 +555,29 @@ export function releaseChange(loaded,incoming) {
 export function reconcilePnl(calendarAmount,stock,bridgeDays,period='ALL'){
   const round=v=>Math.round(v*100)/100;
   const eligible=(bridgeDays||[]).filter(d=>d.components&&'mtm' in d.components&&(period==='ALL'||(d.date.startsWith(period)&&(d.start||d.date).startsWith(period))));
-  eligible.sort((a,b)=>b.date.localeCompare(a.date)||(a.start||a.date).localeCompare(b.start||b.date));
   const ranges=[],totals={};
   const labels={fx_translation:'FX translation',net_fx_trading:'FX trading',interest:'Cash interest',interest_accruals:'Interest accruals',fees:'Other fees',advisor_fees:'Advisor fees',
     dividends:'Unallocated dividends',withholding_tax:'Unallocated withholding tax',dividend_accruals:'Unallocated dividend accruals',commissions:'Unallocated commissions',mtm:'Unallocated market P&L',other:'Other unallocated P&L'};
   const independent=new Set(['fx_translation','net_fx_trading','interest','interest_accruals','fees','advisor_fees']);
-  for(const day of eligible){
+  for(const day of bestReportCoverage(eligible)){
     const start=day.start||day.date;
-    if(ranges.length&&day.date>=ranges.at(-1).start)continue;
     ranges.push({start,end:day.date});
     const overlaps=stock.ranges.some(r=>r.start<=day.date&&r.end>=start);
     for(const [k,v] of Object.entries(day.components)){
+      // IBKR combines net forex trading into cash MTM when available.
+      if(k==='net_fx_trading'&&stock.fxRanges?.some(r=>r.start<=day.date&&r.end>=start))continue;
       if(k in labels&&(independent.has(k)||!overlaps))totals[k]=(totals[k]||0)+finite(v);
     }
   }
-  const calendar=calendarAmount==null?null:round(calendarAmount),stockNet=round(stock.profit+stock.loss);
-  const rows=Object.entries(totals).map(([key,v])=>({key,label:labels[key],amount:round(v)})).filter(r=>r.amount!==0);
-  const ranking=round(stockNet+rows.reduce((a,r)=>a+r.amount,0));
+  const calendar=calendarAmount==null?null:round(calendarAmount);
+  const fxCash=round([...stock.gains,...stock.losses].filter(r=>r.conid.startsWith('fx:')).reduce((n,r)=>n+r.amount,0));
+  const stockNet=round(stock.profit+stock.loss-fxCash);
+  const rows=Object.entries(totals).map(([key,v])=>({key,label:key==='fees'&&v>0?'Fee credits / adjustments':labels[key],amount:round(v)})).filter(r=>r.amount!==0);
+  const ranking=round(stockNet+fxCash+rows.reduce((a,r)=>a+r.amount,0));
+  const fxAvailable=Boolean(stock.fxRanges?.length||'fx_translation' in totals||'net_fx_trading' in totals);
+  const fx=fxAvailable?round(fxCash+(totals.fx_translation||0)+(totals.net_fx_trading||0)):null;
   const residual=calendar===null?null:round(calendar-ranking);
-  return {calendar,stockNet,ranking,available:ranges.length>0,rows,ranges:ranges.reverse(),residual};
+  return {calendar,stockNet,fxCash,fx,ranking,available:ranges.length>0,rows,ranges,residual};
 }
 
 /** Rank verified account contributions alongside stocks without treating a

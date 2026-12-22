@@ -1350,13 +1350,14 @@ function calendarDetail(label,data){
   if(!data){el.hidden=true;return;}
   el.hidden=false;
   el.append(node('h3',label),node('p',data.days>1?'Statement interval: '+data.start+' → '+data.date+' (not a single-day observation)':'Statement coverage: '+data.start+' → '+(data.end||data.date),'muted'));
+  if(data.principal!==undefined)el.append(node('p',data.principal==null?'Lifetime net deposits unverified':'Net deposited principal: NZ$ '+fmt.format(data.principal),'muted'));
   if(data.provisional)el.append(node('p','Intraday estimate · cash flows pending confirmation','muted'));
-  for(const [name,val,tone] of [['P&L','NZ$ '+pnlMoney(data.amount),pnlTone(data.amount)],['Return',pnlPercent(data.percent),pnlTone(data.percent)],['Starting NAV','NZ$ '+fmt.format(data.starting),''],['Ending NAV','NZ$ '+fmt.format(data.ending),''],['Net cash flow',data.provisional?'Pending confirmation':'NZ$ '+pnlMoney(data.flow),'']]){
+  for(const [name,val,tone] of [['P&L','NZ$ '+pnlMoney(data.amount),pnlTone(data.amount)],['Principal return',pnlPercent(data.percent),pnlTone(data.percent)],['Starting NAV','NZ$ '+fmt.format(data.starting),''],['Ending NAV','NZ$ '+fmt.format(data.ending),''],['Net cash flow',data.provisional?'Pending confirmation':'NZ$ '+pnlMoney(data.flow),'']]){
     const row=node('div','','pnl-detail-row');row.append(node('span',name,'muted'),node('strong',val,tone));el.append(row);
   }
 }
 function statementPeriods(points){
-  return calendarPeriods(points,true,history.inception?history.account_opened:null);
+  return calendarPeriods(points,true,history.inception?history.account_opened:null,true);
 }
 function renderReconciliation(el,key,total=calendarSelection(statementPeriods(performancePoints().all),key).total){
   const summary=el.querySelector('summary'),rows=el.querySelector('.recon-rows');
@@ -1371,6 +1372,7 @@ function renderReconciliation(el,key,total=calendarSelection(statementPeriods(pe
   }
   summary.textContent='Reconciliation · Calendar NZ$ '+pnlMoney(rec.calendar)+' · Ranking NZ$ '+pnlMoney(rec.ranking)+' · Unattributed NZ$ '+pnlMoney(rec.residual);
   const parts=['Calendar NZ$ '+pnlMoney(rec.calendar),'Ranking net NZ$ '+pnlMoney(rec.ranking),'Stock net NZ$ '+pnlMoney(rec.stockNet)+' (broker total includes security dividends and commissions)'];
+  if(rec.fxCash)parts.push('FX cash MTM NZ$ '+pnlMoney(rec.fxCash));
   for(const row of rec.rows)parts.push(row.label+' NZ$ '+pnlMoney(row.amount));
   if(rec.residual!==0)parts.push('Unattributed P&L (missing security reports, overlapping dividend/commission attribution or timing) NZ$ '+pnlMoney(rec.residual));
   rows.textContent=parts.join(' · ')+(rec.available?'':' · Account components unavailable until Flex sync captures Change in NAV');
@@ -1475,19 +1477,35 @@ function renderRanking(){
   const status=history.flex_sync?.ranking_status;
   const retry=status==='rate_limited'?' · IBKR rate limited':status==='retry_pending'?' · Retry pending':'';
 
+  // Account net is identical to Calendar, even while attribution is partial.
+  const net=open?(has?result.profit+result.loss:null):calendar?.amount;
+  $('ranking-net-label').textContent=open?'Open holdings net · NZD':'Net P&L · NZD';
+  $('ranking-net').textContent=pnlMoney(net);
+  $('ranking-net').className=pnlTone(net);
+  $('ranking-return').textContent=open?'—':pnlPercent(calendar?.percent);
+  $('ranking-return').className=pnlTone(open?null:calendar?.percent);
+  $('ranking-return-label').textContent=open?'Principal return unavailable':'Principal return';
+  $('ranking-principal').hidden=open||calendar?.principal==null;
+  $('ranking-principal').textContent=calendar?.principal==null?'':'Net deposited principal: NZ$ '+fmt.format(calendar.principal);
+  $('ranking-unattributed').hidden=open||rec?.residual==null||rec.residual===0;
+  $('ranking-unattributed-value').textContent=pnlMoney(rec?.residual);
+  $('ranking-unattributed-value').className=pnlTone(rec?.residual);
+  $('ranking-fx').hidden=open;
+  $('ranking-fx-value').textContent=rec?.fx==null?'Data unavailable':pnlMoney(rec.fx);
+  $('ranking-fx-value').className=pnlTone(rec?.fx);
   $('ranking-profit').textContent=has?pnlMoney(result.profit):'—';
   $('ranking-loss').textContent=has?pnlMoney(result.loss):'—';
   const coverage=open?(account?(has?'Current holdings · unrealized P&L'+(result.missing?' · '+result.missing+' unavailable':''):'Position P&L unavailable'):'Connect IBKR to load positions'):
     has?'Through '+through+(result.provisional?' · '+estimateLabel:through<latest?' · Latest confirmed':'')+(result.provisional&&result.liveMissing?' · '+result.liveMissing+' positions unavailable':'')+(missingCount?' · '+missingCount+' report days missing':'')+retry+(key==='ALL'&&!history.inception?' · Inception unverified':''):
     historyRunning||!lastHistoryRead?'Loading reports…':'No verified P&L for this period';
-  const methodology=open?'':' · Stock net P&L includes broker-reported dividends and commissions; account components ranked separately when attributable.';
+  const methodology=open?'':' · Stock net P&L includes broker-reported dividends and commissions. FX cash MTM and account currency translation are reported separately; FX within stock marks is already included. Positive net other fees indicate a broker fee credit or adjustment, not stock profit. Missing attribution is not assigned to a stock.';
   if($('ranking-coverage').textContent!==coverage+methodology)$('ranking-coverage').textContent=coverage+methodology;
   $('ranking-coverage-summary').textContent=(open?coverage:has?'Through '+through+(result.provisional?' · Estimate':'')+(missingCount?' · '+missingCount+' days missing':''):'No verified P&L')+' · 详情';
   if(open)$('pnl-reconciliation').hidden=true;else renderReconciliation($('pnl-reconciliation'),key);
   const list=$('ranking-list');
   for(const b of document.querySelectorAll('[data-ranking-mode]'))b.setAttribute('aria-pressed',String(b.dataset.rankingMode===rankingMode));
   const rows=result[rankingMode];
-  const signature=JSON.stringify([period,rankingMode,has,rows]);
+  const signature=JSON.stringify([period,rankingMode,has,rows,calendar?.principal]);
   if(signature===rankingSignature)return;
   const modeChanged=JSON.parse(rankingSignature||'[]').slice(0,2).join('|')!==[period,rankingMode].join('|');
   rankingSignature=signature;list.replaceChildren();
@@ -1497,7 +1515,9 @@ function renderRanking(){
     const item=node('div','','ranking-row');item.dataset.conid=r.conid;
     const head=node('div','','ranking-row-head');head.append(node('span',String(i+1),'ranking-number'),node('strong',r.symbol,'ranking-symbol'),node('strong','NZ$ '+pnlMoney(r.amount),pnlTone(r.amount)));
     const track=node('div','','ranking-track'),bar=node('progress','','ranking-bar '+pnlTone(r.amount));bar.max=max;bar.value=Math.abs(r.amount);bar.setAttribute('aria-label',r.symbol+' relative P&L magnitude');track.append(bar);
-    item.append(head,track);list.append(item);
+    item.append(head,track);
+    if(!open&&calendar?.principal>0){const pct=r.amount/calendar.principal*100;item.append(node('small','Principal contribution '+pnlPercent(pct),'muted ranking-contribution'));}
+    list.append(item);
     if(modeChanged&&i<8){reveal(item,i*25);motion(bar,[{transform:'scaleX(.04)',opacity:.5},{transform:'scaleX(1)',opacity:1}],{duration:360,delay:i*25});}
   });
 }

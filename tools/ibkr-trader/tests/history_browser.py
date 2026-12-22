@@ -171,9 +171,9 @@ def run():
                     expect(page.locator("#profit-return")).to_have_text("+35.00%",timeout=10000)
                     expect(page.locator("#chart-tooltip")).to_contain_text("2026-01-04 · Portfolio 35.00%")
                     page.locator('[data-page="calendar"]').click()
-                    expect(page.locator('[data-date="2026-01-04"] .pnl-cell-return')).to_have_text("+22.73%")
+                    expect(page.locator('[data-date="2026-01-04"] .pnl-cell-return')).to_have_text("+25.00%") # 50 / 200
                     broker.nav="242"
-                    expect(page.locator('[data-date="2026-01-04"] .pnl-cell-return')).to_have_text("+10.00%",timeout=10000)
+                    expect(page.locator('[data-date="2026-01-04"] .pnl-cell-return')).to_have_text("+11.00%",timeout=10000)
                     page.locator('[data-page="overview"]').click()
                     expect(page.locator("#daily-pnl-return")).to_have_text("+11.00%") # 22 / 200 cumulative net deposits
                     expect(page.locator("#profit-return")).to_have_text("+21.00%")

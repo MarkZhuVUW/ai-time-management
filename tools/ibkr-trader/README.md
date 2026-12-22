@@ -31,9 +31,13 @@ never mixed. Each account needs its own Activity Flex token/query
 read the Paper account), stored per account on the server only, and the
 query must include the Change in NAV fields for the Calendar/Ranking
 reconciliation bridge. Security ranking uses IBKR net MTM Total (including
-security dividends and commissions). Account FX, cash interest and other fees
-are separate ranked contributions; components that cannot be attributed
-without overlap remain explicitly unattributed in reconciliation.
+security dividends and commissions). Broker CASH MTM, separate account FX translation, cash interest and other fees
+are ranked contributions; components that cannot be attributed without overlap
+remain explicitly unattributed. The net account headline always uses the same
+NAV less cash flow as Calendar. Attributed gains/losses and unattributed net
+are disclosed independently; principal return uses verified cumulative deposited
+capital. Historical report selection maximizes nonoverlapping coverage and
+archive replay recovers previously excluded cash MTM.
 No strategy order may use margin: a pre-trade cash guard requires the full
 estimated cost (including commission reserve and pending orders) to fit
 available settled cash and allocated capital, fails closed on stale or

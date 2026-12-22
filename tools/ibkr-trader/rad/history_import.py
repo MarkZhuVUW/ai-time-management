@@ -60,7 +60,20 @@ def parse_ranking(st,account,first,last):
     try:
         for item in section:
             if item.tag!="MTMPerformanceSummaryUnderlying":continue
-            if item.get("assetCategory")!="STK":continue
+            asset=item.get("assetCategory")
+            if asset=="CASH":
+                # Cash MTM is the broker's realized/marked currency P&L in
+                # base NZD, not the amount exchanged. The cash row can have
+                # no contract ID; use a separate namespaced currency key.
+                symbol=item.get("symbol") or item.get("currency")
+                if item.get("accountId")!=account:raise Rejected("Invalid FX account")
+                if not isinstance(symbol,str) or not re.fullmatch(r"[A-Z]{3}(?:[./][A-Z]{3})?",symbol):continue
+                conid="fx:"+symbol
+                if conid in rows:raise Rejected("Duplicate FX row")
+                if item.get("reportDate") and day(item.get("reportDate"))!=last:raise Rejected("Invalid FX report date")
+                rows[conid]={"conid":conid,"symbol":"FX cash MTM "+symbol,"amount":str(number(item.get("total")))}
+                continue
+            if asset!="STK":continue
             conid,symbol=item.get("conid"),item.get("symbol")
             if item.get("accountId")!=account or not conid or not re.fullmatch(r"[1-9][0-9]{0,15}",conid) or not symbol or len(symbol)>80 or conid in rows:
                 raise Rejected("个股盈亏字段不完整或重复")
@@ -300,7 +313,16 @@ class PrivateHistory:
                     cached=parse_flex(raw.decode("utf-8"),account)
                     # Merge only reconciled overlapping ledgers. If no ledger
                     # remains, the most recent verified source seeds recovery.
-                    data=merge_history(cached,data) if data.get("portfolio") else cached
+                    if data.get("portfolio"):
+                        existing={(r.get("start",r["date"]),r["date"]):r for r in data.get("ranking_days",[])}
+                        for fresh in cached.get("ranking_days",[]):
+                            old=existing.get((fresh.get("start",fresh["date"]),fresh["date"]))
+                            if old is None:continue
+                            stock=lambda r:{x["conid"]:x for x in r["rows"] if not x["conid"].startswith("fx:")}
+                            if stock(old)==stock(fresh) and not any(x["conid"].startswith("fx:") for x in old["rows"]):
+                                old["rows"].extend(x for x in fresh["rows"] if x["conid"].startswith("fx:"))
+                        data=merge_history(cached,data)
+                    else:data=cached
                 except (Rejected,OSError,UnicodeError,EOFError):
                     event("flex_sync",outcome="archive_report_skipped")
             if data.get("portfolio"):
