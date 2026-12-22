@@ -72,7 +72,7 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
   const ring=p.getByRole("slider",{name:"现金流分布"});
   await ring.press("Home");assert.match(await ring.getAttribute("aria-valuetext"),/工资/);
   await ring.press("Escape");
-  assert.match(await p.locator('[data-category="invest"]').innerText(),/定投.*300.00/s);
+  assert.match(await p.locator('[data-category="invest"]').innerText(),/投资.*300.00/s);
   if(process.env.WEALTH_AUDIT_SCREENSHOTS){
    await mkdir(process.env.WEALTH_AUDIT_SCREENSHOTS,{recursive:true});
    await p.locator("#cashFlowPie").screenshot({path:resolve(process.env.WEALTH_AUDIT_SCREENSHOTS,"cash-flow-pie.png"),animations:"disabled"});
