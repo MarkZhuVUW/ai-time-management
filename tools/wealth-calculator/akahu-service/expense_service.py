@@ -18,7 +18,7 @@ BASE = "https://api.akahu.io/v1/"
 CURRENCIES = {"NZD", "AUD", "USD", "CNY"}
 TRANSFER = re.compile(r"^(?:internal |inter-account )?transfers?$|^credit card (?:payments?|repayments?)$|^(?:savings|investment) transfers?$", re.I)
 TRANSFER_HINT = re.compile(r"\b(?:transfers?|top[ -]?ups?|add(?:ed)? money|own account|internal movement|between accounts)\b", re.I)
-CARD_PAYMENT = re.compile(r"credit card (?:payment|repayment)|card repayment|payment received|thank you for (?:your )?payment|\b(?:amex|american express)\b", re.I)
+CARD_PAYMENT = re.compile(r"credit card (?:payment|repayment)|card repayment|payment received|thank you for (?:your )?payment|\b(?:amex|american express)\b|westpac\s+platinum|platinum\s+(?:card\s+)?(?:payment|repayment)", re.I)
 BROKER = re.compile(r"\b(?:ibkr|interactive\s+brokers?|moomoo|futu(?:\s+securities)?|tiger\s*brokers?)\b|老虎(?:证券)?", re.I)
 SALARY = re.compile(r"\b(?:salary|salaries|wages?|payroll)\b", re.I)
 RENT = re.compile(r"\b(?:rent|rental income)\b", re.I)
@@ -114,7 +114,7 @@ def cash_category(record, refund=False):
     if refund:
         # Refunds reduce the corresponding expense, even when isolated in a period.
         return cash_category({**record, "amount": -record["amount"]})
-    if record["transfer"] or record["type"] in ("CREDIT CARD", "ATM") or CARD_PAYMENT.search(record["description"]):
+    if record["transfer"] or record["type"] == "ATM" or CARD_PAYMENT.search(record["description"]):
         return "transfer_in" if credit else "transfer_out"
     if credit:
         if SALARY.search(hint):

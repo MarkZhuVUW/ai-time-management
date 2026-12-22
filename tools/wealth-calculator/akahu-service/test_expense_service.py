@@ -204,6 +204,26 @@ class Tests(unittest.TestCase):
         self.assertEqual([r["merchant"] for r in result["items"] if r["category"]=="Groceries"],["Example Market •••"])
         self.assertEqual(sum(r["category"]=="再融资（已剔除）" for r in result["items"]),2)
 
+    def test_amex_and_westpac_platinum_repayments_not_double_counted(self):
+        # Card purchases count once as spend; repaying Amex / Westpac Platinum
+        # from a bank account is an internal transfer, never a second expense.
+        aa=[account("bank",connection={"name":"Westpac"}),
+            account("amex",connection={"name":"American Express"}),
+            account("plat",connection={"name":"Westpac"})]
+        data=[txn("amex-buy","amex",-120,"Dining",description="Example Restaurant",type="CREDIT CARD"),
+              txn("plat-buy","plat",-80,"Groceries",description="Example Market",type="CREDIT CARD"),
+              txn("amex-pay","bank",-120,"Transfers",description="AMEX payment",type="PAYMENT"),
+              txn("amex-recv","amex",120,category=None,description="Payment received - thank you",type="CREDIT CARD"),
+              txn("plat-pay","bank",-80,"Transfers",description="Westpac Platinum",type="PAYMENT"),
+              txn("plat-recv","plat",80,category=None,description="Payment received",type="CREDIT CARD")]
+        result=normalized_expenses(aa,data,YEAR)
+        totals={r["category"]:r["amount"] for r in result["cashFlows"]}
+        self.assertEqual(totals,{"spend":-200})
+        spend=[r for r in result["items"] if r["category"] in ("Dining","Groceries")]
+        self.assertEqual(sum(r["amount"] for r in spend),200)
+        excluded=[r for r in result["items"] if r["category"]=="内部转账（已剔除）"]
+        self.assertEqual({r["merchant"] for r in excluded},{"AMEX payment","Westpac Platinum"})
+
     def test_pagination_full_and_repeat_cursor(self):
         class Fixture(Akahu):
             def __init__(self, repeat=False): self.calls=[]; self.repeat=repeat
