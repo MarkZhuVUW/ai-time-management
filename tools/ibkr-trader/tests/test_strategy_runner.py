@@ -201,8 +201,194 @@ class StrategyRunnerTests(unittest.TestCase):
             self.now += self.runner._RECOVERY_GRACE_SECONDS
             with self.assertRaises(Rejected):
                 self.runner.run_once()
+            self.assertFalse(self.store.control_state(self.scope)["global_halt"])
+            self.now += self.runner._PAPER_RECOVERY_GRACE_SECONDS - self.runner._RECOVERY_GRACE_SECONDS
+            with self.assertRaises(Rejected):
+                self.runner.run_once()
         self.assertTrue(self.store.control_state(self.scope)["global_halt"])
         self.assertFalse(self.runner.recovery_pending)
+        self.assertEqual(self.broker.rows, [])
+
+    def test_live_keeps_original_five_minute_fail_closed_grace(self):
+        live = PaperBroker(lambda: self.now)
+        live.paper = False
+        live.execution_enabled = lambda mode: mode == "LIVE"
+        runner = StrategyRunner(self.store, live, self.scope, clock=lambda: self.now, mode="LIVE")
+        error = Rejected("timeout")
+        error.code = "broker_upstream_unavailable"
+        with patch.object(live, "ready", side_effect=error):
+            with self.assertRaises(Rejected):
+                runner.run_once()
+            self.now += 300
+            with self.assertRaises(Rejected):
+                runner.run_once()
+        self.assertTrue(self.store.control_state(self.scope)["global_halt"])
+        self.assertFalse(runner.recovery_pending)
+        self.assertEqual(live.rows, [])
+
+    def test_verified_resident_paper_recovers_after_maintenance_without_replaying_entry(self):
+        from rad.tenant import BoundBroker, TenantError
+        broker = self.broker
+        broker.account = "DU123"
+        broker.execution_enabled = lambda mode: mode == "PAPER"
+        broker.strategy_snapshot = broker.snapshot
+        bound = BoundBroker(broker, Mock(), clock=lambda: self.now)
+        bound.resident = bound.submitted = bound.verified_session = True
+        bound.account = "DU123"
+        runner = StrategyRunner(self.store, bound, self.scope, clock=lambda: self.now)
+        # Actual tenant gate marks the already-authenticated account as lost.
+        bound.lost_since = self.now
+        for seconds in (0, 300, 3600):
+            self.now = bound.lost_since + seconds
+            with self.assertRaises(TenantError) as exc:
+                runner.run_once()
+            self.assertEqual(exc.exception.code, "broker_session_recovering")
+            self.assertFalse(self.store.control_state(self.scope)["global_halt"])
+            self.assertTrue(runner.recovery_pending)
+            self.assertEqual(broker.rows, [])
+        # Identity must be verified by the resident connection before recovery.
+        bound._verified("DU123")
+        runner.run_once()
+        self.assertFalse(runner.recovery_pending)
+        self.assertEqual(self.store.list(self.scope)[0]["status"], "ENABLED")
+        self.assertEqual(broker.rows, [])
+        # The next legitimate entry window can place exactly one synthetic order.
+        self.now = datetime(2026, 3, 3, 15, 32, tzinfo=NY).timestamp()
+        runner.run_once()
+        runner.run_once()
+        self.assertEqual(len(broker.rows), 1)
+
+    def test_verified_paper_recovery_with_unresolved_order_remains_halted(self):
+        from rad.tenant import BoundBroker, TenantError
+        broker = self.broker
+        broker.account = "DU123"
+        broker.execution_enabled = lambda mode: mode == "PAPER"
+        broker.strategy_snapshot = broker.snapshot
+        bound = BoundBroker(broker, Mock(), clock=lambda: self.now)
+        bound.resident = bound.submitted = bound.verified_session = True
+        bound.account = "DU123"
+        runner = StrategyRunner(self.store, bound, self.scope, clock=lambda: self.now)
+        self.intent()
+        bound.lost_since = self.now
+        with self.assertRaises(TenantError):
+            runner.run_once()
+        self.assertTrue(self.store.control_state(self.scope)["global_halt"])
+        self.assertFalse(runner.recovery_pending)
+        self.assertEqual(broker.rows, [])
+        bound._verified("DU123")
+        runner.run_once()
+        self.assertTrue(self.store.control_state(self.scope)["global_halt"])
+        self.assertEqual(broker.rows, [])
+
+    def test_manual_stop_during_paper_recovery_never_rearms(self):
+        from rad.tenant import BoundBroker, TenantError
+        broker = self.broker
+        broker.account = "DU123"
+        broker.execution_enabled = lambda mode: mode == "PAPER"
+        broker.strategy_snapshot = broker.snapshot
+        bound = BoundBroker(broker, Mock(), clock=lambda: self.now)
+        bound.resident = bound.submitted = bound.verified_session = True
+        bound.account = "DU123"
+        runner = StrategyRunner(self.store, bound, self.scope, clock=lambda: self.now)
+        bound.lost_since = self.now
+        with self.assertRaises(TenantError):
+            runner.run_once()
+        self.assertTrue(runner.recovery_pending)
+        with self.assertRaises(TenantError):
+            runner.set_global_halt(True)
+        self.assertEqual(self.store.control_state(self.scope)["halt_reason"], "manual_stop")
+        bound._verified("DU123")
+        runner.run_once()
+        self.assertTrue(self.store.control_state(self.scope)["global_halt"])
+        self.assertEqual(self.store.list(self.scope)[0]["status"], "HALTED")
+        self.assertEqual(broker.rows, [])
+
+    def test_resident_worker_restores_armed_paper_strategy_without_web_login(self):
+        from rad.server import App
+        from rad.tenant import BoundBroker, ResidentPool, Slot
+        from threading import RLock, Event
+        scope = "DU123"
+        item = self.store.create(scope, {"name": "Background", "symbol": "TEST", "allocated_capital": "1000"})
+        self.store.set_global_halt(scope, False, "RESUME PAPER STRATEGIES")
+        self.store.transition_strategy(scope, item["id"], "ENABLE")
+        broker = self.broker
+        broker.account = scope
+        broker.execution_enabled = lambda mode: mode == "PAPER"
+        original_snapshot = broker.snapshot
+        broker.snapshot = lambda: {**original_snapshot(), "authenticated": True}
+        broker.strategy_snapshot = broker.snapshot
+        broker.history_identity = lambda: scope
+        broker.close = Mock()
+        bridge = Mock()
+        bridge.login.return_value = {"state": "awaiting_confirmation"}
+        submitted = Event()
+        original_submit = broker.submit_strategy_order
+        def submit(order):
+            result = original_submit(order)
+            submitted.set()
+            return result
+        broker.submit_strategy_order = submit
+        def target(restore=False):
+            bound = BoundBroker(broker, bridge, clock=lambda: self.now)
+            if restore:
+                bound.account = scope
+                bound.resident = bound.submitted = bound.verified_session = True
+            app = App(SimpleNamespace(broker=bound, lock=RLock()), "synthetic", "https://example.test",
+                      strategy_store=self.store)
+            bound.on_verified = app.ensure_strategy_runner
+            bound.on_close = app.stop_strategy_runner
+            return app
+        def runner_factory(store, bound, account, mode):
+            return StrategyRunner(store, bound, account, clock=lambda: self.now, interval=.05, mode=mode)
+        release = Mock()
+        state = Path(self.temp.name) / "resident.json"
+        self.now = datetime(2026, 3, 2, 14, 0, tzinfo=NY).timestamp()
+        with patch("rad.server.StrategyRunner", side_effect=runner_factory):
+            pool = ResidentPool([Slot("primary", target, release)], state,
+                                clock=lambda: self.now, wall=lambda: self.now)
+            pool.warm()
+            token, _ = pool.start()
+            with pool.access(token) as lease:
+                lease.target.engine.broker.login({"paper": True})
+                lease.target.engine.broker.snapshot()
+                old = lease.target
+                self.assertTrue(pool.lock_session(token))
+            try:
+                with self.assertRaises(PermissionError):
+                    with pool.access(token):
+                        pass
+                self.assertIsNotNone(old.strategy_runner)
+                self.assertEqual(broker.rows, [])
+            finally:
+                # Simulate web service exit, retaining the broker and private
+                # resident ownership record, without a new website login.
+                old.stop_strategy_runner()
+            self.now = datetime(2026, 3, 2, 15, 32, tzinfo=NY).timestamp()
+            restored = ResidentPool([Slot("primary", target, release, resume=lambda account: target(True))], state,
+                                    clock=lambda: self.now, wall=lambda: self.now)
+            stop = Mock()
+            stop.is_set.side_effect = [False, True]
+            stop.wait.return_value = True
+            restored.worker(stop)  # the only activity is the server worker
+            app = restored.parked.target
+            try:
+                self.assertTrue(submitted.wait(3), "background strategy did not enter scheduled window")
+                with app.strategy_runner.serialized():
+                    self.assertEqual(len(broker.rows), 1)
+                    self.assertEqual(self.store.order_history(scope, item["id"])[0]["status"], "ACCEPTED")
+                with self.assertRaises(Rejected):
+                    restored.start()  # a guest still cannot inherit this session
+                release.assert_not_called()
+                bridge.login.assert_called_once()
+            finally:
+                app.stop_strategy_runner()
+
+    def test_entry_cash_skip_is_reported_without_data_values(self):
+        self.broker.cash["USD"]["settled"] = "0"
+        with patch("rad.eventlog.event") as log:
+            self.runner.run_once()
+        log.assert_any_call("strategy_runner", outcome="entry_skipped",
+                            stage="entry_cash", code="insufficient_cash_for_share")
         self.assertEqual(self.broker.rows, [])
 
     def test_transient_read_with_unresolved_order_still_halts(self):

@@ -80,6 +80,40 @@ class TenantTests(unittest.TestCase):
         bridge.configure_paper_api=None
         self.assertFalse(b.configure_paper_api())
 
+    def test_paper_recovery_classification_does_not_grant_broker_access(self):
+        from rad.tenant import TenantError
+        target, broker, _ = fixture()
+        b = target.engine.broker
+        broker.account = "DU123"
+        broker.paper = True
+        b.account = "DU123"
+        b.resident = b.submitted = b.verified_session = True
+        b.lost_since = b.clock()
+        for operation in (b.ready, b.orders, b.strategy_trades, b.strategy_snapshot,
+                          lambda: b.submit_strategy_order({}), lambda: b.cancel_strategy_order("123")):
+            with self.assertRaises(TenantError) as exc:
+                operation()
+            self.assertEqual(exc.exception.code, "broker_session_recovering")
+        broker.ready.assert_not_called()
+        broker.orders.assert_not_called()
+        broker.strategy_trades.assert_not_called()
+        broker.strategy_snapshot.assert_not_called()
+        broker.submit_strategy_order.assert_not_called()
+        broker.cancel_strategy_order.assert_not_called()
+        for field, value in (("reauth_required", True), ("verified_session", False),
+                             ("submitted", False), ("account", "U123")):
+            original = getattr(b, field)
+            setattr(b, field, value)
+            with self.assertRaises(TenantError) as exc:
+                b.ready()
+            self.assertEqual(exc.exception.code, "broker_identity_changed" if field == "account" else "broker_login_required")
+            setattr(b, field, original)
+        broker.account = "DU999"
+        with self.assertRaises(TenantError) as exc:
+            b.ready()
+        self.assertEqual(exc.exception.code, "broker_identity_changed")
+        broker.ready.assert_not_called()
+
     def test_close_revokes_before_joining_strategy_worker_without_holding_broker_lock(self):
         target,broker,_=fixture()
         bound=target.engine.broker;bound.login({});bound.snapshot()

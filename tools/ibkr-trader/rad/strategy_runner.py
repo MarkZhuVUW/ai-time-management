@@ -48,6 +48,7 @@ class StrategyRunner:
         self._lag_streak = 0
         self._recovery_since = None
         self._reconcile_stage = "broker_ready"
+        self._operation_stage = "strategy"
         self._lock = threading.Lock()
         self._strategy_contracts = {}
         self._valued = {}
@@ -94,8 +95,13 @@ class StrategyRunner:
         "broker_disconnected", "broker_upstream_unavailable", "sdk_connect_failed",
         "handshake_timeout", "account_auth_timeout", "account_download_timeout",
         "broker_callback_timeout", "connection_timeout", "summary_timeout",
+        "broker_session_recovering",
     })
     _RECOVERY_GRACE_SECONDS = 300
+    # A normal Paper gateway maintenance window can last over an hour.
+    # Keep existing enabled intents suspended, not halted, during a known
+    # read-only outage. Live retains its existing, shorter fail-closed limit.
+    _PAPER_RECOVERY_GRACE_SECONDS = 90 * 60
 
     @property
     def recovery_pending(self):
@@ -123,7 +129,9 @@ class StrategyRunner:
                 now = self.clock()
                 if self._recovery_since is None:
                     self._recovery_since = now
-                if 0 <= now - self._recovery_since < self._RECOVERY_GRACE_SECONDS:
+                grace = (self._PAPER_RECOVERY_GRACE_SECONDS if self.mode == "PAPER"
+                         else self._RECOVERY_GRACE_SECONDS)
+                if 0 <= now - self._recovery_since < grace:
                     event("strategy_runner", outcome="reconnecting", code=code, stage=self._reconcile_stage)
                     raise
             self._recovery_since = None
@@ -135,7 +143,8 @@ class StrategyRunner:
                     "sdk_connect_failed": "broker_connection_failed",
                     "broker_upstream_unavailable": "broker_connection_failed",
                     "broker_callback_timeout": "broker_connection_failed",
-                }.get(code, "reconciliation_error")
+                    "broker_session_recovering": "broker_connection_failed",
+                }.get(code, "broker_connection_failed" if code in self._TRANSIENT_READ_CODES else "reconciliation_error")
                 self.store.set_global_halt(self.scope, True, mode=self.mode, reason=reason)
             raise
 
@@ -561,6 +570,7 @@ class StrategyRunner:
                 if self._stop.is_set():
                     return
                 try:
+                    self._operation_stage = "strategy"
                     if any(
                         row["strategy_id"] == strategy["id"]
                         for row in self.store.orders_for_scope(self.scope, unresolved_only=True)
@@ -585,8 +595,13 @@ class StrategyRunner:
                     # One broken strategy must not starve other strategies'
                     # entries/exits in the same window.
                     from .eventlog import event
+                    raw = getattr(error, "code", None)
+                    code = raw if isinstance(raw, str) and raw in (
+                        self._TRANSIENT_READ_CODES | {"gateway_api_read_only", "broker_identity_changed",
+                                                      "broker_login_required"}
+                    ) else "unknown"
                     event("strategy_runner", outcome="strategy_tick_failed",
-                          error_type=type(error).__name__)
+                          error_type=type(error).__name__, code=code, stage=self._operation_stage)
 
     def _capture_close(self, strategies, day, now):
         """One valuation per tick after close, never in a submission window."""
@@ -618,11 +633,15 @@ class StrategyRunner:
         return snapshot
 
     def _run_entry(self, strategy, day, now):
+        self._operation_stage = "entry_contract"
         contract = self.broker.strategy_contract(strategy["symbol"], strategy["currency"])
         self._strategy_contracts[contract["conid"]] = contract
         conid = contract["conid"]
+        self._operation_stage = "entry_preflight"
         snapshot = self._preflight(strategy, "ENTRY", conid)
+        self._operation_stage = "entry_quote"
         quote = self.broker.quote(conid)
+        self._operation_stage = "entry_cash"
         currency_cash = snapshot["cash"].get(strategy["currency"])
         if not isinstance(currency_cash, dict):
             raise Rejected("可用现金数据缺失，策略订单已阻止")
@@ -634,23 +653,29 @@ class StrategyRunner:
         # A 5% gap reserve reduces, but cannot eliminate, market-on-close slippage risk.
         quantity = int((budget - number(1)) / (number(quote["ask"]) * number("1.05") + number("0.01")))
         if quantity < 1:
+            from .eventlog import event
+            event("strategy_runner", outcome="entry_skipped", stage="entry_cash", code="insufficient_cash_for_share")
             return
         self._submit(strategy, day, "ENTRY", contract, quantity)
 
     def _run_exit(self, strategy, position, day, now):
+        self._operation_stage = "exit_contract"
         contract = self.broker.strategy_contract(strategy["symbol"], strategy["currency"])
         self._strategy_contracts[contract["conid"]] = contract
         if contract["conid"] != position["conid"]:
             self.store.set_global_halt(self.scope, True, mode=self.mode, reason="contract_mismatch")
             raise Rejected("策略持仓与当前证券合约不匹配；已触发全局停止")
+        self._operation_stage = "exit_preflight"
         self._preflight(strategy, "EXIT", contract["conid"])
         self._submit(strategy, day, "EXIT", contract, int(number(position["quantity"])))
 
     def _submit(self, strategy, day, action, contract, quantity):
+        self._operation_stage = "pre_trade_guard"
         estimate = self._pre_trade_check(strategy, action, contract, quantity)
         # Slow broker reads can cross the auction deadline or a logout.
         if self._stop.is_set() or window_state(action, day, self.clock()) != "READY":
             raise Rejected("策略已停止或订单已错过提交时间")
+        self._operation_stage = "order_intent"
         intent = self.store.begin_order(
             self.scope, strategy["id"], day.isoformat(), action, contract["conid"],
             contract["listing_exchange"], quantity, mode=self.mode,
@@ -669,6 +694,7 @@ class StrategyRunner:
         if self._stop.is_set() or window_state(action, day, self.clock()) != "READY":
             self.store.update_order(self.scope, order["order_ref"], "REJECTED")
             return
+        self._operation_stage = "submit_order"
         try:
             response = self.broker.submit_strategy_order(request)
             accepted = (

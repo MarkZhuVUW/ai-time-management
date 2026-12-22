@@ -418,3 +418,16 @@ remain outside this acceptance.
 91% Python coverage, 83 JavaScript tests, 99 deployment tests and both
 mobile browser engines. The [restricted HTTPS browser check](https://github.com/MarkZhuVUW/ai-time-management/actions/runs/50752066450/job/156614875108)
 verified the same revision.
+
+
+### Paper resident maintenance recovery
+The resident-session wrapper now distinguishes a previously verified Paper
+account's temporary connection loss from an unverified or revoked login.
+During a classified read-only interruption with no unresolved orders, Paper
+may wait up to 90 minutes for a verified same-account reconnect, while Live
+retains its existing five-minute bound. No orders are submitted during
+recovery, and no missed window is replayed. Explicit halts, genuine login
+loss, unknown failures, and unresolved orders still require intervention.
+Per-strategy rejection diagnostics identify the fixed stage without exposing
+order details or credentials. Existing halted strategies are not automatically
+armed by this change.

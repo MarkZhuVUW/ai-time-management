@@ -66,6 +66,19 @@ class BoundBroker:
         return bool(enabled and enabled(mode) is True)
     def _strategy_broker(self):
         if not self._strategy_session_ready():
+            # A different named account is never a recoverable outage.
+            if (self.account and self.submitted and self.verified_session
+                    and getattr(self.broker, "account", None) not in (None, self.account)):
+                raise TenantError("broker_identity_changed","账户身份发生变化，请退出并重新登录")
+            # A previously authenticated, pinned Paper resident can temporarily
+            # lose its upstream connection during IBKR's scheduled resets.
+            # Distinguish it from a fresh/expired login: no broker operation
+            # is allowed until snapshot() verifies the same identity again.
+            if (self.resident and self.mode == "PAPER" and self.submitted
+                    and self.verified_session and self.lost_since is not None
+                    and not self.reauth_required
+                    and getattr(self.broker, "account", None) in (None, self.account)):
+                raise TenantError("broker_session_recovering","IBKR 模拟账户正在恢复连接")
             raise TenantError("broker_login_required","请先登录自己的 IBKR 账户")
         if getattr(self.broker,"account",None) != self.account:
             raise TenantError("broker_identity_changed","账户身份发生变化，请退出并重新登录")

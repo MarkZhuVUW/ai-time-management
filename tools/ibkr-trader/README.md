@@ -18,7 +18,15 @@ Existing portfolio operations remain read-only. The login form has a
 Paper Trading toggle: ticked logs into the Paper account (dashboard and
 strategies then show that account), unticked logs into the live account.
 Strategy execution for both Paper and Live exists behind separate
-private-config opt-ins and is disabled by default; see the roadmap. The owner can enable one saved strategy directly; broker reconciliation and the same cash/position guards run before the atomic start. Stop All Strategies halts entries without deleting configurations. Other stopped strategies never restart automatically. A background read-only broker connection interruption with no unresolved orders blocks new orders for at most five minutes while fresh reconciliation retries; ambiguous orders, unknown errors, expired recovery, and explicit stops remain halted.
+private-config opt-ins and is disabled by default; see the roadmap. The owner can enable one saved strategy directly; broker reconciliation and the same cash/position guards run before the atomic start. Stop All Strategies halts entries without deleting configurations. Other stopped strategies never restart automatically. A background read-only broker connection interruption with no unresolved orders blocks new orders while fresh reconciliation retries (up to 90 minutes for Paper, five minutes for Live); ambiguous orders, unknown errors, expired recovery, and explicit stops remain halted.
+In resident mode, closing the browser or locking RadTrader leaves the already
+authenticated Gateway and strategy scheduler running on the server. Explicitly
+disconnecting IBKR ends execution until the broker is authenticated again.
+[IBKR Auto Restart](https://www.interactivebrokers.com/support/faq/content/ib-gateway-41571362)
+is the supported daily unattended restart mechanism; weekly or broker-requested
+reauthentication still requires the account owner. Do not store or replay
+credentials, bypass MFA, or claim unattended connectivity when the native
+Gateway setting has not been verified.
 Existing functionality has Paper parity: dashboard, performance history,
 P&L calendar/ranking, benchmarks and diagnostics all follow the logged-in
 account. P&L Calendar and P&L Ranking are computed over the entire

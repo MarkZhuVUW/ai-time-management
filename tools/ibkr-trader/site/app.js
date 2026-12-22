@@ -798,7 +798,7 @@ $('logout').addEventListener('click',()=>action(async()=>{
   else notify('已安全退出');
 }));
 function disconnectBroker(){return action(async()=>{
-  if(!confirm('断开 IBKR 将结束券商连接，下次需要重新验证。继续？'))return;
+  if(!confirm('断开 IBKR 将结束券商连接，后台策略也无法执行，直到重新验证 IBKR。继续？'))return;
   await api('/api/disconnect',{},120000);clearPrivate();ownerReauth=false;ownerUnlock=false;hideCaptcha();$('password-label').hidden=true;$('password').disabled=true;$('password').required=false;$('entry-button').textContent='登录 IBKR';notify('已断开 IBKR；后台预热登录窗口。');
 });}
 $('disconnect-ibkr').addEventListener('click',disconnectBroker);
@@ -1541,7 +1541,7 @@ addEventListener('unhandledrejection',()=>{if(!startupComplete)startupFailure('c
 async function boot(){
   renderChart();let h;
   try{
-    h=await api('/health',undefined,10000);captchaSitekey=h.captcha_sitekey||null;brokerOnly=h.login_mode==='broker';residentMode=h.resident_gateway&&h.owner_gate;$('disconnect-ibkr').hidden=!residentMode;
+    h=await api('/health',undefined,10000);captchaSitekey=h.captcha_sitekey||null;brokerOnly=h.login_mode==='broker';residentMode=h.resident_gateway&&h.owner_gate;$('disconnect-ibkr').hidden=!residentMode;$('logout').textContent=residentMode?'锁定 RadTrader（保留后台连接）':'退出 Rad Trader';
     if(brokerOnly){
       $('password-label').hidden=true;$('password').required=false;$('password').disabled=true;
       $('entry-description').textContent=h.resident_gateway?'IBKR Gateway 常驻运行。更换浏览器时验证网站密码即可恢复；旧网页会话将退出，其他访客无法读取账户。':'直接登录自己的 IBKR 账户。每个连接使用独立的认证会话。';
