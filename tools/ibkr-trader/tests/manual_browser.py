@@ -1,0 +1,91 @@
+"""Mobile manual trade workflow through authenticated HTTP, synthetic broker."""
+import os
+import threading
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace
+from http.server import ThreadingHTTPServer
+from playwright.sync_api import sync_playwright, expect
+from rad.manual_trade import ManualTrade, ManualJournal
+from rad.server import App, handler
+from rad.engine import Engine
+from rad.journal import Journal
+from fakes import FakeBroker
+
+class PaperFixture(FakeBroker):
+    account="DU123"
+    def history_identity(self):return self.account
+    def manual_contract(self,symbol):return {"symbol":symbol,"currency":"USD","conid":"100","primary":"NASDAQ"}
+    def manual_whatif(self,order,contract):return {"commission":"1","maximum":"2","currency":"USD","margin_impact":"20","margin_currency":"NZD"}
+    def manual_quote(self,contract):return self.quote(contract["conid"])
+    def manual_snapshot(self):return {**self.snapshot(),"gross_nzd":"2000","cash_account":False}
+    def manual_submit(self,order,contract,ref):
+        self.submit_calls+=1
+        self.rows=[{"id":"123","ref":ref,"symbol":order["symbol"],"side":order["side"],"quantity":str(order["quantity"]),
+                    "filled":"0","type":order["type"],"currency":"USD","conid":contract["conid"],"price":order["price"],"status":"Submitted","active":True}]
+        return {"order_id":"123","status":"Submitted"}
+    def manual_cancel(self,oid,ref):
+        assert self.rows[0]["id"]==oid and self.rows[0]["ref"]==ref
+        self.rows[0].update(active=False,status="Cancelled")
+        return {"status":"Cancel requested; broker confirmation pending"}
+
+def run():
+    with tempfile.TemporaryDirectory() as tmp,sync_playwright() as p:
+        root=Path(tmp)
+        for name in os.environ.get("RAD_TEST_BROWSERS","chromium,webkit").split(","):
+            broker=PaperFixture()
+            service=ManualTrade(broker,ManualJournal(root/(name+"-orders.json")))
+            app=App(Engine(broker,Journal(root/(name+"-state")),{"USD":"2"}),"fixture","http://127.0.0.1",
+                    manual_factory=lambda broker,account:service)
+            server=ThreadingHTTPServer(("127.0.0.1",0),handler(app))
+            app.origin=f"http://127.0.0.1:{server.server_port}"
+            thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+            try:
+                executable=os.environ.get("RAD_CHROMIUM_PATH") if name=="chromium" else None
+                browser=getattr(p,name).launch(headless=True,executable_path=executable)
+                context=browser.new_context(viewport={"width":402,"height":874},is_mobile=True,has_touch=True)
+                page=context.new_page();errors=[]
+                page.on("pageerror",lambda _:errors.append(True))
+                page.goto(app.origin)
+                page.locator("#password").fill("fixture")
+                page.locator("#entry-button").click()
+                expect(page.locator("#workspace")).to_be_visible()
+                expect(page.locator('[data-page="strategies"]')).to_have_count(0)
+                page.locator('[data-page="trade"]').click()
+                expect(page.locator('[data-view="trade"]')).to_be_visible()
+                expect(page.locator("#trade-submit")).to_be_disabled()
+                page.locator("#trade-symbol").fill("TEST")
+                page.locator("#trade-price").fill("9999")
+                page.locator("#trade-preview").click()
+                expect(page.locator("#trade-preview-blockers")).to_contain_text("Insufficient settled cash")
+                expect(page.locator("#trade-submit")).to_be_disabled()
+                page.locator("#trade-price").fill("20")
+                page.locator("#trade-side").select_option("SELL")
+                page.locator("#trade-quantity").fill("100")
+                page.locator("#trade-preview").click()
+                expect(page.locator("#trade-preview-blockers")).to_contain_text("short selling")
+                expect(page.locator("#trade-submit")).to_be_disabled()
+                page.locator("#trade-side").select_option("BUY")
+                page.locator("#trade-quantity").fill("1")
+                page.locator("#trade-session").select_option("ALL_DAY")
+                page.locator("#trade-preview").click()
+                expect(page.locator("#trade-submit")).to_be_enabled()
+                expect(page.locator("#trade-preview-values")).to_contain_text("IBKR estimated commission")
+                assert broker.submit_calls==0
+                page.once("dialog",lambda dialog:dialog.accept())
+                page.locator("#trade-submit").click()
+                expect(page.locator("#trade-message")).to_contain_text("Submitted")
+                expect(page.locator("#trade-orders-list")).to_contain_text("Submitted")
+                assert broker.submit_calls==1
+                page.once("dialog",lambda dialog:dialog.accept())
+                page.locator("#trade-orders-list").get_by_role("button",name="Cancel").click()
+                expect(page.locator("#trade-orders-list")).to_contain_text("Cancelled")
+                assert broker.submit_calls==1
+                assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+                assert not errors
+                context.close();browser.close()
+                print(name+": manual preview, no leverage/no short, explicit submission, cancel and retired strategy navigation passed (synthetic)")
+            finally:
+                server.shutdown();server.server_close();thread.join()
+
+if __name__=="__main__":run()

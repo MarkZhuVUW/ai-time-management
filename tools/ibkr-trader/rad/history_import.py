@@ -14,6 +14,7 @@ from .risk import Rejected, number, positive
 from .history import load
 from .eventlog import event
 from .live_pnl import LivePnlStore
+from .trade_history import ArchiveTradeHistory
 
 def day(value):
     if not isinstance(value,str): raise Rejected("报表缺少日期")
@@ -256,6 +257,7 @@ class PrivateHistory:
         self.root=Path(root)
         self.lock=threading.RLock()
         self.live_pnl=LivePnlStore(self.root/"live-pnl",atomic_json)
+        self.trades=ArchiveTradeHistory(self)
     def path(self, account):
         if not valid_account_id(account):
             raise Rejected("账户未就绪")

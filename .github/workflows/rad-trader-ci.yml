@@ -117,6 +117,7 @@ jobs:
           command -v xvfb-run >/dev/null || sudo apt-get install -y xvfb
           python deploy/build_gateway_agent.py "${{ runner.temp }}/rad-agent" "$RELEASE_SHA"
       - run: PYTHONPATH=.:tests python tests/browser.py
+      - run: PYTHONPATH=.:tests python tests/manual_browser.py
       - run: PYTHONPATH=.:tests python tests/native_login_browser.py
       - run: PYTHONPATH=.:tests python tests/history_browser.py
       - run: PYTHONPATH=.:tests python tests/tenant_browser.py
@@ -233,6 +234,12 @@ jobs:
           REPOSITORY: ${{ github.repository }}
           RELEASE_SHA: ${{ github.sha }}
         run: python tools/ibkr-trader/deploy/check_current.py
+      - name: Require credentialed Paper acceptance for the exact manual-trade release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RELEASE_SHA: ${{ github.sha }}
+        run: python tools/ibkr-trader/deploy/check_paper.py
       - name: Check deployment configuration
         env:
           RAD_DEPLOY_HOST: ${{ secrets.RAD_DEPLOY_HOST }}

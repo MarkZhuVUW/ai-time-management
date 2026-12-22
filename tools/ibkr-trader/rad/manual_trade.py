@@ -1,0 +1,281 @@
+"""Attended stock order tickets; no scheduler or implicit broker writes."""
+import re
+import secrets
+import threading
+import time
+from decimal import Decimal
+
+from .risk import Rejected, number, positive, ceil_cent
+
+
+def normalize(raw):
+    if not isinstance(raw, dict) or set(raw) != {"symbol", "side", "quantity", "type", "price", "session", "tif"}:
+        raise Rejected("Invalid order fields")
+    symbol = raw["symbol"].strip().upper() if isinstance(raw["symbol"], str) else ""
+    if not re.fullmatch(r"[A-Z][A-Z0-9.-]{0,14}", symbol):
+        raise Rejected("Enter a valid US stock ticker")
+    if raw["side"] not in ("BUY", "SELL") or raw["type"] not in ("MKT", "LMT"):
+        raise Rejected("Invalid order side or type")
+    if raw["session"] not in ("REGULAR", "EXTENDED", "ALL_DAY") or raw["tif"] not in ("DAY", "GTC"):
+        raise Rejected("Invalid trading session or duration")
+    if raw["type"] == "MKT" and raw["session"] != "REGULAR":
+        raise Rejected("Outside regular hours, select Limit")
+    if raw["session"] == "ALL_DAY" and raw["tif"] != "DAY":
+        raise Rejected("24-hour orders use DAY")
+    quantity = positive(raw["quantity"])
+    if quantity != quantity.to_integral_value() or quantity > 1_000_000:
+        raise Rejected("Enter a positive whole share quantity")
+    price = None
+    if raw["type"] == "LMT":
+        price = str(positive(raw["price"]))
+    elif raw["price"] not in (None, ""):
+        raise Rejected("Market orders do not have a limit price")
+    return {"symbol": symbol, "side": raw["side"], "quantity": int(quantity), "type": raw["type"],
+            "price": price, "session": raw["session"], "tif": raw["tif"]}
+
+
+def _fresh(stamp, now):
+    if not 0 <= number(now) - number(stamp) <= 15:
+        raise Rejected("Broker data expired; preview again")
+
+
+def _cash(row):
+    return min(number(row["balance"]), number(row["settled"]))
+
+
+def _fee_reserve(fee, notional):
+    # The quoted commission is an estimate, not a fill guarantee. Reserve
+    # at least the reported upper bound plus a conservative buffer.
+    estimate = number(fee["commission"])
+    maximum = number(fee.get("maximum") if fee.get("maximum") is not None else estimate)
+    if estimate < 0 or maximum < estimate:
+        raise Rejected("Broker fee estimate unavailable")
+    return estimate, ceil_cent(max(maximum, estimate + 1, notional * Decimal(".01") + 1))
+
+
+def assess(order, contract, snapshot, fee, quote, now):
+    """Compute cash and projected gross leverage; fail closed on missing data.
+
+    Preview may show a blocked ticket so the user can adjust it. Only a valid,
+    freshly rechecked ticket can reach the explicit user submission endpoint.
+    """
+    if snapshot.get("authenticated") is not True:
+        raise Rejected("Broker account not authenticated")
+    _fresh(snapshot["timestamp"], now)
+    qty = number(order["quantity"])
+    ccy = contract["currency"]
+    ledger = snapshot["cash"]
+    if fee.get("currency") != ccy:
+        raise Rejected("Broker commission currency is not verified for this order")
+    if order["type"] == "MKT":
+        _fresh(quote["timestamp"], now)
+        bid, ask = positive(quote["bid"]), positive(quote["ask"])
+        if ask < bid:
+            raise Rejected("Broker quote is inconsistent")
+        price = ask if order["side"] == "BUY" else bid
+    else:
+        price = positive(order["price"])
+    notional = qty * price
+    estimate, reserve = _fee_reserve(fee, notional)
+    if ccy not in ledger:
+        return {"allowed":False,"blockers":[f"No verified {ccy} settlement cash; fund the currency first"],
+                "currency":ccy,"estimated_price":str(price),"notional":str(ceil_cent(notional)),
+                "estimated_fee":str(estimate),"fee_reserve":str(reserve),"cash_available":None,
+                "cash_after_estimate":None,"available_shares":None,"projected_leverage":None,
+                "margin_impact":fee.get("margin_impact"),"margin_currency":fee.get("margin_currency"),
+                "would_use_leverage":order["side"]=="BUY"}
+    fx = positive(ledger[ccy]["fx_nzd"])
+    cash = _cash(ledger[ccy])
+    reserves = {}
+    reserved_cash = Decimal(0)
+    reserved_shares = Decimal(0)
+    pending_gross = Decimal(0)
+    blockers = []
+    for active in snapshot.get("open_orders", []):
+        remaining = number(active["quantity"]) - number(active["filled"])
+        if remaining <= 0:
+            continue
+        if active.get("side") == "BUY":
+            if active.get("type") != "LMT" or not active.get("currency") or not active.get("price"):
+                blockers.append("An open buy order has an unbounded or unknown cost")
+                continue
+            other = ledger.get(active["currency"])
+            if other is None:
+                blockers.append("An open buy order has unverified settlement currency")
+                continue
+            cost = remaining * positive(active["price"])
+            pending_gross += cost * positive(other["fx_nzd"])
+            reserve_for_order=ceil_cent(cost + max(cost * Decimal(".01") + 1, Decimal(1)))
+            reserves[active["currency"]]=reserves.get(active["currency"],Decimal(0))+reserve_for_order
+            if active["currency"] == ccy:
+                reserved_cash += reserve_for_order
+        elif active.get("side") == "SELL":
+            if not str(active.get("conid","")).isdigit():
+                if order["side"]=="SELL":blockers.append("An open sell has an unverified contract")
+            elif str(active.get("conid")) == str(contract["conid"]):
+                reserved_shares += remaining
+        else:
+            blockers.append("An open order has unverified side")
+    debit = notional + reserve if order["side"] == "BUY" else reserve
+    available = cash - reserved_cash
+    positions = snapshot["positions"]
+    held = number(positions.get(str(contract["conid"]), "0"))
+    nav = positive(snapshot["nav_nzd"])
+    gross = number(snapshot["gross_nzd"])
+    if gross < 0:
+        raise Rejected("Broker gross position value is unavailable")
+    denominator = nav - reserve * fx
+    if denominator <= 0:
+        raise Rejected("Equity after fees is unavailable")
+    sign = 1 if order["side"] == "BUY" else -1
+    leverage = max(Decimal(0), gross + pending_gross + sign * notional * fx) / denominator
+    negative_cash=any(_cash(row) < 0 for row in ledger.values())
+    pending_shortfall=any(total>_cash(ledger[currency]) for currency,total in reserves.items())
+    if order["side"] == "BUY":
+        if pending_shortfall:
+            blockers.append("Existing buy orders exceed verified cash")
+        if negative_cash:
+            blockers.append("Existing negative currency cash balance")
+        if available < ceil_cent(debit):
+            blockers.append("Insufficient settled cash; this order would use borrowed funds")
+        if leverage > 1:
+            blockers.append("Projected leverage exceeds 1.00×")
+        # Unbounded market buys on a margin/unknown account cannot promise
+        # no borrowing. Only broker-confirmed cash accounts qualify.
+        if order["type"] == "MKT" and snapshot.get("cash_account") is not True:
+            blockers.append("Market buy requires a verified cash-only account; choose Limit to cap the price")
+    else:
+        if qty > held - reserved_shares or held <= 0:
+            blockers.append("Sell quantity exceeds available long shares (short selling is disabled)")
+        if available < reserve and (order["type"]=="MKT" or notional < reserve):
+            blockers.append("Insufficient cash for commissions; use a funded limit sell")
+    if fee.get("rejected"):
+        blockers.append("IBKR did not accept the order preview")
+    if fee.get("warning"):
+        blockers.append("IBKR raised an order warning; review it in IBKR")
+    return {"allowed": not blockers, "blockers": list(dict.fromkeys(blockers)), "currency": ccy,
+            "estimated_price": str(price), "notional": str(ceil_cent(notional)),
+            "estimated_fee": str(estimate), "fee_reserve": str(reserve),
+            "cash_available": str(available),
+            "cash_after_estimate": str(available - notional - reserve if order["side"] == "BUY"
+                                       else available + notional - reserve),
+            "available_shares": str(max(Decimal(0), held-reserved_shares)),
+            "projected_leverage": str(leverage.quantize(Decimal(".0001"))),
+            "margin_impact": fee.get("margin_impact"), "margin_currency":fee.get("margin_currency"),
+            "would_use_leverage": bool(order["side"] == "BUY" and
+                (available < ceil_cent(debit) or leverage > 1 or negative_cash or pending_shortfall))}
+
+
+class ManualJournal:
+    """Private atomic order fence; no automatic replay or scheduled execution."""
+    def __init__(self,path):
+        from pathlib import Path
+        import json
+        self.path=Path(path)
+        self.data={"requests":{}}
+        if self.path.exists():
+            if self.path.is_symlink() or self.path.stat().st_mode & 0o077:
+                raise Rejected("Unsafe manual order state file")
+            self.data=json.loads(self.path.read_text())
+            if not isinstance(self.data.get("requests"),dict):
+                raise Rejected("Invalid manual order state")
+    def put(self,key,value):
+        from .history_import import atomic_json
+        data={"requests":{**self.data["requests"],key:dict(value)}}
+        atomic_json(self.path,data)
+        self.data=data
+
+
+class ManualTrade:
+    """One-use preview, exact owner confirmation, durable order fence.
+
+    No worker or timer calls submit. Only the authenticated HTTP action does.
+    """
+    def __init__(self, broker, journal, clock=time.time):
+        self.broker, self.journal, self.clock = broker, journal, clock
+        self.lock = threading.RLock()
+        self.previews = {}
+
+    def _checks(self, order):
+        contract = self.broker.manual_contract(order["symbol"])
+        quote = self.broker.manual_quote(contract) if order["type"] == "MKT" else None
+        fee = self.broker.manual_whatif(order, contract)
+        snapshot = self.broker.manual_snapshot()
+        result = assess(order, contract, snapshot, fee, quote, self.clock())
+        # Reconcile a prior uncertain submission only with matching broker
+        # evidence. Never infer a missing order was not transmitted.
+        for key, record in list(self.journal.data["requests"].items()):
+            if record.get("reconciled"):
+                continue
+            matched = [row for row in snapshot["orders"] if row.get("ref") == record["ref"]]
+            if len(matched) == 1 and (not record.get("order_id") or str(matched[0]["id"]) == record["order_id"]):
+                self.journal.put(key, {**record, "state": "accepted", "order_id": str(matched[0]["id"]),
+                                       "status": matched[0]["status"], "reconciled": True})
+            else:
+                result["allowed"] = False
+                result["blockers"].append("Previous submission is not yet reconciled; check IBKR orders")
+        return result, contract
+
+    def preview(self, raw):
+        with self.lock:
+            order = normalize(raw)
+            result, contract = self._checks(order)
+            self.previews = {k:v for k,v in self.previews.items() if v["expires"] >= self.clock()}
+            if len(self.previews) >= 20:
+                self.previews.pop(next(iter(self.previews)))
+            token = secrets.token_hex(16) if result["allowed"] else None
+            if token:
+                self.previews[token] = {"order": order, "contract": contract, "result": result,
+                                        "expires": self.clock()+30, "paper": self.broker.paper}
+            return {**result, "order": order, "contract": contract, "token": token,
+                    "paper": self.broker.paper}
+
+    def cancel(self, order_id, confirmation):
+        with self.lock:
+            if confirmation != ("CANCEL PAPER ORDER" if self.broker.paper else "CANCEL LIVE ORDER"):
+                raise Rejected("Confirm the exact account mode")
+            if not isinstance(order_id,str) or not re.fullmatch(r"[0-9]{1,20}",order_id):
+                raise Rejected("Invalid order ID")
+            snapshot=self.broker.manual_snapshot()
+            matches=[r for r in snapshot["open_orders"] if r.get("id")==order_id and str(r.get("ref","")).startswith("rad-manual-")]
+            if len(matches)!=1:
+                raise Rejected("No matching active RadTrader manual order")
+            return self.broker.manual_cancel(order_id,matches[0]["ref"])
+
+    def submit(self, token, confirmation):
+        with self.lock:
+            if not isinstance(token, str) or not re.fullmatch(r"[0-9a-f]{32}", token):
+                raise Rejected("Invalid preview")
+            if token in self.journal.data["requests"]:
+                previous = self.journal.data["requests"][token]
+                return {k:previous[k] for k in ("state","order_id","status") if k in previous}
+            preview = self.previews.pop(token, None)
+            if not preview or preview["expires"] < self.clock() or preview["paper"] != self.broker.paper:
+                raise Rejected("Preview expired or account changed")
+            if confirmation != ("SUBMIT PAPER ORDER" if preview["paper"] else "SUBMIT LIVE ORDER"):
+                raise Rejected("Confirm the exact order and account mode")
+            result, contract = self._checks(preview["order"])
+            if not result["allowed"] or contract != preview["contract"]:
+                raise Rejected("Broker or cash state changed; preview again")
+            if number(result["fee_reserve"]) > number(preview["result"]["fee_reserve"]):
+                raise Rejected("Commission changed; preview again")
+            if preview["order"]["side"]=="BUY" and number(result["notional"]) > number(preview["result"]["notional"]):
+                raise Rejected("Price increased; preview again")
+            if preview["order"]["side"]=="SELL" and number(result["notional"]) < number(preview["result"]["notional"]):
+                raise Rejected("Price decreased; preview again")
+            if preview["expires"] < self.clock():
+                raise Rejected("Preview expired during recheck")
+            ref = "rad-manual-" + token
+            record = {"state":"pending","ref":ref,"time":self.clock()}
+            self.journal.put(token, record)
+            try:
+                response = self.broker.manual_submit(preview["order"], contract, ref)
+                if (not isinstance(response, dict) or not str(response.get("order_id","")).isdigit()
+                        or response.get("status") not in {"Submitted","PreSubmitted","Filled"}):
+                    raise Rejected("Unconfirmed order")
+            except Exception:
+                self.journal.put(token, {**record,"state":"unknown"})
+                raise Rejected("Broker result unknown. Check IBKR Orders; do not re-submit.") from None
+            accepted = {**record,"state":"accepted","order_id":str(response["order_id"]),"status":response["status"]}
+            self.journal.put(token, accepted)
+            return {k:accepted[k] for k in ("state","order_id","status")}

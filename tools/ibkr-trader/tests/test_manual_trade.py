@@ -1,0 +1,202 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock
+from types import SimpleNamespace
+from rad.manual_trade import ManualTrade, ManualJournal, normalize, assess
+from rad.risk import Rejected
+
+
+def raw(**changes):
+    return {"symbol":"TEST","side":"BUY","quantity":"10","type":"LMT","price":"20",
+            "session":"ALL_DAY","tif":"DAY",**changes}
+
+
+class ManualTradeTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
+        self.now=1000
+        self.info={"symbol":"TEST","currency":"USD","conid":"101","primary":"NASDAQ"}
+        self.fee={"commission":"1","maximum":"2","currency":"USD","margin_impact":"40"}
+        self.snapshot={"authenticated":True,"timestamp":"1000","cash":{"USD":{"settled":"500","balance":"500","fx_nzd":"1.6"}},
+                       "positions":{"101":"10"},"orders":[],"open_orders":[],"nav_nzd":"1000","gross_nzd":"500","cash_account":False}
+        self.broker=Mock(paper=True)
+        self.broker.manual_contract.return_value=self.info
+        self.broker.manual_whatif.return_value=self.fee
+        self.broker.manual_snapshot.return_value=self.snapshot
+        self.broker.manual_quote.return_value={"bid":"20","ask":"20","timestamp":"1000"}
+        self.broker.manual_submit.return_value={"order_id":"123","status":"Submitted"}
+        self.journal=ManualJournal(Path(self.tmp.name)/"manual.json")
+        self.service=ManualTrade(self.broker,self.journal,lambda:self.now)
+
+    def test_preview_real_fee_leverage_and_explicit_submit_once(self):
+        p=self.service.preview(raw())
+        self.assertTrue(p["allowed"]);self.assertFalse(p["would_use_leverage"])
+        self.assertEqual(p["estimated_fee"],"1");self.assertEqual(p["notional"],"200.00")
+        self.broker.manual_submit.assert_not_called()
+        # Wrong mode cannot submit even to the simulated broker; new preview required.
+        with self.assertRaises(Rejected):self.service.submit(p["token"],"SUBMIT LIVE ORDER")
+        p=self.service.preview(raw())
+        a=self.service.submit(p["token"],"SUBMIT PAPER ORDER")
+        self.assertEqual(a["state"],"accepted")
+        self.assertEqual(self.service.submit(p["token"],"SUBMIT PAPER ORDER"),a)
+        self.broker.manual_submit.assert_called_once()
+        self.assertFalse(self.service.preview(raw())["allowed"])  # broker has not confirmed order in list yet
+
+    def test_cash_and_gross_leverage_are_independent(self):
+        self.snapshot["cash"]["USD"].update(settled="100",balance="100")
+        p=self.service.preview(raw())
+        self.assertFalse(p["allowed"]);self.assertTrue(p["would_use_leverage"]);self.assertIsNone(p["token"])
+        self.snapshot["cash"]["USD"].update(settled="1000",balance="1000")
+        self.snapshot["gross_nzd"]="900"
+        p=self.service.preview(raw())
+        self.assertFalse(p["allowed"]);self.assertTrue(p["would_use_leverage"])
+        self.broker.manual_submit.assert_not_called()
+
+    def test_pending_buy_reservation_and_short_sell_blocked(self):
+        self.snapshot["open_orders"]=[{"side":"BUY","quantity":"19","filled":"0","type":"LMT","currency":"USD","price":"20","conid":"123"}]
+        self.assertFalse(self.service.preview(raw())["allowed"])
+        self.snapshot["open_orders"]=[{"side":"SELL","quantity":"4","filled":"1","type":"LMT","currency":"USD","price":"20","conid":"101"}]
+        self.assertFalse(self.service.preview(raw(side="SELL",quantity="8"))["allowed"])
+        self.assertTrue(self.service.preview(raw(side="SELL",quantity="7"))["allowed"])
+        self.assertFalse(self.service.preview(raw(side="SELL",quantity="11"))["allowed"])
+
+    def test_market_buy_requires_cash_account_and_live_quote_extended_limit(self):
+        market=raw(type="MKT",price=None,session="REGULAR")
+        self.assertFalse(self.service.preview(market)["allowed"])
+        self.snapshot["cash_account"]=True
+        self.assertTrue(self.service.preview(market)["allowed"])
+        with self.assertRaises(Rejected):self.service.preview({**market,"session":"EXTENDED"})
+        with self.assertRaises(Rejected):self.service.preview(raw(tif="GTC"))
+        self.broker.manual_quote.return_value["timestamp"]="900"
+        with self.assertRaises(Rejected):self.service.preview(market)
+
+    def test_changed_cash_mode_expiry_and_fee_are_rechecked(self):
+        p=self.service.preview(raw())
+        self.snapshot["cash"]["USD"].update(settled="1",balance="1")
+        with self.assertRaises(Rejected):self.service.submit(p["token"],"SUBMIT PAPER ORDER")
+        self.snapshot["cash"]["USD"].update(settled="500",balance="500")
+        p=self.service.preview(raw())
+        self.fee["maximum"]="6"
+        with self.assertRaises(Rejected):self.service.submit(p["token"],"SUBMIT PAPER ORDER")
+        self.fee["maximum"]="2";p=self.service.preview(raw())
+        self.now+=31
+        with self.assertRaises(Rejected):self.service.submit(p["token"],"SUBMIT PAPER ORDER")
+        self.broker.manual_submit.assert_not_called()
+
+    def test_unknown_submission_persists_fence_and_never_replays(self):
+        p=self.service.preview(raw());self.broker.manual_submit.side_effect=OSError()
+        with self.assertRaises(Rejected):self.service.submit(p["token"],"SUBMIT PAPER ORDER")
+        restarted=ManualTrade(self.broker,ManualJournal(self.journal.path),lambda:self.now)
+        self.assertFalse(restarted.preview(raw())["allowed"])
+        self.assertEqual(restarted.submit(p["token"],"SUBMIT PAPER ORDER")["state"],"unknown")
+        self.broker.manual_submit.assert_called_once()
+
+    def test_invalid_session_price_and_duration_are_not_coerced(self):
+        for invalid in ({},{"symbol":"TEST","side":"BUY"},raw(session="UNKNOWN"),
+                        raw(tif="UNKNOWN"),raw(type="MKT",session="REGULAR",price="1"),
+                        raw(type="MKT",session="ALL_DAY",price=None),raw(quantity="1000001")):
+            with self.subTest(invalid=invalid),self.assertRaises(Rejected):normalize(invalid)
+
+    def test_missing_settlement_currency_is_blocked_with_actual_fees(self):
+        self.snapshot["cash"]={"NZD":{"settled":"500","balance":"500","fx_nzd":"1"}}
+        p=self.service.preview(raw())
+        self.assertFalse(p["allowed"]);self.assertTrue(p["would_use_leverage"])
+        self.assertEqual(p["estimated_fee"],"1");self.assertIsNone(p["projected_leverage"])
+        self.assertIsNone(p["cash_available"])
+
+    def test_preview_rejects_unverified_account_currency_fees_and_quote(self):
+        self.snapshot["authenticated"]=False
+        with self.assertRaises(Rejected):self.service.preview(raw())
+        self.snapshot["authenticated"]=True
+        self.fee["currency"]="NZD"
+        with self.assertRaises(Rejected):self.service.preview(raw())
+        self.fee["currency"]="USD";self.fee["commission"]="-1"
+        with self.assertRaises(Rejected):self.service.preview(raw())
+        self.fee["commission"]="1";self.fee["maximum"]=None
+        self.assertEqual(self.service.preview(raw())["estimated_fee"],"1")
+        self.broker.manual_quote.return_value.update(bid="30",ask="20")
+        with self.assertRaises(Rejected):self.service.preview(raw(type="MKT",price=None,session="REGULAR"))
+
+    def test_pending_order_missing_attributes_and_other_currency_debt(self):
+        base={"side":"BUY","quantity":"5","filled":"0","currency":"USD","conid":"101","type":"LMT","price":"20"}
+        for change in ({"type":"MKT"},{"currency":"AUD"},{"price":None},{"side":"UNKNOWN"}):
+            self.snapshot["open_orders"]=[{**base,**change}]
+            self.assertFalse(self.service.preview(raw())["allowed"])
+        self.snapshot["open_orders"]=[{**base,"side":"SELL","conid":""}]
+        self.assertFalse(self.service.preview(raw(side="SELL"))["allowed"])
+        self.snapshot["open_orders"]=[{**base,"filled":"5"}]
+        self.assertTrue(self.service.preview(raw())["allowed"])
+        self.snapshot["cash"]["AUD"]={"settled":"-1","balance":"-1","fx_nzd":"1"}
+        self.assertTrue(self.service.preview(raw())["would_use_leverage"])
+        self.snapshot["cash"]["AUD"].update(settled="1",balance="1")
+        self.snapshot["open_orders"]=[{**base,"currency":"AUD"}]
+        self.assertFalse(self.service.preview(raw())["allowed"])
+
+    def test_broker_warning_and_reject_block_submit_and_gross_balance_checks(self):
+        self.fee["warning"]=True
+        self.assertFalse(self.service.preview(raw())["allowed"])
+        self.fee["warning"]=False;self.fee["rejected"]=True
+        self.assertFalse(self.service.preview(raw())["allowed"])
+        self.fee["rejected"]=False
+        self.snapshot["gross_nzd"]="-1"
+        with self.assertRaises(Rejected):self.service.preview(raw())
+        self.snapshot["gross_nzd"]="0";self.snapshot["nav_nzd"]="1"
+        with self.assertRaises(Rejected):self.service.preview(raw())
+        self.snapshot["nav_nzd"]="1000"
+        self.snapshot["cash"]["USD"].update(settled="1",balance="1")
+        self.assertFalse(self.service.preview(raw(side="SELL",price="0.01",quantity="1"))["allowed"])
+        self.assertTrue(self.service.preview(raw(side="SELL",price="20",quantity="1"))["allowed"])
+
+    def test_reconcile_reference_and_cancel_only_matching_manual_order(self):
+        p=self.service.preview(raw());result=self.service.submit(p["token"],"SUBMIT PAPER ORDER")
+        with self.assertRaises(Rejected):self.service.cancel("123","CANCEL LIVE ORDER")
+        with self.assertRaises(Rejected):self.service.cancel("abc","CANCEL PAPER ORDER")
+        with self.assertRaises(Rejected):self.service.cancel("123","CANCEL PAPER ORDER")
+        ref=self.broker.manual_submit.call_args.args[2]
+        row={"id":"123","status":"Submitted","ref":ref,"active":True,"side":"BUY","filled":"0",
+             "quantity":"1","currency":"USD","type":"LMT","price":"20","conid":"101"}
+        self.snapshot["orders"]=[row];self.snapshot["open_orders"]=[row]
+        self.assertTrue(self.service.preview(raw(quantity="1"))["allowed"])
+        self.assertTrue(self.journal.data["requests"][p["token"]]["reconciled"])
+        self.broker.manual_cancel.return_value={"status":"Cancel requested"}
+        self.assertEqual(self.service.cancel("123","CANCEL PAPER ORDER"),{"status":"Cancel requested"})
+        self.broker.manual_cancel.assert_called_once_with("123",ref)
+
+    def test_journal_private_state_and_invalid_token_returns_no_dispatch(self):
+        with self.assertRaises(Rejected):self.service.submit("bad","SUBMIT PAPER ORDER")
+        p=self.service.preview(raw())
+        self.broker.paper=False
+        with self.assertRaises(Rejected):self.service.submit(p["token"],"SUBMIT LIVE ORDER")
+        invalid=Path(self.tmp.name)/"bad.json";invalid.write_text('{"requests":[]}');invalid.chmod(0o600)
+        with self.assertRaises(Rejected):ManualJournal(invalid)
+        invalid.chmod(0o644)
+        with self.assertRaises(Rejected):ManualJournal(invalid)
+
+    def test_market_price_change_and_preview_timeout_fence(self):
+        self.snapshot["cash_account"]=True
+        m=raw(type="MKT",price=None,session="REGULAR",quantity="1")
+        p=self.service.preview(m)
+        self.broker.manual_quote.return_value["ask"]="21"
+        with self.assertRaises(Rejected):self.service.submit(p["token"],"SUBMIT PAPER ORDER")
+        m={**m,"side":"SELL"};p=self.service.preview(m)
+        self.broker.manual_quote.return_value["bid"]="19"
+        with self.assertRaises(Rejected):self.service.submit(p["token"],"SUBMIT PAPER ORDER")
+        p=self.service.preview(raw(quantity="1"))
+        def clock_jump(*args):
+            self.now=1035
+            self.snapshot["timestamp"]="1035"
+            return self.fee
+        self.broker.manual_whatif.side_effect=clock_jump
+        with self.assertRaises(Rejected):self.service.submit(p["token"],"SUBMIT PAPER ORDER")
+        self.broker.manual_submit.assert_not_called()
+
+    def test_invalid_fields_and_stale_data_fail_closed(self):
+        for change in ({"quantity":True},{"quantity":"1.1"},{"price":"0"},{"symbol":"?"},{"side":"SHORT"}):
+            with self.subTest(change=change),self.assertRaises(Rejected):normalize(raw(**change))
+        self.snapshot["timestamp"]="900"
+        with self.assertRaises(Rejected):self.service.preview(raw())
+        self.broker.manual_submit.assert_not_called()
+
+if __name__ == "__main__":
+    unittest.main()

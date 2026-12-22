@@ -68,3 +68,40 @@ archive replay recovers previously excluded cash MTM.
   or division by lifetime net deposits. Daily ECB reference rates and the
   daily cash-flow timing convention are approximations; identify price indices
   that exclude dividends.
+
+### Confirmed trade history and effective cost
+The Trade History view queries all available execution-level records in the
+private account's existing Activity Flex archive. Set the Flex **Trades**
+section to **Executions** and include trade ID, trade date/time, symbol,
+contract ID, asset class, currency, side, quantity, trade price, proceeds,
+commission and commission currency, taxes and net cash (see [IBKR fields](https://ibkrguides.com/reportingreference/reportguide/tradesfq.htm)).
+Older statements without those fields cannot provide an execution history.
+The archive is deduplicated by broker trade ID and conflicting or missing
+coverage is disclosed. Recent executions not yet in Flex are not included.
+No raw report, account ID, or credential is returned to the UI.
+Per-stock broker average cost remains separate from effective cost:
+net cash spent on the currently open holding cycle, divided by the
+remaining shares. This includes trading commissions and taxes, excludes
+dividends/FX/non-trade expenses, resets on closing the position, and may be
+negative after profitable partial sales. Complete inception coverage and
+position/currency reconciliation are required; known corporate actions or
+transfers, corrections, missing fees or ambiguous ordering suppress the
+effective-cost figure. It is as of the confirmed statement cutoff, not live.
+
+
+### Attended manual trading
+The Trade tab is available only in the owner-authenticated resident Gateway
+runtime. It has no strategy scheduler. Each order requires an IBKR WhatIf fee
+and margin preview plus an explicit account-mode confirmation. A fresh
+account/positions/orders snapshot is checked again before submission. Orders
+reserve settled same-currency cash and pending commitments; selling more
+than unreserved holdings is blocked. A Market buy is blocked unless a broker
+cash-only account is verified, because the fill price is otherwise unbounded;
+a Limit buy provides a price cap. [Extended-session limit orders](https://www.interactivebrokers.com/support/faq/content/did-market-stop-order-u-35803691)
+and [24-hour EARLY/legacy overnight routing](https://www.interactivebrokers.com/docs/tws-api/doc/orders/place-order)
+remain subject to IBKR eligibility and permission. Commission is the broker
+estimate, not an invented fixed amount; the cash reserve is displayed
+separately. Unknown order acknowledgements are durably fenced rather than
+replayed. Orders and cancellations require the owner to click and confirm.
+The deployment gate requires actual isolated Paper acceptance for the
+exact revision, distinct from synthetic submit/cancel regression tests.

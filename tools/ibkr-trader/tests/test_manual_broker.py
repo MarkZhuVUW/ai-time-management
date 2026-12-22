@@ -1,0 +1,150 @@
+"""Official SDK request-shape tests, entirely synthetic."""
+import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+from rad.tws import Session, TWSReader, failure
+from rad.tenant import BoundBroker
+from rad.risk import Rejected
+from rad.manual_trade import normalize
+from test_tws_strategy import make_reader, contract
+from test_manual_trade import raw
+
+
+class ManualBrokerTests(unittest.TestCase):
+    def test_whatif_callback_does_not_create_pending_broker_order(self):
+        reader,session,client=make_reader(manual_enabled=True)
+        info=reader.manual_contract("TEST")
+        ticket=normalize(raw())
+        calls=[]
+        def place(oid,c,o):
+            calls.append((oid,c,o))
+            self.assertTrue(o.whatIf)
+            self.assertTrue(o.includeOvernight)
+            self.assertTrue(o.outsideRth)
+            state=SimpleNamespace(commissionAndFees=1.1,maxCommissionAndFees=2.0,
+                                  commissionAndFeesCurrency="USD",initMarginChange="15",marginCurrency="NZD",
+                                  rejectReason="",warningText="")
+            session.openOrder(oid,c,o,state)
+            session.orderStatus(oid,"Submitted",0,10,0,1,0,0,73,"",0)
+        with patch.object(client,"placeOrder",side_effect=place):
+            result=reader.manual_whatif(ticket,info)
+        self.assertEqual(result["commission"],"1.1")
+        self.assertEqual(result["maximum"],"2.0")
+        oid,c,o=calls[0]
+        self.assertNotIn(oid,session.order_state)
+        self.assertNotIn(oid,session.manual_previews)
+        self.assertEqual(c.conId,100)
+        self.assertEqual(o.orderType,"LMT")
+        self.assertEqual(o.lmtPrice,20.0)
+        self.assertFalse(reader.execution_enabled("PAPER")) # does not enable quant strategy writes
+        with self.assertRaises(Rejected):reader.submit_strategy_order({})
+
+    def test_manual_submit_only_exact_contract_and_explicit_reference(self):
+        reader,session,client=make_reader(manual_enabled=True)
+        info=reader.manual_contract("TEST")
+        order=normalize(raw(session="EXTENDED"))
+        ref="rad-manual-"+"1"*32
+        with self.assertRaises(Rejected):
+            reader.manual_submit(order,info,"bad")
+        with self.assertRaises(Rejected):
+            reader.manual_submit(order,{**info,"conid":"999"},ref)
+        self.assertEqual(client.placed,[])
+        result=reader.manual_submit(order,info,ref)
+        self.assertEqual(result["status"],"Submitted")
+        _,c,o=client.placed[0]
+        self.assertFalse(o.whatIf)
+        self.assertTrue(o.outsideRth)
+        self.assertEqual(o.orderRef,ref)
+        self.assertEqual(o.account,"DU123")
+
+    def test_default_off_and_identity_fail_closed(self):
+        reader,session,client=make_reader()
+        with self.assertRaises(Rejected):reader.manual_contract("TEST")
+        with self.assertRaises(Rejected):reader.manual_submit({},{},"bad")
+        bound=BoundBroker(reader,SimpleNamespace())
+        with self.assertRaises(Rejected):bound.manual_submit({},{},"bad")
+        reader.manual_enabled=True
+        with self.assertRaises(Rejected):bound.manual_submit({},{},"bad")
+        self.assertEqual(client.placed,[])
+
+    def test_whatif_failure_and_wrong_account_do_not_approve(self):
+        reader,session,client=make_reader(manual_enabled=True)
+        info=reader.manual_contract("TEST")
+        order=normalize(raw())
+        def wrong(oid,c,o):
+            o.account="DU999"
+            session.openOrder(oid,c,o,SimpleNamespace(commissionAndFees=1,commissionAndFeesCurrency="USD"))
+        with patch.object(client,"placeOrder",side_effect=wrong),self.assertRaises(Rejected):
+            reader.manual_whatif(order,info)
+        def rejected(oid,c,o):
+            session.error(oid,0,321,"Read-only API")
+        with patch.object(client,"placeOrder",side_effect=rejected),self.assertRaises(Rejected) as exc:
+            reader.manual_whatif(order,info)
+        self.assertEqual(exc.exception.code,"gateway_api_read_only")
+        self.assertFalse(session.order_state)
+
+    def test_manual_snapshot_requires_complete_gross_and_settlement_data(self):
+        reader,session,client=make_reader(manual_enabled=True)
+        session.values[("GrossPositionValue","NZD")]="200"
+        session.values[("TradingType-S","")]="CASH"
+        client.account_values=session.values.copy()
+        session.positions_downloaded_at=reader.clock()
+        data=reader.manual_snapshot()
+        self.assertTrue(data["authenticated"])
+        self.assertEqual(data["nav_nzd"],"10000")
+        self.assertEqual(data["gross_nzd"],"200")
+        self.assertTrue(data["cash_account"])
+        self.assertEqual(len(data["orders"]),2)
+
+    def test_manual_cancel_checks_matching_fresh_broker_reference(self):
+        reader,session,client=make_reader(manual_enabled=True)
+        ref="rad-manual-"+"a"*32
+        def open_orders():
+            row=SimpleNamespace(orderId=501,orderRef=ref,action="BUY",totalQuantity=1,
+                                account="DU123",orderType="LMT",lmtPrice=20)
+            session.openOrder(501,contract(),row,SimpleNamespace(status="Submitted"))
+            session.openOrderEnd()
+        with patch.object(client,"reqAllOpenOrders",side_effect=open_orders):
+            with self.assertRaises(Rejected):reader.manual_cancel("501","rad-strat-"+("b"*40))
+            with self.assertRaises(Rejected):reader.manual_cancel("502",ref)
+            self.assertEqual(reader.manual_cancel("501",ref)["status"],"Cancel requested; broker confirmation pending")
+        self.assertEqual(client.cancelled,[501])
+
+    def test_contract_lookup_and_market_quote_validate_real_listing_and_session(self):
+        reader,session,client=make_reader(manual_enabled=True)
+        with self.assertRaises(Rejected):reader.manual_contract("BAD SYMBOL")
+        client.primary="LSE"
+        with self.assertRaises(Rejected):reader.manual_contract("TEST")
+        client.primary="NYSE"
+        info=reader.manual_contract("TEST")
+        self.assertEqual(reader.manual_contract("TEST"),info)
+        with patch("rad.tws.us_market_session",return_value="Closed"),self.assertRaises(Rejected):
+            reader.manual_quote(info)
+        with patch("rad.tws.us_market_session",return_value="Regular"):
+            self.assertEqual(reader.manual_quote(info)["ask"],"101.0")
+        with patch("rad.tws.us_market_session",return_value="Regular"),self.assertRaises(Rejected):
+            reader.manual_quote({**info,"conid":"999"})
+
+    def test_manual_read_only_repair_only_authenticated_paper_preview(self):
+        broker=Mock(account="DU123",paper=True,manual_enabled=True)
+        bridge=Mock();bridge.configure_paper_api.return_value=True
+        broker.history_identity.return_value="DU123"
+        broker.configure_paper_api.return_value=True
+        denial=failure("gateway_api_read_only","read only")
+        broker.manual_whatif.side_effect=[denial,{"commission":"1"}]
+        bound=BoundBroker(broker,bridge);bound.account="DU123";bound.submitted=bound.verified_session=True
+        self.assertEqual(bound.manual_whatif({},{}),{"commission":"1"})
+        broker.configure_paper_api.assert_called_once_with(bridge.configure_paper_api)
+        broker.account=bound.account="U123";broker.paper=False;broker.history_identity.return_value="U123"
+        broker.manual_whatif.side_effect=denial
+        with self.assertRaises(Rejected):bound.manual_whatif({},{})
+        self.assertEqual(broker.configure_paper_api.call_count,1)
+
+    def test_manual_ticket_regular_market_and_invalid_type_routing(self):
+        reader,session,client=make_reader(manual_enabled=True)
+        info=reader.manual_contract("TEST")
+        mkt=normalize(raw(type="MKT",session="REGULAR",price=None))
+        _,ticket=reader._manual_ticket(mkt,info,"rad-manual-"+"a"*32,True)
+        self.assertEqual(ticket.orderType,"MKT");self.assertFalse(ticket.outsideRth)
+        with self.assertRaises(Rejected):reader._manual_ticket({**mkt,"symbol":"OTHER"},info,"rad-manual-"+"a"*32,True)
+        with self.assertRaises(Rejected):reader._manual_ticket(mkt,info,"bad",True)

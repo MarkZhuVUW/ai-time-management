@@ -104,6 +104,10 @@ class BoundBroker:
             configure=getattr(self.bridge,"configure_paper_api",None)
             return bool(callable(configure) and broker.configure_paper_api(configure))
 
+    def recent_trade_history(self):
+        with self.lock:
+            return self._strategy_broker().recent_trade_history()
+
     def strategy_trades(self):
         return self._strategy_broker().strategy_trades()
     def strategy_snapshot(self):
@@ -117,6 +121,37 @@ class BoundBroker:
     def cancel_strategy_order(self,order_id):
         with self.lock:
             return self._strategy_broker().cancel_strategy_order(order_id)
+    def manual_contract(self,symbol):
+        return self._strategy_broker().manual_contract(symbol)
+    def manual_quote(self,contract):
+        return self._strategy_broker().manual_quote(contract)
+    def manual_whatif(self,order,contract):
+        try:
+            return self._strategy_broker().manual_whatif(order,contract)
+        except Rejected as exc:
+            # Only a user-requested, non-executing Paper preview can trigger
+            # the existing official native API-settings repair. Never Live.
+            if getattr(exc,"code",None)!="gateway_api_read_only" or not self.paper:
+                raise
+            with self.lock:
+                broker=self._strategy_broker()
+                if (getattr(broker,"manual_enabled",False) is not True
+                        or broker.history_identity()!=self.account
+                        or broker.paper is not True):
+                    raise
+                configure=getattr(self.bridge,"configure_paper_api",None)
+                if not callable(configure) or not broker.configure_paper_api(configure):
+                    raise
+                return self._strategy_broker().manual_whatif(order,contract)
+    def manual_snapshot(self):
+        return self._strategy_broker().manual_snapshot()
+    def manual_submit(self,order,contract,reference):
+        # Serialize final account/session verification with explicit logout.
+        with self.lock:
+            return self._strategy_broker().manual_submit(order,contract,reference)
+    def manual_cancel(self,order_id,reference):
+        with self.lock:
+            return self._strategy_broker().manual_cancel(order_id,reference)
     def login_info(self):
         # Only a tracked, attended LOGIN can start the phone approval clock.
         # A resumed account pin and a disabled native form are not proof.
@@ -498,7 +533,7 @@ def port_closed(port):
 
 def provision_slot(name,port,bridge_path,reset,target_factory,clock=time.monotonic,sleep=time.sleep,
                    paper_port=None,paper_execution_enabled=False,live_execution_enabled=False,
-                   max_order_nzd="10000"):
+                   max_order_nzd="10000",manual_enabled=False):
     """Build an operator-provisioned slot. Freshness is checked again after reset."""
     def ready_runtime(operation):
         started=clock()
@@ -521,7 +556,7 @@ def provision_slot(name,port,bridge_path,reset,target_factory,clock=time.monoton
                         port=port,tenant=True,paper_port=paper_port,
                         paper_execution_enabled=paper_execution_enabled,
                         live_execution_enabled=live_execution_enabled,
-                        max_order_nzd=max_order_nzd),bridge))
+                        max_order_nzd=max_order_nzd,manual_enabled=manual_enabled),bridge))
             else:ready_since=None
             sleep(.25)
         raise RuntimeError("Fresh native login screen not ready")
@@ -535,7 +570,7 @@ def provision_slot(name,port,bridge_path,reset,target_factory,clock=time.monoton
         bound=BoundBroker(TWSReader(account=account,port=port,tenant=True,paper_port=paper_port,
                                     paper_execution_enabled=paper_execution_enabled,
                                     live_execution_enabled=live_execution_enabled,
-                                    max_order_nzd=max_order_nzd),GatewayLogin(bridge_path))
+                                    max_order_nzd=max_order_nzd,manual_enabled=manual_enabled),GatewayLogin(bridge_path))
         bound.account=account;bound.submitted=True;bound.resident=True;bound.verified_session=True
         bound.login_paper=paper_account_id(account)
         return target_factory(bound)

@@ -450,7 +450,7 @@ def exercise_refresh_timeout(page, reader, expect):
     stage("paper_resume_recovered_after_refresh_timeout")
 
 
-def run_browser(origin, owner, credentials, runtime, targets):
+def run_browser(origin, owner, credentials, runtime, targets, manual=False):
     from playwright.sync_api import sync_playwright, expect
     submitted = []
     with sync_playwright() as p:
@@ -501,6 +501,47 @@ def run_browser(origin, owner, credentials, runtime, targets):
               "Actual broker dashboard is not verified Paper")
         check(port_closed(4001) and not port_closed(4002), "Unexpected broker API port")
         stage("paper_dashboard_verified")
+        if manual:
+            from trade_history_acceptance import exercise_trade_history
+            stage("paper_trade_history")
+            outcome=exercise_trade_history(page,context,origin)
+            print(json.dumps({"paper_trade_history":outcome}),flush=True)
+            expect(page.locator('[data-page="strategies"]')).to_have_count(0)
+            page.locator('[data-page="trade"]').click()
+            expect(page.locator('[data-view="trade"]')).to_be_visible()
+            expect(page.locator("#trade-submit")).to_be_disabled()
+            # An actual WhatIf asks the authenticated broker for its commission
+            # and margin estimate, without transmitting an order.
+            for session in ("REGULAR","EXTENDED","ALL_DAY"):
+                stage("manual_paper_preview_"+session.lower())
+                page.locator("#trade-symbol").fill("MU")
+                page.locator("#trade-quantity").fill("1")
+                page.locator("#trade-type").select_option("LMT")
+                page.locator("#trade-price").fill("100")
+                page.locator("#trade-session").select_option(session)
+                with page.expect_response(lambda r:r.url.endswith("/api/manual-order/preview"),timeout=90000) as result:
+                    page.locator("#trade-preview").click()
+                check(result.value.ok,"Real Paper preview was rejected")
+                data=result.value.json()
+                check(data["paper"] is True and data["order"]["session"]==session,
+                      "Manual preview account or session mismatch")
+                check("estimated_fee" in data and type(data["would_use_leverage"]) is bool,
+                      "Actual commission or cash risk missing")
+                expect(page.locator("#trade-preview-values")).to_contain_text("IBKR estimated commission")
+                # Do not click submit. The user must personally confirm orders;
+                # the independent synthetic browser test covers submission/cancel.
+                if not data["allowed"]:
+                    expect(page.locator("#trade-submit")).to_be_disabled()
+                stage("manual_paper_preview_"+session.lower()+"_verified")
+            # Invalid market/extended combination is normalized by the UI.
+            page.locator("#trade-type").select_option("MKT")
+            expect(page.locator("#trade-session")).to_have_value("REGULAR")
+            check(not errors,"Manual trade UI emitted an error")
+            check(page.evaluate("document.documentElement.scrollWidth<=document.documentElement.clientWidth"),
+                  "Mobile trade UI overflows")
+            context.close();browser.close()
+            stage("manual_paper_no_order_writes")
+            return
         page.locator('[data-page="strategies"]').click()
         control = context.request.get(origin + "/api/strategy-control", timeout=30000)
         data = control.json()
@@ -591,11 +632,13 @@ def acceptance(installation, agent):
     with tempfile.TemporaryDirectory(prefix="rad-paper-", dir=os.environ["RUNNER_TEMP"]) as tmp:
         root = Path(tmp)
         runtime = LocalRuntime(root, installation, agent)
-        store = StrategyStore(root / "isolated.sqlite3")
+        from rad.manual_trade import ManualTrade, ManualJournal
         history = PrivateHistory(root / "history")
+        def manual_factory(bound,identity):
+            return ManualTrade(bound,ManualJournal(root/"manual.json"))
         owner = secrets.token_urlsafe(32)  # unrelated to production website password
         app = App(SimpleNamespace(broker=UnconfiguredBroker(), lock=threading.RLock()), owner,
-                  "http://127.0.0.1", strategy_store=store)
+                  "http://127.0.0.1", manual_factory=manual_factory)
         app.owner_key = secrets.token_bytes(32)
         server = BoundedHTTPServer(("127.0.0.1", 0), handler(app))
         app.origin = "http://127.0.0.1:" + str(server.server_port)
@@ -604,15 +647,13 @@ def acceptance(installation, agent):
         def make_target(bound):
             target = App(SimpleNamespace(broker=bound, lock=threading.RLock()),
                          secrets.token_urlsafe(32), app.origin, gateway_login=bound,
-                         strategy_store=store, history_store=history)
+                         manual_factory=manual_factory, history_store=history)
             bound.snapshot_observer = target.observe_pnl
-            bound.on_verified = target.ensure_strategy_runner
-            bound.on_close = target.stop_strategy_runner
             targets.append(target)
             return target
 
         slot = provision_slot("primary", 4001, str(runtime.socket), runtime, make_target,
-                              paper_port=4002, paper_execution_enabled=True, live_execution_enabled=False)
+                              paper_port=4002, paper_execution_enabled=False, live_execution_enabled=False,manual_enabled=True)
         pool = app.tenant_pool = ResidentPool([slot], root / "resident.json")
         # Safety belt for test only: the actual read + native permissions path is
         # untouched, but SDK submission and cancellation must never be invoked.
@@ -625,12 +666,14 @@ def acceptance(installation, agent):
         try:
             stage("native_gateway_start")
             with patch.object(TWSReader, "submit_strategy_order", forbidden), \
-                    patch.object(TWSReader, "cancel_strategy_order", forbidden):
+                    patch.object(TWSReader, "cancel_strategy_order", forbidden), \
+                    patch.object(TWSReader, "manual_submit", forbidden), \
+                    patch.object(TWSReader, "manual_cancel", forbidden):
                 pool.warm()
                 check(pool.warmed is not None, "Fresh native Gateway could not be warmed")
                 thread.start()
                 reaper = pool.start_reaper()
-                run_browser(app.origin, owner, user_password, runtime, targets)
+                run_browser(app.origin, owner, user_password, runtime, targets, manual=True)
                 check(not writes, "Unexpected broker order write was attempted")
             stage("verified_no_broker_writes")
         finally:

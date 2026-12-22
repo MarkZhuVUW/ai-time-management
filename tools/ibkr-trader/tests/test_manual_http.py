@@ -1,0 +1,43 @@
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest.mock import Mock
+
+from rad.server import App
+from rad.manual_trade import ManualTrade, ManualJournal
+from test_manual_trade import raw
+import test_server
+
+
+class ManualHTTPTests(unittest.TestCase):
+    """Exercise actual authenticated HTTP routes using a synthetic broker."""
+    def setUp(self):
+        test_server.HTTPTests.setUp(self)
+        self.app.strategy_store=None
+        self.b.history_identity=lambda: self.b.account
+        self.b.manual_contract=Mock(return_value={"symbol":"TEST","currency":"USD","conid":"100","primary":"NASDAQ"})
+        self.b.manual_whatif=Mock(return_value={"commission":"1","maximum":"2","currency":"USD","margin_impact":"10"})
+        self.b.manual_snapshot=lambda:{**self.b.snapshot(),"gross_nzd":"2000","cash_account":False}
+        self.b.manual_quote=lambda info:self.b.quote(info["conid"])
+        self.b.manual_submit=Mock(return_value={"order_id":"101","status":"Submitted"})
+        self.app.manual_factory=lambda broker,account:ManualTrade(broker,ManualJournal(Path(self.tmp.name)/"manual-test.json"))
+    stop=test_server.HTTPTests.stop
+    request=test_server.HTTPTests.request
+    login=test_server.HTTPTests.login
+
+    def test_manual_routes(self):
+        self.assertEqual(self.request('/api/manual-order/preview',raw())[0],401)
+        self.login()
+        self.assertEqual(self.request('/api/manual-order/preview',raw(),headers={'X-CSRF-Token':'bad'})[0],403)
+        self.assertEqual(self.request('/api/manual-order/submit',{'token':'x','confirmation':'SUBMIT PAPER ORDER'})[0],409)
+        status,_,result=self.request('/api/manual-order/preview',raw())
+        self.assertEqual(status,200)
+        self.assertTrue(result['allowed'])
+        self.b.manual_submit.assert_not_called()
+        self.assertEqual(self.request('/api/manual-order/submit',{'token':result['token'],'confirmation':'SUBMIT LIVE ORDER'})[0],409)
+        result=self.request('/api/manual-order/preview',raw())[2]
+        status,_,submitted=self.request('/api/manual-order/submit',{'token':result['token'],'confirmation':'SUBMIT PAPER ORDER'})
+        self.assertEqual(status,200);self.assertEqual(submitted['status'],'Submitted')
+        self.b.manual_submit.assert_called_once()
+        self.assertEqual(self.request('/api/strategies')[0],409)

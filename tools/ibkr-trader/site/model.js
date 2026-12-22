@@ -627,3 +627,31 @@ export function strategyFigures(rows,now){
   return {byId,currency,unpriced,expires,capital:currency?capital:null,
     equity:pnl===null?null:equity,pnl,percent:pnl===null||capital<=0?null:pnl/capital*100};
 }
+
+// Broker statement values remain in their original currency; no mixed-CCY totals.
+export function filterTrades(rows,{query='',side='',currency='',from='',to='',sort='date-desc'}={}){
+  const q=query.trim().toUpperCase();
+  const filtered=rows.filter(r=>(!q||r.symbol.toUpperCase().includes(q))&&(!side||r.side===side)&&(!currency||r.currency===currency)&&(!from||r.date>=from)&&(!to||r.date<=to));
+  const dateKey=r=>r.date+' '+(r.time||'');
+  return filtered.sort((a,b)=>{
+    if(sort==='date-asc')return dateKey(a).localeCompare(dateKey(b));
+    if(sort==='symbol')return a.symbol.localeCompare(b.symbol)||dateKey(b).localeCompare(dateKey(a));
+    if(sort==='amount-desc'||sort==='amount-asc'){
+      // Group by currency first: never compare numerical NZD and USD values.
+      const c=a.currency.localeCompare(b.currency);if(c)return c;
+      if(a.proceeds==null||b.proceeds==null)return a.proceeds==null?(b.proceeds==null?0:1):-1;
+      const diff=Math.abs(Number(a.proceeds))-Math.abs(Number(b.proceeds));return sort==='amount-desc'?-diff:diff;
+    }
+    return dateKey(b).localeCompare(dateKey(a));
+  });
+}
+export function effectivePositionCost(position,tradeHistory){
+  if(!tradeHistory?.complete_since_inception)return null;
+  const item=tradeHistory.cost_basis?.[String(position.conid)];
+  if(!item||item.currency!==position.currency||Number(item.quantity)!==Number(position.quantity)||Number(position.quantity)<=0||item.effective_cost==null||!Number.isFinite(Number(item.effective_cost)))return null;
+  return {amount:Number(item.effective_cost),through:item.confirmed_through};
+}
+const fmt = new Intl.NumberFormat('en-NZ',{maximumFractionDigits:4});
+export function formatTradeAmount(raw,ccy=''){
+  return raw!=null&&String(raw).trim()!==''&&Number.isFinite(Number(raw))?(ccy?ccy+' ':'')+fmt.format(Number(raw)):'—';
+}

@@ -278,6 +278,8 @@ class Session:
         self.order_window_pending = False
         self.order_window_error = None
         self.contract_requests = {}
+        self.manual_previews = {}
+        self.preview_order_ids = set()
         self.execution_requests = {}
         self.commissions = {}
 
@@ -345,9 +347,11 @@ class Session:
                 self.pnl_requests[req_id].pop("received", None)
             if req_id in self.history_requests and code in (162,165,166,200,354,366,420,10167,10168,10197):
                 self.history_requests.pop(req_id, None)
-            for requests in (self.contract_requests, self.execution_requests):
+            for requests in (self.contract_requests, self.execution_requests, self.manual_previews):
                 if req_id in requests:
-                    requests[req_id]["error"] = int(code)
+                    requests[req_id]["error"] = ("gateway_api_read_only"
+                        if requests is self.manual_previews and code==321 and re.search(r"read[\s-]*only",str(text),re.I)
+                        else int(code))
                     requests[req_id]["event"].set()
 
     def accountSummary(self, req_id, account, tag, value, currency):
@@ -543,11 +547,27 @@ class Session:
                 "side": getattr(order, "action", "") or "",
                 "quantity": str(getattr(order, "totalQuantity", "") or ""),
                 "account": getattr(order, "account", "") or "",
+                "currency": getattr(contract, "currency", "") or "",
+                "type": getattr(order, "orderType", "") or "",
+                "price": str(getattr(order, "lmtPrice", "") or "") if getattr(order, "orderType", "") == "LMT" else "",
                 "status": getattr(state, "status", "") or row.get("status", ""),
             })
             row.setdefault("filled", "0")
 
     def openOrder(self, order_id, contract, order, state):
+        with self.mutex:
+            preview = self.manual_previews.get(order_id)
+            if preview is not None:
+                if (getattr(order, "whatIf", False) is True
+                        and getattr(order, "account", None) == preview["account"]
+                        and str(getattr(contract,"conId", "")) == preview["conid"]):
+                    preview["state"] = state
+                else:
+                    preview["error"] = "identity_mismatch"
+                preview["event"].set()
+                return
+            if order_id in self.preview_order_ids:
+                return
         self._record_order(order_id, contract, order, state)
 
     def openOrderEnd(self):
@@ -562,6 +582,8 @@ class Session:
     def orderStatus(self, order_id, status, filled, remaining, avg_fill_price, perm_id,
                     parent_id, last_fill_price, client_id, why_held, mkt_cap_price):
         with self.mutex:
+            if order_id in self.preview_order_ids:
+                return
             row = self.order_state.setdefault(int(order_id), {"id": str(int(order_id))})
             row["status"] = status
             try:
@@ -945,7 +967,7 @@ class TWSReader:
 
     def __init__(self, account=None, port=4001, factory=sdk_session, clock=time.time, tenant=False,
                  paper_port=None, paper_execution_enabled=False, live_execution_enabled=False,
-                 max_order_nzd="10000"):
+                 max_order_nzd="10000", manual_enabled=False):
         if account is not None and not valid_account_id(account):
             raise Rejected("读取账户配置无效")
         if type(port) is not int or (port not in range(4001,4200) if tenant else port not in (4001,4002)):
@@ -955,7 +977,8 @@ class TWSReader:
             paper_port = 4002 if port == 4001 else port + 1
         if type(paper_port) is not int or paper_port not in range(4001, 4200) or paper_port == port:
             raise Rejected("Paper Gateway 端口无效")
-        if type(paper_execution_enabled) is not bool or type(live_execution_enabled) is not bool:
+        if (type(paper_execution_enabled) is not bool or type(live_execution_enabled) is not bool
+                or type(manual_enabled) is not bool):
             raise Rejected("策略执行开关无效")
         self.account, self.factory, self.clock = account, factory, clock
         self.live_port, self.paper_port = port, paper_port
@@ -963,6 +986,8 @@ class TWSReader:
         self.port = paper_port if account and paper_account_id(account) else port
         self.paper_execution_enabled = paper_execution_enabled
         self.live_execution_enabled = live_execution_enabled
+        self.manual_enabled = manual_enabled
+        self._manual_contracts = {}
         self.max_order = str(positive(max_order_nzd))
         self._strategy_contracts = {}
         self._orders_cache = (0.0, None)
@@ -1015,6 +1040,19 @@ class TWSReader:
         if not self.execution_enabled(mode):
             raise Rejected("策略执行尚未在私有配置中启用")
         return mode
+
+    def _require_manual(self):
+        if self.manual_enabled is not True or not self.account:
+            raise Rejected("Manual trading is not enabled")
+        self.ready()
+        if self.history_identity() != self.account:
+            raise Rejected("Broker account identity is unavailable")
+
+    def _require_order_access(self):
+        if self.manual_enabled:
+            self._require_manual()
+        else:
+            self._require_execution()
 
     def ready(self, attended=False):
         # The first attended authentication must not inherit the long outage
@@ -1098,6 +1136,7 @@ class TWSReader:
             self.login_paper=None
             self.port=self.live_port
             self._strategy_contracts={}
+            self._manual_contracts={}
             self._orders_cache=(0.0,None)
 
     def history_identity(self):
@@ -1316,7 +1355,9 @@ class TWSReader:
                 marked=local_value*positive(fx) if fx is not None else None
                 if marked is None:marked_complete=False
                 else:marked_total+=marked
-                holdings.append({**session_details,"return_source":source,"return_timestamp":mark_received,
+                try:broker_avg_cost=str(positive(row.get("cost"))) if is_stock else None
+                except Rejected:broker_avg_cost=None
+                holdings.append({**session_details,"broker_avg_cost":broker_avg_cost,"return_source":source,"return_timestamp":mark_received,
                     "cost_basis_local":cost_basis_local,"marked_value_local":marked_value_local,"daily_pnl_nzd":day_pnl.get("amount"),"daily_pnl_timestamp":day_pnl.get("received") if "amount" in day_pnl else None,
                     "daily_pnl_date":daily_pnl_date(now,day_pnl.get("received"),contract) if "amount" in day_pnl else None,
                     "market_price":market_price,"change_percent":change,"unrealized_pnl_nzd":unrealized,"conid": conid, "symbol": contract.localSymbol or contract.symbol,
@@ -1424,12 +1465,17 @@ class TWSReader:
                 (row for row in self._strategy_contracts.values() if row["conid"] == str(conid)), None)
             if contract_info is None:
                 raise Rejected("证券不在已核实列表")
+            return self._quote_contract(contract_info, "NASDAQ")
+
+    def _quote_contract(self, contract_info, primary):
+        with self.lock:
             self.ready()
+            conid = contract_info["conid"]
             contract = self._sdk_object("ibapi.contract", "Contract")
             contract.conId = int(conid)
             contract.symbol, contract.secType = contract_info["symbol"], "STK"
             contract.currency, contract.exchange = contract_info["currency"], "SMART"
-            contract.primaryExchange = "NASDAQ"
+            contract.primaryExchange = primary
             req_id = self.session.quote_sequence
             self.session.quote_sequence += 1
             with self.session.mutex:
@@ -1482,11 +1528,11 @@ class TWSReader:
 
     _TERMINAL_ORDER_STATES = {"Filled", "Cancelled", "Canceled", "Inactive", "ApiCancelled"}
 
-    def orders(self):
+    def orders(self, force=False):
         with self.lock:
-            self._require_execution()
+            self._require_order_access()
             cached_at, cached = self._orders_cache
-            if cached is not None and self.clock() - cached_at < 5:
+            if not force and cached is not None and self.clock() - cached_at < 5:
                 return copy.deepcopy(cached)
             self.ready()
             session = self.session
@@ -1513,6 +1559,8 @@ class TWSReader:
             with session.mutex:
                 rows = [dict(row) for row in session.order_state.values()]
             for row in rows:
+                if force and not row.get("account") and row.get("status") not in self._TERMINAL_ORDER_STATES and row.get("status"):
+                    raise Rejected("Broker order account identity is unknown")
                 if row.get("account") and row["account"] != self.account:
                     if str(row.get("ref", "")).startswith("rad-strat-"):
                         raise Rejected("策略订单账户不匹配")
@@ -1524,7 +1572,9 @@ class TWSReader:
                     "active": row["status"] not in self._TERMINAL_ORDER_STATES,
                     "symbol": row.get("symbol", ""), "side": row.get("side", ""),
                     "quantity": row.get("quantity", ""), "filled": row.get("filled", "0"),
-                    "price": "", "ref": row.get("ref", ""),
+                    "price": row.get("price", ""), "ref": row.get("ref", ""),
+                    "type": row.get("type", ""), "currency": row.get("currency", ""),
+                    "conid": row.get("conid", ""),
                 })
             self._orders_cache = (self.clock(), copy.deepcopy(output))
             return output
@@ -1574,7 +1624,8 @@ class TWSReader:
     def configure_paper_api(self, configure):
         """Rebind the same Paper account after a native API setting change."""
         with self.lock:
-            if not self.execution_enabled("PAPER") or self.port != self.paper_port:
+            if (not (self.execution_enabled("PAPER") or (self.manual_enabled is True and self.paper))
+                    or self.port != self.paper_port):
                 return False
             self.ready()
             if self.history_identity() != self.account:
@@ -1591,6 +1642,15 @@ class TWSReader:
     def strategy_snapshot(self):
         with self.lock:
             self._require_execution()
+            return self._cash_order_snapshot()
+
+    def manual_snapshot(self):
+        with self.lock:
+            self._require_manual()
+            return self._cash_order_snapshot(force_orders=True)
+
+    def _cash_order_snapshot(self, force_orders=False):
+        with self.lock:
             self.ready()
             # A freshly authenticated SDK may not yet have its first account
             # subscription. Complete it before attempting a re-download.
@@ -1634,12 +1694,12 @@ class TWSReader:
                     }
             if not cash:
                 raise failure("account_download_timeout", "账户现金数据未完整返回，策略订单已阻止")
-            orders = self.orders()
+            orders = self.orders(force=True) if force_orders else self.orders()
             # A slow order download must not re-date the earlier cash and
             # positions snapshot. Resume and risk checks require freshness.
             if not self.session.connected() or not 0 <= self.clock() - downloaded <= 15:
                 raise failure("account_download_timeout", "账户现金/持仓数据已过期，策略订单已阻止")
-            return {
+            result = {
                 "authenticated": True, "timestamp": str(downloaded), "cash": cash,
                 "positions": {conid: str(number(row["quantity"]))
                               for conid, row in positions.items() if number(row["quantity"]) != 0},
@@ -1647,6 +1707,17 @@ class TWSReader:
                 "open_orders": [row for row in orders if row["active"]],
                 "max_order_nzd": self.max_order,
             }
+            if force_orders:
+                nav = account_metric(summary, values, "NetLiquidation", ("NZD",))
+                gross = account_metric(summary, values, "GrossPositionValue", ("NZD",))
+                if gross is None and not result["positions"]:
+                    gross=number(0)
+                result["nav_nzd"] = str(nav) if nav is not None else None
+                result["gross_nzd"] = str(gross) if gross is not None else None
+                # AccountType identifies the account structure, NOT cash vs margin.
+                types = {str(v).strip().upper() for (tag, _), v in values.items() if tag == "TradingType-S"}
+                result["cash_account"] = types == {"CASH"}
+            return result
 
     @staticmethod
     def _execution_time(value):
@@ -1658,6 +1729,10 @@ class TWSReader:
             except ValueError:
                 continue
         raise Rejected("券商成交时间无效")
+
+    def recent_trade_history(self):
+        from .recent_trades import read_recent
+        return read_recent(self)
 
     def strategy_trades(self):
         with self.lock:
@@ -1733,6 +1808,164 @@ class TWSReader:
                     "executed_at": str(executed_at),
                 })
             return result
+
+    def manual_contract(self, symbol):
+        with self.lock:
+            self._require_manual()
+            if not isinstance(symbol, str) or not re.fullmatch(r"[A-Z][A-Z0-9.-]{0,14}", symbol):
+                raise Rejected("Invalid US stock ticker")
+            if symbol in self._manual_contracts:
+                return dict(self._manual_contracts[symbol])
+            contract = self._sdk_object("ibapi.contract", "Contract")
+            contract.symbol, contract.secType, contract.currency, contract.exchange = symbol,"STK","USD","SMART"
+            session=self.session
+            req_id=session.quote_sequence
+            session.quote_sequence+=1
+            request={"event":threading.Event(),"rows":[],"error":None}
+            session.contract_requests[req_id]=request
+            try:
+                session.client.reqContractDetails(req_id,contract)
+                self._wait_event(request["event"])
+            finally:
+                session.contract_requests.pop(req_id,None)
+            if request["error"]:
+                raise Rejected("IBKR contract lookup rejected")
+            us_primary={"NASDAQ","ISLAND","NYSE","ARCA","AMEX","NYSEAMERICAN","BATS","IEX"}
+            candidates={}
+            for row in request["rows"]:
+                primary=getattr(row,"primaryExchange",None)
+                conid=getattr(row,"conId",None)
+                if (getattr(row,"secType",None)=="STK" and getattr(row,"currency",None)=="USD"
+                        and symbol in (getattr(row,"symbol",None),getattr(row,"localSymbol",None))
+                        and primary in us_primary and type(conid) is int and conid>0):
+                    candidates[conid]={"conid":str(conid),"symbol":symbol,"currency":"USD","primary":primary}
+            if len(candidates)!=1:
+                raise Rejected("Ticker is not uniquely verified as a US listed stock or ETF")
+            resolved=next(iter(candidates.values()))
+            self._manual_contracts[symbol]=resolved
+            return dict(resolved)
+
+    def _validate_manual_contract(self, info):
+        if not isinstance(info,dict) or self._manual_contracts.get(info.get("symbol"))!=info:
+            raise Rejected("Order contract not verified")
+        return info
+
+    def manual_quote(self, info):
+        with self.lock:
+            self._require_manual()
+            self._validate_manual_contract(info)
+            if us_market_session(self.clock())!="Regular":
+                raise Rejected("Market order requires an open regular trading session")
+            return self._quote_contract(info,info["primary"])
+
+    def _manual_ticket(self, order, info, reference, whatif):
+        from .manual_trade import normalize
+        raw=normalize(order)
+        if raw!=order or order["symbol"]!=info["symbol"]:
+            raise Rejected("Order or contract changed")
+        self._validate_manual_contract(info)
+        if not re.fullmatch(r"rad-manual-[a-f0-9]{32}",reference):
+            raise Rejected("Invalid manual order reference")
+        contract=self._sdk_object("ibapi.contract","Contract")
+        contract.conId=int(info["conid"])
+        contract.symbol,contract.secType,contract.currency,contract.exchange=info["symbol"],"STK","USD","SMART"
+        contract.primaryExchange=info["primary"]
+        ticket=self._sdk_object("ibapi.order","Order")
+        ticket.account=self.account
+        ticket.action,ticket.orderType,ticket.totalQuantity,ticket.tif=order["side"],order["type"],order["quantity"],order["tif"]
+        ticket.orderRef=reference
+        ticket.outsideRth=order["session"]!="REGULAR"
+        if order["type"]=="LMT":
+            ticket.lmtPrice=float(positive(order["price"]))
+        if order["session"]=="ALL_DAY":
+            # 10.50.2 SDK uses the older field. IBKR documents automatic
+            # OVERNIGHT -> EARLY translation for <=10.52.01.
+            if hasattr(ticket,"includeEarly"):
+                ticket.includeEarly=True
+            elif hasattr(ticket,"includeOvernight"):
+                ticket.includeOvernight=True
+            else:
+                raise Rejected("Installed broker SDK cannot route 24-hour orders")
+        ticket.whatIf=whatif
+        ticket.transmit=True
+        return contract,ticket
+
+    def manual_whatif(self,order,info):
+        import secrets
+        with self.lock:
+            self._require_manual()
+            contract,ticket=self._manual_ticket(order,info,"rad-manual-"+secrets.token_hex(16),True)
+            session=self.session
+            with session.mutex:
+                if session.next_order_id is None or len(session.preview_order_ids)>=10000:
+                    raise Rejected("Broker preview identifier not ready; reconnect")
+                order_id=session.next_order_id
+                session.next_order_id+=1
+                request={"account":self.account,"conid":info["conid"],"state":None,"error":None,"event":threading.Event()}
+                session.manual_previews[order_id]=request
+                session.preview_order_ids.add(order_id)
+            try:
+                session.client.placeOrder(order_id,contract,ticket)
+                self._wait_event(request["event"])
+            finally:
+                with session.mutex:session.manual_previews.pop(order_id,None)
+            state=request["state"]
+            if request["error"]=="gateway_api_read_only":
+                raise failure("gateway_api_read_only","Paper Gateway API is read-only")
+            if request["error"] or state is None:
+                raise Rejected("IBKR did not return a valid commission and margin preview")
+            fee=number(getattr(state,"commissionAndFees",None))
+            maximum=getattr(state,"maxCommissionAndFees",None)
+            try:maximum=str(number(maximum))
+            except Rejected:maximum=None
+            impact=getattr(state,"initMarginChange",None)
+            try:impact=str(number(impact))
+            except Rejected:impact=None
+            return {"commission":str(fee),"maximum":maximum,"currency":getattr(state,"commissionAndFeesCurrency",None),
+                    "margin_impact":impact,"margin_currency":getattr(state,"marginCurrency",""),
+                    "rejected":bool(getattr(state,"rejectReason","")),
+                    "warning":bool(getattr(state,"warningText",""))}
+
+    def manual_submit(self,order,info,reference):
+        with self.lock:
+            self._require_manual()
+            contract,ticket=self._manual_ticket(order,info,reference,False)
+            session=self.session
+            with session.mutex:
+                if session.next_order_id is None:
+                    raise Rejected("Broker order ID unavailable")
+                order_id=session.next_order_id
+                session.next_order_id+=1
+                session.order_state[order_id]={"id":str(order_id),"ref":reference,"symbol":info["symbol"],
+                    "conid":info["conid"],"side":order["side"],"quantity":str(order["quantity"]),
+                    "currency":info["currency"],"type":order["type"],"price":order["price"],
+                    "account":self.account,"status":"","filled":"0"}
+            self._orders_cache=(0.0,None)
+            session.client.placeOrder(order_id,contract,ticket)
+            deadline=time.monotonic()+10
+            while time.monotonic()<deadline:
+                with session.mutex:
+                    row=dict(session.order_state.get(order_id,{}))
+                if row.get("status") in {"Submitted","PreSubmitted","Filled"} and row.get("ref")==reference:
+                    return {"order_id":str(order_id),"status":row["status"]}
+                if row.get("status") in self._TERMINAL_ORDER_STATES or not session.connected():
+                    break
+                time.sleep(.05)
+            raise Rejected("Broker acknowledgement uncertain")
+
+    def manual_cancel(self,order_id,reference):
+        with self.lock:
+            self._require_manual()
+            if (not isinstance(order_id,str) or not re.fullmatch(r"[0-9]{1,20}",order_id)
+                    or not re.fullmatch(r"rad-manual-[a-f0-9]{32}",reference)):
+                raise Rejected("Invalid manual order")
+            rows=[r for r in self.orders(force=True) if r["active"] and r["id"]==order_id and r["ref"]==reference]
+            if len(rows)!=1:
+                raise Rejected("The broker order is no longer active")
+            cancel=self._sdk_object("ibapi.order_cancel","OrderCancel")
+            self._orders_cache=(0.0,None)
+            self.session.client.cancelOrder(int(order_id),cancel)
+            return {"status":"Cancel requested; broker confirmation pending"}
 
     def submit_strategy_order(self, order):
         with self.lock:

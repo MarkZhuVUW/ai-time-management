@@ -254,3 +254,28 @@ nav button[aria-current="page"]{background:#263d2b;color:var(--accent);border-co
 button,select,input{min-height:44px}
 
 .ranking-contribution{display:block;text-align:right;font-size:11px;margin-top:5px}.pnl-ranking [hidden]{display:none!important}
+
+
+/* Manual order entry: one column on narrow phones, no overflow. */
+.manual-ticket,.manual-orders{padding:16px;margin:0 0 14px}
+.manual-ticket h2,.manual-orders h2{margin-top:0}
+.manual-ticket form{display:grid;gap:12px}
+.manual-ticket label{display:grid;gap:5px;font-size:.85rem}
+.manual-ticket input,.manual-ticket select{width:100%;min-width:0;padding:9px;font:inherit;box-sizing:border-box}
+.manual-options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.manual-values{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 12px;margin:12px 0}
+.manual-values dt,.manual-values dd{margin:0;overflow-wrap:anywhere}
+.manual-values dd{text-align:right;font-variant-numeric:tabular-nums}
+.manual-ticket button.primary{min-height:44px;width:100%}
+.manual-order-row{display:flex;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid var(--line,#35443a);overflow-wrap:anywhere}
+.manual-order-row:last-child{border-bottom:0}
+@media(max-width:340px){.manual-options{grid-template-columns:1fr}}
+.trade-history-controls{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.7rem;margin:1rem 0}
+.trade-history-controls label{display:flex;flex-direction:column;gap:.3rem;min-width:0}
+.trade-history-controls input,.trade-history-controls select{width:100%;min-width:0}
+.trade-history-row{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.55rem;padding:.85rem 0;border-bottom:1px solid rgba(140,160,155,.25)}
+.trade-history-row div{display:flex;flex-direction:column;gap:.15rem;min-width:0}
+.trade-history-row small{opacity:.75;font-size:.75rem}
+.trade-history-row strong{font-size:.9rem;overflow-wrap:anywhere}
+.position-average-cost,.position-effective-cost{display:block;overflow-wrap:anywhere;font-size:.72rem}
+@media(max-width:600px){.trade-history-controls{grid-template-columns:repeat(2,minmax(0,1fr))}.trade-history-row{grid-template-columns:repeat(2,minmax(0,1fr))}}

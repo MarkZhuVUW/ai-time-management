@@ -59,7 +59,7 @@ def site_revision():
 
 
 class App:
-    def __init__(self, engine, password, origin, history_path=None, tailnet_user=None, gateway_login=None, history_store=None, benchmark_cache=None, flex_sync=None, tenant_pool=None, strategy_store=None, strategy_runner=None):
+    def __init__(self, engine, password, origin, history_path=None, tailnet_user=None, gateway_login=None, history_store=None, benchmark_cache=None, flex_sync=None, tenant_pool=None, strategy_store=None, strategy_runner=None, manual_factory=None):
         if not isinstance(password, str) or not password or any(c in password for c in "\r\n\x00"):
             raise Rejected("应用密码不能为空或包含换行、空字符")
         parts = urlsplit(origin)
@@ -83,6 +83,10 @@ class App:
         self.tenant_pool=tenant_pool
         self.strategy_store=strategy_store
         self.strategy_runner=strategy_runner
+        self.manual_factory=manual_factory
+        self.manual_trade=None
+        self.manual_account=None
+        self._manual_lock=threading.Lock()
         self._strategy_runner_lock=threading.Lock()
         self.owner_key=None
         self.captcha=None
@@ -181,6 +185,19 @@ class App:
         identity=getattr(self.engine.broker,"history_identity",None)
         return identity() if identity else None
 
+    def manual_service(self):
+        if self.manual_factory is None:
+            raise Rejected("Manual trading is unavailable")
+        broker=self.engine.broker
+        identity=getattr(broker,"history_identity",lambda:None)()
+        if not valid_account_id(identity) or identity!=getattr(broker,"account",None):
+            raise Rejected("Verify the IBKR account before trading")
+        with self._manual_lock:
+            if self.manual_trade is None or self.manual_account!=identity:
+                self.manual_trade=self.manual_factory(broker,identity)
+                self.manual_account=identity
+            return self.manual_trade
+
     def strategy_scope(self, target):
         if target.strategy_store is None:
             raise Rejected("策略服务尚未配置")
@@ -270,6 +287,12 @@ class App:
             result=self.history_store.read(account) if account else load(None)
             if account:
                 result["ranking_estimates"]=self.history_store.live_pnl.pending(account,result.get("ranking_days",[]))
+                try:
+                    trade_data=self.history_store.trades.read(account,result.get("account_opened"))
+                    result["trade_history"]={**trade_data,"rows":[{k:v for k,v in row.items() if k!="execution_fingerprint"} for row in trade_data["rows"]]}
+                except (Rejected,OSError,ValueError):
+                    from .trade_history import EMPTY
+                    result["trade_history"]={**EMPTY,"status":"partial"}
         else:
             result=load(self.history_path)
         if self.benchmark_cache is not None:
@@ -281,7 +304,25 @@ class App:
             result["flex_sync"]=self.flex_sync.status(account)
         result["mode"]=("PAPER" if paper_account_id(account) else "LIVE") if account else None
         result["paper"]=bool(account and paper_account_id(account))
+        # Archive replay may take time. Never send records from a previously
+        # verified lease after the broker switches identity or disconnects.
+        if self.history_account()!=account:raise Rejected("历史账户身份发生变化")
         return result
+
+    def recent_trade_history(self):
+        account=self.history_account()
+        broker=self.engine.broker
+        read=getattr(broker,"recent_trade_history",None)
+        if not account or not callable(read):raise Rejected("最近成交需要已核实的 IBKR Gateway 会话")
+        result=read()
+        from .recent_trades import without_archive_duplicates
+        archive={}
+        if self.history_store is not None:
+            saved=self.history_store.read(account)
+            archive=self.history_store.trades.read(account,saved.get("account_opened"))
+        result=without_archive_duplicates(result,archive)
+        if self.history_account()!=account:raise Rejected("成交账户身份发生变化")
+        return {**result,"paper":paper_account_id(account)}
 
     def configure_flex(self,body):
         account=self.history_account()
@@ -311,7 +352,7 @@ class App:
 
 def handler(app):
     class Handler(BaseHTTPRequestHandler):
-        ROUTES = {'/api/owner/unlock':'owner_unlock','/api/start':'tenant_start','/api/login':'website_login','/api/session':'website_session','/api/gateway-login':'broker_login','/api/gateway-login/reset':'broker_reauth','/api/gateway-login/status':'broker_status','/api/gateway-login/ready':'broker_ready','/api/dashboard':'dashboard','/api/diagnostics':'diagnostics','/api/events':'events','/api/logout':'logout','/api/disconnect':'broker_disconnect','/api/history':'history','/api/history/sync':'history_sync'}
+        ROUTES = {'/api/owner/unlock':'owner_unlock','/api/start':'tenant_start','/api/login':'website_login','/api/session':'website_session','/api/gateway-login':'broker_login','/api/gateway-login/reset':'broker_reauth','/api/gateway-login/status':'broker_status','/api/gateway-login/ready':'broker_ready','/api/dashboard':'dashboard','/api/diagnostics':'diagnostics','/api/events':'events','/api/logout':'logout','/api/disconnect':'broker_disconnect','/api/history':'history','/api/history/sync':'history_sync','/api/manual-order/contract':'manual_contract','/api/manual-order/preview':'manual_preview','/api/manual-order/submit':'manual_submit','/api/manual-order/orders':'manual_orders','/api/manual-order/cancel':'manual_cancel'}
 
         def setup(self):
             # Bound idle/partial request reads; broker operations have their
@@ -436,7 +477,7 @@ def handler(app):
                     return self.output(200, (SITE / name).read_bytes(), mime)
                 if self.path == "/health":
                     return self.output(200, {"service": "rad-trader", "version": 2, "read_only": True,
-                                             "live_static": SITE == PRODUCTION_SITE,"login_mode":"broker" if app.tenant_pool is not None else "private","owner_gate":bool(app.owner_key),"captcha_sitekey":app.captcha.sitekey if app.captcha else None,"device_authorized":app.owner_device(self.device_token()),"resident_gateway":isinstance(app.tenant_pool,ResidentPool),"strategies_available":app.strategy_store is not None,"gateway_ready":not isinstance(app.tenant_pool,ResidentPool) or app.tenant_pool.warmed is not None or bool(app.tenant_pool.leases)})
+                                             "live_static": SITE == PRODUCTION_SITE,"login_mode":"broker" if app.tenant_pool is not None else "private","owner_gate":bool(app.owner_key),"captcha_sitekey":app.captcha.sitekey if app.captcha else None,"device_authorized":app.owner_device(self.device_token()),"resident_gateway":isinstance(app.tenant_pool,ResidentPool),"strategies_available":app.strategy_store is not None,"manual_trading_available":app.manual_factory is not None,"gateway_ready":not isinstance(app.tenant_pool,ResidentPool) or app.tenant_pool.warmed is not None or bool(app.tenant_pool.leases)})
                 if self.path == "/api/session" and app.tenant_pool is None and app.tailnet_user is not None:
                     # Tailscale Serve strips incoming identity headers and injects the
                     # authenticated user. Bind only to loopback; never use this behind Funnel.
@@ -500,6 +541,17 @@ def handler(app):
                             return self.output(200, target.engine.broker.diagnostics() if lease is not None else diagnose_runtime(target.engine.broker))
                     if self.path == "/api/history":
                         return self.output(200, target.history())
+                    if self.path == "/api/trade-history/recent":
+                        return self.output(200,target.recent_trade_history())
+                    if path == "/api/manual-order/orders":
+                        service=target.manual_service()
+                        with service.lock:
+                            snapshot=service.broker.manual_snapshot()
+                        fields=("id","symbol","side","quantity","filled","price","type","currency","status")
+                        return self.output(200,{"orders":[{**{k:r[k] for k in fields if k in r},
+                                                       "cancellable":bool(r.get("active") and str(r.get("ref","")).startswith("rad-manual-"))}
+                                                      for r in snapshot["orders"]],
+                                                "paper":service.broker.paper})
                     if path == "/api/strategies":
                         scope=target.strategy_scope(target)
                         target.ensure_strategy_runner()
@@ -657,6 +709,20 @@ def handler(app):
                             return self.output(503, login_response("unavailable"))
                         app.throttle("broker_login")
                         return self.output(202, target.gateway_login.login(body))
+                    if self.path == "/api/manual-order/contract":
+                        if set(body)!={"symbol"}:return self.output(400,{"error":"Invalid ticker request"})
+                        service=target.manual_service()
+                        with service.lock:
+                            result=service.broker.manual_contract(body["symbol"])
+                        return self.output(200,result)
+                    if self.path == "/api/manual-order/preview":
+                        return self.output(200,target.manual_service().preview(body))
+                    if self.path == "/api/manual-order/cancel":
+                        if set(body)!={"order_id","confirmation"}:return self.output(400,{"error":"Invalid cancellation"})
+                        return self.output(200,target.manual_service().cancel(body["order_id"],body["confirmation"]))
+                    if self.path == "/api/manual-order/submit":
+                        if set(body)!={"token","confirmation"}:return self.output(400,{"error":"Invalid confirmation"})
+                        return self.output(200,target.manual_service().submit(body["token"],body["confirmation"]))
                     if self.path == "/api/strategies":
                         scope=target.strategy_scope(target)
                         return self.output(201,target.strategy_store.create(
@@ -833,8 +899,24 @@ def main():
     config = production_read_only_config(json.loads(Path(os.environ["RAD_CONFIG"]).read_text()))
     broker=configured_broker(config)
     paper_execution_enabled, live_execution_enabled = execution_flags(config)
+    manual_enabled = config.get("resident_gateway") is True and bool(config.get("tenant_slots"))
     reader = SimpleNamespace(broker=broker, lock=threading.RLock())
     private=Path(os.environ["RAD_CONFIG"]).parent
+    from .manual_trade import ManualTrade, ManualJournal
+    manual_services={}
+    manual_lock=threading.Lock()
+    def manual_factory(bound,identity):
+        # One durable fence per verified account; the selected lease owner
+        # must explicitly preview and confirm every single order.
+        with manual_lock:
+            existing=manual_services.get(identity)
+            if existing is not None and existing.broker is bound:
+                return existing
+            scope=hashlib.sha256(identity.encode()).hexdigest()
+            service=ManualTrade(bound, ManualJournal(private/"manual-orders"/(scope+".json")))
+            manual_services[identity]=service
+            return service
+    manual_factory=manual_factory if manual_enabled else None
     history_store=PrivateHistory(private/"history")
     # Per-account Flex configurations in every runtime: live and paper each
     # keep their own token/query and history scope, never overwriting or
@@ -843,7 +925,8 @@ def main():
     flex_sync=AccountFlex(private/"flex-accounts",history_store,legacy=private/"flex-sync.json")
     flex_sync.start()
     app = App(reader, os.environ["RAD_PASSWORD"], config["origin"], config.get("history_file"), config.get("tailnet_user"), GatewayLogin(),
-              history_store=history_store, benchmark_cache=BenchmarkCache(fx_fetch=fetch_fx_rates),flex_sync=flex_sync)
+              history_store=history_store, benchmark_cache=BenchmarkCache(fx_fetch=fetch_fx_rates),flex_sync=flex_sync,
+              manual_factory=manual_factory)
     slots=config.get("tenant_slots")
     if slots is not None:
         # Explicitly provisioned, isolated local runtimes only. No default
@@ -855,7 +938,7 @@ def main():
         def make_target(bound):
             target=App(SimpleNamespace(broker=bound,lock=threading.RLock()),secrets.token_urlsafe(32),
                        config["origin"],gateway_login=bound,history_store=history_store,
-                       benchmark_cache=benchmarks,flex_sync=account_flex)
+                       benchmark_cache=benchmarks,flex_sync=account_flex,manual_factory=manual_factory)
             bound.snapshot_observer=target.observe_pnl
             return target
         ports=set();paths=set();prepared=[]
@@ -875,7 +958,7 @@ def main():
                 name,port,path,reset,make_target,paper_port=paper_port,
                 paper_execution_enabled=paper_execution_enabled,
                 live_execution_enabled=live_execution_enabled,
-                max_order_nzd=config.get("max_order_nzd","10000")))
+                max_order_nzd=config.get("max_order_nzd","10000"),manual_enabled=manual_enabled))
         app.tenant_pool=ResidentPool(prepared,private/"resident-session.json") if config.get("resident_gateway") is True else TenantPool(prepared)
         if isinstance(app.tenant_pool,ResidentPool):
             # Separate random signing key, not derived from user password.

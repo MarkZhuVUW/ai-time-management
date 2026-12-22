@@ -162,7 +162,9 @@ class Broker:
                 positions[key] = str(number(row["position"]))
                 ccy = row["currency"]
                 fx = positive(cash[ccy]["fx_nzd"]) if ccy in cash else None
-                holdings.append({"conid": key, "symbol": row.get("contractDesc", key), "currency": ccy,
+                try:broker_avg_cost=str(positive(row.get("avgCost"))) if row.get("assetClass")=="STK" or row.get("secType")=="STK" else None
+                except Rejected:broker_avg_cost=None
+                holdings.append({"conid": key, "symbol": row.get("contractDesc", key), "currency": ccy,"broker_avg_cost":broker_avg_cost,
                                  "quantity": positions[key], "value_nzd": str(number(row["mktValue"]) * fx) if fx else None})
             if len(rows) < 100:
                 break
