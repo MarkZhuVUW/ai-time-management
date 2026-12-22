@@ -35,6 +35,41 @@ class Deployment(unittest.TestCase):
                      (200,"application/json","no-store",b'{}',2026), (401,"application/json","no-store",body,2026)]:
             with self.assertRaises(ValueError):verify_report(*args)
 
+    def test_live_verification_accepts_actual_normalized_card_report(self):
+        from expense_service import normalized_expenses
+        from test_expense_service import account, txn
+        accounts = [
+            account("cash", connection={"name": "Example Bank"}),
+            account("amex", name="Amex", type="CREDIT_CARD"),
+            account("platinum", name="Westpac Platinum", type="CREDIT_CARD"),
+        ]
+        txns = [
+            txn("grocery", "cash", -23),
+            txn("card1", "amex", -37),
+            txn("card2", "platinum", -51),
+            txn("funding", "cash", -100, description="IBKR deposit", type="PAYMENT"),
+        ]
+        sample = {"year": 2026, **normalized_expenses(accounts, txns, 2026)}
+        self.assertEqual({row["card"] for row in sample["items"] if "card" in row},
+                         {"", "amex", "platinum"})
+        self.assertTrue(any("card" not in row for row in sample["items"]))
+        def validate():
+            verify_report(200, "application/json", "private, no-store",
+                          json.dumps(sample).encode(), 2026, require_cash=True)
+        validate()
+        row = next(row for row in sample["items"] if row.get("card") == "amex")
+        for bad in ("account-id", None, 1, {"name": "private"}):
+            with self.subTest(bad=bad):
+                row["card"] = bad
+                with self.assertRaises(ValueError):
+                    validate()
+        row["card"] = "amex"
+        row["private_account_id"] = "synthetic"
+        with self.assertRaises(ValueError):
+            validate()
+        del row["private_account_id"]
+        validate()
+
     def test_stage_rejects_missing_private_or_unrelated_files(self):
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder);version="a"*12

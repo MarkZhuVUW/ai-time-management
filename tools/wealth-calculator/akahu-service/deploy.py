@@ -24,7 +24,7 @@ def package(site):
     paths = list(root.rglob("*"))
     if any(path.is_symlink() for path in paths):
         raise ValueError("Unsafe staged path")
-    files = {str(p.relative_to(root)): base64.b64encode(p.read_bytes()).decode()
+    files = {p.relative_to(root).as_posix(): base64.b64encode(p.read_bytes()).decode()
              for p in paths if p.is_file()}
     expected = {"index.html", "retirement.html", "expenses.html", "overview.html", "release.json", "sw.js",
                 manifest["worker"], "app.mjs", f"assets/{version}/expenses.mjs",

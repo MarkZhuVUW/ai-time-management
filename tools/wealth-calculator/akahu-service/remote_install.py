@@ -114,9 +114,14 @@ def verify_report(status, mime, cache, body, year, require_cash=False):
         raise ValueError("No transaction-capable connections")
     if not report.get("items") or not isinstance(report["items"], list):
         raise ValueError("No actual transactions to validate")
+    item_fields = {"date", "category", "group", "merchant", "amount", "currency", "refund"}
     for row in report["items"]:
-        if set(row) != {"date", "category", "group", "merchant", "amount", "currency", "refund"}:
+        if not isinstance(row, dict) or set(row) not in (item_fields, item_fields | {"card"}):
             raise ValueError("Unexpected private report schema")
+        # Ordinary purchases may include a bounded card category. Excluded
+        # transfers and financing rows retain the original schema.
+        if "card" in row and row["card"] not in ("", "amex", "platinum"):
+            raise ValueError("Unexpected private card category")
     if require_cash:
         cash = report.get("cashFlows")
         kinds = {"salary","rent","other_in","broker_out","transfer_in","spend","invest",
