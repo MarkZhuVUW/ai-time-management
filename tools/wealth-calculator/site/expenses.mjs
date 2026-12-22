@@ -1,6 +1,6 @@
 import {connectFx} from "./fx.mjs";
 import {loadSettings,storeSettings,normalizeViews,storageKey} from "./parameters.mjs";
-import {nzToday,summarizeExpenses,filterExpenseDetails,summarizeCashFlows} from "./expense-model.mjs";
+import {nzToday,summarizeExpenses,filterExpenseDetails,summarizeCashFlows,summarizeCardSpend} from "./expense-model.mjs";
 import {arc,pie} from "./d3-charts.mjs";
 import {scrubPlot} from "./chart-interaction.mjs";
 
@@ -89,6 +89,27 @@ function renderDetails(){
  if(!groups.length)categories.append(create("p",detailRows.length?"没有匹配的交易。":"所选期间暂无可显示的支出记录。","muted"));
  for(const group of groups){const d=detail(group,denominator);categories.append(d);if(opened.has(group.name))d.open=true;}
 }
+function renderCardSpend(rows){
+ const target=$("cardSpend");target.replaceChildren();
+ const card=summarizeCardSpend(rows);
+ if(!card.months.some(m=>m.count)){target.append(create("p","暂无 Amex / Westpac Platinum 消费记录。","muted"));return;}
+ const table=create("table",null,"fx-table card-spend-table");
+ const head=create("thead",null),hr=create("tr",null);
+ for(const label of ["月份","Amex","Westpac Platinum","合计"]){const th=create("th",label);th.scope="col";hr.append(th);}
+ head.append(hr);table.append(head);
+ const body=create("tbody",null);
+ for(const m of card.months){
+  if(!m.count)continue;
+  const tr=create("tr",null);
+  if(month===m.month)tr.className="card-spend-selected";
+  tr.append(create("td",m.month+"月"),create("td",money(m.amex)),create("td",money(m.platinum)),create("td",money(m.total)));
+  body.append(tr);
+ }
+ const foot=create("tfoot",null),fr=create("tr",null);
+ fr.append(create("td","全年"),create("td",money(card.amex)),create("td",money(card.platinum)),create("td",money(card.total)));
+ foot.append(fr);table.append(body,foot);
+ const wrap=create("div",null,"fx-table-wrap");wrap.append(table);target.append(wrap);
+}
 function render(){
  if(!report)return;
  let summary;try{summary=summarizeExpenses(report,settings.parameters,settings.views,today)}catch{$("expenseReport").hidden=true;$("expenseStatus").textContent="交易数据格式异常，无法安全显示。";return;}
@@ -119,7 +140,7 @@ function render(){
  if(previousFocus)bars.querySelector('[data-month="'+previousFocus+'"]')?.focus();
  $("expenseAll").setAttribute("aria-pressed",String(month===null));
  renderDetails();
- renderCashFlow();$("expenseReport").hidden=false;
+ renderCashFlow();renderCardSpend(summary.rows);$("expenseReport").hidden=false;
 }
 async function load(force=false){
  request?.abort();const controller=new AbortController();request=controller;report=null;$("expenseReport").hidden=true;$("expenseStatus").textContent="正在读取 Akahu 已入账交易…";$("expenseRefresh").disabled=true;

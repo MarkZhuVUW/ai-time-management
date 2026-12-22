@@ -76,3 +76,17 @@ test("investment and excluded transfer/refinance rows stay listed but out of spe
  assert.equal(x.total,50);assert.equal(x.months[2].total,50);assert.equal(x.rows.length,4);
  assert.deepEqual(groupExpenses(x.rows).map(g=>g.name).sort(),["Groceries","内部转账（已剔除）","再融资（已剔除）","投资"].sort());
 });
+
+test("Amex and Westpac Platinum card spend combine by month, repayments absent",async()=>{
+ const {summarizeCardSpend}=await import("./site/expense-model.mjs");
+ const rows=[
+  {date:"2025-03-01",card:"amex",displayAmount:120},
+  {date:"2025-03-02",card:"amex",displayAmount:-20},
+  {date:"2025-03-03",card:"platinum",displayAmount:80},
+  {date:"2025-04-01",card:"platinum",displayAmount:50},
+  {date:"2025-04-02",card:"",displayAmount:999}];
+ const x=summarizeCardSpend(rows);
+ assert.deepEqual(x.months[2],{month:3,amex:100,platinum:80,total:180,count:3});
+ assert.equal(x.months[3].total,50);assert.equal(x.total,230);
+ assert.equal(x.amex,100);assert.equal(x.platinum,130);
+});

@@ -56,3 +56,5 @@
 #expenseMatch{margin-block:6px}
 
 .cash-unresolved{border:1px solid var(--line);border-radius:10px;padding:10px;margin:10px 0;color:var(--ink)}.cash-unresolved strong{font-size:.85rem}
+.card-spend-table td:first-child{font-weight:650}
+.card-spend-selected td{background:var(--soft-blue);font-weight:700}

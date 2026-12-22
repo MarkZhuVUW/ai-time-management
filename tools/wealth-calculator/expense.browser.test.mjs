@@ -27,9 +27,9 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
     {date:year+"-01-05",category:"spend",amount:5,currency:"NZD"},
     {date:year+"-02-01",category:"rent",amount:150,currency:"NZD"},
     {date:year+"-02-01",category:"spend",amount:-20,currency:"NZD"}],items:[
-    {date:year+"-01-01",category:"Mock food",merchant:"Mock shop <script>",amount:30,currency:"NZD"},
-    {date:year+"-01-05",category:"Mock food",merchant:"Mock refund",amount:-5,currency:"NZD",refund:true},
-    {date:year+"-02-01",category:"Mock travel",merchant:"Mock bus",amount:20,currency:"NZD"}]}));return;
+    {date:year+"-01-01",category:"Mock food",merchant:"Mock shop <script>",amount:30,currency:"NZD",card:"amex"},
+    {date:year+"-01-05",category:"Mock food",merchant:"Mock refund",amount:-5,currency:"NZD",refund:true,card:"amex"},
+    {date:year+"-02-01",category:"Mock travel",merchant:"Mock bus",amount:20,currency:"NZD",card:"platinum"}]}));return;
   }
   try{const p=resolve(root,"."+url.pathname);if(!p.startsWith(root+sep))throw Error("path");
    const file=await readFile(p);res.writeHead(200,{"Content-Type":mime[extname(p)]??"text/plain"});res.end(file);
@@ -53,6 +53,10 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
   assert.match(await p.locator("#expenseStatus").textContent(),/3 个账户/);
   assert.deepEqual((await p.locator(".flow-kpis strong").allTextContents()).map(value=>Number(value.replace(/[^0-9.]/g,""))),[1150,345,805]);
   assert.match(await p.locator(".cash-unresolved").innerText(),/333.00/);
+  const cardText=await p.locator("#cardSpend").innerText();
+  assert.match(cardText,/1月[\s\S]*25.00[\s\S]*25.00/);
+  assert.match(cardText,/2月[\s\S]*20.00[\s\S]*20.00/);
+  assert.match(cardText,/全年[\s\S]*45.00/);
   const originalTotals=await p.locator(".flow-kpis strong").allTextContents();
   await p.locator("#expenseFilter").selectOption("Mock food");
   assert.match(await p.locator("#expenseMatch").innerText(),/2 \/ 3/);

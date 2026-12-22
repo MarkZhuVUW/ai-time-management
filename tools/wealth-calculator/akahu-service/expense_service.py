@@ -70,6 +70,17 @@ def is_loan_account(account):
     return safe_text(account.get("type")).upper() == "LOAN" or bool((account.get("meta") or {}).get("loan_details"))
 
 
+def card_label(account):
+    """Amex / Westpac Platinum card accounts, for the combined card-spend view."""
+    text = " ".join((safe_text((account.get("connection") or {}).get("name")),
+                     safe_text(account.get("name")), safe_text(account.get("type")))).lower()
+    if "amex" in text or "american express" in text:
+        return "amex"
+    if "platinum" in text:
+        return "platinum"
+    return ""
+
+
 def money(value):
     if isinstance(value, bool):
         raise FeedError("Invalid transaction amount")
@@ -261,6 +272,7 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=()):
         other = account_number(meta.get("other_account"))
         match_fields = (description, merchant, *(safe_text(meta.get(field)) for field in ("particulars","code","reference")))
         loan_ledger = is_loan_account(account)
+        card = card_label(account)
         hint = " ".join((name, group, description, merchant))
         financing = bool(FINANCING.search(hint)) or (a>0 and kind=="LOAN" and not REFUND.search(description))
         ref_match = a < 0 and not loan_ledger and (other in mortgage_refs or any(reference_in_text(field, mortgage_refs) for field in match_fields))
@@ -286,7 +298,7 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=()):
             transfer=True
         records.append(dict(id=t["_id"], migrated=t.get("_migrated"), account=t["_account"], day=day,
                             amount=a, currency=currency, category=name, group=group,
-                            merchant=merchant, description=description, type=kind, transfer=transfer, internal=internal, broker=broker, mortgage=mortgage, financing=financing, loan_ledger=loan_ledger, ref_match=ref_match, targets=targets, provider=providers[t["_account"]], hint=hint, refs=transfer_reference(meta), conversion=conversion_key(meta), transferish=transferish, ordinary=ordinary))
+                            merchant=merchant, description=description, type=kind, transfer=transfer, internal=internal, broker=broker, mortgage=mortgage, financing=financing, loan_ledger=loan_ledger, ref_match=ref_match, targets=targets, provider=providers[t["_account"]], hint=hint, refs=transfer_reference(meta), conversion=conversion_key(meta), transferish=transferish, ordinary=ordinary, card=card))
     # Dedup migration irrespective of source order, while retaining the new record.
     migrated = {r["migrated"] for r in records if isinstance(r["migrated"], str)}
     records = [r for r in records if r["id"] not in migrated]
@@ -389,7 +401,7 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=()):
             continue
         expenses.append({"date": r["day"], "category": "房贷及贷款还款" if r["mortgage"] else r["category"], "group": r["group"],
                          "merchant": label, "amount": float(-r["amount"]),
-                         "currency": r["currency"], "refund": refund})
+                         "currency": r["currency"], "refund": refund, "card": r["card"]})
     cash_flows = [{"date": day, "currency": currency, "category": category, "amount": float(value)}
                   for (day, currency, category), value in sorted(cash.items()) if value]
     expenses.sort(key=lambda row: (row["date"], row["merchant"], row["amount"]), reverse=True)

@@ -95,3 +95,16 @@ export function filterExpenseDetails(rows,{category="",query="",sort="amount-des
  });
  return {groups,count:filtered.length};
 }
+
+// Combined Amex + Westpac Platinum card spend by month. Card purchases only:
+// repayments are internal transfers and never enter these rows.
+export function summarizeCardSpend(rows){
+ const months=Array.from({length:12},(_,i)=>({month:i+1,amex:0,platinum:0,total:0,count:0}));
+ for(const row of rows){
+  if(row.card!=="amex"&&row.card!=="platinum")continue;
+  const m=months[Number(row.date.slice(5,7))-1];
+  m[row.card]+=row.displayAmount;m.total+=row.displayAmount;m.count++;
+ }
+ return {months,total:months.reduce((n,m)=>n+m.total,0),
+  amex:months.reduce((n,m)=>n+m.amex,0),platinum:months.reduce((n,m)=>n+m.platinum,0)};
+}

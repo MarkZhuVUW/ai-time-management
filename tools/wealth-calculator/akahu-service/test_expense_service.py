@@ -209,7 +209,7 @@ class Tests(unittest.TestCase):
         # from a bank account is an internal transfer, never a second expense.
         aa=[account("bank",connection={"name":"Westpac"}),
             account("amex",connection={"name":"American Express"}),
-            account("plat",connection={"name":"Westpac"})]
+            account("plat",connection={"name":"Westpac"},name="Westpac Platinum")]
         data=[txn("amex-buy","amex",-120,"Dining",description="Example Restaurant",type="CREDIT CARD"),
               txn("plat-buy","plat",-80,"Groceries",description="Example Market",type="CREDIT CARD"),
               txn("amex-pay","bank",-120,"Transfers",description="AMEX payment",type="PAYMENT"),
@@ -221,6 +221,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(totals,{"spend":-200})
         spend=[r for r in result["items"] if r["category"] in ("Dining","Groceries")]
         self.assertEqual(sum(r["amount"] for r in spend),200)
+        self.assertEqual({r["card"] for r in spend},{"amex","platinum"})
         excluded=[r for r in result["items"] if r["category"]=="内部转账（已剔除）"]
         self.assertEqual({r["merchant"] for r in excluded},{"AMEX payment","Westpac Platinum"})
 
