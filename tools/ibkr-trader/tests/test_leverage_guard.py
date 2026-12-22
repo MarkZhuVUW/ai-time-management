@@ -222,6 +222,21 @@ class LeverageGuardTests(unittest.TestCase):
         self.assertEqual(broker.submitted, [])
         self.assert_terminated(scope, broker)
 
+    def test_explicit_start_in_each_mode_preserves_stopped_peer_and_cap(self):
+        for paper in (True, False):
+            with self.subTest(paper=paper):
+                scope, mode, strategy, peer, broker, runner = self.make(paper=paper)
+                runner.set_global_halt(True)
+                runner.transition_strategy(strategy["id"], "START")
+                statuses = {r["id"]:r["status"] for r in self.store.list(scope)}
+                self.assertEqual(statuses, {strategy["id"]:"ENABLED",peer["id"]:"HALTED"})
+                self.assertEqual(broker.submitted, [])
+                contract = broker.strategy_contract("TEST","USD")
+                with self.assertRaises(Rejected):
+                    runner._submit(strategy, datetime(2026,3,2).date(), "ENTRY", contract, 200)
+                self.assert_terminated(scope, broker)
+                self.assertEqual(broker.submitted, [])
+
     def test_resume_requires_confirmation_phrase(self):
         scope, mode, strategy, other, broker, runner = self.make()
         contract = broker.strategy_contract("TEST", "USD")

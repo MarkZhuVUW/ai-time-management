@@ -518,13 +518,15 @@ def handler(app):
                         return self.output(200,{"strategies":rows,"limit":10,"count":len(rows),
                                                 "control":target.strategy_store.control_state(scope),
                                                 "mode":target.strategy_mode(target),
-                                                "execution_enabled":target.strategy_runner is not None})
+                                                "execution_enabled":target.strategy_runner is not None,
+                                                "execution_recovering":bool(target.strategy_runner and getattr(target.strategy_runner,"recovery_pending",False))})
                     if path == "/api/strategy-control":
                         scope=target.strategy_scope(target)
                         target.ensure_strategy_runner()
                         return self.output(200,{"control":target.strategy_store.control_state(scope),
                                                 "mode":target.strategy_mode(target),
-                                                "execution_enabled":target.strategy_runner is not None})
+                                                "execution_enabled":target.strategy_runner is not None,
+                                                "execution_recovering":bool(target.strategy_runner and getattr(target.strategy_runner,"recovery_pending",False))})
                     history_match=re.fullmatch(
                         r"/api/strategies/([A-Za-z0-9_-]+)/(orders|fills|audit|performance|export[.]csv)",path
                     )
@@ -701,7 +703,7 @@ def handler(app):
                         runner=target.ensure_strategy_runner()
                         if runner is not None:
                             result=runner.transition_strategy(lifecycle_match[1],action)
-                        elif action not in {"ENABLE","RESUME"}:
+                        elif action not in {"ENABLE","RESUME","START"}:
                             result=target.strategy_store.transition_strategy(
                                 scope,lifecycle_match[1],action)
                         else:

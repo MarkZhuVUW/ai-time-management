@@ -18,7 +18,7 @@ Existing portfolio operations remain read-only. The login form has a
 Paper Trading toggle: ticked logs into the Paper account (dashboard and
 strategies then show that account), unticked logs into the live account.
 Strategy execution for both Paper and Live exists behind separate
-private-config opt-ins and is disabled by default; see the roadmap.
+private-config opt-ins and is disabled by default; see the roadmap. The owner can enable one saved strategy directly; broker reconciliation and the same cash/position guards run before the atomic start. Stop All Strategies halts entries without deleting configurations. Other stopped strategies never restart automatically. A background read-only broker connection interruption with no unresolved orders blocks new orders for at most five minutes while fresh reconciliation retries; ambiguous orders, unknown errors, expired recovery, and explicit stops remain halted.
 Existing functionality has Paper parity: dashboard, performance history,
 P&L calendar/ranking, benchmarks and diagnostics all follow the logged-in
 account. P&L Calendar and P&L Ranking are computed over the entire

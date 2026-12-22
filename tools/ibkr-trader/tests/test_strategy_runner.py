@@ -92,6 +92,50 @@ class StrategyRunnerTests(unittest.TestCase):
         self.broker = PaperBroker(lambda: self.now)
         self.runner = StrategyRunner(self.store, self.broker, self.scope, clock=lambda: self.now)
 
+    def test_single_click_start_clears_global_halt_without_enabling_peers(self):
+        peer = self.store.create(self.scope, {"name":"Peer","symbol":"TEST","allocated_capital":"500"})
+        self.store.transition_strategy(self.scope, peer["id"], "ENABLE")
+        self.runner.set_global_halt(True)
+        self.runner.transition_strategy(self.strategy["id"], "START")
+        self.assertFalse(self.store.control_state(self.scope)["global_halt"])
+        statuses = {row["id"]:row["status"] for row in self.store.list(self.scope)}
+        self.assertEqual(statuses, {self.strategy["id"]:"ENABLED", peer["id"]:"HALTED"})
+        self.assertEqual(self.broker.rows, [])
+        self.runner.transition_strategy(peer["id"], "START")
+        self.assertTrue(all(row["status"]=="ENABLED" for row in self.store.list(self.scope)))
+
+    def test_already_enabled_or_unknown_strategy_cannot_start(self):
+        for sid in (self.strategy["id"], "unknown"):
+            with self.subTest(sid=sid), self.assertRaises(Rejected):
+                self.runner.transition_strategy(sid, "START")
+        self.assertEqual(self.store.list(self.scope)[0]["status"], "ENABLED")
+        self.assertEqual(self.broker.rows, [])
+
+    def test_single_click_start_reconciliation_failure_keeps_stop(self):
+        self.runner.set_global_halt(True)
+        with patch.object(self.runner, "reconcile", return_value=False):
+            with self.assertRaises(Rejected):
+                self.runner.transition_strategy(self.strategy["id"], "START")
+        self.assertTrue(self.store.control_state(self.scope)["global_halt"])
+        self.assertEqual(self.store.list(self.scope)[0]["status"], "HALTED")
+        self.assertEqual(self.broker.rows, [])
+
+    def test_single_click_start_unknown_position_keeps_stop(self):
+        self.runner.set_global_halt(True)
+        self.broker.positions["100"] = "10"
+        with self.assertRaises(Rejected):
+            self.runner.transition_strategy(self.strategy["id"], "START")
+        self.assertTrue(self.store.control_state(self.scope)["global_halt"])
+        self.assertEqual(self.store.list(self.scope)[0]["status"], "HALTED")
+
+    def test_fresh_disabled_strategy_can_start_after_verified_reconciliation(self):
+        fresh = self.store.create("new-paper", {"name":"Test","symbol":"TEST","allocated_capital":"1000"})
+        runner = StrategyRunner(self.store, self.broker, "new-paper", clock=lambda:self.now)
+        self.assertTrue(self.store.control_state("new-paper")["global_halt"])
+        runner.transition_strategy(fresh["id"], "START")
+        self.assertFalse(self.store.control_state("new-paper")["global_halt"])
+        self.assertEqual(self.store.list("new-paper")[0]["status"], "ENABLED")
+
     def test_submits_one_bounded_paper_entry_and_reconciles_it(self):
         self.runner.run_once()
         order = self.store.order_history(self.scope, self.strategy["id"])[0]
@@ -131,6 +175,46 @@ class StrategyRunnerTests(unittest.TestCase):
         )
         self.assertFalse(restarted.reconcile())
         self.assertEqual(len(self.broker.rows), 0)
+
+    def test_background_transient_read_retries_without_new_orders_or_permanent_halt(self):
+        error = Rejected("synthetic callback timeout")
+        error.code = "broker_callback_timeout"
+        with patch.object(self.broker, "orders", side_effect=error):
+            with self.assertRaises(Rejected):
+                self.runner.run_once()
+        self.assertTrue(self.runner.recovery_pending)
+        self.assertFalse(self.store.control_state(self.scope)["global_halt"])
+        self.assertEqual(self.broker.rows, [])
+        # Reconnect during a closed trading window; no replay/new order occurs.
+        with patch("rad.strategy_runner.window_state", return_value="CLOSED"):
+            self.runner.run_once()
+        self.assertFalse(self.runner.recovery_pending)
+        self.assertEqual(self.store.list(self.scope)[0]["status"], "ENABLED")
+        self.assertEqual(self.broker.rows, [])
+
+    def test_background_transient_timeout_halts_after_bounded_grace(self):
+        error = Rejected("timeout")
+        error.code = "broker_upstream_unavailable"
+        with patch.object(self.broker, "ready", side_effect=error):
+            with self.assertRaises(Rejected):
+                self.runner.run_once()
+            self.now += self.runner._RECOVERY_GRACE_SECONDS
+            with self.assertRaises(Rejected):
+                self.runner.run_once()
+        self.assertTrue(self.store.control_state(self.scope)["global_halt"])
+        self.assertFalse(self.runner.recovery_pending)
+        self.assertEqual(self.broker.rows, [])
+
+    def test_transient_read_with_unresolved_order_still_halts(self):
+        self.intent()
+        error = Rejected("timeout")
+        error.code = "broker_callback_timeout"
+        with patch.object(self.broker, "orders", side_effect=error):
+            with self.assertRaises(Rejected):
+                self.runner.run_once()
+        self.assertTrue(self.store.control_state(self.scope)["global_halt"])
+        self.assertFalse(self.runner.recovery_pending)
+        self.assertEqual(self.broker.rows, [])
 
     def test_reconciliation_records_safe_gateway_error_code(self):
         for code, expected in [("broker_disconnected", "broker_disconnected"),

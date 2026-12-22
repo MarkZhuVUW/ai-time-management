@@ -356,6 +356,7 @@ class HTTPTests(unittest.TestCase):
         self.assertTrue(self.request('/api/strategies')[2]['control']['global_halt'])
         self.assertFalse(self.request('/api/strategies')[2]['execution_enabled'])
         self.assertEqual(self.request('/api/strategies/'+item['id']+'/lifecycle',{'action':'ENABLE'})[0],409)
+        self.assertEqual(self.request('/api/strategies/'+item['id']+'/lifecycle',{'action':'START'})[0],409)
         self.assertEqual(self.request('/api/strategy-control',{'halted':False,'confirmation':'RESUME PAPER STRATEGIES'})[0],409)
         self.assertEqual(self.request('/api/strategy-control',{'halted':True})[0],200)
         self.assertEqual(self.request('/api/strategies/'+item['id']+'/capital-events')[2]['events'],

@@ -1368,7 +1368,7 @@ class TWSReader:
             if self.session is None or not self.session.connected():
                 raise failure("broker_disconnected", "IBKR 已断开连接，请重新登录")
             if time.monotonic() >= deadline:
-                raise Rejected("券商请求超时，未确认结果")
+                raise failure("broker_callback_timeout", "券商请求超时，未确认结果")
             event.wait(0.05)
 
     def strategy_contract(self, symbol, currency):

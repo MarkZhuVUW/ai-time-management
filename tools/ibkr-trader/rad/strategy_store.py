@@ -441,7 +441,7 @@ class StrategyStore:
             connection.commit()
         return self.control_state(scope)
 
-    def transition_strategy(self, scope, strategy_id, action):
+    def transition_strategy(self, scope, strategy_id, action, *, reconciled_start=False):
         scope_hash = self._scope(scope)
         transitions = {
             "ENABLE": ("DISABLED", "ENABLED"),
@@ -473,7 +473,7 @@ class StrategyStore:
                     "SELECT global_halt FROM strategy_controls WHERE scope_hash=?",
                     (scope_hash,),
                 ).fetchone()
-                if control is None or control["global_halt"]:
+                if (control is None or control["global_halt"]) and not reconciled_start:
                     raise Rejected("全局紧急停止仍启用")
                 if row["unresolved_orders"]:
                     raise Rejected("存在未解决订单，必须先完成对账")
@@ -483,6 +483,18 @@ class StrategyStore:
                 number(row["position_quantity"]) != 0 or row["unresolved_orders"]
             ):
                 raise Rejected("存在未平仓头寸或未解决订单，不能关闭策略")
+            if action in {"ENABLE", "RESUME"} and reconciled_start and (control is None or control["global_halt"]):
+                # A verified explicit single-strategy start clears the stop in
+                # the same transaction; other strategies remain HALTED.
+                connection.execute(
+                    "INSERT INTO strategy_controls(scope_hash,global_halt,updated_at,alert) VALUES(?,0,?,NULL) "
+                    "ON CONFLICT(scope_hash) DO UPDATE SET global_halt=0,updated_at=excluded.updated_at,alert=NULL",
+                    (scope_hash, now),
+                )
+                connection.execute(
+                    "INSERT INTO strategy_audit(scope_hash,event,details,created_at) VALUES(?,'GLOBAL_RESUME',?,?)",
+                    (scope_hash, json.dumps({"global_halt":False,"reason":"explicit_strategy_start"}),now),
+                )
             connection.execute(
                 "UPDATE strategies SET status=?, updated_at=? WHERE id=? AND scope_hash=?",
                 (target, now, strategy_id, scope_hash),

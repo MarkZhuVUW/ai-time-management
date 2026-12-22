@@ -55,8 +55,8 @@ jobs:
               with sqlite3.connect("file:/var/lib/rad-trader/strategies.sqlite3?mode=ro", uri=True, timeout=5) as db:
                   db.execute("PRAGMA query_only=ON")
                   # Only current halted scopes; latest older halt still matters.
-                  scopes = db.execute("SELECT scope_hash,COUNT(*),MAX(updated_at) FROM strategies WHERE status='HALTED' GROUP BY scope_hash ORDER BY MAX(updated_at) DESC LIMIT 3").fetchall()
-                  for scope, count, latest in scopes:
+                  scopes = db.execute("SELECT scope_hash,COUNT(*),MAX(updated_at),GROUP_CONCAT(DISTINCT trading_mode) FROM strategies WHERE status='HALTED' GROUP BY scope_hash ORDER BY MAX(updated_at) DESC LIMIT 3").fetchall()
+                  for scope, count, latest, mode in scopes:
                       ctrl = db.execute("SELECT global_halt,updated_at,alert IS NOT NULL FROM strategy_controls WHERE scope_hash=?", (scope,)).fetchone()
                       audit = []
                       for ev, detail, at in db.execute("SELECT event,details,created_at FROM strategy_audit WHERE scope_hash=? AND event IN ('GLOBAL_HALT','GLOBAL_RESUME','LEVERAGE_LIMIT_TERMINATED','LIFECYCLE','ORDER_STATE','ORDER_INTENT') ORDER BY created_at DESC,id DESC LIMIT 20", (scope,)):
@@ -64,7 +64,7 @@ jobs:
                           audit.append({'event':ev,'at':at,**clean})
                       counts = dict(db.execute("SELECT status,COUNT(*) FROM strategy_orders WHERE scope_hash=? AND updated_at>=? GROUP BY status", (scope,latest-86400)).fetchall())
                       halt_at = max((x['at'] for x in audit if x['event'] in {'GLOBAL_HALT','LEVERAGE_LIMIT_TERMINATED'}), default=latest)
-                      diagnostics.append({'halted':count,'latest':latest,'control':ctrl,'audit':audit,'order_status_counts':counts,'halt_time':halt_at})
+                      diagnostics.append({'halted':count,'latest':latest,'mode':mode if mode in {'PAPER','LIVE'} else 'unknown','control':ctrl,'audit':audit,'order_status_counts':counts,'halt_time':halt_at})
           finally:
               os.seteuid(0)
               os.setegid(gid)
@@ -83,7 +83,7 @@ jobs:
                       continue
                   if event.get('event') == 'http_response' and (event.get('method') != 'POST' or 'strategy' not in str(event.get('route',''))):
                       continue
-                  projected = {k:v for k,v in event.items() if k in {'event','code','state','outcome','error_type','status','method'} and ((isinstance(v,str) and TOKEN.fullmatch(v)) or type(v) in (float,int))}
+                  projected = {k:v for k,v in event.items() if k in {'event','code','stage','state','outcome','error_type','status','method'} and ((isinstance(v,str) and TOKEN.fullmatch(v)) or type(v) in (float,int))}
                   clues[json.dumps(projected,sort_keys=True)] = {'at':event.get('time'),**projected}
               item['logs'] = list(clues.values())[-40:]
               item['log_available'] = journal.returncode==0

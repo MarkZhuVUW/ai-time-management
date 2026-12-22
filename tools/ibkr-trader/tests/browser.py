@@ -475,16 +475,16 @@ def run():
                 expect(page.locator('#strategy-combined-return')).to_have_text('+10.00%')
                 expect(page.locator('#strategy-total-equity')).to_have_text('ZZZ 220.00')
                 expect(page.locator('#strategy-valuation-note')).to_be_hidden()
-                page.get_by_role('button',name='Clear Global Stop').click()
-                expect(page.locator('#strategy-resume-dialog')).to_be_visible()
-                page.locator('#strategy-resume-input').fill('RESUME LIVE STRATEGIES')
-                page.locator('#strategy-resume-input').press('Enter')
-                expect(page.locator('#notice')).to_contain_text('Global stop remains active')
+                expect(page.get_by_role('button',name='Clear Global Stop')).to_have_count(0)
+                enable=card.get_by_role('button',name='Enable',exact=True)
+                page.once('dialog',lambda dialog:dialog.dismiss())
+                enable.click()
+                expect(card.locator('.strategy-state')).to_have_text('Halted')
                 # A successful background poll must not erase a rejected action.
                 with page.expect_response(lambda response:'/api/dashboard' in response.url and response.ok) as polled:
                     pass
                 polled.value.finished()
-                expect(page.locator('#notice')).to_contain_text('Global stop remains active')
+                expect(card.locator('.strategy-state')).to_have_text('Halted')
                 assert actions==[]
                 # An asynchronous confirmation never blocks the dashboard event loop.
                 # Hold the real mocked control POST longer than the polling budget.
@@ -494,19 +494,18 @@ def run():
                     window.__dashReads=0;
                     window.fetch=(url,...args)=>{
                       if(String(url)==='/api/dashboard')window.__dashReads++;
-                      if(String(url)==='/api/strategy-control')return new Promise(resolve=>{
+                      if(String(url)==='/api/strategies/mock/lifecycle')return new Promise(resolve=>{
                         window.__resolveReconciliation=()=>resolve(new Response(JSON.stringify({
                           error:'Broker reconciliation rejected',code:'broker_rejected'
                         }),{status:409,headers:{'Content-Type':'application/json'}}));
                       });
                       return orig(url,...args);
                     };}""")
-                page.get_by_role('button',name='Clear Global Stop').click()
-                page.locator('#strategy-resume-input').fill('RESUME PAPER STRATEGIES')
-                page.locator('#strategy-resume-input').press('Enter')
+                page.once('dialog',lambda dialog:dialog.accept())
+                enable.click()
                 expect(page.locator('#strategy-status')).to_contain_text('Reconciling IBKR orders and positions')
                 expect(page.locator('#connection')).to_have_text('正在核对')
-                expect(page.get_by_role('button',name='Clear Global Stop')).to_be_disabled()
+                expect(enable).to_be_disabled()
                 expect(page.locator('#strategy-add')).to_be_disabled()
                 reads=page.evaluate('window.__dashReads')
                 page.wait_for_timeout(4500)
@@ -515,7 +514,7 @@ def run():
                 page.evaluate('window.__resolveReconciliation()')
                 expect(page.locator('#notice')).to_contain_text('Broker reconciliation rejected')
                 expect(page.locator('#connection')).to_have_text('只读已连接')
-                expect(page.get_by_role('button',name='Clear Global Stop')).to_be_enabled()
+                expect(enable).to_be_enabled()
                 expect(page.locator('#strategy-safety')).to_contain_text('Global emergency stop is active')
                 assert actions==[], 'No actual strategy-control HTTP write was permitted'
                 page.evaluate('window.fetch=window.__reconcileFetch')
@@ -524,17 +523,30 @@ def run():
                 def simulated_resume(route):
                     actions.append(route.request.post_data_json)
                     control['global_halt']=False
+                    row['status']='ENABLED'
                     route.fulfill(json={'control':control,'mode':'PAPER'})
                 page.unroute('**/api/strategy-control',simulated_control)
-                page.route('**/api/strategy-control',simulated_resume)
-                page.get_by_role('button',name='Clear Global Stop').click()
-                page.locator('#strategy-resume-input').fill('RESUME PAPER STRATEGIES')
-                page.locator('#strategy-resume-input').press('Enter')
+                page.route('**/api/strategies/mock/lifecycle',simulated_resume)
+                page.once('dialog',lambda dialog:dialog.accept())
+                enable.click()
                 expect(page.locator('#strategy-safety')).to_contain_text('PAPER strategy execution is armed')
                 expect(page.locator('#connection')).to_have_text('只读已连接')
-                expect(page.get_by_role('button',name='Emergency Stop')).to_be_visible()
-                assert actions==[{'halted':False,'confirmation':'RESUME PAPER STRATEGIES'}]
-                page.unroute('**/api/strategy-control',simulated_resume)
+                expect(page.get_by_role('button',name='Stop All Strategies')).to_be_visible()
+                expect(card.locator('.strategy-state')).to_have_text('Enabled')
+                assert actions==[{'action':'START'}]
+                def simulated_stop(route):
+                    actions.append(route.request.post_data_json)
+                    control['global_halt']=True
+                    row['status']='HALTED'
+                    route.fulfill(json={'control':control,'mode':'PAPER'})
+                page.route('**/api/strategy-control',simulated_stop)
+                page.once('dialog',lambda dialog:dialog.accept())
+                page.get_by_role('button',name='Stop All Strategies').click()
+                expect(card.locator('.strategy-state')).to_have_text('Halted')
+                expect(card.get_by_role('button',name='Enable',exact=True)).to_be_visible()
+                assert actions==[{'action':'START'},{'halted':True}]
+                page.unroute('**/api/strategy-control',simulated_stop)
+                page.unroute('**/api/strategies/mock/lifecycle',simulated_resume)
                 page.unroute('**/api/strategies/mock/performance',simulated_mark)
                 page.unroute('**/api/strategies',simulated_list)
                 page.locator('[data-page="overview"]').click()

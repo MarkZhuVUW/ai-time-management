@@ -9,7 +9,10 @@ from collections import deque
 from contextvars import ContextVar
 from contextlib import contextmanager
 from pathlib import Path
-import resource
+try:
+    import resource
+except ImportError:  # Windows development workstation
+    resource = None
 
 EVENTS = frozenset("""http_response http_exception bridge_status bridge_submit bridge_error
 sdk_connect sdk_connected sdk_error sdk_closed sdk_wait sdk_timeout sdk_thread_failed strategy_runner
@@ -109,9 +112,13 @@ def recent():
         return list(_events)
 
 
-def memory_snapshot(read=lambda path: Path(path).read_text(), peak=lambda: resource.getrusage(resource.RUSAGE_SELF).ru_maxrss):
+def memory_snapshot(read=lambda path: Path(path).read_text(), peak=None):
     """Linux process and host pressure metrics only, never command lines or account data."""
-    fields = {"peak_rss_kib": int(peak()), "threads": threading.active_count()}
+    fields = {"threads": threading.active_count()}
+    if peak is None and resource is not None:
+        peak = lambda: resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    if peak is not None:
+        fields["peak_rss_kib"] = int(peak())
     sources = (
         ("/proc/meminfo", {"MemAvailable": "available_kib", "MemTotal": "total_kib",
                           "SwapFree": "swap_free_kib", "SwapTotal": "swap_total_kib"}),

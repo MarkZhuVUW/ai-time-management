@@ -249,13 +249,8 @@ def wait_for_aged_account_snapshot(reader):
     raise RuntimeError("Could not establish the aged account snapshot test precondition")
 
 
-def resume_paper(page, expect):
-    clear = page.get_by_role("button", name="Clear Global Stop")
-    expect(clear).to_be_enabled(timeout=45000)
-    clear.click()
-    expect(page.locator("#strategy-resume-phrase")).to_have_text("RESUME PAPER STRATEGIES")
-    page.locator("#strategy-resume-input").fill("RESUME PAPER STRATEGIES")
-    page.locator("#strategy-resume-dialog").get_by_role("button", name="Confirm").click()
+def resume_paper(page, expect, name="Acceptance fixture"):
+    enable_fixture(page, expect, name)
     expect(page.locator("#strategy-safety")).to_contain_text("PAPER strategy execution is armed", timeout=85000)
 
 
@@ -267,7 +262,7 @@ def exercise_lifecycle(page, context, origin, expect, strategy_id, name="Accepta
     card = page.locator(".strategy-card").filter(has_text=name)
     with patch("rad.strategy_runner.window_state", return_value="CLOSED"):
         for button, status in (("Enable","Enabled"),("Pause","Paused"),
-                               ("Resume","Enabled"),("Stop","Halted"),
+                               ("Enable","Enabled"),("Stop","Halted"),
                                ("Disable","Disabled")):
             stage("paper_strategy_lifecycle_" + button.lower())
             action = card.get_by_role("button", name=button, exact=True)
@@ -516,11 +511,6 @@ def run_browser(origin, owner, credentials, runtime, targets):
         stage("paper_wait_for_aged_account_snapshot")
         reader = targets[-1].engine.broker.broker
         wait_for_aged_account_snapshot(reader)
-        stage("clear_global_stop")
-        resume_paper(page, expect)
-        control = context.request.get(origin + "/api/strategy-control", timeout=30000)
-        check(control.ok and control.json()["control"]["global_halt"] is False, "Broker reconciliation did not clear halt")
-        stage("paper_global_stop_cleared")
         # Use a synthetic allocation in a disposable ledger, never the user's real
         # saved strategies. Saving disabled must never send an order.
         page.locator("#strategy-add").click()
@@ -538,6 +528,7 @@ def run_browser(origin, owner, credentials, runtime, targets):
         strategy_id = rows["strategies"][0]["id"]
         exercise_internal_capital(page, context, origin, expect, strategy_id)
         peer_id = exercise_second_strategy(page, context, origin, expect, strategy_id)
+        wait_for_aged_account_snapshot(reader)
         exercise_lifecycle(page, context, origin, expect, strategy_id)
         exercise_reports(page, expect)
         exercise_modes(page, context, origin, expect)
@@ -546,7 +537,7 @@ def run_browser(origin, owner, credentials, runtime, targets):
             enable_fixture(page, expect, "Acceptance peer")
             stage("paper_emergency_stop_two_enabled_strategies")
             page.once("dialog", lambda dialog: dialog.accept())
-            page.get_by_role("button", name="Emergency Stop").click()
+            page.get_by_role("button", name="Stop All Strategies").click()
             expect(page.locator("#strategy-safety")).to_contain_text("Global emergency stop is active", timeout=85000)
             expect(page.locator(".strategy-card .strategy-state")).to_have_text(["Halted","Halted"],timeout=85000)
         control = context.request.get(origin + "/api/strategy-control", timeout=30000)
@@ -554,15 +545,13 @@ def run_browser(origin, owner, credentials, runtime, targets):
               "Emergency stop not restored")
         check(not errors, "UI emitted a runtime error")
         stage("paper_emergency_stop_verified")
-        # Clear through the actual UI once more, with no active strategy, so
-        # the separate CAP test must transition from armed to halted itself.
-        exercise_refresh_timeout(page, reader, expect)
-        rows = context.request.get(origin + "/api/strategies", timeout=30000).json()
-        check({row["id"]:row["status"] for row in rows["strategies"]} ==
-              {strategy_id:"HALTED",peer_id:"HALTED"}, "Global Resume unexpectedly enabled strategy")
+        # A single explicit Enable must reconcile and enable only that strategy.
         with patch("rad.strategy_runner.window_state", return_value="CLOSED"):
-            enable_fixture(page, expect, "Acceptance fixture", "Resume")
-            enable_fixture(page, expect, "Acceptance peer", "Resume")
+            exercise_refresh_timeout(page, reader, expect)
+            rows = context.request.get(origin + "/api/strategies", timeout=30000).json()
+            check({row["id"]:row["status"] for row in rows["strategies"]} ==
+                  {strategy_id:"ENABLED",peer_id:"HALTED"}, "Single enable unexpectedly started peer")
+            enable_fixture(page, expect, "Acceptance peer")
             rows = context.request.get(origin + "/api/strategies", timeout=30000).json()
             check(all(row["status"]=="ENABLED" for row in rows["strategies"]), "Strategies not individually resumed")
             stage("paper_cap_probe")

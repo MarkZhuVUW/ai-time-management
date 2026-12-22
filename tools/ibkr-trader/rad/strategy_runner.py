@@ -46,6 +46,8 @@ class StrategyRunner:
         self._thread = None
         self._reconciled = False
         self._lag_streak = 0
+        self._recovery_since = None
+        self._reconcile_stage = "broker_ready"
         self._lock = threading.Lock()
         self._strategy_contracts = {}
         self._valued = {}
@@ -88,26 +90,62 @@ class StrategyRunner:
             if self._stop.is_set():break
             self._wake.wait(delay)
 
-    def reconcile(self):
+    _TRANSIENT_READ_CODES = frozenset({
+        "broker_disconnected", "broker_upstream_unavailable", "sdk_connect_failed",
+        "handshake_timeout", "account_auth_timeout", "account_download_timeout",
+        "broker_callback_timeout", "connection_timeout", "summary_timeout",
+    })
+    _RECOVERY_GRACE_SECONDS = 300
+
+    @property
+    def recovery_pending(self):
+        return self._recovery_since is not None
+
+    def reconcile(self, *, background=False):
         try:
-            return self._reconcile()
+            result = self._reconcile()
+            self._recovery_since = None
+            return result
         except Exception as error:
-            if not self.store.control_state(self.scope)["global_halt"]:
-                # Only known, non-sensitive machine codes enter persistent audit.
-                # Never include the broker exception text or account information.
-                error_code = getattr(error, "code", None)
+            self._reconciled = False
+            raw = getattr(error, "code", None)
+            code = raw if isinstance(raw, str) and raw in (
+                self._TRANSIENT_READ_CODES | {"gateway_api_read_only", "broker_identity_changed"}
+            ) else "unknown"
+            from .eventlog import event
+            halted = self.store.control_state(self.scope)["global_halt"]
+            # No order can be submitted while a read is incomplete. A short,
+            # classified connection interruption with no unresolved orders
+            # need not turn every enabled strategy into a permanent stop.
+            # Unknown/identity/permission errors and ambiguous orders fail closed.
+            if (background and not halted and code in self._TRANSIENT_READ_CODES
+                    and not self.store.orders_for_scope(self.scope, unresolved_only=True)):
+                now = self.clock()
+                if self._recovery_since is None:
+                    self._recovery_since = now
+                if 0 <= now - self._recovery_since < self._RECOVERY_GRACE_SECONDS:
+                    event("strategy_runner", outcome="reconnecting", code=code, stage=self._reconcile_stage)
+                    raise
+            self._recovery_since = None
+            event("strategy_runner", outcome="reconcile_failed", code=code, stage=self._reconcile_stage)
+            if not halted:
                 reason = {
                     "broker_disconnected": "broker_disconnected",
                     "gateway_api_read_only": "gateway_api_read_only",
                     "sdk_connect_failed": "broker_connection_failed",
-                }.get(error_code if isinstance(error_code, str) else None, "reconciliation_error")
+                    "broker_upstream_unavailable": "broker_connection_failed",
+                    "broker_callback_timeout": "broker_connection_failed",
+                }.get(code, "reconciliation_error")
                 self.store.set_global_halt(self.scope, True, mode=self.mode, reason=reason)
             raise
 
     def _reconcile(self):
         """Reconcile every local intent against broker orders and seven-day executions."""
+        self._reconcile_stage = "broker_ready"
         self.broker.ready()
+        self._reconcile_stage = "open_orders"
         broker_orders = self.broker.orders()
+        self._reconcile_stage = "contracts"
         local_orders = self.store.orders_for_scope(self.scope, unresolved_only=False)
         for order in local_orders:
             conid = order["conid"]
@@ -124,7 +162,9 @@ class StrategyRunner:
                     or contract["listing_exchange"] != order["listing_exchange"]):
                 raise Rejected("策略订单证券与当前已核实合约不匹配")
             self._strategy_contracts[conid] = contract
+        self._reconcile_stage = "executions"
         trades = self.broker.strategy_trades()
+        self._reconcile_stage = "ledger"
         local_by_ref = {row["order_ref"]: row for row in local_orders}
         broker_by_ref = {}
         for row in broker_orders:
@@ -281,25 +321,28 @@ class StrategyRunner:
                 raise Rejected("券商持仓与策略账本不一致；全局停止保持启用")
         return True
 
+    def _verify_global_start(self, confirmation):
+        # Exact explicit Paper resume may restore only the native
+        # simulator setting wiped by a clean re-login. Never do this
+        # in background ticks, for Live, or with an invalid phrase.
+        try:
+            healthy=self.reconcile()
+        except Rejected as error:
+            configure=getattr(self.broker,"configure_paper_api",None)
+            if (self.mode!="PAPER" or confirmation!="RESUME PAPER STRATEGIES"
+                    or getattr(error,"code",None)!="gateway_api_read_only"
+                    or not self.store.control_state(self.scope)["global_halt"]
+                    or not callable(configure) or configure() is not True):
+                raise
+            healthy=self.reconcile()
+        if not healthy:
+            raise Rejected("券商对账未完成，不能清除全局停止")
+        self.verify_all()
+
     def set_global_halt(self, halted, confirmation=None):
         with self.serialized():
             if not halted:
-                # Exact explicit Paper resume may restore only the native
-                # simulator setting wiped by a clean re-login. Never do this
-                # in background ticks, for Live, or with an invalid phrase.
-                try:
-                    healthy=self.reconcile()
-                except Rejected as error:
-                    configure=getattr(self.broker,"configure_paper_api",None)
-                    if (self.mode!="PAPER" or confirmation!="RESUME PAPER STRATEGIES"
-                            or getattr(error,"code",None)!="gateway_api_read_only"
-                            or not self.store.control_state(self.scope)["global_halt"]
-                            or not callable(configure) or configure() is not True):
-                        raise
-                    healthy=self.reconcile()
-                if not healthy:
-                    raise Rejected("券商对账未完成，不能清除全局停止")
-                self.verify_all()
+                self._verify_global_start(confirmation)
             state = self.store.set_global_halt(self.scope, halted, confirmation, mode=self.mode, reason="manual_stop")
             if not halted:
                 self._wake.set()
@@ -312,6 +355,22 @@ class StrategyRunner:
 
     def transition_strategy(self, strategy_id, action):
         with self.serialized():
+            if action == "START":
+                item = next((row for row in self.store.list(self.scope) if row["id"] == strategy_id), None)
+                if item is None or item["status"] not in {"DISABLED", "PAUSED", "HALTED"}:
+                    raise Rejected("Strategy is not eligible to start")
+                if self.store.control_state(self.scope)["global_halt"]:
+                    self._verify_global_start(self.store.RESUME_CONFIRMATIONS[self.mode])
+                else:
+                    if not self.reconcile():
+                        raise Rejected("Broker reconciliation is incomplete; strategy remains stopped")
+                    self.verify_strategy(strategy_id)
+                result = self.store.transition_strategy(
+                    self.scope, strategy_id, "ENABLE" if item["status"] == "DISABLED" else "RESUME",
+                    reconciled_start=True,
+                )
+                self._wake.set()
+                return result
             if action in {"ENABLE", "RESUME"}:
                 if not self.reconcile():
                     raise Rejected("券商对账未完成，不能启动策略")
@@ -477,7 +536,7 @@ class StrategyRunner:
 
     def run_once(self):
         with self.serialized():
-            healthy = self.reconcile()
+            healthy = self.reconcile(background=True)
             control = self.store.control_state(self.scope)
             if control["global_halt"]:
                 self._cancel_active_strategy_orders()

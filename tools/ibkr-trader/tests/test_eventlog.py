@@ -57,6 +57,15 @@ class EventLogTests(unittest.TestCase):
         self.assertEqual(row["process_swap_kib"],16)
         self.assertNotIn("Secret",row)
 
+    def test_portable_logger_does_not_report_unavailable_rss_as_zero(self):
+        from unittest.mock import patch
+        from rad.eventlog import memory_snapshot
+        def missing(path): raise OSError()
+        with patch("rad.eventlog.resource", None):
+            fields = memory_snapshot(missing)
+        self.assertIn("threads", fields)
+        self.assertNotIn("peak_rss_kib", fields)
+
     def test_memory_monitor_survives_unavailable_proc_and_stops(self):
         from unittest.mock import patch
         from rad.eventlog import memory_snapshot,sample_memory,start_memory_monitor

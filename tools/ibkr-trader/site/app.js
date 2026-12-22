@@ -91,7 +91,7 @@ function showOwnerProof(recover=false){
 let brokerOnly=false,ownerUnlock=false,ownerReauth=false,residentMode=false;
 let csrf='',account=null,accountPaper=null,historyEpoch=0,history={portfolio:[],benchmarks:[]},currentRange=preferences.range||'ALL',plotted=[],poll=null,busy=false,selectedPoint=0,selectedChartDate=null;
 let strategyRows=[],strategyControl={global_halt:true},strategyExecutionEnabled=false,strategyMode=null,strategyRequest=false,strategyReloadPending=false,strategyEpoch=0;
-let strategyExpiry=null,strategyReconciliation=false,strategyReconciliationEpoch=0;
+let strategyExpiry=null,strategyReconciliation=false,strategyReconciliationEpoch=0,strategyRecovering=false;
 let strategyLoading=false,strategyLoaded=false,strategyLoadError='',strategyUpdatedAt=null,strategyOffline=false;
 let valuation=accountValuation(null);
 let loadedRelease=null,releaseUpdatePending=false;
@@ -274,7 +274,7 @@ function clearAccount(message='账户未连接',checking=false){
 }
 function clearPrivate(){
   selectPage('overview');$('pnl-detail').hidden=true;document.querySelector('[data-page="calendar"]').hidden=true;document.querySelector('[data-page="ranking"]').hidden=true;rankingMode=preferences.rankingMode||'gains';$('ranking-period').value=preferences.rankingPeriod||'ALL';calendarDate=preferences.calendarDate||'';calendarSelected=preferences.calendarSelected||'';
-  document.querySelector('[data-page="strategies"]').hidden=true;strategyEpoch++;strategyRequest=false;strategyReloadPending=false;strategyRows=[];strategyControl={global_halt:true};strategyExecutionEnabled=false;strategyMode=null;strategyLoading=false;strategyLoaded=false;strategyLoadError='';strategyUpdatedAt=null;strategyOffline=false;renderStrategies();
+  document.querySelector('[data-page="strategies"]').hidden=true;strategyEpoch++;strategyRequest=false;strategyReloadPending=false;strategyRows=[];strategyControl={global_halt:true};strategyExecutionEnabled=false;strategyRecovering=false;strategyMode=null;strategyLoading=false;strategyLoaded=false;strategyLoadError='';strategyUpdatedAt=null;strategyOffline=false;renderStrategies();
   resetRecovery();csrf='';clearTimeout(poll);cancelReads();manualHistoryPending=false;clearAccount();lastHistoryRead=0;history={portfolio:[],benchmarks:[]};renderChart();renderRanking();
   $('flex-token').value='';$('flex-query').value='';$('flex-status').textContent='';$('history-source').textContent='';$('diagnostics-output').textContent='尚未检查';
   for(const dialog of document.querySelectorAll('dialog[open]'))dialog.close();
@@ -329,7 +329,7 @@ function renderAccount(data){
     manualHistoryPending=true;calendarSignature='';calendarPoints=null;
     lastIbkrPositionValues.clear();previousValues.clear();holdingsSignature='';lastChartNav='';
     rankingSignature='';strategyEpoch++;strategyRequest=false;strategyReloadPending=false;
-    strategyRows=[];strategyControl={global_halt:true};strategyExecutionEnabled=false;
+    strategyRows=[];strategyControl={global_halt:true};strategyExecutionEnabled=false;strategyRecovering=false;
     strategyLoaded=false;strategyUpdatedAt=null;strategyLoadError='';strategyLoading=false;
     strategyMode=null;$('flex-query').value='';$('flex-token').value='';
     $('history-source').textContent='';
@@ -991,10 +991,16 @@ async function stopAction(fn){
   try{await fn();}catch(error){notifyActionError(error);}
 }
 function strategyLifecycle(item,actionName){
-  const labels={ENABLE:'Enable',PAUSE:'Pause',RESUME:'Resume',HALT:'Stop',DISABLE:'Disable'};
+  const labels={START:'Enable',ENABLE:'Enable',PAUSE:'Pause',RESUME:'Resume',HALT:'Stop',DISABLE:'Disable'};
   const run=actionName==='HALT'?stopAction:action;
   return run(async()=>{
     if(actionName!=='HALT'&&!canChangeStrategy())return;
+    if(actionName==='START'){
+      if(!account||Boolean(account.paper)!==(strategyMode==='PAPER'))return;
+      if(!confirm('Enable '+item.name+' in '+strategyMode+'? Only this strategy will be started after IBKR checks pass.'))return;
+      await reconcileStrategyStart(item);
+      return;
+    }
     if(!confirm(labels[actionName]+' '+item.name+'?'))return;
     await api('/api/strategies/'+item.id+'/lifecycle',{action:actionName});
     await loadStrategies();
@@ -1078,30 +1084,23 @@ function renderStrategies(){
   }else if(!strategyExecutionEnabled){
     safety.hidden=false;safety.append(node('strong',(strategyMode==='LIVE'?'LIVE':'PAPER')+' execution is not configured.'));
     if(strategyControl.global_halt)safety.append(node("p",globalHaltNote(strategyControl),"footnote"));
-    if(strategyControl.alert)safety.append(node('p','⚠ '+strategyControl.alert+' Strategies are halted; manual resume confirmation is required.','footnote'));
+    if(strategyControl.alert)safety.append(node('p','⚠ '+strategyControl.alert+' Strategies are halted; enable a strategy after resolving the issue.','footnote'));
     safety.append(node('p','No orders can be submitted.','footnote'));
   }else if(strategyControl.global_halt){
     safety.hidden=false;safety.append(node('strong','Global emergency stop is active.'));
     if(strategyControl.global_halt)safety.append(node("p",globalHaltNote(strategyControl),"footnote"));
-    if(strategyControl.alert)safety.append(node('p','⚠ '+strategyControl.alert+' Strategies are halted (exits remain eligible); manual resume confirmation is required.','footnote'));
+    if(strategyControl.alert)safety.append(node('p','⚠ '+strategyControl.alert+' Strategies are halted (exits remain eligible); enable a strategy after resolving the issue.','footnote'));
     safety.append(node('p','New entries blocked; exits remain eligible.','footnote'));
-    const clear=node('button','Clear Global Stop','secondary');clear.type='button';clear.dataset.requiresAccount='true';
-    clear.addEventListener('click',()=>{
-      if(!canChangeStrategy()||!account||Boolean(account.paper)!==(strategyMode==='PAPER'))return;
-      $('strategy-resume-mode').textContent=strategyMode+' EXECUTION';
-      $('strategy-paper-api-note').hidden=strategyMode!=='PAPER';
-      $('strategy-resume-phrase').textContent='RESUME '+strategyMode+' STRATEGIES';
-      $('strategy-resume-input').value='';
-      $('strategy-resume-dialog').showModal();
-      $('strategy-resume-input').focus();
-    });
-    safety.append(clear);
+    safety.append(node('p','Enable an individual strategy after resolving the reason above.','footnote'));
   }else{
     safety.hidden=false;safety.append(node('strong',(strategyMode==='LIVE'?'LIVE':'PAPER')+' strategy execution is armed.'));
-    const stop=node('button','Emergency Stop','danger');stop.type='button';
+  }
+  if(strategyLoaded&&strategyRecovering&&!strategyControl.global_halt)safety.append(node('p','IBKR connection recovering. No new orders until reconciliation succeeds.','footnote'));
+  if(strategyLoaded){
+    const stop=node('button','Stop All Strategies','danger');stop.type='button';
     stop.addEventListener('click',()=>stopAction(async()=>{
-      if(!confirm('Stop new entries and request cancellation of reconciled pending entries?'))return;
-      await api('/api/strategy-control',{halted:true});
+      if(!confirm('Stop all '+strategyMode+' strategies? Configurations and existing positions will be retained.'))return;
+      await api('/api/strategy-control',{halted:true},60000);
       await loadStrategies();
     }));
     safety.append(stop);
@@ -1171,11 +1170,10 @@ function renderStrategies(){
     const secondary=node('div','','strategy-actions');
     secondary.append(capitalButton,historyButton,orderHistory,fills,audit,performance,exportButton,edit,archive);
     more.append(secondary);
-    const armed=strategyExecutionEnabled&&!strategyControl.global_halt;
-    if(armed&&item.status==='DISABLED'){const enable=node('button','Enable','secondary');enable.type='button';enable.addEventListener('click',()=>strategyLifecycle(item,'ENABLE'));actions.append(enable);}
+    const armed=strategyExecutionEnabled;
+    if(armed&&['DISABLED','PAUSED','HALTED'].includes(item.status)){const enable=node('button','Enable','secondary');enable.type='button';enable.dataset.requiresAccount='true';enable.addEventListener('click',()=>strategyLifecycle(item,'START'));actions.append(enable);}
     if(item.status==='ENABLED'){const pause=node('button','Pause','secondary');pause.type='button';pause.addEventListener('click',()=>strategyLifecycle(item,'PAUSE'));const halt=node('button','Stop','danger');halt.type='button';halt.addEventListener('click',()=>strategyLifecycle(item,'HALT'));actions.append(pause,halt);}
     if(item.status==='PAUSED'||item.status==='HALTED'){
-      if(armed){const resume=node('button','Resume','secondary');resume.type='button';resume.addEventListener('click',()=>strategyLifecycle(item,'RESUME'));actions.append(resume);}
       const disable=node('button','Disable','secondary');disable.type='button';disable.addEventListener('click',()=>strategyLifecycle(item,'DISABLE'));actions.append(disable);
     }
     card.append(actions);list.append(card);
@@ -1201,7 +1199,7 @@ async function loadStrategies(){
       strategyFigures(data.strategies,Date.now()/1000);
       strategyRows=data.strategies;
       strategyControl=data.control||{global_halt:true};
-      strategyExecutionEnabled=data.execution_enabled===true;strategyMode=data.mode==='LIVE'?'LIVE':'PAPER';
+      strategyExecutionEnabled=data.execution_enabled===true;strategyRecovering=data.execution_recovering===true;strategyMode=data.mode==='LIVE'?'LIVE':'PAPER';
       strategyLoaded=true;strategyUpdatedAt=new Date();strategyOffline=!navigator.onLine;
       strategyLoading=false;renderStrategies();
     }catch(error){
@@ -1214,7 +1212,7 @@ async function loadStrategies(){
   }while(strategyReloadPending&&csrf&&epoch===strategyEpoch);
   if(epoch===strategyEpoch){strategyRequest=false;strategyLoading=false;renderStrategyStatus();}
 }
-async function reconcileGlobalStop(confirmation){
+async function reconcileStrategyStart(item){
   // An intentional broker round trip may hold the SDK lock longer than the
   // dashboard's four-second polling timeout. A pending reconciliation is
   // neither proof of connectivity nor evidence of a disconnected account.
@@ -1224,9 +1222,9 @@ async function reconcileGlobalStop(confirmation){
   renderStrategyStatus();
   let failure=null;
   try{
-    await api('/api/strategy-control',{halted:false,confirmation},60000);
+    await api('/api/strategies/'+item.id+'/lifecycle',{action:'START'},60000);
   }catch(error){
-    failure=error.code==='request_timeout'?new Error('Clear Global Stop result not confirmed. Check the current status; do not submit again.'):error;
+    failure=error.code==='request_timeout'?new Error('Strategy enable result not confirmed. Check the current status; do not submit again.'):error;
   }finally{
     try{if(csrf===session&&epoch===strategyEpoch)await loadStrategies();}
     finally{
@@ -1240,21 +1238,7 @@ async function reconcileGlobalStop(confirmation){
   }
   if(failure)throw failure;
 }
-$('strategy-resume-close').addEventListener('click',()=>$('strategy-resume-dialog').close());
-$('strategy-resume-dialog').addEventListener('click',event=>{if(event.target===$('strategy-resume-dialog'))$('strategy-resume-dialog').close();});
-$('strategy-resume-form').addEventListener('submit',event=>{
-  event.preventDefault();
-  action(async()=>{
-    const required='RESUME '+strategyMode+' STRATEGIES';
-    const confirmation=$('strategy-resume-input').value;
-    if(confirmation!==required||$('strategy-resume-phrase').textContent!==required||!canChangeStrategy()||!account||Boolean(account.paper)!==(strategyMode==='PAPER')){
-      $('strategy-resume-dialog').close();
-      throw new Error('Global stop remains active. Check the confirmation phrase and connection.');
-    }
-    $('strategy-resume-dialog').close();
-    await reconcileGlobalStop(confirmation);
-  });
-});
+
 function openStrategyEditor(item=null){
   $('strategy-id').value=item?.id||'';
   $('strategy-name').value=item?.name||'';
