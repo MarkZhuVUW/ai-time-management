@@ -369,12 +369,43 @@ def run_browser(origin, owner, credentials, runtime, targets, scope):
 
         # Non-executing candidate previews are bounded. Never retry a submit;
         # select a ticker only if both realistic Limit previews are valid.
-        for candidate,(cancel_price,buy_price,sell_price,_,_) in CANDIDATES.items():
-            if preview_ticket(candidate,"BUY",cancel_price) and preview_ticket(candidate,"BUY",buy_price):
-                symbol=candidate;scope.symbol=candidate
-                report("eligible_candidate",ticker=symbol)
-                break
-        check(symbol is not None,"No verified no-leverage simulated test ticket")
+        resume=os.environ.get("RAD_PAPER_RESUME_SELL")=="true"
+        if resume:
+            symbol="SGOV";scope.symbol=symbol
+            # The preceding isolated run proved one new SGOV buy, no sell.
+            # Never exit any other Paper holdings or repeat a pending sell.
+            buys=[row for row in baseline_recent.get("rows",[]) if row["symbol"]==symbol and row["side"]=="BUY"]
+            sells=[row for row in baseline_recent.get("rows",[]) if row["symbol"]==symbol and row["side"]=="SELL"]
+            check(len(buys)==1 and Decimal(buys[0]["quantity"])==1,
+                  "The one-share prior test fill is not uniquely verified")
+            info=bound.manual_contract(symbol)
+            snap=bound.manual_snapshot()
+            if len(sells)==1 and Decimal(sells[0]["quantity"])==1:
+                check(Decimal(snap["positions"].get(info["conid"],"0"))==0 and not snap["open_orders"],
+                      "Previously filled test position is not closed")
+                report("prior_sell_already_filled")
+                page.locator('[data-page="trade-history"]').click()
+                page.locator("#trade-history-recent-refresh").click()
+                page.locator("#trade-history-symbol").fill(symbol)
+                expect(page.locator(".trade-history-row")).to_have_count(2,timeout=30000)
+                report("trade_history_ui_verified")
+                context.close();browser.close()
+                return
+            check(not sells,"Ambiguous prior sell; never duplicate")
+            kind="MKT" if session=="REGULAR" else "LMT"
+            check(preview_ticket(symbol,"SELL","99.60",kind),"Existing test share cannot be safely sold")
+            info=bound.manual_contract(symbol)
+            snap=bound.manual_snapshot()
+            check(Decimal(snap["positions"].get(info["conid"],"0"))==1 and not snap["open_orders"],
+                  "Prior Paper test is not a single free share; do not duplicate orders")
+            report("prior_test_share_verified")
+        else:
+            for candidate,(cancel_price,buy_price,sell_price,_,_) in CANDIDATES.items():
+                if preview_ticket(candidate,"BUY",cancel_price) and preview_ticket(candidate,"BUY",buy_price):
+                    symbol=candidate;scope.symbol=candidate
+                    report("eligible_candidate",ticker=symbol)
+                    break
+            check(symbol is not None,"No verified no-leverage simulated test ticket")
         cancel_price,buy_price,sell_price,_,_=CANDIDATES[symbol]
 
         def ticket(side,price,kind="LMT"):
@@ -402,6 +433,32 @@ def run_browser(origin, owner, credentials, runtime, targets, scope):
                     return row
                 time.sleep(.8)
             raise RuntimeError("Expected Paper order status not observed")
+
+        if resume:
+            stage("paper_resume_existing_sell")
+            sold=ticket("SELL","99.60",kind="MKT" if session=="REGULAR" else "LMT")
+            wait_status(sold,{"Filled"},90)
+            report("sell_fill_confirmed")
+            deadline=time.monotonic()+30
+            while time.monotonic()<deadline:
+                recent=context.request.get(origin+"/api/trade-history/recent",timeout=30000).json()
+                if recent.get("paper") is True and sum(1 for row in recent.get("rows",[])
+                    if row["symbol"]==symbol and row["side"]=="SELL")>baseline("SELL"):
+                    report("sell_execution_history_confirmed")
+                    break
+                time.sleep(1)
+            else:raise RuntimeError("Paper sell missing from recent history")
+            page.locator('[data-page="trade-history"]').click()
+            page.locator("#trade-history-recent-refresh").click()
+            page.locator("#trade-history-symbol").fill(symbol)
+            expect(page.locator(".trade-history-row")).to_have_count(2,timeout=30000)
+            report("trade_history_ui_verified")
+            verify_paper(reader)
+            check(Decimal(bound.manual_snapshot()["positions"].get(info["conid"],"0"))==0,
+                  "Paper test position not closed")
+            report("prior_test_position_closed")
+            context.close();browser.close()
+            return
 
         stage("paper_simulated_cancel")
         pending=ticket("BUY",cancel_price)

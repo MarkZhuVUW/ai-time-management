@@ -18,6 +18,10 @@ on:
         description: Optional Paper-only funding conversion of 200 simulated NZD if independently verified USD is absent
         type: boolean
         default: false
+      resume_simulated_sell:
+        description: Verify and sell only the one previously bought simulated SGOV test share (never Live)
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -97,6 +101,7 @@ jobs:
         env:
           RAD_PAPER_ACCEPTANCE_CREDENTIALS: ${{ secrets.RAD_PAPER_ACCEPTANCE_CREDENTIALS }}
           RAD_PAPER_PREPARE_USD: ${{ inputs.prepare_simulated_usd }}
+          RAD_PAPER_RESUME_SELL: ${{ inputs.resume_simulated_sell }}
         run: |
           ulimit -c 0
           PYTHONPATH=.:tests xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
