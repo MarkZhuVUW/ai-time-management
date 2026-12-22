@@ -220,22 +220,33 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
   await p.waitForFunction(()=>document.getElementById("expenseCurrency").value==="RMB");
   assert.match(await p.locator("#expenseAnnual").innerText(),/CNY\s+180\.00/);
   await otherPage.close();
+  assert.equal(await p.evaluate(key=>JSON.parse(localStorage.getItem(key)).views.currency,settingsKey),"RMB");
+  // Check history traversal before reload: browser reload history behavior
+  // must not obscure which document is being restored.
+  await p.goBack();
+  await p.waitForURL(url=>url.pathname.endsWith("/retirement.html"));
+  await p.waitForFunction(()=>document.getElementById("fiCurrency")?.value==="RMB");
+  assert.equal(await p.locator("#fiCurrency").inputValue(),"RMB");
+  // Change currency while the previous expense document may still be frozen.
+  await p.locator("#fiCurrency").selectOption("USD");
+  assert.equal(await p.evaluate(key=>JSON.parse(localStorage.getItem(key)).views.currency,settingsKey),"USD");
+  await p.goForward();
+  await p.waitForURL(url=>url.pathname.endsWith("/expenses.html"));
+  await p.locator("#expenseReport").waitFor({state:"visible"});
+  await p.waitForFunction(()=>document.getElementById("expenseCurrency")?.value==="USD");
+  assert.equal(await p.locator("#expenseCurrency").inputValue(),"USD");
+  await p.locator("#expenseAll").click();
+  assert.match(await p.locator("#expenseAnnual").innerText(),/USD\s+22\.50/);
   await p.reload();
   await p.locator("#expenseReport").waitFor({state:"visible"});
-  assert.equal(await p.locator("#expenseCurrency").inputValue(),"RMB");
+  assert.equal(await p.locator("#expenseCurrency").inputValue(),"USD");
   await p.locator("#expenseAll").click();
-  assert.match(await p.locator("#expenseAnnual").innerText(),/180\.00/);
+  assert.match(await p.locator("#expenseAnnual").innerText(),/USD\s+22\.50/);
   assert.equal(await p.evaluate(()=>sessionStorage.getItem("expense-test-fx-count")),"1");
   const refreshedFx=JSON.parse(await p.evaluate(key=>localStorage.getItem(key),fxKey));
   const previousFx=JSON.parse(simulatorFx);
   for(const key of ["fx","rmbfx","usdfx"])assert.equal(refreshedFx[key],previousFx[key]);
   assert.equal(refreshedFx.date,previousFx.date);
-  await p.goBack();
-  await p.waitForFunction(()=>document.getElementById("fiCurrency")?.value==="RMB");
-  assert.equal(await p.locator("#fiCurrency").inputValue(),"RMB");
-  await p.goForward();
-  await p.locator("#expenseReport").waitFor({state:"visible"});
-  assert.equal(await p.locator("#expenseCurrency").inputValue(),"RMB");
 
   // With no stored rates and a failed FX fetch, preserve native records and do
   // not invent cross-currency values. The report remains online-only.

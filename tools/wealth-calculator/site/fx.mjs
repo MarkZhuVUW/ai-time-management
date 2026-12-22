@@ -63,6 +63,9 @@ export function connectFx(reload){
  // FX refresh triggers. They only repaint the current cached quote.
  window.addEventListener("online",paint);
  window.addEventListener("offline",paint);
- window.addEventListener("pageshow",e=>{if(e.persisted){reload();paint();}});
+ // History traversal may restore a remembered form value after pageshow
+ // (even when the document is not restored from BFCache). Reapply the
+ // canonical shared display settings after that browser restoration step.
+ window.addEventListener("pageshow",e=>{if(e.persisted||performance.getEntriesByType("navigation")[0]?.type==="back_forward")setTimeout(()=>{reload();paint();},0);});
  paint();refreshOnce();
 }
