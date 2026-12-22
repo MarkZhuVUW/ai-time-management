@@ -206,7 +206,7 @@ def run():
                     page.locator('#refresh').click()
                 page.locator('[data-calendar-view="month"]').click()
                 expect(page.locator('#pnl-total')).to_have_text('+300.00')
-                expect(page.locator('#pnl-return')).to_have_text('-') # full deposited principal unavailable
+                expect(page.locator('#pnl-return')).to_have_text('—') # full deposited principal unavailable
                 page.locator('[data-calendar-view="all"]').click()
                 expect(page.locator('#pnl-prev')).to_be_hidden()
                 expect(page.locator('#pnl-period-label')).to_contain_text('Available history')
@@ -232,7 +232,7 @@ def run():
                 expect(page.locator('#pnl-detail')).to_contain_text('NZ$ −1,000.00')
                 page.locator('[data-calendar-metric="return"]').click()
                 expect(page.locator('.pnl-cell-amount')).to_have_count(0)
-                expect(page.locator('[data-date="2026-03-01"] .pnl-cell-return')).to_have_text('-') # no verified inception
+                expect(page.locator('[data-date="2026-03-01"] .pnl-cell-return')).to_have_text('—') # no verified inception
                 page.locator('[data-calendar-metric="amount"]').click()
                 expect(page.locator('[data-date="2026-03-01"] .pnl-cell-return')).to_have_count(0)
                 page.locator('[data-calendar-metric="both"]').click()
