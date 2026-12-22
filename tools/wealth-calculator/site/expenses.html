@@ -1,40 +1,40 @@
 <!doctype html>
 <html lang="zh-CN">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="release" content="dev"><title>实际现金流 · 澳新复利计算器</title><link rel="stylesheet" href="./styles.css"><link rel="stylesheet" href="./expenses.css"><script src="./theme.js"></script><script type="module" src="./expenses.mjs"></script></head>
-<body>
+<body class="expense-page">
 <button class="theme-toggle" id="themeToggle" type="button" aria-label="切换显示主题">主题</button>
-<header class="masthead"><div class="shell intro"><p class="eyebrow">财务规划 / NZ · AU</p><h1>实际现金流</h1><p>合并已连接账户，了解收入、消费与投资。</p><nav class="page-tabs" aria-label="页面导航"><a class="button secondary" href="./index.html">年度资产构成</a><a class="button secondary" href="./expenses.html" aria-current="page">现金流</a><a class="button secondary" href="./retirement.html">财务自由</a><a class="button secondary" href="./index.html#compare">参数修改</a></nav></div></header>
+<header class="masthead"><div class="shell intro"><p class="eyebrow">财务规划 / NZ · AU</p><h1>实际现金流</h1><nav class="page-tabs" aria-label="页面导航"><a class="button secondary" href="./index.html">年度资产构成</a><a class="button secondary" href="./expenses.html" aria-current="page">现金流</a><a class="button secondary" href="./retirement.html">财务自由</a><a class="button secondary" href="./index.html#compare">参数修改</a></nav></div></header>
 <main class="shell dashboard">
-<section class="panel fx-panel" aria-labelledby="fxHeading">
- <div class="section-heading"><h2 id="fxHeading">最新汇率</h2><p id="fxStatus" class="muted fx-status" role="status">正在读取汇率…</p></div>
- <div class="fx-table-wrap"><table class="fx-table" aria-label="本币参考汇率"><caption id="fxBaseLabel">1 NZD 等于</caption><thead><tr><th scope="col">NZD</th><th scope="col">AUD</th><th scope="col">RMB</th><th scope="col">USD</th></tr></thead><tbody><tr><td data-fx-rate="NZD">—</td><td data-fx-rate="AUD">—</td><td data-fx-rate="RMB">—</td><td data-fx-rate="USD">—</td></tr></tbody></table></div>
+<section class="panel fx-panel expense-display" aria-labelledby="fxHeading">
+ <div class="section-heading"><h2 id="fxHeading">币种与汇率</h2><p id="fxStatus" class="muted fx-status" role="status">正在读取汇率…</p></div>
  <div class="shared-display controls"><label class="control">全局币种<select id="expenseCurrency"><option>NZD</option><option>AUD</option><option>RMB</option><option>USD</option></select></label><label class="toggle"><input type="checkbox" id="expenseReal"><span id="expenseInflationLabel">以今天购买力显示</span></label></div>
- <p class="muted fx-note">与模拟器共用汇率及通胀参数。实际交易按银行入账币种金额，换算采用当前保存的参考汇率；购买力为按设定通胀估算。</p>
+ <div class="fx-table-wrap"><table class="fx-table" aria-label="本币参考汇率"><caption id="fxBaseLabel">1 NZD 等于</caption><thead><tr><th scope="col">NZD</th><th scope="col">AUD</th><th scope="col">RMB</th><th scope="col">USD</th></tr></thead><tbody><tr><td data-fx-rate="NZD">—</td><td data-fx-rate="AUD">—</td><td data-fx-rate="RMB">—</td><td data-fx-rate="USD">—</td></tr></tbody></table></div>
+ <p class="muted fx-note">按当前参考汇率和模拟器通胀参数换算，非历史成交汇率。</p>
 </section>
-<section class="panel">
- <div class="section-heading expense-heading"><div><p class="eyebrow">Akahu · 实际账本</p><h2>现金流统计</h2></div><div class="expense-actions"><label class="control">年份<select id="expenseYear"></select></label><button id="expenseRefresh" class="secondary" type="button">刷新</button></div></div>
- <p class="muted" id="expenseStatus" role="status">正在连接 Akahu…</p>
+<section class="panel expense-main" aria-labelledby="expenseHeading">
+ <div class="section-heading expense-heading"><h2 id="expenseHeading">现金流</h2><div class="expense-actions"><label class="control" aria-label="年份"><select id="expenseYear" aria-label="年份"></select></label><button id="expenseRefresh" class="secondary" type="button" title="重新读取已授权账户及所选年份">刷新</button></div></div>
+ <p class="muted expense-status" id="expenseStatus" role="status">正在连接 Akahu…</p>
  <div id="expenseReport" hidden>
+  <details id="expenseDiagnosticPanel" class="expense-disclosure"><summary>账户与数据状态</summary><p id="expenseDiagnostics" class="muted"></p></details>
   <div class="expense-kpis"><div><span>年度净支出</span><strong id="expenseAnnual">—</strong></div><div><span id="expenseMonthLabel">所选月净支出</span><strong id="expenseMonthTotal">—</strong></div></div>
-  <h3>每月支出</h3><p class="muted expense-caption">点选月份可查看对应分类及交易；尚未发生或无法读取的月份不计为零。</p>
-  <div id="expenseMonths" class="expense-months" aria-label="每月支出图"></div>
-  <div class="expense-subheading"><h3>现金流分布</h3><button class="secondary" id="expenseAll" type="button">全年</button></div>
-  <p id="cashFlowPeriod" class="muted"></p>
+  <div class="expense-subheading month-heading"><h3>每月净支出</h3><button class="secondary" id="expenseAll" type="button">全年</button></div>
+  <div id="expenseMonths" class="expense-months" aria-label="每月支出图"></div><p class="muted expense-caption">点选月份查看详情；空白表示暂无可读记录。</p>
+  <div class="expense-subheading"><h3>现金流分布</h3><span id="cashFlowPeriod" class="expense-period muted"></span></div>
   <div id="cashFlowPie"></div>
-  <p class="muted expense-caption">占比以净流入和净流出的金额合计为分母；投资是转入券商（IBKR/moomoo/老虎），不是消费。已确认账户互转剔除；待核对转账单列，不计入确认收支。</p>
-  <div class="expense-subheading"><h3>信用卡开销 · Amex + Westpac Platinum</h3></div>
-  <p class="muted expense-caption">两张卡每月消费合并计算（退款冲减）；信用卡还款是内部转账，不重复计入。</p>
-  <div id="cardSpend"></div>
-  <div class="expense-subheading"><h3>分类与交易明细（保留原始账单文字）</h3></div>
-  <p class="muted" id="expensePeriod"></p>
+  <p class="muted expense-caption">投资计入资金流出，不是消费；账户互转已剔除。</p>
+  <details id="cardSpendPanel" class="expense-disclosure expense-card-panel"><summary><span>信用卡开销</span><strong id="cardSpendTotal">—</strong></summary>
+   <p class="muted expense-caption">Amex + Westpac Platinum；退款冲减，信用卡还款去重。</p>
+   <div id="cardSpend"></div>
+  </details>
+  <div class="expense-subheading"><h3>分类与交易明细</h3><span id="expensePeriod" class="expense-period muted"></span></div>
   <div class="expense-filters" aria-label="支出明细筛选与排序">
     <label class="control">类别<select id="expenseFilter"><option value="">全部类别</option></select></label>
     <label class="control">排序<select id="expenseSort"><option value="amount-desc">金额 ↓</option><option value="amount-asc">金额 ↑</option><option value="date-desc">日期 ↓</option><option value="date-asc">日期 ↑</option></select></label>
-    <label class="control expense-search">搜索商户或类别<input id="expenseSearch" type="search" placeholder="例如房贷、超市" autocomplete="off"></label>
+    <label class="control expense-search">搜索<input id="expenseSearch" type="search" placeholder="商户、类别、原始账单文字" autocomplete="off"></label>
   </div>
   <p id="expenseMatch" class="muted" role="status"></p><div id="expenseCategories"></div>
  </div>
- <p class="muted expense-note">已入账交易，不包含待入账。已确认的账户互转、信用卡还款去重；转入 IBKR/moomoo/老虎按「投资」分类、保留原始账单文字，不计消费；内部转账与再融资本金不出现在支出明细、不占任何收支及比例；已核实的房贷现金还款仅计一次，无法确认的贷款类转账列为待核对、不计收支；识别到的分类退款冲减支出。无法识别的出账保留在未分类，不冒充消费分类。账户可能存在历史限制，年度统计仅代表已读记录。刷新会重新获取已授权账户及 Akahu 当前已同步的流水。</p>
+ <details class="expense-disclosure expense-method"><summary>统计口径</summary><ul class="muted"><li>仅已入账交易；历史记录取决于银行授权及同步范围。</li><li>已确认账户互转、信用卡还款和再融资本金不计入收支、支出明细及比例；已核实的房贷还款只计一次。</li><li>无法确认的转账和贷款类转账单列为待核对，不计收支；未知出账保留未分类。分类退款冲减净支出。</li><li>IBKR、moomoo、老虎等券商转账计入投资而非消费，保留原始账单文字。</li><li>饼图占比为净流入与净流出之和；筛选明细不改变图表。</li><li>刷新重新读取授权账户和所选年份流水，可用于修正历史数据。</li></ul></details>
 </section>
 </main>
 </body></html>

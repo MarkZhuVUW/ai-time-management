@@ -1,9 +1,12 @@
 """Owner-only, read-only Akahu expense feed. Never serve this behind public ingress."""
 import json
+import hashlib
+import sqlite3
 import os
 import re
 import threading
 import time
+from contextlib import closing
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -37,11 +40,15 @@ class NoRedirect(HTTPRedirectHandler):
         raise FeedError("Unexpected upstream redirect")
 
 
+def date_bounds(begin, end):
+    return {"start": (begin - timedelta(milliseconds=1)).isoformat(timespec="milliseconds"),
+            "end": (end - timedelta(milliseconds=1)).isoformat(timespec="milliseconds")}
+
+
 def date_range(year, padding_days=0):
     begin = datetime(year, 1, 1, tzinfo=NZ) - timedelta(days=padding_days)
     end = datetime(year + 1, 1, 1, tzinfo=NZ) + timedelta(days=padding_days)
-    return {"start": (begin - timedelta(milliseconds=1)).isoformat(timespec="milliseconds"),
-            "end": (end - timedelta(milliseconds=1)).isoformat(timespec="milliseconds")}
+    return date_bounds(begin, end)
 
 
 def account_number(value):
@@ -457,13 +464,81 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=()):
             "matchedWisePairs": sum("wise" in (a["provider"],b["provider"]) for a,b in matched_internal)}
 
 
+def project_account(a):
+    """Keep only fields the reconciler reads; never persist balances or tokens."""
+    return {**{k: a[k] for k in ("_id","name","type","attributes","status","formatted_account","account_number","currency") if k in a},
+            "balance": {"currency": (a.get("balance") or {}).get("currency")},
+            "connection": {"name": (a.get("connection") or {}).get("name")},
+            "meta": {"loan_details": bool((a.get("meta") or {}).get("loan_details"))},
+            "refreshed": {"transactions": (a.get("refreshed") or {}).get("transactions")}}
+
+
+def project_transaction(t):
+    category = t.get("category") or {}
+    meta = t.get("meta") or {}
+    converted = meta.get("conversion")
+    if not isinstance(converted, dict):
+        converted = {}
+    return {**{k: t[k] for k in ("_id","_account","_migrated","date","amount","description","type") if k in t},
+            "category": {"name": category.get("name"), "groups": {"personal_finance": {
+                "name": ((category.get("groups") or {}).get("personal_finance") or {}).get("name")}}},
+            "merchant": {"name": (t.get("merchant") or {}).get("name")},
+            "meta": {**{k: meta[k] for k in ("other_account","particulars","code","reference") if k in meta},
+                     "conversion": {k: converted[k] for k in ("currency","amount") if k in converted}}}
+
+
+def account_signature(accounts):
+    stable = [{**{k:v for k,v in a.items() if k != "refreshed"},
+               "attributes": sorted(a.get("attributes") or [])} for a in accounts]
+    return hashlib.sha256(json.dumps(sorted(stable,key=lambda a:a["_id"]),sort_keys=True).encode()).hexdigest()
+
+
+class History:
+    """Private service-owned SQLite snapshots, outside the served site.
+
+    An exclusive calendar cutoff records which padded dates have been fully
+    collected. Snapshots publish atomically only after successful reconciliation.
+    """
+    def __init__(self, path, scope):
+        self.path, self.scope = Path(path), scope
+        self.reset = False
+        with closing(self.connect()) as db, db:
+            db.execute("CREATE TABLE IF NOT EXISTS history (year INTEGER PRIMARY KEY, scope TEXT NOT NULL, signature TEXT NOT NULL, snapshot TEXT NOT NULL)")
+
+    def connect(self):
+        db = sqlite3.connect(self.path, timeout=10)
+        db.execute("PRAGMA secure_delete=ON")
+        return db
+
+    def read(self, year):
+        with closing(self.connect()) as db, db:
+            row = db.execute("SELECT signature,snapshot FROM history WHERE year=? AND scope=?", (year,self.scope)).fetchone()
+        if not row:
+            return None
+        snapshot = json.loads(row[1])
+        return {**snapshot, "signature": row[0]}
+
+    def save(self, year, signature, snapshot):
+        self.reset = False
+        with closing(self.connect()) as db, db:
+            # A changed account set makes all earlier reconciliations suspect.
+            changed = db.execute("SELECT 1 FROM history WHERE scope<>? OR signature<>? LIMIT 1", (self.scope,signature)).fetchone()
+            if changed:
+                db.execute("DELETE FROM history")
+                self.reset = True
+            db.execute("INSERT OR REPLACE INTO history VALUES (?,?,?,?)",
+                       (year,self.scope,signature,json.dumps(snapshot,separators=(",",":"),allow_nan=False)))
+
+
 class Akahu:
-    def __init__(self, app, user, opener=None, mortgage_refs=()):
+    def __init__(self, app, user, opener=None, mortgage_refs=(), history_path=None, now=lambda: datetime.now(NZ)):
         if not app or not user:
             raise FeedError("Akahu not configured")
         self.headers = {"X-Akahu-Id": app, "Authorization": "Bearer " + user, "Accept": "application/json"}
         self.opener = opener or build_opener(NoRedirect())
         self.mortgage_refs = mortgage_refs
+        self.now = now
+        self.history = History(history_path, hashlib.sha256(json.dumps([app,user,sorted(mortgage_refs)]).encode()).hexdigest()) if history_path else None
 
     def get(self, name, query=None):
         try:
@@ -481,11 +556,13 @@ class Akahu:
         except (OSError, ValueError):
             raise FeedError("Akahu unavailable") from None
 
-    def report(self, year):
+    def get_accounts(self):
         accounts = self.get("accounts").get("items")
         if not isinstance(accounts, list):
             raise FeedError("Invalid Akahu accounts")
-        query = date_range(year,padding_days=3)
+        return accounts
+
+    def get_transactions(self, query):
         transactions, cursors = [], set()
         for _ in range(500):
             page = self.get("transactions", query)
@@ -504,13 +581,74 @@ class Akahu:
             query = {**query, "cursor": cursor}
         else:
             raise FeedError("Akahu range exceeds safe pagination limit")
+        return transactions
+
+    def report(self, year):
+        # No persistent store is needed by in-memory fixtures/standalone use.
+        accounts = self.get_accounts()
+        transactions = self.get_transactions(date_range(year,padding_days=3))
         summary = normalized_expenses(accounts, transactions, year, getattr(self,"mortgage_refs",()))
         summary.update(year=year, fetchedAt=datetime.now(NZ).isoformat(timespec="seconds"))
         return summary
 
+    def archived_report(self, year, force=False):
+        now = self.now()
+        begin = datetime(year,1,1,tzinfo=NZ)-timedelta(days=3)
+        end = datetime(year+1,1,1,tzinfo=NZ)+timedelta(days=3)
+        month_start = now.replace(day=1,hour=0,minute=0,second=0,microsecond=0)
+        # Allow three calendar days for delayed bank posting after month-end.
+        settled = (month_start-timedelta(days=1)).replace(day=1) if now.day <= 3 else month_start
+        boundary = end if now >= end+timedelta(days=3) else min(end,settled)
+        saved = None if force else self.history.read(year)
+        self.history.reset = False
+        if saved and saved["cutoff"] == end.date().isoformat():
+            result = normalized_expenses(saved["accounts"], saved["transactions"], year, self.mortgage_refs)
+            result.update(year=year, fetchedAt=saved["fetchedAt"],cacheMode="archive",
+                          historicalThrough=f"{year}-12-31")
+            return result
+        raw_accounts = self.get_accounts()
+        if not all(isinstance(a,dict) and isinstance(a.get("_id"),str) for a in raw_accounts):
+            raise FeedError("Invalid Akahu accounts")
+        accounts = [project_account(a) for a in raw_accounts]
+        if not any("TRANSACTIONS" in (a.get("attributes") or []) for a in accounts):
+            raise FeedError("No transaction-capable accounts")
+        signature = account_signature(accounts)
+        if saved and saved["signature"] != signature:
+            saved = None
+        cutoff = datetime.fromisoformat(saved["cutoff"]).replace(tzinfo=NZ) if saved else begin
+        transactions = saved["transactions"] if saved else []
+        fresh = self.get_transactions(date_bounds(cutoff,end))
+        # Reconcile across month/year boundaries with the stored original
+        # transaction identities; classification remains version-independent.
+        account_ids = {a["_id"] for a in accounts}
+        if not all(isinstance(t,dict) and isinstance(t.get("_id"),str) and t.get("_account") in account_ids for t in fresh):
+            raise FeedError("Invalid or unrecognized transaction")
+        transactions = transactions + [project_transaction(t) for t in fresh if cutoff.date().isoformat() <= as_date(t.get("date")) < end.date().isoformat()]
+        result = normalized_expenses(accounts, transactions, year, self.mortgage_refs)
+        stamp = now.isoformat(timespec="seconds")
+        # Don't freeze an unsynced active account's history. A later read
+        # retries the unsealed period; manual refresh can repair old postings.
+        ready = True
+        for a in accounts:
+            if a.get("status") == "INACTIVE" or "TRANSACTIONS" not in (a.get("attributes") or []):
+                continue
+            try:
+                if datetime.fromisoformat((a.get("refreshed") or {}).get("transactions","").replace("Z","+00:00")) < boundary:
+                    ready = False
+            except (ValueError, TypeError, AttributeError):
+                ready = False
+        sealed = max(cutoff,boundary) if ready else cutoff
+        archive = [t for t in transactions if as_date(t.get("date")) < sealed.date().isoformat()]
+        self.history.save(year,signature,{"cutoff":sealed.date().isoformat(),"accounts":accounts,
+                                         "transactions":archive,"fetchedAt":stamp})
+        through = min(sealed-timedelta(days=1),datetime(year,12,31,tzinfo=NZ))
+        result.update(year=year,fetchedAt=stamp,cacheMode="incremental" if saved and cutoff>begin else "full",
+                      historicalThrough=through.date().isoformat() if through.year==year else None)
+        return result
+
 
 class Reports:
-    """Memory-only cache. Failed refreshes never masquerade as current data."""
+    """Short-lived report cache over optional persistent historical snapshots."""
     def __init__(self, client, ttl=300, clock=time.monotonic):
         self.client, self.ttl, self.clock = client, ttl, clock
         self.cache, self.lock = {}, threading.Lock()
@@ -520,11 +658,12 @@ class Reports:
             previous = self.cache.get(year)
             if not force and previous and self.clock() - previous[0] < self.ttl:
                 return previous[1]
-            report = self.client.report(year)
-            # Manual re-read discovers newly connected accounts and invalidates
-            # other cached years so they never omit those accounts. No Akahu
-            # bank-refresh or payment endpoint is called.
-            self.cache = {**({} if force else self.cache), year: (self.clock(), report)}
+            history = getattr(self.client,"history",None)
+            report = self.client.archived_report(year,force) if history else self.client.report(year)
+            # Preserve other archived years unless the discovered account set
+            # changes. Legacy in-memory fixtures retain force invalidation.
+            reset = history.reset if history else force
+            self.cache = {**({} if reset else self.cache), year: (self.clock(), report)}
             return report
 
 
@@ -566,7 +705,7 @@ def handler_for(reports, site, origin):
                 return self._json(400, {"error": "invalid year or refresh"})
             try:
                 return self._json(200, reports.year(int(values[0]),force="refresh" in query))
-            except (FeedError, ValueError, TypeError, AttributeError):
+            except (FeedError, ValueError, TypeError, AttributeError, sqlite3.Error):
                 return self._json(503, {"error": "交易数据暂不可用，请检查 Akahu 连接后重试"})
 
         def do_HEAD(self):
@@ -588,6 +727,6 @@ if __name__ == "__main__":
     site = Path(os.environ["WEALTH_SITE"]).resolve(strict=True)
     if not (site / "release.json").is_file():
         raise SystemExit("Require staged Wealth site")
-    client = Akahu(os.environ["AKAHU_APP_TOKEN"], os.environ["AKAHU_USER_TOKEN"], mortgage_refs=configured_refs(os.environ.get("AKAHU_MORTGAGE_REFS","")))
+    client = Akahu(os.environ["AKAHU_APP_TOKEN"], os.environ["AKAHU_USER_TOKEN"], mortgage_refs=configured_refs(os.environ.get("AKAHU_MORTGAGE_REFS","")), history_path=Path(os.environ["STATE_DIRECTORY"])/"history-v1.sqlite3")
     ThreadingHTTPServer(("127.0.0.1", int(os.environ.get("WEALTH_PORT", "8098"))),
                         handler_for(Reports(client), site, origin)).serve_forever()

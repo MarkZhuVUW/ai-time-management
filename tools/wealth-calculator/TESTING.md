@@ -128,3 +128,11 @@ Selected route regression: each A/B/C/D selection updates the solid line, dashed
 - Cash-flow pie: synthetic salaries, rent, consumer refunds, IBKR/Moomoo/Tiger funding and broker withdrawals, known internal transfers, unmatched transfers, loans, taxes and mixed FX; browser tests verify year/selected-month reconciliation, interactive ring and no transaction persistence. Detail rows keep the original statement text (account-like digit runs masked) and only gain a category: broker transfers are 投资, internal transfers and refinance principal are retained only in the private report for reconciliation, excluded from spending details, percentages and income/expense totals; investment details do not enter the spending denominator; unlabelled large drawdowns exactly matching a unique mortgage payout, and duplicate-connected accounts, are deduplicated.
 
 - Private cash-flow reconciliation covers cross-bank and Wise transfers, cross-currency evidence and calendar boundaries; ambiguous and unrelated equal amounts are not guessed. Own non-loan targets override derived mortgage labels; loan-like transfers without a verified loan destination or explicit statement repayment description stay unresolved. Duplicate connections are order-independent and preserve same-account repeated payments. Detail filters/sort never change the pie totals.
+
+### Historical Akahu snapshot regression
+
+Synthetic SQLite tests verify restart persistence, bounded current-month retrieval, cross-month/year transfer reconciliation, delayed-posting grace, unsynced accounts, account-set/credential isolation, explicit full refresh, failed-refresh atomicity and historical reads without upstream access. The private systemd state directory is outside static assets; the browser and CI never store production bank records.
+
+### Compact cashflow and Financial Freedom layout
+
+Browser regressions cover historical/current freshness, disclosure controls, responsive monthly chart and credit-card breakdown, keyboard interaction, filter/sort and shared Financial Freedom chart-card styling. Preserve accessible cash flow totals, route comparisons, and funding warnings.

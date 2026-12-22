@@ -29,8 +29,9 @@ function draw(){
 
  updateContent($("fiSnapshot"),point?`<span>统一对比时点 · ${selected===0?"当前":`第 ${selected} 年`} · ${p.start+selected} 年底 · ${selected<result.workYears?"工作阶段":"退休阶段"}</span><strong>${at(point.total,selected)} 万 ${cur}</strong><span>可动用 ${at(point.liquid,selected)} 万 ${cur} · 中国资产余值 ${at(point.china??0,selected)} 万 ${cur}</span>`:`<span>统一对比时点 · 第 ${selected} 年</span><strong>超出本页模拟范围</strong><small>本页模拟至从现在起第 ${result.workYears+result.retirementYears} 年；可增加退休模拟年限，原参数不会自动修改。</small>`);
  $("fiPeriod").textContent=`基于 ${routeDefs[p.fiRoute].id} · ${routeDefs[p.fiRoute].name}；工作 ${result.workYears} 年，${result.retirementStartYear} 年1月辞职，退休第 ${n} 年末为 ${last.calendarYear} 年底（主页面模拟年限不限制此页）。${real?` 今天购买力（年通胀${p.inflation??2}%）。`:" 名义金额。"}`;
- updateContent($("fiCards"),[["辞职时净资产",first.total,0],["辞职时可动用资产",first.liquid,0],[`辞职 ${n} 年后净资产`,last.total,n],[`辞职 ${n} 年后可动用资产`,last.liquid,n]].map(([label,amount,y])=>`<article><small>${label}</small><strong>${value(amount,y)} 万 ${cur}</strong></article>`).join(""));
+ updateContent($("fiCards"),[["辞职时净资产",first.total,0],["辞职时可动用资产",first.liquid,0],[`辞职 ${n} 年后净资产`,last.total,n],[`辞职 ${n} 年后可动用资产`,last.liquid,n]].map(([label,amount,y])=>`<article class="kpi"><h3>${label}</h3><strong>${value(amount,y)} 万 ${cur}</strong></article>`).join(""));
  const short=result.firstRetirementShortfall;
+ $("fiStatus").dataset.funded=String(short===null);
  const firstMonth=result.months[0];
  const monthly=(v,m)=>fmt.format(scale(v,m.year));
  if(firstMonth){
@@ -46,6 +47,7 @@ let lastKey=null;function recalc(){
  const ready=calculationReadiness(state.parameters,{retirement:true});
  $("fiInflationLabel").textContent="以今天购买力显示（"+ready.parameters.inflation+"% 通胀）";
  setYearSlider(yearSlider,state.parameters,state.views.snapshotYear,ready.ready);
+ $("fiResult").hidden=!ready.ready;
  if(!ready.ready){result=null;routeResults=[];lastKey=null;$("fiPeriod").textContent="请先填写基础及本页退休参数（尚缺 "+ready.missing.length+" 项）。";for(const id of ["fiCards","fiChart","fiChartLegend","fiCompareChartLegend","fiVisuals","fiStatus","fiSnapshot","fiChartUnit","fiCompareChart","fiCompareUnit","fiTaxComparison"])$(id).replaceChildren();return;}
  const {fiRoute,...shared}=ready.parameters,key=JSON.stringify(shared);
  if(key!==lastKey){routeResults=routeDefs.map((_,i)=>simulateRetirement({...shared,fiRoute:i}));lastKey=key;}

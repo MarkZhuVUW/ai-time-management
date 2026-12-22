@@ -47,14 +47,15 @@ function renderCashFlow(){
  if(flows.missingFx)target.append(create("p","⚠ 有部分现金流缺失汇率，以下为可换算金额。","muted"));
  if(flows.unresolved.length){
   const box=create("div",null,"cash-unresolved");
-  box.append(create("strong","待核对转账 · 未计入饼图或差额"));
-  for(const g of flows.unresolved)box.append(create("p",(g.direction==="in"?"转入 ":"转出 ")+money(g.value),"muted"));
-  box.append(create("p","其他账户可能尚未同步，确认后的收支不含未匹配转账。","muted"));target.append(box);
+  box.append(create("strong","待核对转账（不计入收支）"));
+  box.append(create("p",flows.unresolved.map(g=>(g.direction==="in"?"转入 ":"转出 ")+money(g.value)).join(" · "),"muted"));
+  target.append(box);
  }
  if(!flows.records||!flows.groups.length){target.append(create("p",!flows.records?"该期间暂无可读现金流。":flows.missingFx===flows.records?"缺少汇率，无法汇总。":"可换算的现金流各项净额为零。","muted"));return;}
  const cards=create("div",null,"flow-kpis");
  for(const [name,value] of [["确认流入",flows.income],["确认流出",flows.outflow],["确认差额",flows.net]]){
-  const item=create("div",null);item.append(create("span",name),create("strong",money(value)));cards.append(item);
+  const cls=name==="确认流入"?"flow-positive":name==="确认流出"?null:value<0?"flow-negative":value>0?"flow-positive":null;
+  const item=create("div",null);item.append(create("span",name),create("strong",money(value),cls));cards.append(item);
  }
  target.append(cards);
  const layout=create("div",null,"cash-flow-layout"),graph=create("div",null,"cash-flow-graph");
@@ -85,7 +86,7 @@ function renderDetails(){
   filter.value=options.includes(selected)?selected:"";
  }
  const {groups,count}=filterExpenseDetails(detailRows,{category:filter.value,query:$("expenseSearch").value,sort:$("expenseSort").value});
- $("expenseMatch").textContent="匹配 "+count+" / "+detailRows.length+" 笔 · 仅筛选明细，不改变饼图";
+ $("expenseMatch").textContent="匹配 "+count+" / "+detailRows.length+" 笔";
  const opened=new Set([...categories.querySelectorAll("details[open] summary span")].map(n=>n.textContent));
  categories.replaceChildren();
  const denominator=groups.filter(g=>isSpendingCategory(g.name)).reduce((n,g)=>n+Math.max(0,g.total),0);
@@ -96,6 +97,10 @@ function renderCardSpend(rows){
  const target=$("cardSpend");target.replaceChildren();
  const card=summarizeCardSpend(rows);
  const counts=report.cardAccounts;
+ const period=month===null?card:card.months[month-1];
+ const readable=month===null?card.months.some(m=>m.count):Boolean(period?.count);
+ const partial=counts&&(!counts.amex||!counts.platinum||counts.unclassifiedWestpac);
+ $("cardSpendTotal").textContent=(month===null?"全年":month+"月")+" · "+(readable?money(period.total):"暂无记录")+(partial?" · 部分卡未确认":"");
  if(counts){
   if(!counts.amex||!counts.platinum)target.append(create("p","未识别到全部目标信用卡账户；只统计已确认的信用卡，不用转账余额推算。","muted"));
   if(counts.unclassifiedWestpac)target.append(create("p","有 "+counts.unclassifiedWestpac+" 个 Westpac 信用卡无法从账户名称识别 Platinum，未计入。","muted"));
@@ -133,11 +138,20 @@ function render(){
  if(report.inactiveAccounts||report.unreadyAccounts)status.push("⚠ "+(report.inactiveAccounts||0)+" 个失效，"+(report.unreadyAccounts||0)+" 个未同步");
  if(report.unsupportedAccounts||summary.missingFx)status.push("⚠ 存在缺失汇率或不支持的币种，合计可能不完整");
  if(report.firstDate)status.push("本年首笔可读记录 "+report.firstDate);else status.push("该年份暂无可读记录");
- $("expenseStatus").textContent=status.join(" · ");
+ const freshness=report.cacheMode==="archive"?"历史存档":report.cacheMode==="incremental"?"本月已读取":"已读取";
+ if(typeof report.historicalThrough==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(report.historicalThrough))status.push("历史存档截至 "+report.historicalThrough);
+ const at=report.fetchedAt?new Date(report.fetchedAt):null;
+ const fetched=at&&Number.isFinite(at.getTime());
+ if(fetched)status.push("读取时间 "+at.toLocaleString("zh-CN",{timeZone:"Pacific/Auckland"}));
+ const warnings=status.filter(s=>s.startsWith("⚠"));
+ const brief=fetched?"读取于 "+at.toLocaleString("zh-CN",{timeZone:"Pacific/Auckland",month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit",hour12:false}):"";
+ $("expenseStatus").textContent=[freshness,brief,"已连接 "+report.accounts+" 个账户",...warnings].filter(Boolean).join(" · ");
+ $("expenseStatus").dataset.warning=String(Boolean(warnings.length));
+ $("expenseDiagnostics").textContent=status.join(" · ");
  $("expenseAnnual").textContent=hasData?money(summary.total):"—";
  $("expenseMonthLabel").textContent=month===null?"已读月份月均":month+"月净支出";
  $("expenseMonthTotal").textContent=month===null?(hasData&&knownMonths?money(summary.total/knownMonths):"—"):(active.known&&hasData?money(total):"—");
- $("expensePeriod").textContent=report.year+"年"+(month===null?"全年":month+"月")+" · "+displayed.length+" 笔已识别支出/退款";
+ $("expensePeriod").textContent=report.year+"年"+(month===null?"全年":month+"月")+" · "+displayed.length+" 笔";
  const max=Math.max(1,...summary.months.map(m=>Math.abs(m.total))),bars=$("expenseMonths");
  const previousFocus=bars.contains(document.activeElement)?document.activeElement.dataset.month:null;
  bars.replaceChildren();
@@ -151,7 +165,7 @@ function render(){
  renderCashFlow();renderCardSpend(summary.rows);$("expenseReport").hidden=false;
 }
 async function load(force=false){
- request?.abort();const controller=new AbortController();request=controller;report=null;$("expenseReport").hidden=true;$("expenseStatus").textContent="正在读取 Akahu 已入账交易…";$("expenseRefresh").disabled=true;
+ request?.abort();const controller=new AbortController();request=controller;report=null;$("expenseReport").hidden=true;$("expenseStatus").textContent=force?"正在刷新 Akahu…":"正在读取账单…";$("expenseStatus").dataset.warning="false";$("expenseRefresh").disabled=true;
  const year=Number($("expenseYear").value),timer=setTimeout(()=>controller.abort(),60000);
  try{
   const u=new URL("./api/expenses",location.href);u.searchParams.set("year",year);if(force)u.searchParams.set("refresh","1");

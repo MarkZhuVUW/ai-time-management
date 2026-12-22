@@ -18,6 +18,142 @@ def txn(id_, account_id, amount, name="Groceries", **kwargs):
     return {"_id": id_, "_account": account_id, "amount": amount, "description": "Example Market",
             "date": "2026-01-01T00:01:00+13:00", "type": "EFTPOS", "category": {"name": name}, **kwargs}
 
+class HistoryTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.path = Path(self.folder.name,"history.sqlite3")
+        self.time = datetime(2026,12,22,12,tzinfo=NZ)
+        self.accounts = [account("a",balance={"currency":"NZD","current":99999},
+                                 refreshed={"transactions":"2026-12-22T01:00:00Z"}),
+                         account("b",refreshed={"transactions":"2026-12-22T01:00:00Z"})]
+        self.transactions = [
+            txn("last","a",-30,date="2026-11-18T12:00:00+13:00",private_unused="must-not-persist"),
+            txn("out","a",-70,type="TRANSFER",description="Own account transfer",date="2026-11-30T12:00:00+13:00"),
+            txn("in","b",70,type="TRANSFER",description="Own account transfer",date="2026-12-01T12:00:00+13:00"),
+            txn("now","a",-40,date="2026-12-18T12:00:00+13:00"),
+            txn("old","a",-25,date="2025-07-01T12:00:00+12:00")]
+        self.calls = []
+        self.failure = False
+
+    def client(self, token="test-user"):
+        case = self
+        class Client(Akahu):
+            def get(self,name,query=None):
+                case.calls.append((name,query))
+                if case.failure:
+                    raise FeedError("synthetic timeout")
+                if name=="accounts":
+                    return {"items":case.accounts}
+                start,end = [datetime.fromisoformat(query[k]) for k in ("start","end")]
+                return {"items":[t for t in case.transactions if start<datetime.fromisoformat(t["date"])<=end],"cursor":{"next":None}}
+        return Client("test-app",token,history_path=self.path,now=lambda:case.time)
+
+    def test_incremental_survives_restart_and_reconciles_boundary(self):
+        full = Reports(self.client(),ttl=0).year(2026)
+        self.assertEqual(full["historicalThrough"],"2026-11-30")
+        self.assertEqual(full["cacheMode"],"full")
+        self.assertEqual(full["matchedInternalPairs"],1)
+        self.assertNotIn(b"must-not-persist",self.path.read_bytes())
+        self.assertNotIn(b"99999",self.path.read_bytes())
+        self.assertNotIn(b"test-user",self.path.read_bytes())
+        self.calls.clear()
+        again = Reports(self.client(),ttl=0).year(2026)
+        self.assertEqual(again["cacheMode"],"incremental")
+        self.assertEqual(again["items"],full["items"])
+        self.assertEqual(again["cashFlows"],full["cashFlows"])
+        self.assertEqual(again["matchedInternalPairs"],1)
+        self.assertEqual(self.calls[1][1]["start"],"2026-11-30T23:59:59.999+13:00")
+        self.assertEqual(len(self.calls),2)
+
+    def test_old_year_without_upstream_and_failed_refresh_preserves_history(self):
+        first=Reports(self.client(),ttl=0).year(2025)
+        self.calls.clear()
+        self.failure=True
+        archive=Reports(self.client(),ttl=0).year(2025)
+        self.assertEqual(archive["cacheMode"],"archive")
+        self.assertEqual(archive["fetchedAt"],first["fetchedAt"])
+        self.assertEqual(archive["items"],first["items"])
+        self.assertEqual(self.calls,[])
+        with self.assertRaises(FeedError):
+            Reports(self.client(),ttl=0).year(2025,force=True)
+        self.assertEqual(Reports(self.client(),ttl=0).year(2025)["items"],first["items"])
+
+    def test_historical_http_remains_private_and_store_not_served(self):
+        reports=Reports(self.client(),ttl=0)
+        reports.year(2025)
+        self.calls.clear()
+        site=Path(self.folder.name,"site");site.mkdir()
+        server=ThreadingHTTPServer(("127.0.0.1",0),handler_for(reports,site,"https://private.example"))
+        thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+        base=f"http://127.0.0.1:{server.server_port}"
+        try:
+            with urlopen(base+"/api/expenses?year=2025") as response:
+                payload=json.load(response)
+                self.assertEqual(payload["cacheMode"],"archive")
+                self.assertIn("no-store",response.headers["Cache-Control"])
+                self.assertNotIn("_account",json.dumps(payload))
+            self.assertEqual(self.calls,[])
+            for path,headers,expected in [("/history.sqlite3",{},404),("/../history.sqlite3",{},404),
+                    ("/api/expenses?year=2025",{"Sec-Fetch-Site":"cross-site"},403)]:
+                with self.assertRaises(HTTPError) as failure:
+                    urlopen(Request(base+path,headers=headers))
+                self.assertEqual(failure.exception.code,expected)
+        finally:
+            server.shutdown();server.server_close();thread.join()
+
+    def test_new_accounts_invalidate_old_year_and_manual_full_refresh(self):
+        reports=Reports(self.client(),ttl=0)
+        reports.year(2025);reports.year(2026)
+        self.accounts.append(account("c",refreshed={"transactions":"2026-12-22T01:00:00Z"}))
+        self.transactions.append(txn("new","c",-3,date="2025-08-01T12:00:00+12:00"))
+        result=reports.year(2026)
+        self.assertEqual(result["cacheMode"],"full")
+        changed=reports.year(2025)
+        self.assertEqual(changed["accounts"],3)
+        self.assertEqual(sum(t["amount"] for t in changed["items"]),28)
+        self.assertEqual(reports.year(2025,force=True)["cacheMode"],"full")
+        self.assertEqual(reports.year(2026)["cacheMode"],"incremental")
+        self.assertEqual(Reports(self.client("different-scope"),ttl=0).year(2025)["cacheMode"],"full")
+
+    def test_rollover_reloads_unsealed_month_and_preserves_correction(self):
+        Reports(self.client(),ttl=0).year(2026)
+        self.time=datetime(2027,2,2,12,tzinfo=NZ)
+        for a in self.accounts:
+            a["refreshed"]["transactions"]="2027-02-02T01:00:00Z"
+        self.transactions[3]["amount"]=-45
+        updated=Reports(self.client(),ttl=0).year(2026)
+        self.assertEqual(updated["historicalThrough"],"2026-12-31")
+        self.assertEqual(updated["cacheMode"],"incremental")
+        self.assertEqual(next(t["amount"] for t in updated["items"] if t["date"]=="2026-12-18"),45)
+        self.calls.clear()
+        self.assertEqual(Reports(self.client(),ttl=0).year(2026)["cacheMode"],"archive")
+        self.assertEqual(self.calls,[])
+
+    def test_month_close_has_posting_grace(self):
+        Reports(self.client(),ttl=0).year(2026)
+        self.time=datetime(2027,1,2,12,tzinfo=NZ)
+        for a in self.accounts:
+            a["refreshed"]["transactions"]="2027-01-02T01:00:00Z"
+        interim=Reports(self.client(),ttl=0).year(2026)
+        self.assertEqual(interim["historicalThrough"],"2026-11-30")
+        self.time=datetime(2027,1,7,12,tzinfo=NZ)
+        for a in self.accounts:
+            a["refreshed"]["transactions"]="2027-01-07T01:00:00Z"
+        final=Reports(self.client(),ttl=0).year(2026)
+        self.assertEqual(final["historicalThrough"],"2026-12-31")
+        self.assertEqual(Reports(self.client(),ttl=0).year(2026)["cacheMode"],"archive")
+
+    def test_unsynced_account_does_not_freeze_incomplete_history(self):
+        self.accounts[0]["refreshed"]={}
+        first=Reports(self.client(),ttl=0).year(2026)
+        self.assertIsNone(first["historicalThrough"])
+        self.accounts[0]["refreshed"]={"transactions":"2026-12-22T01:00:00Z"}
+        again=Reports(self.client(),ttl=0).year(2026)
+        self.assertEqual(again["cacheMode"],"full")
+        self.assertEqual(again["historicalThrough"],"2026-11-30")
+
+
 class Tests(unittest.TestCase):
     def test_calendar_boundary(self):
         bounds = date_range(YEAR)

@@ -917,8 +917,8 @@ i[data-line="3"]{mask:repeating-linear-gradient(to right,black 0 9px,transparent
 
 .cash-summary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:10px 0;border-block:1px solid var(--line);padding:8px 0}.cash-summary div{min-width:0}.cash-summary span{display:block;font-size:.76rem;color:var(--muted)}.cash-summary strong{display:block;font-size:1rem;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.cash-hit{pointer-events:all}#cashVisuals g[data-flow-index] text{pointer-events:none}.cash-ribbon{opacity:.53}.cash-ribbon:hover{opacity:.82}#cashVisuals .plot-scrub svg{touch-action:pan-y pinch-zoom}
 
-/* RadTrader card and chart vocabulary, scoped to annual asset analysis. */
-#annual :is(.analytic-card,.chart-panel,.chart,.kpi){
+/* Shared RadTrader card and chart vocabulary for asset and retirement analysis. */
+:is(#annual,#fiResult) :is(.analytic-card,.chart-panel,.chart,.kpi){
  --surface:light-dark(#fff,#142019);
  --ink:light-dark(#172c36,#edf6ef);
  --muted:light-dark(#52656d,#a3b5a8);
@@ -926,16 +926,31 @@ i[data-line="3"]{mask:repeating-linear-gradient(to right,black 0 9px,transparent
  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
  border-radius:16px;background-image:none;font-variant-numeric:tabular-nums;
 }
-#annual .chart{background:light-dark(#f5f7fb,#101a14)}
-#annual .plot-scrub svg line[stroke="var(--line)"]{stroke-dasharray:4 6}
-#annual .plot-scrub-tip{border-radius:8px;box-shadow:none}
-#annual .analytics-legend{border-top:1px solid var(--line);padding-top:12px}
-#annual .allocation .analytics-legend span:has(i){grid-template-columns:auto minmax(0,1fr) auto;gap:6px}
-#annual .allocation .analytics-legend b{grid-column:3;text-align:right}
-#annual .allocation .analytics-legend{grid-template-columns:1fr}
+:is(#annual,#fiResult) .chart{background:light-dark(#f5f7fb,#101a14)}
+:is(#annual,#fiResult) .plot-scrub svg line[stroke="var(--line)"]{stroke-dasharray:4 6}
+:is(#annual,#fiResult) .plot-scrub-tip{border-radius:8px;box-shadow:none}
+:is(#annual,#fiResult) .analytics-legend{border-top:1px solid var(--line);padding-top:12px}
+:is(#annual,#fiResult) .allocation .analytics-legend span:has(i){grid-template-columns:auto minmax(0,1fr) auto;gap:6px}
+:is(#annual,#fiResult) .allocation .analytics-legend b{grid-column:3;text-align:right}
+:is(#annual,#fiResult) .allocation .analytics-legend{grid-template-columns:1fr}
 
 /* FI tab: same panel rhythm as other tabs; small print collapsed. */
 .fi-note{margin-top:10px}
 .fi-note>summary{cursor:pointer;color:var(--muted);font-size:.85rem;font-weight:650;padding:6px 0}
 .fi-note>summary h2{display:inline;font-size:1rem;color:var(--ink)}
 .fi-note p{margin:6px 0 0}
+
+/* Retirement uses the same responsive result components as annual assets. */
+#fiResult .fi-cards{margin:10px 0;gap:8px}
+#fiResult .fi-cards .kpi{background:var(--surface);border-top:1px solid var(--line);padding:12px;gap:5px}
+#fiResult .fi-cards .kpi h3{min-height:0;color:var(--muted)}
+#fiResult .fi-cards .kpi strong{font-size:clamp(1.15rem,2.7vw,1.75rem)}
+#fiResult #fiSnapshot{margin-top:12px;background:var(--surface);border-top:1px solid var(--line)}
+#fiResult .fi-result-status[data-funded=true]{background:var(--soft-blue);color:var(--ink);border:1px solid var(--line)}
+#fiResult .fi-chart{height:clamp(197px,43vw,345px)}
+#fiResult .tax-analysis{margin-top:16px}
+#fiResult .tax-charts .analytic-card:first-child{grid-column:auto}
+#fiParamsHeading+a{font-size:.82rem;color:var(--accent);text-underline-offset:3px}
+#fiFields{margin-block:0 10px;padding-block:0}
+#fiFields .field:last-child{grid-column:1/-1}
+@media(min-width:900px){#fiFields{grid-template-columns:repeat(4,minmax(0,1fr))}#fiFields .field:first-child,#fiFields .field:last-child{grid-column:auto}}

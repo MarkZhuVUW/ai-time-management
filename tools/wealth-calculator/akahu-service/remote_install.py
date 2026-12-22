@@ -112,6 +112,14 @@ def verify_report(status, mime, cache, body, year, require_cash=False):
         raise ValueError("Akahu not connected")
     if not isinstance(report.get("transactionAccounts"), int) or report["transactionAccounts"] < 1:
         raise ValueError("No transaction-capable connections")
+    if "cacheMode" in report or "historicalThrough" in report:
+        mode, through = report.get("cacheMode"), report.get("historicalThrough")
+        if mode not in ("full","incremental","archive"):
+            raise ValueError("Unexpected history cache mode")
+        if through is not None and (not isinstance(through,str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}",through) or not through.startswith(str(year)+"-")):
+            raise ValueError("Unexpected history coverage")
+        if mode=="archive" and through!=f"{year}-12-31":
+            raise ValueError("Incomplete archive")
     if "cardAccounts" in report:
         cards=report["cardAccounts"]
         if (not isinstance(cards,dict) or set(cards)!={"amex","platinum","unclassifiedWestpac"}

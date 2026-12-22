@@ -58,7 +58,7 @@ test("each independent mock profile through rendered UI: all route cards, asset/
  const server=createServer(async(req,res)=>{
   try{const url=new URL(req.url,"http://localhost"),path=resolve(root,"."+(url.pathname==="/"?"/index.html":url.pathname));
    if(!path.startsWith(root+sep)){res.writeHead(403).end();return;}
-   res.writeHead(200,{"Content-Type":mime[extname(path)]??"application/octet-stream","Cache-Control":"no-store"}).end(await readFile(path));
+   const body=await readFile(path);res.writeHead(200,{"Content-Type":mime[extname(path)]??"application/octet-stream","Cache-Control":"no-store"}).end(body);
   }catch{res.writeHead(404).end();}
  });
  await new Promise(r=>server.listen(0,"127.0.0.1",r));
@@ -108,6 +108,9 @@ test("each independent mock profile through rendered UI: all route cards, asset/
     const assets=document.querySelector("#detailRoute").getBoundingClientRect();
     return net.bottom<=tax.top&&tax.bottom<=assets.top;
    }),"tax charts follow long-term net wealth and precede asset composition");
+   const visualStyle=el=>{const css=getComputedStyle(el);return {surface:css.backgroundColor,radius:css.borderRadius,font:css.fontFamily,height:css.height};};
+   const annualChartStyle=await page.locator("#summaryChart").evaluate(visualStyle);
+   const annualCardStyle=await page.locator("#kpis .kpi").first().evaluate(el=>{const css=getComputedStyle(el);return {surface:css.backgroundColor,radius:css.borderRadius,font:css.fontFamily};});
    const s=await chart(page,"#summaryChart","四条路线净资产走势");
    assert.equal(s.points.length,p.years+1);
    for(let y=0;y<=p.years;y++)for(const [i,r] of records.entries())close(point(s,y)[r.id],sc(r.annual[y].total,y),name+" year "+y+" route "+i);
@@ -175,6 +178,10 @@ test("each independent mock profile through rendered UI: all route cards, asset/
    await page.locator('nav a[href="./retirement.html"]').click();
    await page.waitForURL(u=>u.pathname.endsWith("/retirement.html"));
    await dismiss();await page.locator("#fiCompareChart svg").waitFor();
+   assert.deepEqual(await page.locator("#fiCompareChart").evaluate(visualStyle),annualChartStyle,"retirement and annual comparison charts share the same visual vocabulary and responsive height");
+   assert.deepEqual(await page.locator("#fiCards article").first().evaluate(el=>{const css=getComputedStyle(el);return {surface:css.backgroundColor,radius:css.borderRadius,font:css.fontFamily};}),annualCardStyle,"retirement KPI surface and styling match annual cards");
+   assert.equal(await page.locator(".chart-panel:has(#fiChart) h3").textContent(),"所选路线 · 净资产与可动用资产");
+   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),"retirement has no horizontal overflow");
    assert.equal(await page.locator("#decision-analysis").count(),0);
    const ft=await chart(page,"#fiTaxComparison","累计投资税走势"),fb=await chart(page,"#fiTaxComparison","各路径累计税费");
    const horizon=p.fiWorkYears+p.fiYears;

@@ -19,7 +19,7 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
    if(fail){res.writeHead(503,{"Content-Type":"application/json","Cache-Control":"no-store"});res.end("{}");return;}
    const year=Number(url.searchParams.get("year"));
    res.writeHead(200,{"Content-Type":"application/json","Cache-Control":"no-store"});
-   res.end(JSON.stringify({year,accounts:3,transactionAccounts:2,excludedTransfers:1,firstDate:year+"-01-01",cashFlows:[
+   res.end(JSON.stringify({year,accounts:3,transactionAccounts:2,excludedTransfers:1,firstDate:year+"-01-01",cacheMode:year===Number(new Intl.DateTimeFormat("en",{timeZone:"Pacific/Auckland",year:"numeric"}).format(new Date()))?"incremental":"archive",historicalThrough:year+"-02-01",fetchedAt:year+"-03-01T00:00:00Z",cashFlows:[
     {date:year+"-01-01",category:"salary",amount:1000,currency:"NZD"},
     {date:year+"-01-01",category:"invest",amount:-300,currency:"NZD"},
     {date:year+"-01-01",category:"transfer_out",amount:-333,currency:"NZD"},
@@ -61,10 +61,21 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
   assert.match(await p.locator("#expenseStatus").textContent(),/3 个账户/);
   assert.deepEqual((await p.locator(".flow-kpis strong").allTextContents()).map(value=>Number(value.replace(/[^0-9.]/g,""))),[1150,345,805]);
   assert.match(await p.locator(".cash-unresolved").innerText(),/333.00/);
+  assert.match(await p.locator("#expenseStatus").textContent(),/本月已读取|历史存档/);
+  assert.match(await p.locator("#expenseStatus").textContent(),/读取于/);
+  assert.equal(await p.locator("#expenseDiagnosticPanel").getAttribute("open"),null);
+  await p.locator("#expenseDiagnosticPanel summary").click();
+  assert.match(await p.locator("#expenseDiagnostics").innerText(),/历史存档截至/);
+  await p.locator("#expenseDiagnosticPanel summary").click();
+  assert.match(await p.locator("#cardSpendTotal").innerText(),/全年.*45.00/);
+  assert.equal(await p.locator("#cardSpendPanel").getAttribute("open"),null);
+  await p.locator("#cardSpendPanel summary").click();
   const cardText=await p.locator("#cardSpend").innerText();
   assert.match(cardText,/1月[\s\S]*25.00[\s\S]*25.00/);
   assert.match(cardText,/2月[\s\S]*20.00[\s\S]*20.00/);
   assert.match(cardText,/全年[\s\S]*45.00/);
+  await p.locator("#cardSpendPanel summary").click();
+  assert.equal(await p.locator("#cardSpend").isVisible(),false);
   const originalTotals=await p.locator(".flow-kpis strong").allTextContents();
   await p.locator("#expenseFilter").selectOption("Mock food");
   assert.match(await p.locator("#expenseMatch").innerText(),/2 \/ 4/);
@@ -88,12 +99,14 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
   if(process.env.WEALTH_AUDIT_SCREENSHOTS){
    await mkdir(process.env.WEALTH_AUDIT_SCREENSHOTS,{recursive:true});
    await p.locator("#cashFlowPie").screenshot({path:resolve(process.env.WEALTH_AUDIT_SCREENSHOTS,"cash-flow-pie.png"),animations:"disabled"});
+   await p.screenshot({path:resolve(process.env.WEALTH_AUDIT_SCREENSHOTS,"cash-flow-page.png"),fullPage:true,animations:"disabled"});
   }
   await p.locator('[data-month="1"]').click();
   assert.match(await p.locator("#cashFlowPeriod").innerText(),/1月/);
   assert.match(await p.locator(".flow-kpis strong").last().innerText(),/675.00/);
   assert.equal(await p.locator('[data-category="rent"]').count(),0);
   assert.match(await p.locator("#expenseMonthTotal").textContent(),/25.00/);
+  assert.match(await p.locator("#cardSpendTotal").innerText(),/1月.*25.00/);
   await p.locator(".expense-category summary").filter({hasText:"Mock food"}).click();
   await p.locator(".expense-transaction").first().waitFor({state:"visible"});
   assert.equal(await p.locator(".expense-transaction").count(),2);
@@ -101,11 +114,18 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
   assert.ok((await p.locator(".expense-transaction").allTextContents()).join("").includes("Mock shop <script>"));
   await p.locator("#expenseCurrency").selectOption("NZD");
   assert.match(await p.locator("#expenseMonthTotal").textContent(),/25.00/);
+  assert.match(await p.locator("#cardSpendTotal").innerText(),/1月.*25.00/);
   const wide=await p.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+2);assert.equal(wide,true);
+  const originalViewport=p.viewportSize();
+  await p.setViewportSize({width:320,height:720});
+  const small=await p.evaluate(()=>({reflow:document.documentElement.scrollWidth<=window.innerWidth+2,targets:[...document.querySelectorAll(".expense-month:not(:disabled)")].map(el=>el.getBoundingClientRect().width)}));
+  assert.equal(small.reflow,true);assert.ok(small.targets.every(width=>width>=24));
+  await p.setViewportSize(originalViewport??{width:1280,height:720});
   const stored=await p.evaluate(()=>JSON.stringify({...localStorage,...sessionStorage}));assert.ok(!stored.includes("Mock shop"));
   const oldYear=Number(await p.locator("#expenseYear").inputValue())-1;
   await p.locator("#expenseYear").selectOption(String(oldYear));
   await p.locator("#expensePeriod").filter({hasText:String(oldYear)}).waitFor({state:"visible"});
+  assert.match(await p.locator("#expenseStatus").innerText(),/历史存档/);
   assert.ok(requests>=2);
   fail=true;await p.locator("#expenseRefresh").click();
   await p.locator("#expenseStatus").filter({hasText:"暂不可用"}).waitFor();

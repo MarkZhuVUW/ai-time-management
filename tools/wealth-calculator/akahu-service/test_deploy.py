@@ -57,6 +57,14 @@ class Deployment(unittest.TestCase):
             verify_report(200, "application/json", "private, no-store",
                           json.dumps(sample).encode(), 2026, require_cash=True)
         validate()
+        sample.update(cacheMode="archive",historicalThrough="2026-12-31")
+        validate()
+        for mode,through in (("archive","2026-11-30"),("private-id","2026-12-31"),("full","private account")):
+            sample.update(cacheMode=mode,historicalThrough=through)
+            with self.assertRaises(ValueError):
+                validate()
+        sample.update(cacheMode="incremental",historicalThrough="2026-11-30")
+        validate()
         row = next(row for row in sample["items"] if row.get("card") == "amex")
         for bad in ("account-id", None, 1, {"name": "private"}):
             with self.subTest(bad=bad):
