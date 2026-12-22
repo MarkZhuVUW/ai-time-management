@@ -71,7 +71,59 @@ public final class DependencyCompatibilityTest {
         } finally {
             server.stop(0);
         }
-        System.out.println("Dependency compatibility tests passed");
+        testProductionForm4Parser();
+        System.out.println("Dependency compatibility and Form 4 workflow tests passed");
+    }
+
+    // The actual parser used by the scheduled bot, not a duplicate
+    // calculation or an external SEC/Discord call. All records are fictional.
+    private static void testProductionForm4Parser() throws Exception {
+        String buy = transaction("P", 150, "12.50", "");
+        String sell = transaction("S", 40, "15.00", "<footnoteId id=\"F1\"/>");
+        String withheld = transaction("S", 80, "20.00", "<footnoteId id=\"F2\"/>");
+        String grant = transaction("A", 500, "25.00", "");
+        String invalid = transaction("S", 0, "30.00", "");
+        String body = "<ownershipDocument><issuer><issuerCik>0000000123</issuerCik>"
+                + "<issuerTradingSymbol>FICT</issuerTradingSymbol></issuer>"
+                + "<reportingOwner><reportingOwnerId><rptOwnerName>Fictional Owner</rptOwnerName>"
+                + "</reportingOwnerId><reportingOwnerRelationship><isDirector>1</isDirector>"
+                + "</reportingOwnerRelationship></reportingOwner><nonDerivativeTable>"
+                + buy + sell + withheld + grant + invalid
+                + "</nonDerivativeTable><footnotes><footnote id=\"F1\">Rule 10b5-1 plan</footnote>"
+                + "<footnote id=\"F2\">Sell to cover tax withholding</footnote>"
+                + "</footnotes></ownershipDocument>";
+        Map<String, List<StockInsiderBot.AlertEntry>> actual =
+                StockInsiderBot.parseForm4("<XML>" + body + "</XML>", Map.of("123", "SYNTH"));
+        check(actual.keySet().equals(java.util.Set.of("SYNTH")), "CIK normalization changed");
+        List<StockInsiderBot.AlertEntry> records = actual.get("SYNTH");
+        check(records.size() == 2, "Grant, zero quantity or tax-withholding sale was counted");
+        StockInsiderBot.AlertEntry purchase = records.get(0), sale = records.get(1);
+        check("BUY".equals(purchase.type) && purchase.shares == 150 && purchase.amount == 1875.0
+                && purchase.netAmount == 1875.0 && !purchase.is10b51, "Incorrect purchase attribution");
+        check("SELL".equals(sale.type) && sale.shares == 40 && sale.amount == 600.0
+                && sale.netAmount == -600.0 && sale.is10b51, "Incorrect planned sale attribution");
+        Map<String, List<StockInsiderBot.AlertEntry>> aggregated = StockInsiderBot.aggregateAlerts(actual, 2475);
+        StockInsiderBot.AlertEntry net = aggregated.get("SYNTH").get(0);
+        check(net.amount == 2475.0 && net.netAmount == 1275.0 && net.netShares == 110
+                && net.buyShares == 150 && net.sellShares == 40 && !net.is10b51,
+                "Same-owner/date gross threshold or net attribution changed");
+        check(StockInsiderBot.aggregateAlerts(actual, 2476).isEmpty(), "Below-threshold filing reported");
+        List<String> notification = StockInsiderBot.buildGroupedNotification(aggregated);
+        check(notification.size() == 1 && notification.get(0).contains("SYNTH")
+                && notification.get(0).length() <= 2000, "Actual parser-to-notification flow failed");
+        check(StockInsiderBot.parseForm4(body.replace("<isDirector>1</isDirector>",
+                "<isDirector>0</isDirector>"), Map.of()).isEmpty(), "Non-officer/director reported");
+        check(StockInsiderBot.parseForm4("Not a Form 4", Map.of()).isEmpty(), "Invalid filing reported");
+    }
+
+    private static String transaction(String code, long shares, String price, String note) {
+        return "<nonDerivativeTransaction><transactionDate><value>2026-02-03</value></transactionDate>"
+                + "<transactionCoding><transactionCode>" + code + "</transactionCode>" + note
+                + "</transactionCoding><transactionAmounts><transactionShares><value>" + shares
+                + "</value></transactionShares><transactionPricePerShare><value>" + price
+                + "</value></transactionPricePerShare></transactionAmounts>"
+                + "<postTransactionAmounts><sharesOwnedFollowingTransaction><value>2000</value>"
+                + "</sharesOwnedFollowingTransaction></postTransactionAmounts></nonDerivativeTransaction>";
     }
 
     private static void check(boolean condition, String message) {

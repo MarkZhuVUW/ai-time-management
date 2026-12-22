@@ -26,3 +26,26 @@ Reproduce Wealth metrics from repository root after staging:
 node --experimental-test-coverage --test-coverage-include='tools/wealth-calculator/site/*.mjs' --test tools/wealth-calculator/{calculator,expense-model,sensitivity.unit,financial.integration,p2.integration,sensitivity.integration,offline}.test.mjs
 python3 -m unittest discover -s tools/wealth-calculator/akahu-service -p 'test_*.py'
 ```
+
+## 2026-12-23 review
+
+Source baseline: master cba9215; this review adds the Ferry worker/departure regressions and Insider parser-to-notification integration plus the patched HTTP client. Metrics below are from local runs against this review's test changes unless explicitly linked to the previous verified CI. They are **not** whole-repository coverage and do not imply all workflows are accepted.
+
+| Project | Evidence and measurements | Remaining work |
+|---|---|---|
+| RadTrader | 91 JS tests, 100.00% lines / 95.95% branches / 98.35% functions of loaded model and gateway input modules. CI 51142661130: 384 Python tests; 91% combined branch-inclusive coverage, selected core 100%; 100 deploy tests, Chromium/WebKit browser suites, Oracle and protected HTTPS acceptance passed. | UI instrumentation is not included in JS figures; actual isolated Paper workflow and remaining branches still separate. |
+| Wealth calculator | 189 model/integration/offline tests, loaded modules 84.54% lines / 89.10% branches / 84.12% functions; expense model 98.61 / 88.67 / 96.88. 42 Akahu service tests passed locally. | Chart interaction 12.21% line in Node; instrument browser interactions, chart/accessibility and tax edge cases. Live account acceptance remains separate. |
+| Ferry | Added worker message boundary (cached throttle and malformed payload fail closed), exact departure-second cutoff and route tie ordering. 37 to 39 tests; loaded modules 97.80 / 87.33 / 93.33 to **99.63 / 88.24 / 98.67** (lines/branches/functions). Worker line/function 100%; model line/function 100%. | Realtime branches and uninstrumented app/PWA/service worker; Windows Python stage/release checks cannot be treated as passed, since POSIX geteuid/bash path behavior differs. Linux CI required. |
+| Insider cronjob | HttpClient 5.6.3 → 5.6.4 (CVE-2026-71290 async hostname-verification fix; current implementation uses classic client). Build, formatter, HTTP gzip/XML/JSON, actual fictional Form 4 parser → aggregation → notification tests all passed. JaCoCo all four first-party classes: 349/639 lines (54.62%); 211/542 branches (38.93%); 34/64 methods (53.13%); 1,922/3,640 bytecode instructions (52.80%, not statements). CI now executes both test mains with JaCoCo and reports CSV coverage. | Next cover external feed lookup, malformed/out-of-range records, duplicate filings, retries/non-2xx and controlled delivery without sending real Discord messages. |
+| VPN | Local 105 tests attempted; 16 errors, including strict POSIX owner-only permission checks incompatible with Windows, and missing OCI SDK. Partial 82% combined coverage is not an accepted baseline. | Run equivalent Linux suites and real isolated gateway/browser tests; preserve POSIX security guards. |
+| Portfolio | Staged six allowed assets; two-page PDF, static checks, actual Chromium at 1440/768/390/320 pixels, theme persistence, PDF/navigation/no-JS all passed using checked-in public template. | WebKit not installed locally; published protected content and browser source coverage not measured. |
+| Oracle free-resource guards | Local baseline initially blocked by absent OCI SDK; use official pinned SDK and mocked tests only. | Recheck guard coverage, never provision resources to test. |
+| Airport SaaS | No separate executable implementation. | No coverage percentage applicable until executable scope exists. |
+| Shared audit/privacy | Current verified Linux CI 51142661130: root 68 Python tests and publication privacy gate passed. Local Windows run incomplete (missing plotting dependencies and strict POSIX permissions; Node publication symlink fixture EPERM); partial metrics are not an accepted baseline. | Repeat full Linux coverage with dependencies, then focus report/routines/opportunities and fail-closed archive/privacy checks. |
+
+Ferry and Java reproduction:
+```sh
+node --experimental-test-coverage --test-coverage-include='tools/ferry-dashboard/site/*.mjs' --test tools/ferry-dashboard/*.test.mjs
+# Java: use the Measure formatter and offline Form 4 workflow step in .github/workflows/insider-ci.yml.
+```
+The Java and Ferry fixtures use artificial inputs and perform no real orders, purchases or notification delivery.

@@ -8,3 +8,15 @@ test('date override including no service',()=>{const data={days:{'2026-12-07':[]
 test('date math and explicit unknown holiday',()=>{assert.equal(addDate('2026-12-31',1),'2027-01-01');assert.equal(fallback('2026-12-25').length,0)});
 
 test('no location permission or GPS control; both manual controls remain',async()=>{const {readFile}=await import('node:fs/promises');const [html,app]=await Promise.all(['index.html','app.mjs'].map(n=>readFile(new URL('./site/'+n,import.meta.url),'utf8')));assert.doesNotMatch(html,/id="locate"|gpsStatus/);assert.doesNotMatch(app,/geolocation|directionFromPosition|gpsStatus/);assert.match(html,/id="city"/);assert.match(html,/id="home"/)});
+
+test('exact departure is included only before its first elapsed second; day view sorts tie by route',()=>{
+ const date='2027-02-03';
+ const row={direction:'city',departure:'13:00',arrival:'13:30'};
+ const data={days:{[date]:[{...row,route:'WSTH'},{...row,route:'HOBS'},{...row,departure:'12:59',route:'WSTH'},{...row,direction:'home',route:'HOBS'}]}};
+ const exact=upcoming(data,new Date('2027-02-03T00:00:00Z'),'city');
+ assert.deepEqual(exact.slice(0,2).map(r=>r.route),['HOBS','WSTH']);
+ assert.equal(exact[0].delta,0);
+ const elapsed=upcoming(data,new Date('2027-02-03T00:00:01Z'),'city');
+ assert.ok(elapsed.every(r=>r.date!==date||r.departure>'13:00'));
+ assert.deepEqual(byDay(data,date,'city').rows.map(r=>r.route),['WSTH','HOBS','WSTH']);
+});

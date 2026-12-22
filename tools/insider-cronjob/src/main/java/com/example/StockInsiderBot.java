@@ -179,7 +179,7 @@ public class StockInsiderBot {
     }
 
     // ---------- AlertEntry ----------
-    private static class AlertEntry {
+    static final class AlertEntry {
         final String ownerName;
         final String position;
         final String type;
@@ -220,7 +220,7 @@ public class StockInsiderBot {
     }
 
     // ---------- 聚合：同人同日合并，总交易额大于阈值 ----------
-    private static Map<String, List<AlertEntry>> aggregateAlerts(Map<String, List<AlertEntry>> rawAlerts,
+    static Map<String, List<AlertEntry>> aggregateAlerts(Map<String, List<AlertEntry>> rawAlerts,
             long threshold) {
         Map<String, List<AlertEntry>> result = new LinkedHashMap<>();
         for (Map.Entry<String, List<AlertEntry>> entry : rawAlerts.entrySet()) {
@@ -282,7 +282,7 @@ public class StockInsiderBot {
     }
 
 // ---------- 通知构建 ----------
-private static List<String> buildGroupedNotification(Map<String, List<AlertEntry>> alertsByTicker) {
+static List<String> buildGroupedNotification(Map<String, List<AlertEntry>> alertsByTicker) {
     Map<String, List<String>> groups = new LinkedHashMap<>();
     String today = LocalDate.now(ZoneId.of("Pacific/Auckland"))
             .format(DateTimeFormatter.ofPattern("yyyy-MM-dd"));
@@ -366,7 +366,7 @@ private static List<String> buildGroupedNotification(Map<String, List<AlertEntry
     return DiscordMessageFormatter.grouped(header, groups);
 }
     // ---------- Form 4 解析 ----------
-    private static Map<String, List<AlertEntry>> parseForm4(String xml,
+    static Map<String, List<AlertEntry>> parseForm4(String xml,
             Map<String, String> cikToRequestedTicker) throws Exception {
         Map<String, List<AlertEntry>> alerts = new LinkedHashMap<>();
         String xmlPayload = extractXmlPayload(xml);

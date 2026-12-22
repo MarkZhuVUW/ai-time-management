@@ -28,9 +28,13 @@ jobs:
           cache-dependency-path: tools/insider-cronjob/pom.xml
       - name: Build
         run: mvn -B -ntp package -DskipTests
-      - name: Test Discord notification formatting
-        run: java -cp target/classes:target/test-classes com.example.DiscordMessageFormatterTest
-      - name: Test upgraded JSON, XML and HTTP dependencies
+      - name: Measure formatter and offline Form 4 workflow
         run: |
           mvn -B -ntp dependency:build-classpath -Dmdep.outputFile=target/test-classpath.txt -DincludeScope=test
-          java -cp "target/classes:target/test-classes:$(cat target/test-classpath.txt)" com.example.DependencyCompatibilityTest
+          mvn -B -ntp dependency:copy -Dartifact=org.jacoco:org.jacoco.agent:0.8.15:jar:runtime -DoutputDirectory=target/coverage-tools
+          mvn -B -ntp dependency:copy -Dartifact=org.jacoco:org.jacoco.cli:0.8.15:jar:nodeps -DoutputDirectory=target/coverage-tools
+          agent="-javaagent:target/coverage-tools/org.jacoco.agent-0.8.15-runtime.jar=destfile=target/jacoco.exec,append=true,includes=com.example.*"
+          java "$agent" -cp target/classes:target/test-classes com.example.DiscordMessageFormatterTest
+          java "$agent" -cp "target/classes:target/test-classes:$(cat target/test-classpath.txt)" com.example.DependencyCompatibilityTest
+          java -jar target/coverage-tools/org.jacoco.cli-0.8.15-nodeps.jar report target/jacoco.exec --classfiles target/classes --sourcefiles src/main/java --csv target/jacoco-coverage.csv
+          cat target/jacoco-coverage.csv
