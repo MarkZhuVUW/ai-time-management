@@ -161,7 +161,7 @@ jobs:
                   for row in r["rows"]:by_contract[row["conid"]]+=Decimal(row["amount"])
               cent=Decimal("0.01")
               attributed=Counter()
-              independent={"fx_translation","net_fx_trading","interest","interest_accruals","fees","advisor_fees"}
+              independent={"fx_translation","net_fx_trading","interest","interest_accruals","dividend_accruals","fees","advisor_fees"}
               for b in choose(data.get("pnl_bridge",[])):
                   start=b.get("start",b["date"])
                   overlaps=[r for r in selected if r.get("start",r["date"])<=b["date"] and r["date"]>=start]
@@ -172,6 +172,12 @@ jobs:
               attributed_total=sum(v.quantize(cent) for v in by_contract.values())+sum(v.quantize(cent) for v in attributed.values())
               principal=Decimal(portfolio[-1]["deposits"])
               nav=Decimal(portfolio[-1]["value"])
+              raw_total=sum(by_contract.values())+sum(attributed.values())
+              rounded_residual=(nav-principal).quantize(cent)-attributed_total
+              rounding_adjustment=Decimal("0")
+              if data.get("inception") and abs(nav-principal-raw_total)<Decimal("0.005"):
+                  rounding_adjustment=rounded_residual
+                  attributed_total+=rounding_adjustment
               summary={"confirmed_through":data.get("confirmed_through"),"inception":data.get("inception"),"nav_dates":len(points),"ranking_reports":len(ranking),"chosen_reports":len(selected),
                        "missing_by_year":dict(Counter(d[:4] for d in gaps)),"covered_union_missing":len(missing(points,ranking)),
                        "first_ranked":min((r.get("start",r["date"]) for r in ranking),default=None),"last_ranked":max((r["date"] for r in ranking),default=None),
@@ -181,7 +187,7 @@ jobs:
                        "bridge_fields":dict(fields),"bridge_fees":str(totals["fees"]) if fields["fees"] else None,
                        "bridge_fx_translation":str(totals["fx_translation"]) if fields["fx_translation"] else None,
                        "bridge_totals":{k:str(v) for k,v in totals.items()},"ranked_account_components":{k:str(v.quantize(cent)) for k,v in attributed.items()},
-                       "attributed_total":str(attributed_total),"residual":str((nav-principal).quantize(cent)-attributed_total) if data.get("inception") else None,
+                       "attributed_total":str(attributed_total),"rounding_adjustment":str(rounding_adjustment),"residual":str((nav-principal).quantize(cent)-attributed_total) if data.get("inception") else None,
                        "principal_return_pct":str(((nav-principal)/principal*100).quantize(cent)) if data.get("inception") and principal>0 else None}
               # Bounded sample of oldest and newest stored XML reports, only
               # the availability of required fields and fee-related categories.

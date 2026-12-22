@@ -99,3 +99,19 @@ test('cash-only archive before first stock purchase contributes verified FX, not
  assert.equal(rec.stockNet,500);assert.equal(rec.fxCash,900);assert.equal(rec.ranking,1425);assert.equal(rec.residual,0);
  assert.equal(rankAccountPnl(ranked,rec).gains[0].symbol,'FX cash MTM USD');
 });
+
+test('verified dividend accrual changes are account-level gains outside security MTM, while dividends and commissions remain included once',()=>{
+ const stocks=rankPnl([{date:'2026-01-02',rows:[{conid:'1',symbol:'S',amount:1120},{conid:'fx:USD',symbol:'FX cash MTM USD',amount:51}]}]);
+ const rec=reconcilePnl(1206,stocks,[{date:'2026-01-02',components:{mtm:'1150',dividends:'25',commissions:'-4',withholding_tax:'0',dividend_accruals:'30',fees:'5'}}]);
+ assert.equal(rec.rows.find(r=>r.key==='dividend_accruals').amount,30);
+ assert.equal(rec.rows.some(r=>r.key==='dividends'||r.key==='commissions'),false);
+ assert.equal(rec.ranking,1206);assert.equal(rec.residual,0);
+});
+test('only a verified raw-total match qualifies a cent difference as rounding',()=>{
+ const stock=rankPnl([{date:'2026-02-01',rows:[{conid:'1',symbol:'S',amount:10.004},{conid:'2',symbol:'T',amount:20.004}]}]);
+ const exact=reconcilePnl(30.008,stock,[]);
+ assert.deepEqual(exact.rows,[{key:'rounding',label:'Rounding adjustment',amount:0.01}]);
+ assert.equal(exact.ranking,30.01);assert.equal(exact.residual,0);
+ const unknown=reconcilePnl(30.018,stock,[]);
+ assert.equal(unknown.rows.length,0);assert.equal(unknown.residual,0.02);
+});

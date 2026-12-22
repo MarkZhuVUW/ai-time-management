@@ -401,11 +401,12 @@ export function rankPnl(days,period='ALL'){
       byId.set(row.conid,{conid:row.conid,symbol:old?.symbol??row.symbol,amount:(old?.amount||0)+amount});
     }
   }
+  const rawNet=[...byId.values()].reduce((total,r)=>total+r.amount,0);
   const rows=[...byId.values()].map(r=>({...r,amount:Math.round(r.amount*100)/100}));
   const tie=(a,b)=>a.symbol.localeCompare(b.symbol)||a.conid.localeCompare(b.conid);
   const gains=rows.filter(r=>r.amount>0).sort((a,b)=>b.amount-a.amount||tie(a,b));
   const losses=rows.filter(r=>r.amount<0).sort((a,b)=>a.amount-b.amount||tie(a,b));
-  return {gains,losses,flat:rows.length-gains.length-losses.length,days:[...covered].sort(),ranges,fxRanges,profit:gains.reduce((a,r)=>a+r.amount,0),loss:losses.reduce((a,r)=>a+r.amount,0)};
+  return {gains,losses,flat:rows.length-gains.length-losses.length,days:[...covered].sort(),ranges,fxRanges,rawNet,profit:gains.reduce((a,r)=>a+r.amount,0),loss:losses.reduce((a,r)=>a+r.amount,0)};
 }
 
 /** Largest absolute per-symbol MTM contributor for a calendar block
@@ -557,8 +558,8 @@ export function reconcilePnl(calendarAmount,stock,bridgeDays,period='ALL'){
   const eligible=(bridgeDays||[]).filter(d=>d.components&&'mtm' in d.components&&(period==='ALL'||(d.date.startsWith(period)&&(d.start||d.date).startsWith(period))));
   const ranges=[],totals={};
   const labels={fx_translation:'FX translation',net_fx_trading:'FX trading',interest:'Cash interest',interest_accruals:'Interest accruals',fees:'Other fees',advisor_fees:'Advisor fees',
-    dividends:'Unallocated dividends',withholding_tax:'Unallocated withholding tax',dividend_accruals:'Unallocated dividend accruals',commissions:'Unallocated commissions',mtm:'Unallocated market P&L',other:'Other unallocated P&L'};
-  const independent=new Set(['fx_translation','net_fx_trading','interest','interest_accruals','fees','advisor_fees']);
+    dividends:'Unallocated dividends',withholding_tax:'Unallocated withholding tax',dividend_accruals:'Dividend accrual change',commissions:'Unallocated commissions',mtm:'Unallocated market P&L',other:'Other unallocated P&L'};
+  const independent=new Set(['fx_translation','net_fx_trading','interest','interest_accruals','dividend_accruals','fees','advisor_fees']);
   for(const day of bestReportCoverage(eligible)){
     const start=day.start||day.date;
     ranges.push({start,end:day.date});
@@ -573,10 +574,19 @@ export function reconcilePnl(calendarAmount,stock,bridgeDays,period='ALL'){
   const fxCash=round([...stock.gains,...stock.losses].filter(r=>r.conid.startsWith('fx:')).reduce((n,r)=>n+r.amount,0));
   const stockNet=round(stock.profit+stock.loss-fxCash);
   const rows=Object.entries(totals).map(([key,v])=>({key,label:key==='fees'&&v>0?'Fee credits / adjustments':labels[key],amount:round(v)})).filter(r=>r.amount!==0);
-  const ranking=round(stockNet+fxCash+rows.reduce((a,r)=>a+r.amount,0));
+  let ranking=round(stockNet+fxCash+rows.reduce((a,r)=>a+r.amount,0));
   const fxAvailable=Boolean(stock.fxRanges?.length||'fx_translation' in totals||'net_fx_trading' in totals);
   const fx=fxAvailable?round(fxCash+(totals.fx_translation||0)+(totals.net_fx_trading||0)):null;
-  const residual=calendar===null?null:round(calendar-ranking);
+  let residual=calendar===null?null:round(calendar-ranking);
+  // When unrounded broker contributions actually match NAV to the cent,
+  // any difference from displaying each component to cents is rounding,
+  // not an unidentified gain or loss. Otherwise retain the real residual.
+  const rawNet=stock.rawNet??(stock.profit+stock.loss);
+  const rawTotal=rawNet+Object.values(totals).reduce((n,v)=>n+v,0);
+  if(residual!==null&&residual!==0&&Math.abs(calendarAmount-rawTotal)<0.005){
+    rows.push({key:'rounding',label:'Rounding adjustment',amount:residual});
+    ranking=calendar;residual=0;
+  }
   return {calendar,stockNet,fxCash,fx,ranking,available:ranges.length>0,rows,ranges,residual};
 }
 
