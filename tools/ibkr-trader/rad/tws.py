@@ -562,9 +562,26 @@ class Session:
                         and getattr(order, "account", None) == preview["account"]
                         and str(getattr(contract,"conId", "")) == preview["conid"]):
                     preview["state"] = state
+                    currency=getattr(state,"commissionAndFeesCurrency",None)
+                    try:
+                        valid_fee=number(getattr(state,"commissionAndFees",None))>=0
+                    except Rejected:
+                        valid_fee=False
+                    reject=getattr(state,"rejectReason","") or ""
+                    status=getattr(state,"status","") or ""
+                    if reject or status in {"Rejected","Inactive","Cancelled"}:
+                        event("manual_preview_check",stage="whatif_callback",outcome="broker_rejected")
+                        preview["event"].set()
+                    elif valid_fee and isinstance(currency,str) and re.fullmatch(r"[A-Z]{3}",currency):
+                        preview["event"].set()
+                    else:
+                        # IBKR can first send a preliminary OrderState with
+                        # no currency or commission; wait for the priced
+                        # callback instead of treating a placeholder as a fee.
+                        event("manual_preview_check",stage="whatif_callback",outcome="awaiting_fee")
                 else:
                     preview["error"] = "identity_mismatch"
-                preview["event"].set()
+                    preview["event"].set()
                 return
             if order_id in self.preview_order_ids:
                 return
@@ -1906,7 +1923,12 @@ class TWSReader:
                 session.preview_order_ids.add(order_id)
             try:
                 session.client.placeOrder(order_id,contract,ticket)
-                self._wait_event(request["event"])
+                try:
+                    self._wait_event(request["event"])
+                except Rejected as exc:
+                    if getattr(exc,"code",None)=="broker_callback_timeout" and request["state"] is not None:
+                        raise failure("manual_preview_fee_missing","IBKR preview did not provide a commission currency; try a realistic limit or check IBKR") from None
+                    raise
             finally:
                 with session.mutex:session.manual_previews.pop(order_id,None)
             state=request["state"]
@@ -1916,6 +1938,14 @@ class TWSReader:
                 raise failure("manual_preview_identity", "IBKR preview identity did not match")
             if request["error"] or state is None:
                 raise failure("manual_preview_rejected", "IBKR did not return a valid commission and margin preview")
+            reason=getattr(state,"rejectReason","") or ""
+            if reason or (getattr(state,"status","") or "") in {"Rejected","Inactive","Cancelled"}:
+                # Categorize only, never log private broker reject text.
+                category=("price" if re.search(r"price|limit",reason,re.I) else
+                          "permissions" if re.search(r"permission|eligible|restricted",reason,re.I) else
+                          "cash" if re.search(r"fund|cash|margin",reason,re.I) else "other")
+                event("manual_preview_check",stage="broker_reject",outcome=category)
+                raise failure("manual_preview_broker_"+category,"IBKR rejected the preview; check the order details or broker permissions")
             try:
                 fee=number(getattr(state,"commissionAndFees",None))
             except Rejected:

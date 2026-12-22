@@ -39,6 +39,28 @@ class ManualBrokerTests(unittest.TestCase):
         self.assertFalse(reader.execution_enabled("PAPER")) # does not enable quant strategy writes
         with self.assertRaises(Rejected):reader.submit_strategy_order({})
 
+    def test_whatif_waits_for_priced_callback_not_preliminary_state(self):
+        reader,session,client=make_reader(manual_enabled=True)
+        info=reader.manual_contract("TEST")
+        def place(oid,c,o):
+            session.openOrder(oid,c,o,SimpleNamespace(commissionAndFees=0,commissionAndFeesCurrency=""))
+            self.assertFalse(session.manual_previews[oid]["event"].is_set())
+            session.openOrder(oid,c,o,SimpleNamespace(commissionAndFees=1,commissionAndFeesCurrency="NZD"))
+        with patch.object(client,"placeOrder",side_effect=place):
+            result=reader.manual_whatif(normalize(raw()),info)
+        self.assertEqual(result["currency"],"NZD")
+        self.assertEqual(result["commission"],"1")
+
+    def test_whatif_broker_price_rejection_is_typed(self):
+        reader,session,client=make_reader(manual_enabled=True)
+        info=reader.manual_contract("TEST")
+        def place(oid,c,o):
+            session.openOrder(oid,c,o,SimpleNamespace(status="Rejected",rejectReason="Limit price rejected",
+                commissionAndFees=0,commissionAndFeesCurrency=""))
+        with patch.object(client,"placeOrder",side_effect=place),self.assertRaises(Rejected) as exc:
+            reader.manual_whatif(normalize(raw()),info)
+        self.assertEqual(exc.exception.code,"manual_preview_broker_price")
+
     def test_manual_submit_only_exact_contract_and_explicit_reference(self):
         reader,session,client=make_reader(manual_enabled=True)
         info=reader.manual_contract("TEST")

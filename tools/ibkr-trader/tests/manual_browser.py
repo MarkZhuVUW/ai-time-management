@@ -10,11 +10,18 @@ from rad.manual_trade import ManualTrade, ManualJournal
 from rad.server import App, handler
 from rad.engine import Engine
 from rad.journal import Journal
-from fakes import FakeBroker
+from fakes import FakeBroker, history_fixture
+from rad.history_import import PrivateHistory, atomic_json
+from test_trade_history import report, trade
 
 class PaperFixture(FakeBroker):
     account="DU123"
     def history_identity(self):return self.account
+    def snapshot(self):
+        value=super().snapshot()
+        value["holdings"][0]["broker_avg_cost"]="80"
+        return value
+    def recent_trade_history(self):return {"status":"ready","rows":[]}
     def manual_contract(self,symbol):return {"symbol":symbol,"currency":"USD","conid":"100","primary":"NASDAQ"}
     def manual_whatif(self,order,contract):return {"commission":"1","maximum":"2","currency":"USD","margin_impact":"20","margin_currency":"NZD"}
     def manual_quote(self,contract):return self.quote(contract["conid"])
@@ -35,8 +42,15 @@ def run():
         for name in os.environ.get("RAD_TEST_BROWSERS","chromium,webkit").split(","):
             broker=PaperFixture()
             service=ManualTrade(broker,ManualJournal(root/(name+"-orders.json")))
+            private=PrivateHistory(root/(name+"-history"))
+            data={**history_fixture(),"account_opened":"2026-01-01","confirmed_through":"2026-01-03","inception":True}
+            atomic_json(private.path(broker.account),data)
+            rows=(trade("buy1","20260101",10,100,-1,"BUY",conid="100",symbol="TEST")
+                  +trade("sell1","20260102",-5,130,-1,"SELL",conid="100",symbol="TEST")
+                  +trade("buy2","20260103",5,90,-1,"BUY",conid="100",symbol="TEST"))
+            private.archive(broker.account,report("20260101","20260103",rows).decode())
             app=App(Engine(broker,Journal(root/(name+"-state")),{"USD":"2"}),"fixture","http://127.0.0.1",
-                    manual_factory=lambda broker,account:service)
+                    history_store=private,manual_factory=lambda broker,account:service)
             server=ThreadingHTTPServer(("127.0.0.1",0),handler(app))
             app.origin=f"http://127.0.0.1:{server.server_port}"
             thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
@@ -51,6 +65,23 @@ def run():
                 page.locator("#entry-button").click()
                 expect(page.locator("#workspace")).to_be_visible()
                 expect(page.locator('[data-page="strategies"]')).to_have_count(0)
+                expect(page.locator(".position-average-cost")).to_contain_text("USD 80")
+                expect(page.locator(".position-effective-cost")).to_contain_text("USD 80.3")
+                page.locator('[data-page="trade-history"]').click()
+                expect(page.locator("#trade-history-status")).to_contain_text("Execution coverage from inception")
+                executions=page.locator(".trade-history-row")
+                expect(executions).to_have_count(3)
+                expect(executions.first).to_contain_text("2026-01-03")
+                page.locator("#trade-history-sort").select_option("date-asc")
+                expect(executions.first).to_contain_text("2026-01-01")
+                page.locator("#trade-history-side").select_option("SELL")
+                expect(executions).to_have_count(1)
+                expect(executions.first).to_contain_text("2026-01-02")
+                page.locator("#trade-history-symbol").fill("NO_MATCH")
+                expect(executions).to_have_count(0)
+                page.locator("#trade-history-symbol").fill("")
+                page.locator("#trade-history-side").select_option("")
+                expect(executions).to_have_count(3)
                 page.locator('[data-page="trade"]').click()
                 expect(page.locator('[data-view="trade"]')).to_be_visible()
                 expect(page.locator("#trade-submit")).to_be_disabled()

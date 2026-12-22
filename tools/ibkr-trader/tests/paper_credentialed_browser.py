@@ -517,7 +517,10 @@ def run_browser(origin, owner, credentials, runtime, targets, manual=False):
                 page.locator("#trade-symbol").fill("MU")
                 page.locator("#trade-quantity").fill("1")
                 page.locator("#trade-type").select_option("LMT")
-                page.locator("#trade-price").fill("100")
+                # Use a realistic limit for the current verified December
+                # 2026 MU market; a far-off price is rejected before IBKR can
+                # return fees. WhatIf alone cannot execute.
+                page.locator("#trade-price").fill("775")
                 page.locator("#trade-session").select_option(session)
                 with page.expect_response(lambda r:r.url.endswith("/api/manual-order/preview"),timeout=90000) as result:
                     page.locator("#trade-preview").click()
