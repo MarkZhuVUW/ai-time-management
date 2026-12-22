@@ -2,7 +2,7 @@
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
-from rad.tws import Session, TWSReader, failure
+from rad.tws import Session, TWSReader, failure, settled_currency_cash
 from rad.tenant import BoundBroker
 from rad.risk import Rejected
 from rad.manual_trade import normalize
@@ -104,6 +104,23 @@ class ManualBrokerTests(unittest.TestCase):
             reader.manual_whatif(order,info)
         self.assertEqual(exc.exception.code,"gateway_api_read_only")
         self.assertFalse(session.order_state)
+
+    def test_settlement_dated_values_do_not_count_future_cash(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        now=datetime(2026,12,22,15,tzinfo=ZoneInfo("America/New_York")).timestamp()
+        ledger={("SettledCashByDate","USD"):"20261222:100;20261224:130"}
+        self.assertEqual(str(settled_currency_cash(ledger,"USD",now)),"100")
+        ledger[("SettledCash","USD")]="80"
+        self.assertEqual(str(settled_currency_cash(ledger,"USD",now)),"80")
+        del ledger[("SettledCash","USD")]
+        ledger[("SettledCashByDate","USD")]="20261224:130"
+        self.assertIsNone(settled_currency_cash(ledger,"USD",now))
+        ledger[("SettledCashByDate","USD")]="20261222:-10;20261224:130"
+        self.assertEqual(str(settled_currency_cash(ledger,"USD",now)),"-10")
+        for malformed in ("bad","20261222:100;20261222:200","20261322:1","20261222:NaN"):
+            ledger[("SettledCashByDate","USD")]=malformed
+            self.assertIsNone(settled_currency_cash(ledger,"USD",now))
 
     def test_manual_snapshot_requires_complete_gross_and_settlement_data(self):
         reader,session,client=make_reader(manual_enabled=True)

@@ -31,7 +31,7 @@ from rad.history_import import PrivateHistory
 from rad.manual_trade import ManualTrade, ManualJournal
 from rad.server import App, BoundedHTTPServer, handler
 from rad.tenant import ResidentPool, provision_slot, port_closed
-from rad.tws import TWSReader
+from rad.tws import TWSReader, settled_currency_cash
 
 # A bounded paper simulation only, not an investment recommendation.
 SYMBOL = "F"
@@ -159,7 +159,9 @@ def verify_raw_ledgers(reader):
                     "stream_settled_positive":positive_field(row,"settled"),
                     "summary_currency_present":bool(tags),
                     "summary_cash_positive":any(positive_field(values,(tag,currency)) for tag in ("CashBalance","TotalCashBalance","TotalCashValue")),
-                    "summary_settled_positive":positive_field(values,("SettledCash",currency))}
+                    "summary_settled_positive":positive_field(values,("SettledCash",currency)),
+                    "summary_dated_settled_present":("SettledCashByDate",currency) in values,
+                    "summary_dated_settled_positive":(settled_currency_cash(values,currency,reader.clock()) or 0)>0}
         report("ledger_sources",usd=flags("USD"),nzd=flags("NZD"))
         return cash,values
 

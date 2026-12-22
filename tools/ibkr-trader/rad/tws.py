@@ -186,6 +186,39 @@ def reconciled_position_value(pnl, quantity, local_cost, fx, now):
             return local_cost*market/basis
     return None
 
+def settled_currency_cash(ledger,currency,now):
+    """Read only settled native currency cash; never include future dates.
+
+    Current IBKR Gateway can report SettledCashByDate as cumulative
+    YYYYMMDD:value records. The legacy SettledCash is still supported.
+    Where both are supplied, use the more conservative verified amount.
+    """
+    legacy=ledger.get(("SettledCash",currency))
+    estimates=[]
+    if legacy is not None:
+        try:estimates.append(number(legacy))
+        except Rejected:return None
+    dated=ledger.get(("SettledCashByDate",currency))
+    if dated is not None:
+        try:
+            if not isinstance(dated,str) or len(dated)>4000:raise ValueError()
+            today=datetime.fromtimestamp(now,NY).date()
+            seen={}
+            for item in dated.split(";"):
+                date,value=item.split(":",1)
+                if not re.fullmatch(r"[0-9]{8}",date):raise ValueError()
+                day=datetime.strptime(date,"%Y%m%d").date()
+                if day in seen:raise ValueError()
+                seen[day]=number(value)
+            eligible=[day for day in seen if day<=today]
+            if eligible:estimates.append(seen[max(eligible)])
+            elif not estimates:return None
+        except (ValueError,Rejected,TypeError):
+            # A malformed settlement feed is not evidence of available cash.
+            return None
+    return min(estimates) if estimates else None
+
+
 def failure(code,message):
     error=Rejected(message)
     error.code=code
@@ -1220,8 +1253,8 @@ class TWSReader:
                     if not re.fullmatch(r"[A-Z]{3}", ccy):
                         continue
                     fx = "1" if ccy == "NZD" else ledger.get(("ExchangeRate", ccy))
-                    settled = ledger.get(("SettledCash", ccy))
-                    cash[ccy] = {"balance": str(number(value)), "settled": str(number(settled)) if settled is not None else None,
+                    settled = settled_currency_cash(ledger,ccy,self.clock())
+                    cash[ccy] = {"balance": str(number(value)), "settled": str(settled) if settled is not None else None,
                                  "fx_nzd": str(positive(fx)) if fx is not None else None}
             total_cash = values.get(("TotalCashValue", "NZD"))
             cash_total_nzd = str(number(total_cash)) if total_cash is not None else None
@@ -1703,10 +1736,10 @@ class TWSReader:
                     if not re.fullmatch(r"[A-Z]{3}", ccy):
                         continue
                     fx = "1" if ccy == "NZD" else ledger.get(("ExchangeRate", ccy))
-                    settled = ledger.get(("SettledCash", ccy))
+                    settled = settled_currency_cash(ledger,ccy,self.clock())
                     cash[ccy] = {
                         "balance": str(number(value)),
-                        "settled": str(number(settled)) if settled is not None else "0",
+                        "settled": str(settled) if settled is not None else "0",
                         "fx_nzd": str(positive(fx)) if fx is not None else None,
                     }
             if not cash:
