@@ -123,8 +123,11 @@ def verify_raw_ledgers(reader):
         values={}
         done=threading.Event()
         invalid=[]
-        old_summary=session.accountSummary
-        old_end=session.accountSummaryEnd
+        # The official EWrapper stores bound Session callbacks when the
+        # SDK socket starts; patch that wrapper, not the Session instance.
+        wrapper=session.client.wrapper
+        old_summary=wrapper.accountSummary
+        old_end=wrapper.accountSummaryEnd
         def summary(req_id,account,tag,value,currency):
             if req_id!=req:return old_summary(req_id,account,tag,value,currency)
             if account!=reader.account:
@@ -135,8 +138,9 @@ def verify_raw_ledgers(reader):
             if req_id==req:done.set()
             else:old_end(req_id)
         try:
-            with patch.object(session,"accountSummary",side_effect=summary),patch.object(session,"accountSummaryEnd",side_effect=end):
+            with patch.object(wrapper,"accountSummary",side_effect=summary),patch.object(wrapper,"accountSummaryEnd",side_effect=end):
                 session.client.reqAccountSummary(req,"All","$LEDGER:ALL")
+                report("all_currency_summary_requested")
                 reader._wait_event(done)
         finally:
             session.client.cancelAccountSummary(req)
