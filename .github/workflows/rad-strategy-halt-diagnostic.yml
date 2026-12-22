@@ -2,6 +2,11 @@ name: RadTrader strategy halt diagnosis (read-only)
 on:
   workflow_dispatch:
     inputs:
+      audit_kind:
+        description: Read-only diagnostic scope
+        type: choice
+        options: [strategies, history]
+        default: strategies
       recipient_certificate:
         description: One-time diagnosis recipient certificate (base64 PEM, public only)
         required: true
@@ -28,7 +33,7 @@ jobs:
           tags: tag:rad-deploy
           log-mode: quiet
           use-cache: false
-      - name: Read current halt audit and encrypt the result
+      - name: Read selected private audit and encrypt the result
         env:
           RAD_DEPLOY_HOST: ${{ secrets.RAD_DEPLOY_HOST }}
           RAD_DEPLOY_JUMP_HOST: ${{ secrets.RAD_DEPLOY_JUMP_HOST }}
@@ -36,6 +41,7 @@ jobs:
           RAD_DEPLOY_KNOWN_HOSTS: ${{ secrets.RAD_DEPLOY_KNOWN_HOSTS }}
           RAD_OCI_ADMIN_SSH_KEY: ${{ secrets.RAD_OCI_ADMIN_SSH_KEY }}
           DIAG_CERT: ${{ inputs.recipient_certificate }}
+          AUDIT_KIND: ${{ inputs.audit_kind }}
           PYTHONPATH: tools/ibkr-trader/deploy
         run: |
           bash .github/scripts/private-run.sh python3 - <<'PY'
@@ -89,6 +95,109 @@ jobs:
               item['log_available'] = journal.returncode==0
           print(json.dumps(diagnostics,separators=(",",":")))
           '''
+          HISTORY = r"""
+          # This optional audit reads only existing account-bound settlement
+          # archives; it never opens a gateway, makes requests or writes files.
+          import json, os, pwd, re, gzip, sys, hashlib
+          from pathlib import Path
+          from collections import Counter
+          from bisect import bisect_left
+          from datetime import date
+          from decimal import Decimal
+          import xml.etree.ElementTree as ET
+          rad = pwd.getpwnam("rad-trader")
+          os.setgroups([])
+          os.setgid(rad.pw_gid)
+          os.setuid(rad.pw_uid)
+          base=Path("/var/lib/rad-trader")
+          sys.path.insert(0,"/opt/rad-trader/current")
+          from rad.history import load
+          def choose(entries):
+              entries=sorted(entries,key=lambda r:(r["date"],r.get("start",r["date"])))
+              ends=[r["date"] for r in entries];scores=[0];previous=[];take=[]
+              for i,r in enumerate(entries):
+                  start=r.get("start",r["date"]);prior=bisect_left(ends,start,0,i)
+                  score=scores[prior]+(date.fromisoformat(r["date"])-date.fromisoformat(start)).days+1
+                  previous.append(prior);take.append(score>scores[i]);scores.append(max(scores[i],score))
+              selected=[];i=len(entries)
+              while i:
+                  if take[i-1]:selected.append(entries[i-1]);i=previous[i-1]
+                  else:i-=1
+              return selected
+          def missing(points,entries):
+              return [p["date"] for p in points if not any(r.get("start",r["date"])<=p["date"]<=r["date"] for r in entries)]
+          results=[]
+          for cfgfile in sorted((base/"flex-accounts").glob("*.json"))[:64]:
+              if cfgfile.is_symlink() or cfgfile.stat().st_mode&0o077:continue
+              cfg=json.loads(cfgfile.read_text())
+              account=cfg.get("account","")
+              # User reported a LIVE read-only calculation issue. Never
+              # include paper credentials, identifiers, trades or raw reports.
+              if not re.fullmatch(r"U[0-9]+",account):continue
+              scope=hashlib.sha256(account.encode()).hexdigest()
+              ledger=base/"history"/(scope+".json")
+              if not ledger.is_file() or ledger.is_symlink():continue
+              data=load(ledger)
+              portfolio=data["portfolio"]
+              if not portfolio:continue
+              points=portfolio if data.get("inception") else portfolio[1:]
+              if data.get("account_opened"):points=[p for p in points if p["date"]>=data["account_opened"]]
+              ranking=data["ranking_days"]
+              selected=choose(ranking)
+              gaps=missing(points,selected)
+              fields=Counter()
+              totals=Counter()
+              for b in choose(data.get("pnl_bridge",[])):
+                  for k,v in b["components"].items():
+                      fields[k]+=1;totals[k]+=Decimal(v)
+              sums=Counter()
+              for r in selected:
+                  for row in r["rows"]:
+                      sums["fx_cash" if row["conid"].startswith("fx:") else "stocks"]+=Decimal(row["amount"])
+              principal=Decimal(portfolio[-1]["deposits"])
+              nav=Decimal(portfolio[-1]["value"])
+              summary={"confirmed_through":data.get("confirmed_through"),"inception":data.get("inception"),"nav_dates":len(points),"ranking_reports":len(ranking),"chosen_reports":len(selected),
+                       "missing_by_year":dict(Counter(d[:4] for d in gaps)),"covered_union_missing":len(missing(points,ranking)),
+                       "first_ranked":min((r.get("start",r["date"]) for r in ranking),default=None),"last_ranked":max((r["date"] for r in ranking),default=None),
+                       "ranking_status":cfg.get("ranking_status"),"ranking_error":cfg.get("ranking_error"),"ranking_cursor":cfg.get("ranking_cursor"),
+                       "confirmed_nav":str(nav),"net_deposits":str(principal),"net_pnl":str(nav-principal) if data.get("inception") else None,
+                       "stock_pnl":str(sums["stocks"]),"fx_cash_mtm":str(sums["fx_cash"]),
+                       "bridge_fields":dict(fields),"bridge_fees":str(totals["fees"]) if fields["fees"] else None,
+                       "bridge_fx_translation":str(totals["fx_translation"]) if fields["fx_translation"] else None}
+              # Bounded sample of oldest and newest stored XML reports, only
+              # the availability of required fields and fee-related categories.
+              archive=base/"history"/"reports"/scope
+              reports=sorted(archive.glob("*.xml.gz"),key=lambda p:p.stat().st_mtime)
+              sampled=Counter();categories=Counter()
+              for f in dict.fromkeys(reports[:20]+reports[-30:]):
+                  if f.is_symlink() or f.stat().st_mode&0o077:continue
+                  try:
+                      with gzip.open(f,"rb") as stream:raw=stream.read(4_000_001)
+                      if len(raw)>4_000_000 or b"<!DOCTYPE" in raw.upper() or b"<!ENTITY" in raw.upper():continue
+                      root=ET.fromstring(raw);sampled["files"]+=1
+                      for statement in root.findall("./FlexStatements/FlexStatement"):
+                          if statement.get("accountId")!=account:continue
+                          sampled["statements"]+=1
+                          section=statement.find("MTMPerformanceSummaryInBase")
+                          if section is not None:
+                              sampled["mtm_section"]+=1
+                              rows=section.findall("MTMPerformanceSummaryUnderlying")
+                              if any(r.get("assetCategory")=="STK" and r.get("total") is not None for r in rows):sampled["stock_rows"]+=1
+                              if any(r.get("assetCategory")=="CASH" and r.get("total") is not None for r in rows):sampled["fx_cash_rows"]+=1
+                          for row in statement.findall("./CashTransactions/CashTransaction"):
+                              typ=(row.get("type") or "").lower()
+                              if "fee" not in typ and "credit" not in typ:continue
+                              desc=(row.get("description") or "").lower()
+                              known=next((k for k in ("rebate","refund","market data","commission","interest","subscription","fee credit") if k in desc),"other fee detail")
+                              categories[known]+=1
+                  except (OSError,ValueError,ET.ParseError):sampled["unreadable"]+=1
+              summary.update(archive_total=len(reports),archive_sample=dict(sampled),fee_detail_categories=dict(categories))
+              results.append(summary)
+          print(json.dumps(results,separators=(",",":")))
+          """
+          kind=os.environ.get("AUDIT_KIND") or "strategies"
+          if kind not in {"strategies","history"}:raise ValueError("Unsupported diagnostic scope")
+          if kind=="history":REMOTE=HISTORY
           target, jump = private_target(os.environ["RAD_DEPLOY_HOST"], os.environ.get("RAD_DEPLOY_JUMP_HOST"))
           with tempfile.TemporaryDirectory() as folder:
               root = Path(folder)
