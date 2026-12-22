@@ -329,7 +329,7 @@ def run():
                 history.write_text(json.dumps(ranked_history))
                 with page.expect_response(lambda resp:resp.url.endswith('/api/history') and resp.status==200):
                     page.locator('#refresh').click()
-                expect(page.locator('#ranking-loss')).to_have_text('-330.00')
+                expect(page.locator('#ranking-loss')).to_have_text('−330.00')
                 expect(page.locator('#ranking-list .ranking-symbol')).to_have_text(['CCC','BBB','FX translation','Other fees'])
                 page.locator('[data-ranking-mode="gains"]').click()
                 expect(page.locator('#ranking-profit')).to_have_text('+457.00')
