@@ -673,6 +673,33 @@ class Tests(unittest.TestCase):
         self.assertEqual(result["incomeItems"],[])
         self.assertEqual(result,normalized_expenses(aa,data,YEAR))
 
+    def test_debit_card_positive_eftpos_is_refund_not_other_income(self):
+        # Different synthetic account providers and no enriched merchant name.
+        aa=[account("debit",type="CHECKING",connection={"name":"ANZ"}),
+            account("second",type="CHECKING",connection={"name":"Westpac"})]
+        def item(id_,amount,label,day,aid="debit",kind="EFTPOS",category=None,merchant=None):
+            kwargs={"date":day+"T12:00:00+12:00","description":label,"type":kind,"category":category}
+            if merchant:kwargs["merchant"]={"name":merchant}
+            return txn(id_,aid,amount,**kwargs)
+        data=[item("charge",-35.25,"Example market Card number: 1234 **** **** 5678","2025-02-02",merchant="Example Market"),
+              item("refund",35.25,"Example market","2025-02-03"),
+              item("partial",-100,"Example books Card number: 1234 **** **** 5678","2025-03-01"),
+              item("partialrefund",32,"Example books","2025-03-03"),
+              item("unmatched",50,"Other retail","2025-04-01"),
+              item("otherbank",14,"Sample shop","2025-04-01",aid="second"),
+              item("actualincome",72,"Example market","2025-04-02",kind="DIRECT CREDIT"),
+              item("salary",300,"Salary","2025-04-03",category={"name":"Salary"}),
+              item("rent",90,"Rent","2025-04-04",category={"name":"Rent"}),
+              item("anotherdebit",-20,"Sample shop","2025-04-01")]
+        r=normalized_expenses(aa,data,2025)
+        self.assertEqual(sorted(row["amount"] for row in r["incomeItems"]),[72,90,300])
+        self.assertEqual(sum(row["refund"] for row in r["items"]),4)
+        self.assertEqual(sum("已退款支出" in row["category"] for row in r["items"]),1)
+        spending=[row for row in r["items"] if "已剔除" not in row["category"]]
+        self.assertEqual(sorted(row["amount"] for row in spending),[20,68])
+        self.assertFalse(any(row["category"] in ("spend","unknown_out") and row["amount"]>0 for row in r["cashFlows"]))
+        self.assertEqual(r,normalized_expenses(aa,list(reversed(data)),2025))
+
     def test_pagination_full_and_repeat_cursor(self):
         class Fixture(Akahu):
             def __init__(self, repeat=False): self.calls=[]; self.repeat=repeat

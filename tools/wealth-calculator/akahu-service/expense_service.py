@@ -320,6 +320,13 @@ def merchant_key(value):
     return "".join(c for c in unicodedata.normalize("NFKC",safe_text(value)).casefold() if c.isalnum())
 
 
+def refund_merchant_key(value):
+    # Some debit card charges have a trailing masked card-number annotation
+    # that the same merchant's credit omits. Strip that annotation only.
+    value=re.sub(r"\s+card\s+number\s*:\s*[0-9xX*\s-]+$","",safe_text(value),flags=re.I)
+    return merchant_key(value)
+
+
 def card_merchant_refunds(records, accounts):
     """Recognise a card credit from a previously charged merchant, even if
     the bank does not use the word refund or the FX amount differs."""
@@ -333,6 +340,16 @@ def card_merchant_refunds(records, accounts):
                 charges.setdefault((row["account"],key),[]).append(row)
     refunds = {}
     for row in records:
+        # Positive EFTPOS is a card-terminal credit, not a bank deposit.
+        # This also covers debit-card refunds posted to ordinary bank accounts.
+        # Never reinterpret explicitly identified salary, rent or own transfers.
+        if (row["amount"]>0 and row["type"]=="EFTPOS" and
+                not (row["transfer"] or row["internal"] or row["broker"] or row["financing"]
+                     or row["loan_ledger"] or row.get("rent_rule") or row["targets"]
+                     or CARD_PAYMENT.search(row["description"])) and
+                cash_category(row)=="other_in"):
+            refunds[row["id"]]=(row["category"],row["group"])
+            continue
         if row["amount"] <= 0 or not is_credit_card(accounts[row["account"]]) or (
                 row["transfer"] or row["internal"] or row["broker"] or row["financing"] or
                 CARD_PAYMENT.search(row["description"])):
@@ -369,7 +386,7 @@ def reconcile_purchase_refunds(records, merchant_refunds):
     """
     def keys(row):
         return {k for value in (row["description"],row["merchant"])
-                if (k:=merchant_key(REFUND.sub("",value))) and len(k)>=5
+                if (k:=refund_merchant_key(REFUND.sub("",value))) and len(k)>=5
                 and k not in {"purchase","misc","credit","payment"}}
     charges={}
     for row in records:
