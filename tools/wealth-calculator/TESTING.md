@@ -120,7 +120,7 @@ The #cash view contains exactly two charts for the selected route and simulation
 Selected route regression: each A/B/C/D selection updates the solid line, dashed alternatives and keys across annual net-worth cards, long-term wealth, and cumulative investment tax; card deltas use the selected route's same-year net wealth. FI uses its own selected retirement route. Fixed A/B attribution and sensitivity comparisons retain their explicit analytical baselines.
 
 ### Actual expenses (Akahu, online-only)
-- Unit: `expense-model.test.mjs` verifies independently calculated net totals, refunded expenses, current-rate currency conversion, inflation adjustment, missing exchange rates and unknown dates.
+- Unit: `expense-model.test.mjs` verifies independently calculated net totals, refunded expenses, shared reference-rate currency conversion, nominal values without simulation inflation, missing exchange rates and unknown dates.
 - Component/integration: `python3 -m unittest discover -s tools/wealth-calculator/akahu-service -p 'test_*.py'` verifies merged accounts, source permissions/data status, Auckland calendar boundaries, duplicate and transfer handling, pagination, failure, and a real local HTTP service with no-store and same-origin enforcement.
 - E2E: `expense.browser.test.mjs` tests actual nav, category drill-down, changing calendar year/currency, failure handling, mobile layout, and no transaction persistence. Mock data is synthetic; actual Akahu API connectivity is a separate private deployment acceptance.
 - Only versioned public static code is packaged. The bank report itself, tokens and account identifiers never enter the tested release artifact or service-worker cache.
@@ -137,7 +137,7 @@ Synthetic SQLite tests verify restart persistence, bounded current-month retriev
 
 Browser regressions cover historical/current freshness, disclosure controls, responsive monthly chart and credit-card breakdown, keyboard interaction, filter/sort and shared Financial Freedom chart-card styling. Preserve accessible cash flow totals, route comparisons, and funding warnings.
 
-Actual cashflow isolation regressions verify nominal native amounts, independent reference FX/display currency, unchanged simulator settings and the private month-scoped loan ledger review without raw account identities.
+Actual cashflow isolation regressions verify nominal native amounts, shared global FX/display currency across all three tabs (including page reload and cross-window updates), unchanged simulation assumptions and CPI and the private month-scoped loan ledger review without raw account identities.
 
 Reconciliation regression: fictional revolving credit used as a transaction account, fixed repayment vs mirror, own savings round trips, mismatched bank drawdown label with contribution evidence, net settlement versus actual non-refinance payments, ATM/advance principal vs fee, masked-card payment mirrors, broker prefixes and merchant credit refunds. Month-scoped raw audit uses anonymous aliases on the private endpoint, not test fixtures with actual user data.
 

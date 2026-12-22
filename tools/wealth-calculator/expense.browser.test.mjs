@@ -11,7 +11,7 @@ const root=resolve("dist/wealth-calculator");
 const mime={".html":"text/html",".js":"text/javascript",".mjs":"text/javascript",".css":"text/css",".json":"application/json"};
 const launch={headless:true,...(browserType===chromium&&process.env.WEALTH_CHROMIUM_EXECUTABLE?{executablePath:process.env.WEALTH_CHROMIUM_EXECUTABLE,args:["--no-sandbox","--disable-dev-shm-usage"]}:{})};
 
-test("actual expense tab: real navigation, all-month and per-month drilldown, independent deterministic FX, private data not persisted", {timeout:60000},async()=>{
+test("actual expense tab: real navigation, all-month and per-month drilldown, shared display currency and reference FX, private data not persisted", {timeout:60000},async()=>{
  let requests=0,fail=false,forced=false;
  const server=createServer(async(req,res)=>{
   const url=new URL(req.url,"http://localhost");
@@ -53,7 +53,7 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, in
    window.fetch=(input,...args)=>{
     const url=typeof input==="string"?input:input instanceof URL?input.href:input.url;
     if(!String(url).startsWith("https://api.frankfurter.dev/"))return fetchOriginal(input,...args);
-    if(!location.pathname.endsWith("/expenses.html")||sessionStorage.getItem("expense-test-fx-offline")==="1")return Promise.reject(new TypeError("FX offline regression"));
+    sessionStorage.setItem("expense-test-fx-count",String(Number(sessionStorage.getItem("expense-test-fx-count")??0)+1));
     const rows=[["AUD",.8],["CNY",4],["USD",.5]].map(([quote,rate])=>({date:"2026-01-01",base:"NZD",quote,rate}));
     return Promise.resolve(new Response(JSON.stringify(rows),{status:200,headers:{"Content-Type":"application/json"}}));
    };
@@ -67,13 +67,19 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, in
   // Simulation fixture intentionally starts with USD and real purchasing-power display.
   assert.equal(await p.locator("#real").isChecked(),true);
   assert.equal(await p.locator("#currency").inputValue(),"USD");
-  const simulatorSettings=await p.evaluate(key=>localStorage.getItem(key),settingsKey);
+  await p.locator("#fxStatus").filter({hasText:"ECB 2026-01-01"}).waitFor();
+  const simulatorSettings=await p.evaluate(key=>JSON.parse(localStorage.getItem(key)),settingsKey);
   const fxKey="wealth-calculator:fx-reference-v1",simulatorFx=await p.evaluate(key=>localStorage.getItem(key),fxKey);
   await p.getByRole("link",{name:"现金流"}).click();
   await p.locator("#expenseReport").waitFor({state:"visible"});
   assert.equal(await p.locator("#expenseReal").count(),0);
-  assert.equal(await p.locator("#expenseCurrency").inputValue(),"NZD");
-  await p.locator("#fxStatus").filter({hasText:"ECB · 2026-01-01"}).waitFor();
+  assert.equal(await p.locator("#expenseCurrency").inputValue(),"USD");
+  await p.locator("#fxStatus").filter({hasText:"ECB 2026-01-01"}).waitFor();
+  await p.locator("#expenseAll").click();
+  assert.match(await p.locator("#expenseAnnual").innerText(),/USD\s+22\.50/);
+  assert.deepEqual((await p.locator(".flow-kpis strong").allTextContents()).map(value=>Number(value.replace(/[^0-9.]/g,""))),[575,172.5,402.5]);
+  assert.equal(await p.evaluate(()=>sessionStorage.getItem("expense-test-fx-count")),"1");
+  await p.locator("#expenseCurrency").selectOption("NZD");
   assert.equal(await p.locator('[data-fx-rate="AUD"]').innerText(),"0.80");
   await p.locator("#themeToggle").click();
   assert.match(await p.locator(".expense-nominal").innerText(),/不作通胀调整/);
@@ -154,7 +160,8 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, in
   assert.match(await p.locator("#expenseMonthTotal").textContent(),/20\.00/);
   assert.match(await p.locator(".expense-transaction").filter({hasText:"Mock shop"}).innerText(),/NZD 25\.00/);
   await p.locator("#expenseCurrency").selectOption("NZD");
-  assert.equal(await p.evaluate(key=>localStorage.getItem(key),settingsKey),simulatorSettings);
+  const afterCurrency=await p.evaluate(key=>JSON.parse(localStorage.getItem(key)),settingsKey);
+  assert.deepEqual(afterCurrency,{...simulatorSettings,views:{...simulatorSettings.views,currency:"NZD",fiCurrency:"NZD"}});
   assert.equal(await p.evaluate(key=>localStorage.getItem(key),fxKey),simulatorFx);
   assert.match(await p.locator("#expenseMonthTotal").textContent(),/25.00/);
   assert.match(await p.locator("#cardSpendTotal").innerText(),/1月.*25.00/);
@@ -176,18 +183,69 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, in
   fail=true;await p.locator("#expenseRefresh").click();
   await p.locator("#expenseStatus").filter({hasText:"暂不可用"}).waitFor();
   assert.equal(await p.locator("#expenseReport").isVisible(),false);assert.equal(forced,true);
+  // The setting changed in the cash-flow control must reach both simulated pages.
+  fail=false;
+  await p.locator("#expenseCurrency").selectOption("RMB");
   await p.locator('nav a[href="./index.html"]').click();await p.locator("#startup").waitFor({state:"hidden"});
-  assert.equal(await p.locator("#currency").inputValue(),"USD");
+  if(await animation.isVisible())await animation.click();
+  assert.equal(await p.locator("#currency").inputValue(),"RMB");
   assert.equal(await p.locator("#real").isChecked(),true);
-  await p.evaluate(()=>sessionStorage.setItem("expense-test-fx-offline","1"));fail=false;
-  await p.evaluate(()=>{location.hash="cash"});await p.waitForURL(u=>u.pathname.endsWith("/expenses.html"));
+  // Conversely the other tabs update the canonical setting, not an independent one.
+  await p.locator("#currency").selectOption("USD");
+  await p.getByRole("link",{name:"财务自由"}).click();
+  assert.equal(await p.locator("#fiCurrency").inputValue(),"USD");
+  assert.equal(await p.locator("#fiReal").isChecked(),true);
+  await p.locator("#fiCurrency").selectOption("AUD");
+  await p.getByRole("link",{name:"现金流"}).click();
   await p.locator("#expenseReport").waitFor({state:"visible"});
-  await p.locator("#fxStatus").filter({hasText:"参考汇率暂不可用"}).waitFor();
-  assert.equal(await p.locator("#expenseCurrency").inputValue(),"NZD");
+  assert.equal(await p.locator("#expenseCurrency").inputValue(),"AUD");
   await p.locator("#expenseAll").click();
-  assert.match(await p.locator("#expenseAnnual").innerText(),/45\.00/);
-  await p.locator("#expenseCurrency").selectOption("AUD");
-  assert.equal(await p.locator("#expenseAnnual").innerText(),"—");
-  assert.match(await p.locator("#expenseStatus").innerText(),/缺失汇率/);
+  assert.match(await p.locator("#expenseAnnual").innerText(),/AUD\s+36\.00/);
+  assert.match(await p.locator("#cardSpendTotal").innerText(),/36\.00/);
+  assert.deepEqual((await p.locator(".flow-kpis strong").allTextContents()).map(value=>Number(value.replace(/[^0-9.]/g,""))),[920,276,644]);
+  assert.equal(await p.evaluate(key=>localStorage.getItem(key),fxKey),simulatorFx);
+  // A new browser tab changing the setting updates the open expense tab in place.
+  const otherPage=await c.newPage();
+  await otherPage.goto("http://127.0.0.1:"+server.address().port+"/index.html");
+  await otherPage.locator("#startup").waitFor({state:"hidden"});
+  const otherAnimation=otherPage.locator(".pip-startup .pip-skip");
+  if(await otherAnimation.isVisible())await otherAnimation.click();
+  await otherPage.locator("#currency").selectOption("RMB");
+  await p.waitForFunction(()=>document.getElementById("expenseCurrency").value==="RMB");
+  assert.match(await p.locator("#expenseAnnual").innerText(),/CNY\s+180\.00/);
+  await otherPage.close();
+  await p.reload();
+  await p.locator("#expenseReport").waitFor({state:"visible"});
+  assert.equal(await p.locator("#expenseCurrency").inputValue(),"RMB");
+  await p.locator("#expenseAll").click();
+  assert.match(await p.locator("#expenseAnnual").innerText(),/180\.00/);
+  assert.equal(await p.evaluate(()=>sessionStorage.getItem("expense-test-fx-count")),"1");
+  const refreshedFx=JSON.parse(await p.evaluate(key=>localStorage.getItem(key),fxKey));
+  const previousFx=JSON.parse(simulatorFx);
+  for(const key of ["fx","rmbfx","usdfx"])assert.equal(refreshedFx[key],previousFx[key]);
+  assert.equal(refreshedFx.date,previousFx.date);
+  await p.goBack();
+  await p.waitForFunction(()=>document.getElementById("fiCurrency")?.value==="RMB");
+  assert.equal(await p.locator("#fiCurrency").inputValue(),"RMB");
+  await p.goForward();
+  await p.locator("#expenseReport").waitFor({state:"visible"});
+  assert.equal(await p.locator("#expenseCurrency").inputValue(),"RMB");
+
+  // With no stored rates and a failed FX fetch, preserve native records and do
+  // not invent cross-currency values. The report remains online-only.
+  const missing=await browser.newContext(process.env.WEALTH_MOBILE==="1"?iphone:{});
+  await missing.route("https://**/*",route=>route.abort());
+  await missing.addInitScript(()=>{const original=window.fetch.bind(window);window.fetch=(input,options)=>String(input).startsWith("https://")?Promise.reject(new Error("mock unavailable FX")):original(input,options);});
+  const missingPage=await missing.newPage();
+  await missingPage.goto("http://127.0.0.1:"+server.address().port+"/expenses.html");
+  await missingPage.locator("#expenseReport").waitFor({state:"visible"});
+  await missingPage.locator("#fxStatus").filter({hasText:"暂无完整汇率"}).waitFor();
+  assert.equal(await missingPage.locator("#expenseCurrency").inputValue(),"NZD");
+  await missingPage.locator("#expenseAll").click();
+  assert.match(await missingPage.locator("#expenseAnnual").innerText(),/45\.00/);
+  await missingPage.locator("#expenseCurrency").selectOption("AUD");
+  assert.equal(await missingPage.locator("#expenseAnnual").innerText(),"—");
+  assert.match(await missingPage.locator("#expenseStatus").innerText(),/缺失汇率/);
+  await missing.close();
  }finally{await browser.close();await new Promise(r=>server.close(r));}
 });

@@ -1,26 +1,30 @@
-import {nzToday,summarizeExpenses,summarizeIncomeDetails,filterExpenseDetails,summarizeCashFlows,summarizeCardSpend,isSpendingCategory,expenseFxEndpoint,parseExpenseFx,expenseRates} from "./expense-model.mjs";
+import {nzToday,summarizeExpenses,summarizeIncomeDetails,filterExpenseDetails,summarizeCashFlows,summarizeCardSpend,isSpendingCategory} from "./expense-model.mjs";
+import {connectFx} from "./fx.mjs";
+import {loadSettings,normalizeViews,storeSettings,storageKey} from "./parameters.mjs";
 import {arc,pie} from "./d3-charts.mjs";
 import {scrubPlot} from "./chart-interaction.mjs";
 
 const $=id=>document.getElementById(id),today=nzToday(),thisYear=Number(today.slice(0,4));
 const create=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==null)n.textContent=text;if(cls)n.className=cls;return n;};
+// Cash flow shares only the display currency and validated reference rates.
+// Bank records and the calendar-year/month selection never enter simulator settings.
 let currency="NZD",reference={},report=null,month=null,request=null,detailRows=[],incomeRows=null;
 const money=v=>new Intl.NumberFormat("zh-CN",{style:"currency",currency:currency==="RMB"?"CNY":currency,currencyDisplay:"code",minimumFractionDigits:2,maximumFractionDigits:2}).format(v);
 for(let y=thisYear;y>=thisYear-2;y--)$("expenseYear").append(new Option(String(y),String(y)));
-$("expenseCurrency").value=currency;
-$("expenseCurrency").addEventListener("change",e=>{currency=e.target.value;render();});
-// Only public market prices are fetched; no bank records or simulator parameters are sent.
-async function readReferenceFx(){
- const status=$("fxStatus"),fmt=new Intl.NumberFormat("en-NZ",{minimumFractionDigits:2,maximumFractionDigits:4});
- const paint=()=>{const rates=expenseRates(reference);for(const [code,rate] of Object.entries(rates))document.querySelector('[data-fx-rate="'+code+'"]').textContent=rate==null?"—":fmt.format(rate);};
- paint();status.textContent="正在读取参考汇率…";
- const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),6000);
- try{
-  const response=await fetch(expenseFxEndpoint,{signal:controller.signal,cache:"no-store",credentials:"omit",referrerPolicy:"no-referrer"});
-  if(!response.ok)throw Error("FX unavailable");
-  reference=parseExpenseFx(await response.json());paint();status.textContent="ECB · "+reference.date;render();
- }catch{status.textContent="参考汇率暂不可用；仍可查原币账单。";}finally{clearTimeout(timer);}
+function reloadDisplay(){
+ const settings=loadSettings();
+ currency=settings.views.currency;
+ reference=settings.parameters;
+ $("expenseCurrency").value=currency;
+ render();
 }
+$("expenseCurrency").addEventListener("change",e=>{
+ const settings=loadSettings();
+ settings.views=normalizeViews({currency:e.target.value},settings.parameters,settings.views);
+ storeSettings(settings);
+ reloadDisplay();
+});
+window.addEventListener("storage",e=>{if(e.key===storageKey||e.key===null)reloadDisplay();});
 // The theme is local to this page; it must not alter shared simulator preferences.
 let themeMode="system";const systemTheme=matchMedia("(prefers-color-scheme: dark)");
 function renderTheme(){
@@ -196,4 +200,4 @@ async function load(force=false){
  }catch(error){if(request===controller)$("expenseStatus").textContent=controller.signal.aborted?"读取超时，请重试。":error.message;}
  finally{clearTimeout(timer);if(request===controller){request=null;$("expenseRefresh").disabled=false;}}
 }
-readReferenceFx();load();
+reloadDisplay();connectFx(reloadDisplay);load();

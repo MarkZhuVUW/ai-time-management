@@ -348,8 +348,9 @@ export function parseFxQuote(rows,now=Date.now()){
  if(!Array.isArray(rows))throw Error("Invalid FX response");
  const rates={};
  for(const code of ["AUD","CNY","USD"]){
-   const row=rows.find(x=>x.base==="NZD"&&x.quote===code);
-   if(!row||!Number.isFinite(row.rate)||row.rate<=0)throw Error("Missing FX rate "+code);
+   const matches=rows.filter(x=>x?.base==="NZD"&&x?.quote===code);
+   const row=matches[0];
+   if(matches.length!==1||!row||!Number.isFinite(row.rate)||row.rate<=0)throw Error("Missing FX rate "+code);
    rates[code]=row;
  }
  if(new Set(Object.values(rates).map(x=>x.date)).size!==1)throw Error("Inconsistent quote dates");

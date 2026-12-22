@@ -7,9 +7,9 @@
 <main class="shell dashboard">
 <section class="panel fx-panel expense-display" aria-labelledby="fxHeading">
  <div class="section-heading"><h2 id="fxHeading">币种与汇率</h2><p id="fxStatus" class="muted fx-status" role="status">正在读取汇率…</p></div>
- <div class="shared-display controls"><label class="control">显示币种<select id="expenseCurrency"><option>NZD</option><option>AUD</option><option>RMB</option><option>USD</option></select></label><p class="muted expense-nominal">按银行实际入账金额显示，不作通胀调整。</p></div>
+ <div class="shared-display controls"><label class="control">全局币种<select id="expenseCurrency"><option>NZD</option><option>AUD</option><option>RMB</option><option>USD</option></select></label><p class="muted expense-nominal">与年度资产、财务自由同步；按银行实际入账金额显示，不作通胀调整。</p></div>
  <div class="fx-table-wrap"><table class="fx-table" aria-label="本币参考汇率"><caption id="fxBaseLabel">1 NZD 等于</caption><thead><tr><th scope="col">NZD</th><th scope="col">AUD</th><th scope="col">RMB</th><th scope="col">USD</th></tr></thead><tbody><tr><td data-fx-rate="NZD">—</td><td data-fx-rate="AUD">—</td><td data-fx-rate="RMB">—</td><td data-fx-rate="USD">—</td></tr></tbody></table></div>
- <p class="muted fx-note">仅跨币种使用当前参考汇率（非历史成交汇率）；原币金额与银行账单一致。</p>
+ <p class="muted fx-note">使用全局参考汇率（非历史成交汇率）；原币账单金额不变。</p>
 </section>
 <section class="panel expense-main" aria-labelledby="expenseHeading">
  <div class="section-heading expense-heading"><h2 id="expenseHeading">现金流</h2><div class="expense-actions"><label class="control" aria-label="年份"><select id="expenseYear" aria-label="年份"></select></label><button id="expenseRefresh" class="secondary" type="button" title="重新读取已授权账户及所选年份">刷新</button></div></div>

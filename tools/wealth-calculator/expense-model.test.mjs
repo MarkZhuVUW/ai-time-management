@@ -1,6 +1,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {summarizeExpenses,groupExpenses,parseExpenseFx,expenseRates} from "./site/expense-model.mjs";
+import {summarizeExpenses,groupExpenses} from "./site/expense-model.mjs";
+import {parseFxQuote} from "./site/parameters.mjs";
 const settings={fx:1.25,rmbfx:4,usdfx:.5,inflation:3};
 const source={year:2025,firstDate:"2025-03-01",items:[
  {date:"2025-03-01",category:"Food",merchant:"Mock shop",amount:50,currency:"NZD"},
@@ -17,14 +18,18 @@ test("actual year, FX, category net refunds and missing months reconcile",()=>{
   assert.equal(summarizeExpenses(source,settings,{currency:"NZD",real:true},today).total,81);
  assert.equal(summarizeExpenses(source,{...settings,inflation:25},{currency:"RMB",real:true},today).total,324);
 });
-test("cashflow accepts only coherent positive NZD market reference rates",()=>{
+test("cashflow uses the coherent, rounded global NZD FX reference",()=>{
  const rows=[["AUD",.81234],["USD",.51234],["CNY",4.01234]].map(([quote,rate])=>({date:"2025-03-01",base:"NZD",quote,rate}));
- const quote=parseExpenseFx(rows),rates=expenseRates(quote);
- assert.equal(quote.date,"2025-03-01");assert.ok(Math.abs(rates.AUD-.81234)<1e-12);
- assert.equal(rates.USD,.51234);assert.equal(rates.RMB,4.01234);assert.equal(rates.NZD,1);
- assert.throws(()=>parseExpenseFx(rows.slice(0,2)));assert.throws(()=>parseExpenseFx([...rows,rows[0]]));
- assert.throws(()=>parseExpenseFx([{...rows[0],rate:0},...rows.slice(1)]));
- assert.throws(()=>parseExpenseFx([{...rows[0],date:"2025-04-01"},...rows.slice(1)]));
+ const quote=parseFxQuote(rows,123);
+ assert.equal(quote.date,"2025-03-01");assert.equal(quote.fx,1.23);
+ assert.equal(quote.usdfx,.51);assert.equal(quote.rmbfx,4.01);
+ const actual=summarizeExpenses(source,quote,{currency:"USD"},today);
+ // NZD 40 + AUD 20 × 1.23 + USD 8; convert once, keep the source rows.
+ assert.ok(Math.abs(actual.total-((40+20*1.23)*.51+8))<1e-12);
+ assert.deepEqual(actual.rows.map(r=>[r.amount,r.currency]),source.items.map(r=>[r.amount,r.currency]));
+ assert.throws(()=>parseFxQuote(rows.slice(0,2)));assert.throws(()=>parseFxQuote([...rows,rows[0]]));
+ assert.throws(()=>parseFxQuote([{...rows[0],rate:0},...rows.slice(1)]));
+ assert.throws(()=>parseFxQuote([{...rows[0],date:"2025-04-01"},...rows.slice(1)]));
 });
 test("actual native transactions never use FX or simulated inflation, including CNY/RMB aliases",()=>{
  const items=[

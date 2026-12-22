@@ -4,23 +4,6 @@ export const nzToday=()=>{
  return p.year+"-"+p.month+"-"+p.day;
 };
 const rates=p=>({NZD:1,AUD:Number.isFinite(p.fx)&&p.fx>0?1/p.fx:null,RMB:Number.isFinite(p.rmbfx)&&p.rmbfx>0?p.rmbfx:null,USD:Number.isFinite(p.usdfx)&&p.usdfx>0?p.usdfx:null});
-// Independent NZD market reference; never import or update simulator settings.
-export const expenseFxEndpoint="https://api.frankfurter.dev/v2/rates?base=NZD&quotes=AUD,CNY,USD&providers=ecb";
-export const expenseRates=rates;
-export function parseExpenseFx(rows){
- if(!Array.isArray(rows))throw Error("Invalid FX response");
- const quotes={};
- for(const currency of ["AUD","CNY","USD"]){
-  const matching=rows.filter(x=>x?.base==="NZD"&&x?.quote===currency);
-  if(matching.length!==1||!Number.isFinite(matching[0].rate)||matching[0].rate<=0)throw Error("Invalid FX rate");
-  quotes[currency]=matching[0];
- }
- const date=quotes.AUD.date;
- if(typeof date!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(date)||!Number.isFinite(Date.parse(date))||Object.values(quotes).some(q=>q.date!==date))throw Error("Invalid FX date");
- const fx=1/quotes.AUD.rate;
- if(!Number.isFinite(fx)||fx<=0)throw Error("Invalid FX reciprocal");
- return {date,fx,rmbfx:quotes.CNY.rate,usdfx:quotes.USD.rate};
-}
 const isExcluded=row=>String(row.category??"").includes("已剔除");
 export const isSpendingCategory=category=>category!=="投资"&&!String(category??"").includes("已剔除");
 // Actual bills are posted nominal amounts, independent of projected purchasing power.
