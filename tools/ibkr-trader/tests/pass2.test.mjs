@@ -80,20 +80,21 @@ test('TWR withdrawal, invalid capital restart, empty series',()=>{
   assert.ok(Math.abs(broken.percent-10)<1e-9);
 });
 
-test('Daily P&L prefers IBKR verbatim, stale IBKR never alternates to estimate',()=>{
-  const now=1767225600;
-  const account={nav_nzd:'1100',daily_pnl_nzd:'100',daily_pnl_timestamp:now-10,timestamp:now};
-  const fig=dailyPnlFigure(account,[],null,now);
-  assert.equal(fig.amount,100);assert.equal(fig.source,'IBKR');assert.equal(fig.stale,false);
-  assert.equal(fig.percent,null); // Missing principal is not prior NAV.
-  const points=[{date:"2026-01-01",value:"1000",deposits:"500"}];
-  assert.equal(dailyPnlFigure(account,points,"2026-01-01",now,true).percent,20);
-  assert.equal(dailyPnlFigure(account,points,"2026-01-01",now,false).percent,null);
-  assert.equal(dailyPnlFigure(account,points,"2025-12-31",now,true).percent,null);
-  assert.equal(dailyPnlFigure(account,[{...points[0],deposits:"0"}],"2026-01-01",now,true).percent,null);
-  const stale=dailyPnlFigure({...account,daily_pnl_timestamp:now-3600},[],null,now);
-  assert.equal(stale.source,'IBKR');assert.equal(stale.stale,true);assert.equal(stale.amount,100);
-  assert.equal(dailyPnlFigure({nav_nzd:'1100',timestamp:now},[],null,now),null);
+test('Daily P&L uses the same NAV movement as Calendar even when IBKR reports the opposite sign',()=>{
+  const account={nav_nzd:'1090',daily_pnl_nzd:'100',daily_pnl_timestamp:1767373200,nav_timestamp:Date.parse('2026-01-02T17:00:00Z')/1000};
+  const points=[{date:'2026-01-01',value:'1100',deposits:'500'}];
+  assert.equal(dailyPnlFigure(account,[],null,true),null);
+  const fig=dailyPnlFigure(account,points,'2026-01-01',true);
+  assert.equal(fig.amount,-10);assert.equal(fig.percent,-2);assert.equal(fig.provisional,true);
+  assert.equal(dailyPnlFigure(account,points,'2026-01-01',false).percent,null);
+  assert.equal(dailyPnlFigure(account,points,'2025-12-31',true),null);
+  assert.equal(dailyPnlFigure(account,[{...points[0],deposits:'0'}],'2026-01-01',true).percent,null);
+  // Statement supersedes intraday estimate; external deposit is not gain.
+  const confirmed=[...points,{date:'2026-01-02',value:'1190',deposits:'600'}];
+  const settled=dailyPnlFigure(account,confirmed,'2026-01-02',true);
+  assert.equal(settled.amount,-10);assert.equal(settled.percent,-10/600*100);
+  assert.equal(settled.provisional,false);
+  assert.equal(dailyPnlFigure({nav_nzd:'1090',timestamp:account.nav_timestamp},[],null,true),null);
 });
 
 test('TWR curve endpoints match headline TWR',()=>{

@@ -105,7 +105,9 @@ def run():
                 expect(page.locator('#daily-pnl-return')).to_be_visible()
 
                 # Headline uses verified net deposits, not total account NAV.
-                principal_history={**history_fixture(),'inception':True,'confirmed_through':'2026-03-01'}
+                principal_history={**history_fixture(),'inception':True,'confirmed_through':'2026-03-01',
+                    'portfolio':[{'date':'2026-02-28','value':'4000','deposits':'2000'},
+                                 {'date':'2026-03-01','value':'4100','deposits':'2000'}]}
                 history.write_text(json.dumps(principal_history))
                 def principal_dashboard(route):
                     response=route.fetch()
@@ -113,13 +115,15 @@ def run():
                     payload=response.json()
                     payload['daily_pnl_nzd']='100'
                     payload['daily_pnl_timestamp']=__import__('time').time()
+                    payload['nav_timestamp']=__import__('datetime').datetime.fromisoformat('2026-03-02T17:00:00+00:00').timestamp()
                     route.fulfill(response=response,json=payload)
                 page.route('**/api/dashboard',principal_dashboard)
                 try:
                     with page.expect_response(lambda resp:resp.url.endswith('/api/history') and resp.status==200):
                         page.locator('#refresh').click()
-                    expect(page.locator('#daily-pnl-amount')).to_have_text('NZ$ +100.00')
-                    expect(page.locator('#daily-pnl-return')).to_have_text('+5.00%')
+                    expect(page.locator('#daily-pnl-amount')).to_have_text('NZ$ −100.00')
+                    expect(page.locator('#daily-pnl-return')).to_have_text('−5.00%')
+                    expect(page.locator('#daily-pnl-detail')).to_contain_text('Intraday estimate')
                     expect(page.locator('#daily-pnl-detail')).to_contain_text('confirmed net deposits')
                 finally:
                     page.unroute('**/api/dashboard',principal_dashboard)

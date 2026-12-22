@@ -463,26 +463,17 @@ export function accountDailyPnl(points, nav, day, confirmedThrough) {
   }catch{return null;}
 }
 
-/** Daily P&L figure with one authoritative source: IBKR's account
- * Daily P&L verbatim when reported; the NAV-difference estimate only as
- * a labelled fallback. Once IBKR has reported, a stale IBKR value is
- * shown marked stale rather than alternating back to the estimate. */
-export function dailyPnlFigure(account,points,confirmedThrough,now=Date.now()/1000,inception=false){
-  // Lifetime net external contributions, not prior NAV or market value.
-  // A partial ledger cannot establish lifetime principal.
+/** The homepage uses the same cash-adjusted NZD NAV interval as
+ * Calendar and the portfolio curve. The broker's separate Daily P&L
+ * field can use a different reset time or exclude currency movements.
+ * Do not substitute that amount when the comparable interval is missing.
+ */
+export function dailyPnlFigure(account,points,confirmedThrough,inception=false){
   const last=points?.at(-1);
   const deposits=inception&&last&&!last.provisional&&confirmedThrough>=last.date&&last.deposits!=null?Number(last.deposits):NaN;
-  const capitalReturn=amount=>Number.isFinite(deposits)&&deposits>0?amount/deposits*100:null;
-  const raw=account?.daily_pnl_nzd;
-  if(raw!=null&&raw!==''&&Number.isFinite(Number(raw))){
-    const amount=Number(raw);
-    const stamp=Number(account?.daily_pnl_timestamp);
-    return {amount,percent:capitalReturn(amount),source:'IBKR',
-      stale:!(Number.isFinite(stamp)&&stamp>0&&now-stamp<=180),provisional:false};
-  }
   const valuation=accountValuation(account);
   const estimate=accountDailyPnl(points,valuation.nav,valuation.date,confirmedThrough);
-  return estimate?{...estimate,percent:capitalReturn(estimate.amount),source:'estimate',stale:false}:null;
+  return estimate?{...estimate,percent:Number.isFinite(deposits)&&deposits>0?estimate.amount/deposits*100:null}:null;
 }
 /** Open-position price return in its trading currency, excluding historical FX,
  * dividends and realized trades. Current FX is not a historical cost basis. */

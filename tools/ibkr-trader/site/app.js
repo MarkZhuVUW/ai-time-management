@@ -306,7 +306,7 @@ async function api(url,body,timeout=30000){
   finally{clearTimeout(timer);activeReads.delete(controller);}
 }
 function renderDailyPnl(){
-  const daily=dailyPnlFigure(account,history.portfolio,history.confirmed_through,Date.now()/1000,history.inception===true);
+  const daily=dailyPnlFigure(account,history.portfolio,history.confirmed_through,history.inception===true);
   const amount=$('daily-pnl-amount'),percent=$('daily-pnl-return'),detail=$('daily-pnl-detail');
   const dailyLabel=daily?.multiDay?'Period P&L':'Daily P&L';
   const heading=document.querySelector('.daily-pnl-label');
@@ -316,8 +316,7 @@ function renderDailyPnl(){
   const a=daily?'NZ$ '+pnlMoney(daily.amount):'—',p=pnlPercent(daily?.percent);
   if(amount.textContent!==a)amount.textContent=a;if(percent.textContent!==p)percent.textContent=p;
   const label=!daily?(account?'Daily P&L unavailable':'Waiting for account data')
-    :daily.source==='IBKR'?'IBKR Daily P&L'+(daily.stale?' · Last reported':'')
-    :'Estimate · Since '+daily.start+' close (ET)'+(daily.cashFlowsPending?' · Cash flows pending':' · Confirmed '+daily.end);
+    :'NAV P&L · Since '+daily.start+' close (ET)'+(daily.cashFlowsPending?' · Intraday estimate, cash flows pending':' · Confirmed '+daily.end);
   const basis=daily?(daily.percent==null?' · Lifetime net deposits unavailable':' · Return on confirmed net deposits'):'';
   if(detail.textContent!==label+basis)detail.textContent=label+basis;
 }

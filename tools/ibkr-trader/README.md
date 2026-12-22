@@ -58,7 +58,7 @@ limit would be exceeded.
   until a covering report arrives. Do not infer closed-position P&L or missing
   cash flows. Recent statements have priority; NAV and security MTM backfill
   alternate and preserve [Flex request pacing](https://www.interactivebrokers.com/docs/web-api/flex-web-service/using-flex-web-service/generate-the-report).
-- The headline shows NZD investment P&L and cash-adjusted capital return; since inception this is profit divided by verified lifetime net deposits. The daily P&L percentage also uses verified lifetime net deposits, not prior NAV; unavailable principal leaves the percentage blank.
+- The headline shows NZD investment P&L and cash-adjusted capital return; since inception this is profit divided by verified lifetime net deposits. Daily P&L uses the same cash-adjusted NZD NAV movement as Calendar, rather than the broker's separate Daily P&L field. Its percentage uses verified lifetime net deposits, not prior NAV; unavailable principal leaves the percentage blank.
   The return chart and comparisons prefer broker-reported Change in NAV TWR for matching intervals and otherwise use [IBKR's daily time-weighted return (TWR) formula](https://www.interactivebrokers.com/support/faq/content/time-weighted-rate-return-different-28219741):
   geometrically link daily ending NAV / (opening NAV + external flows).
   Compare with published index levels converted to NZD, both anchored to the
