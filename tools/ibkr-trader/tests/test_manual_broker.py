@@ -130,6 +130,39 @@ class ManualBrokerTests(unittest.TestCase):
         self.assertEqual(manual_currency_cash({("SettledCashByDate","NZD"):"malformed"},"NZD","500",now,True),(0,"unverified"))
         self.assertEqual(manual_currency_cash({},"NZD","-10",now,True),(-10,"paper_cash_balance"))
 
+    def test_live_cash_fallback_requires_independent_selected_account_settlement(self):
+        reader,session,client=make_reader("U123",manual_enabled=True)
+        session.values.pop(("SettledCash","USD"))
+        session.values[("GrossPositionValue","NZD")]="200"
+        client.account_values=session.values.copy()
+        session.positions_downloaded_at=reader.clock()
+        def request(req,account,model,ledger):
+            self.assertEqual(account,"U123");self.assertTrue(ledger)
+            for key,value in (("CashBalance","4000"),("SettledCash","3000"),("ExchangeRate","2")):
+                session.accountUpdateMulti(req,account,"",key,value,"USD")
+            session.accountUpdateMultiEnd(req)
+        client.reqAccountUpdatesMulti=Mock(side_effect=request)
+        client.cancelAccountUpdatesMulti=Mock()
+        snapshot=reader.manual_snapshot()
+        self.assertEqual(snapshot["cash"]["USD"]["settled"],"3000")
+        self.assertEqual(snapshot["cash"]["USD"]["balance"],"4000")
+        self.assertEqual(snapshot["cash"]["USD"]["settled_source"],"broker_account_currency_ledger")
+        client.cancelAccountUpdatesMulti.assert_called_once()
+        def wrong(req,account,model,ledger):
+            session.accountUpdateMulti(req,"U987","","SettledCash","9000","USD")
+        client.reqAccountUpdatesMulti.side_effect=wrong
+        snapshot=reader.manual_snapshot()
+        self.assertEqual(snapshot["cash"]["USD"]["settled"],"0")
+        self.assertEqual(snapshot["cash"]["USD"]["settled_source"],"unverified")
+        def missing(req,account,model,ledger):
+            session.accountUpdateMulti(req,account,"","CashBalance","9000","USD")
+            session.accountUpdateMultiEnd(req)
+        client.reqAccountUpdatesMulti.side_effect=missing
+        snapshot=reader.manual_snapshot()
+        self.assertEqual(snapshot["cash"]["USD"]["settled"],"0")
+        self.assertEqual(snapshot["cash"]["USD"]["settled_source"],"unverified")
+        self.assertEqual(client.placed,[])
+
     def test_manual_snapshot_requires_complete_gross_and_settlement_data(self):
         reader,session,client=make_reader(manual_enabled=True)
         session.values[("GrossPositionValue","NZD")]="200"

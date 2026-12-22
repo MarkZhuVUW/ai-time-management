@@ -266,7 +266,7 @@ def account_leverage(summary, values, nav):
 
 
 CALLBACKS = ("nextValidId", "managedAccounts", "connectionClosed", "error", "accountSummary",
-             "accountSummaryEnd", "updateAccountValue", "updatePortfolio", "accountDownloadEnd",
+             "accountSummaryEnd", "accountUpdateMulti", "accountUpdateMultiEnd", "updateAccountValue", "updatePortfolio", "accountDownloadEnd",
              "marketDataType", "tickPrice", "tickString", "currentTime", "pnlSingle", "pnl", "historicalData", "historicalDataEnd",
              "openOrder", "openOrderEnd", "orderStatus", "completedOrder", "completedOrdersEnd",
              "execDetails", "execDetailsEnd", "commissionAndFeesReport",
@@ -325,6 +325,7 @@ class Session:
         self.order_window_error = None
         self.contract_requests = {}
         self.manual_previews = {}
+        self.currency_ledger_requests = {}
         self.preview_order_ids = set()
         self.execution_requests = {}
         self.commissions = {}
@@ -393,7 +394,7 @@ class Session:
                 self.pnl_requests[req_id].pop("received", None)
             if req_id in self.history_requests and code in (162,165,166,200,354,366,420,10167,10168,10197):
                 self.history_requests.pop(req_id, None)
-            for requests in (self.contract_requests, self.execution_requests, self.manual_previews):
+            for requests in (self.contract_requests, self.execution_requests, self.manual_previews, self.currency_ledger_requests):
                 if req_id in requests:
                     requests[req_id]["error"] = ("gateway_api_read_only"
                         if requests is self.manual_previews and code==321 and re.search(r"read[\s-]*only",str(text),re.I)
@@ -414,6 +415,28 @@ class Session:
         if req_id == self.summary_id:
             self.summary_end.set()
             event('account_summary_end',summary_count=len(self.summary))
+
+    def accountUpdateMulti(self,req_id,account,model,key,value,currency):
+        with self.mutex:
+            request=self.currency_ledger_requests.get(req_id)
+            if request is None:return
+            if account!=request["account"] or model:
+                request["error"]="identity_mismatch"
+                request["event"].set()
+                return
+            if re.fullmatch(r"[A-Z]{3}",currency or "") and currency!="BASE":
+                key=key.removeprefix("$LEDGER-")
+                if key in {"CashBalance","TotalCashBalance","SettledCash","SettledCashByDate","ExchangeRate"}:
+                    pair=(key,currency)
+                    if pair in request["rows"] and request["rows"][pair]!=value:
+                        request["error"]="conflicting_ledger"
+                        request["event"].set()
+                    else:request["rows"][pair]=value
+
+    def accountUpdateMultiEnd(self,req_id):
+        with self.mutex:
+            request=self.currency_ledger_requests.get(req_id)
+            if request is not None:request["event"].set()
 
     def updateAccountValue(self, key, value, currency, account):
         if account == self.selected:
@@ -1712,6 +1735,36 @@ class TWSReader:
             self._require_manual()
             return self._cash_order_snapshot(force_orders=True)
 
+    def _verified_live_currency_ledger(self):
+        """Read the selected Live account's per-currency ledger; no writes.
+
+        Some Gateway account-window streams omit settled cash. Never assume
+        ordinary cash equals settled cash; accept only independently verified
+        native-currency settlement from the documented account-specific API.
+        """
+        self._require_manual()
+        if self.paper or self.history_identity()!=self.account:
+            raise Rejected("Live currency ledger identity not verified")
+        session=self.session
+        if not callable(getattr(session.client,"reqAccountUpdatesMulti",None)):
+            return {}
+        req_id=session.quote_sequence;session.quote_sequence+=1
+        request={"account":self.account,"rows":{},"error":None,"event":threading.Event()}
+        with session.mutex:session.currency_ledger_requests[req_id]=request
+        try:
+            session.client.reqAccountUpdatesMulti(req_id,self.account,"",True)
+            self._wait_event(request["event"])
+            if request["error"] or self.history_identity()!=self.account:
+                raise failure("manual_currency_ledger_unverified","Live currency ledger could not be verified")
+            return dict(request["rows"])
+        except Rejected:
+            event("manual_preview_check",stage="live_currency_ledger",outcome="unavailable")
+            return {}
+        finally:
+            try:session.client.cancelAccountUpdatesMulti(req_id)
+            except Exception:pass
+            with session.mutex:session.currency_ledger_requests.pop(req_id,None)
+
     def _cash_order_snapshot(self, force_orders=False):
         with self.lock:
             self.ready()
@@ -1761,8 +1814,26 @@ class TWSReader:
                         "settled_source":source,
                         "fx_nzd": str(positive(fx)) if fx is not None else None,
                     }
+            if force_orders and not self.paper and ("USD" not in cash or
+                    any(row.get("settled_source")=="unverified" for row in cash.values())):
+                extra=self._verified_live_currency_ledger()
+                for ccy in {ccy for _,ccy in extra}:
+                    verified=settled_currency_cash(extra,ccy,self.clock())
+                    balance=extra.get(("CashBalance",ccy),extra.get(("TotalCashBalance",ccy)))
+                    if verified is None or balance is None:continue
+                    old=cash.get(ccy,{})
+                    value=number(balance)
+                    if "balance" in old:value=min(value,number(old["balance"]))
+                    if old.get("settled_source")=="broker_settled":
+                        verified=min(verified,number(old["settled"]))
+                    fx="1" if ccy=="NZD" else extra.get(("ExchangeRate",ccy),old.get("fx_nzd"))
+                    if fx is not None and old.get("fx_nzd") is not None:
+                        fx=max(positive(fx),positive(old["fx_nzd"]))
+                    cash[ccy]={"balance":str(value),"settled":str(verified),
+                               "settled_source":"broker_account_currency_ledger",
+                               "fx_nzd":str(positive(fx)) if fx is not None else None}
             if not cash:
-                raise failure("account_download_timeout", "账户现金数据未完整返回，策略订单已阻止")
+                raise failure("account_download_timeout", "账户现金数据未完整返回，交易已阻止")
             orders = self.orders(force=True) if force_orders else self.orders()
             # A slow order download must not re-date the earlier cash and
             # positions snapshot. Resume and risk checks require freshness.
@@ -1985,7 +2056,7 @@ class TWSReader:
                 with session.mutex:session.manual_previews.pop(order_id,None)
             state=request["state"]
             if request["error"]=="gateway_api_read_only":
-                raise failure("gateway_api_read_only","Paper Gateway API is read-only")
+                raise failure("gateway_api_read_only","IBKR Gateway API is read-only; enable manual trading in official Gateway API settings")
             if request["error"] == "identity_mismatch":
                 raise failure("manual_preview_identity", "IBKR preview identity did not match")
             if request["error"] or state is None:
