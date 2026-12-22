@@ -34,9 +34,11 @@ from rad.tenant import ResidentPool, provision_slot, port_closed
 from rad.tws import TWSReader, settled_currency_cash
 
 # A bounded paper simulation only, not an investment recommendation.
-SYMBOL = "F"
-MAX_TEST_LIMIT = Decimal("14")
-MIN_TEST_LIMIT = Decimal("11.5")
+# Candidate quotes were checked for this acceptance window; only the
+# selected symbol may ever be submitted, and at most three one-share orders.
+CANDIDATES = {"SGOV":("100.00","100.40","100.20","99","102"),
+              "SOFI":("12.80","13.15","12.80","12","14"),
+              "F":("12.40","12.70","12.30","11.5","14")}
 ORIGINAL_SUBMIT = TWSReader.manual_submit
 ORIGINAL_CANCEL = TWSReader.manual_cancel
 
@@ -53,13 +55,13 @@ def verify_paper(reader):
           "Paper account isolation guard failed")
 
 
-def verify_ticket(order, info):
-    check(order["symbol"] == info["symbol"] == SYMBOL
+def verify_ticket(order, info, symbol):
+    check(symbol in CANDIDATES and order["symbol"] == info["symbol"] == symbol
           and info["currency"] == "USD" and order["quantity"] == 1
           and order["side"] in {"BUY", "SELL"} and order["tif"] == "DAY",
           "Test order outside reviewed one-share scope")
     if order["type"] == "LMT":
-        check(MIN_TEST_LIMIT <= Decimal(order["price"]) <= MAX_TEST_LIMIT,
+        check(Decimal(CANDIDATES[symbol][3]) <= Decimal(order["price"]) <= Decimal(CANDIDATES[symbol][4]),
               "Paper test limit outside bound")
     else:
         check(order["side"] == "SELL" and order["type"] == "MKT"
@@ -71,10 +73,11 @@ class Scope:
     def __init__(self):
         self.refs = set()
         self.reader = None
+        self.symbol = None
 
     def submit(self, reader, order, info, reference):
         verify_paper(reader)
-        verify_ticket(order, info)
+        verify_ticket(order, info, self.symbol)
         check(re.fullmatch(r"rad-manual-[a-f0-9]{32}", reference)
               and reference not in self.refs and len(self.refs) < 3,
               "Duplicate or excessive simulated submit")
@@ -326,8 +329,9 @@ def run_browser(origin, owner, credentials, runtime, targets, scope):
         report("paper_account_verified")
         baseline_recent=context.request.get(origin+"/api/trade-history/recent",timeout=30000).json()
         check(baseline_recent.get("paper") is True,"No verified Paper execution history")
+        symbol=None
         baseline=lambda side:sum(1 for row in baseline_recent.get("rows",[])
-                                  if row["symbol"]==SYMBOL and row["side"]==side)
+                                  if row["symbol"]==symbol and row["side"]==side)
         page.locator('[data-page="trade"]').click()
         if os.environ.get("RAD_PAPER_PREPARE_USD")=="true":
             # Non-executing WhatIf also performs the existing Paper-only native
@@ -338,8 +342,8 @@ def run_browser(origin, owner, credentials, runtime, targets, scope):
         session=market_session()
         report("test_session",session=session)
 
-        def ticket(side, price, kind="LMT"):
-            page.locator("#trade-symbol").fill(SYMBOL)
+        def preview_ticket(ticker,side,price,kind="LMT"):
+            page.locator("#trade-symbol").fill(ticker)
             page.locator("#trade-side").select_option(side)
             page.locator("#trade-quantity").fill("1")
             page.locator("#trade-type").select_option(kind)
@@ -348,16 +352,33 @@ def run_browser(origin, owner, credentials, runtime, targets, scope):
                 page.locator("#trade-session").select_option(session)
             with page.expect_response(lambda x:x.url.endswith("/api/manual-order/preview"),timeout=90000) as response:
                 page.locator("#trade-preview").click()
-            check(response.value.ok,"Paper preview refused")
-            result=response.value.json()
-            check(result.get("paper") is True,"Paper preview lost its mode")
-            if not result.get("allowed"):
-                report("preview_blocked",blockers=blocked_categories(result),
-                       would_use_leverage=result.get("would_use_leverage"))
-                raise RuntimeError("No approved no-leverage Paper ticket")
-            check(result.get("would_use_leverage") is False and result.get("fee_currency"),
+            data=response.value.json()
+            if not response.value.ok:
+                report("candidate_preview_unavailable",ticker=ticker,code=data.get("code") if
+                       re.fullmatch(r"manual_[a-z_]+",str(data.get("code",""))) else "broker_unavailable")
+                return None
+            check(data.get("paper") is True,"Paper preview lost its mode")
+            if not data.get("allowed"):
+                report("preview_blocked",ticker=ticker,blockers=blocked_categories(data),
+                       would_use_leverage=data.get("would_use_leverage"))
+                return None
+            check(data.get("would_use_leverage") is False and data.get("fee_currency"),
                   "Unverified no-leverage and commission preview")
             expect(page.locator("#trade-submit")).to_be_enabled()
+            return data
+
+        # Non-executing candidate previews are bounded. Never retry a submit;
+        # select a ticker only if both realistic Limit previews are valid.
+        for candidate,(cancel_price,buy_price,sell_price,_,_) in CANDIDATES.items():
+            if preview_ticket(candidate,"BUY",cancel_price) and preview_ticket(candidate,"BUY",buy_price):
+                symbol=candidate;scope.symbol=candidate
+                report("eligible_candidate",ticker=symbol)
+                break
+        check(symbol is not None,"No verified no-leverage simulated test ticket")
+        cancel_price,buy_price,sell_price,_,_=CANDIDATES[symbol]
+
+        def ticket(side,price,kind="LMT"):
+            check(preview_ticket(symbol,side,price,kind) is not None,"Paper ticket not approved")
             old=set(scope.refs)
             page.once("dialog",lambda dlg:dlg.accept() if "PAPER SIMULATION" in dlg.message else dlg.dismiss())
             with page.expect_response(lambda x:x.url.endswith("/api/manual-order/submit"),timeout=90000) as response:
@@ -383,11 +404,11 @@ def run_browser(origin, owner, credentials, runtime, targets, scope):
             raise RuntimeError("Expected Paper order status not observed")
 
         stage("paper_simulated_cancel")
-        pending=ticket("BUY","12.40")
+        pending=ticket("BUY",cancel_price)
         row=wait_status(pending,{"PreSubmitted","Submitted","Filled"},15)
         check(row["status"]!="Filled","Nonmarketable cancellation fixture unexpectedly filled")
         page.locator("#trade-refresh").click()
-        cancel=page.locator(".manual-order-row").filter(has_text=SYMBOL).get_by_role("button",name="Cancel")
+        cancel=page.locator(".manual-order-row").filter(has_text=symbol).get_by_role("button",name="Cancel")
         expect(cancel).to_have_count(1,timeout=15000)
         page.once("dialog",lambda dlg:dlg.accept() if "Cancel Paper order" in dlg.message else dlg.dismiss())
         with page.expect_response(lambda x:x.url.endswith("/api/manual-order/cancel"),timeout=90000) as response:
@@ -397,7 +418,7 @@ def run_browser(origin, owner, credentials, runtime, targets, scope):
         report("cancel_confirmed")
 
         stage("paper_simulated_buy")
-        bought=ticket("BUY","12.70")
+        bought=ticket("BUY",buy_price)
         wait_status(bought,{"Filled"},55)
         report("buy_fill_confirmed")
         stage("paper_recent_fill")
@@ -405,29 +426,29 @@ def run_browser(origin, owner, credentials, runtime, targets, scope):
         while time.monotonic()<deadline:
             history=context.request.get(origin+"/api/trade-history/recent",timeout=30000).json()
             if history.get("paper") is True and sum(1 for r in history.get("rows",[])
-                if r["symbol"]==SYMBOL and r["side"]=="BUY")>baseline("BUY"):
+                if r["symbol"]==symbol and r["side"]=="BUY")>baseline("BUY"):
                 report("buy_execution_history_confirmed")
                 break
             time.sleep(1)
         else:raise RuntimeError("Paper fill missing from recent history")
         # Sell only the one newly filled share, never use an existing holding.
         stage("paper_simulated_sell")
-        sold=ticket("SELL","12.30",kind="MKT" if session=="REGULAR" else "LMT")
+        sold=ticket("SELL",sell_price,kind="MKT" if session=="REGULAR" else "LMT")
         wait_status(sold,{"Filled"},55)
         report("sell_fill_confirmed")
         deadline=time.monotonic()+25
         while time.monotonic()<deadline:
             history=context.request.get(origin+"/api/trade-history/recent",timeout=30000).json()
             if history.get("paper") is True and sum(1 for r in history.get("rows",[])
-                if r["symbol"]==SYMBOL and r["side"]=="SELL")>baseline("SELL"):
+                if r["symbol"]==symbol and r["side"]=="SELL")>baseline("SELL"):
                 report("sell_execution_history_confirmed")
                 break
             time.sleep(1)
         else:raise RuntimeError("Paper sell missing from recent history")
         page.locator('[data-page="trade-history"]').click()
         page.locator("#trade-history-recent-refresh").click()
-        page.locator("#trade-history-symbol").fill(SYMBOL)
-        expect(page.locator(".trade-history-row").first).to_contain_text(SYMBOL,timeout=30000)
+        page.locator("#trade-history-symbol").fill(symbol)
+        expect(page.locator(".trade-history-row").first).to_contain_text(symbol,timeout=30000)
         report("trade_history_ui_verified")
         context.close()
         browser.close()
