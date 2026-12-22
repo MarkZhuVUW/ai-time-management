@@ -23,13 +23,19 @@ CURRENCIES = {"NZD", "AUD", "USD", "CNY"}
 TRANSFER = re.compile(r"^(?:internal |inter-account )?transfers?$|^credit card (?:payments?|repayments?)$|^(?:savings|investment) transfers?$", re.I)
 TRANSFER_HINT = re.compile(r"\b(?:transfers?|top[ -]?ups?|add(?:ed)? money|own account|internal movement|between accounts)\b", re.I)
 CARD_PAYMENT = re.compile(r"credit card (?:payment|repayment)|card repayment|payment received|thank you for (?:your )?payment|\b(?:amex|american express)\b|westpac\s+platinum|platinum\s+(?:card\s+)?(?:payment|repayment)", re.I)
-BROKER = re.compile(r"\b(?:ibkr|interactive\s+brokers?|moomoo|futu(?:\s+securities)?|tiger\s*brokers?)\b|老虎(?:证券)?", re.I)
+BROKER = re.compile(r"(?<![a-z])(?:ibkr|ib\s+llc|interactive\s+brokers?|moomoo|futu(?:\s+securities)?|tiger\s*brokers?)\b|老虎(?:证券)?", re.I)
 SALARY = re.compile(r"\b(?:salary|salaries|wages?|payroll)\b", re.I)
 RENT = re.compile(r"\b(?:rent|rental income)\b", re.I)
 LOAN = re.compile(r"\b(?:mortgage|home loan|loan repayments?)\b", re.I)
 FINANCING = re.compile(r"\b(?:loan\s+(?:drawdowns?|draw[ -]downs?|advances?|disbursements?|settlements?|discharge|payout)|mortgage\s+(?:drawdowns?|advances?|settlements?|discharge|payout)|home\s+loan\s+(?:drawdowns?|advances?|settlements?)|refinanc(?:e|ed|ing)|loan\s+settlement|settlement\s+of\s+(?:loan|mortgage))\b|再融资|转贷|房贷放款", re.I)
 TAX = re.compile(r"\b(?:tax(?:es)?|rates|ird)\b", re.I)
 REFUND = re.compile(r"\b(?:refund(?:ed)?|reversal|returned purchase|chargeback)\b", re.I)
+DRAW_LABEL = re.compile(r"\bloan\s*draw[ -]*dow[ -]*n(?:s)?\b",re.I)
+SETTLEMENT_PROCEEDS = re.compile(r"\bsettlement\s+proceeds\b",re.I)
+SOLICITOR_BALANCE = re.compile(r"\b(?:law|lawyers?|legal|solicitors?)\b.*\bbalance\b",re.I)
+CONTRIBUTION = re.compile(r"\b(?:contribution|repayment|repayments)\b",re.I)
+CASH_ADVANCE = re.compile(r"\bcash[ -]+advance\b",re.I)
+ADVANCE_COST = re.compile(r"\b(?:interest|fee|fees|charge|charges)\b",re.I)
 
 
 class FeedError(Exception):
@@ -74,8 +80,18 @@ def reference_in_text(text, refs):
     return any(re.search(r"(?<![0-9-])(?<![0-9][ -])" + r"[ -]?".join(ref) + r"(?![0-9-]|[ -][0-9])", text) for ref in refs)
 
 
+def is_revolving_transaction_account(account):
+    # Westpac Choices Everyday is a combined transaction and revolving
+    # credit facility, not an installment loan ledger. Match the verified
+    # institution and product, not an arbitrary nickname or loan amount.
+    return (provider_key(account)=="westpac" and safe_text(account.get("type")).upper()=="LOAN"
+            and bool(re.search(r"\bchoices\s+everyday\b",safe_text(account.get("name")),re.I)))
+
+
 def is_loan_account(account):
-    return safe_text(account.get("type")).upper() == "LOAN" or bool((account.get("meta") or {}).get("loan_details"))
+    # A pure installment ledger's mirror repayments and capitalized interest
+    # must not double count cash flow. Revolving transaction accounts DO count.
+    return not is_revolving_transaction_account(account) and (safe_text(account.get("type")).upper() == "LOAN" or bool((account.get("meta") or {}).get("loan_details")))
 
 
 def is_credit_card(account):
@@ -167,7 +183,7 @@ def mentions_provider(text, provider):
     if not provider or len(provider)<3:
         return False
     if provider=="wise":
-        return bool(re.search(r"\b(?:wise|transferwise)\b",text,re.I))
+        return bool(re.search(r"(?<![a-z])(?:wise|transferwise)\b",text,re.I))
     return bool(re.search(r"(?<![a-z0-9])"+re.escape(provider)+r"(?![a-z0-9])",text,re.I))
 
 
@@ -294,6 +310,9 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=()):
     account_refs = {a["_id"]:identifiers(a) for a in accounts}
     providers = {a["_id"]:provider_key(a) for a in accounts}
     loan_accounts = {a["_id"] for a in accounts if is_loan_account(a)}
+    # A verified connected transaction account overrides any previously
+    # configured mortgage reference (for example a revolving facility).
+    mortgage_refs = mortgage_refs.difference(*(account_refs[aid] for aid in ids if aid not in loan_accounts))
     loan_numbers = set(mortgage_refs).union(*(account_refs[aid] for aid in loan_accounts))
     # Keep a small year-boundary window so transfers crossing New Year match
     # before the report is sliced to its selected calendar year.
@@ -325,7 +344,7 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=()):
         loan_ledger = is_loan_account(account)
         card = card_label(account)
         hint = " ".join((name, group, description, merchant))
-        financing = bool(FINANCING.search(hint)) or (a>0 and kind=="LOAN" and not REFUND.search(description))
+        financing = bool(FINANCING.search(hint) or DRAW_LABEL.search(hint)) or (a>0 and kind=="LOAN" and not REFUND.search(description))
         targets={aid for aid,refs in account_refs.items() if aid!=t["_account"] and
                  (other in refs or any(reference_in_text(field,refs) for field in match_fields))}
         own_cash_target = bool(targets - loan_accounts) and other not in loan_numbers
@@ -349,7 +368,14 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=()):
         broker = bool(BROKER.search(description + " " + merchant)) and not own_cash_target and not mortgage
         if broker:
             internal = False
-        transfer = (internal or bool(TRANSFER.fullmatch(name)) or (loan_signal and a < 0)) and not mortgage
+        # Cash withdrawals/advances move principal to cash, rather than
+        # prove a purchase. Keep fees/interest as real expenses and let
+        # the reconciliation layer match an observable receiving account.
+        cash_access = kind=="ATM" or bool(CASH_ADVANCE.search(description) and not ADVANCE_COST.search(description))
+        transfer = (internal or bool(TRANSFER.fullmatch(name)) or (loan_signal and a < 0) or cash_access) and not mortgage and not broker
+        if a<0 and not loan_ledger and name=="未分类" and (kind=="INTEREST" or
+                (CASH_ADVANCE.search(description) and ADVANCE_COST.search(description))):
+            name="银行费用及利息"
         transferish = transfer or bool(TRANSFER_HINT.search(hint)) or bool(CARD_PAYMENT.search(description))
         ordinary = bool(SALARY.search(hint) or RENT.search(hint) or REFUND.search(description)) or kind in {"INTEREST","FEE","TAX","ATM"}
         # An unmatched payment explicitly naming another linked institution is
@@ -380,18 +406,39 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=()):
     # of API order or which connection currently has the most complete feed.
     records = [r for copies in duplicate_rows.values()
                for r in max(copies.values(), key=len)]
-    # Match a clearly identified drawdown to a single same-account mortgage
-    # payout by exact amount/currency within three days. Never match arbitrary
-    # expenditures, split payouts or ambiguous equal-valued repayments.
-    # A refinance drawdown is not always labelled: a large non-salary credit
-    # exactly matching a unique mortgage payout in the same account within
-    # three days is principal churn, not income plus a giant repayment.
+    # A bank may label a transfer "loan drawdown" even in the opposite direction.
+    # Only a unique linked installment-ledger CREDIT labelled contribution or
+    # repayment proves that this cash debit really paid principal.
+    for debit in records:
+        if not (debit["mortgage"] and debit["financing"] and debit["amount"]<0 and
+                DRAW_LABEL.search(debit["description"])):
+            continue
+        credits=[credit for credit in records if credit["loan_ledger"] and credit["amount"]==-debit["amount"]
+                 and credit["currency"]==debit["currency"] and credit["day"]==debit["day"]
+                 and credit["account"] in debit["targets"] and debit["account"] in credit["targets"]
+                 and CONTRIBUTION.search(credit["description"])]
+        if len(credits)==1:
+            debit["financing"]=False
+
+    def close_days(a,b):
+        return abs((datetime.fromisoformat(a["day"])-datetime.fromisoformat(b["day"])).days)<=3
+
+    # Refinance settlements may be net of legal fees, rather than exactly
+    # equal. Require explicit settlement text, a unique mortgage payout on
+    # the same account and highly similar values. Do not match normal savings
+    # transfers, salaries or arbitrary credits to a genuine principal payment.
+    def comparable(a,b):
+        amounts=sorted((abs(a["amount"]),abs(b["amount"])))
+        return amounts[1]>0 and amounts[0]>=amounts[1]*Decimal("0.90")
+
     draws = [r for r in records if r["amount"] > 0 and not r["loan_ledger"] and not r["broker"]
-             and (r["financing"] or (r["amount"] >= 5000 and not r["ordinary"]))]
+             and (r["financing"] or (SETTLEMENT_PROCEEDS.search(r["description"]) and not r["targets"]) or
+                  (r["amount"] >= 5000 and not r["ordinary"] and not (r["internal"] or r["transfer"] or r["targets"])))]
     payouts = [r for r in records if r["mortgage"] and r["amount"] < 0]
     pairs, draw_options = {}, {}
-    def same_draw(p, d):
-        return p["account"] == d["account"] and p["amount"] == -d["amount"] and p["currency"] == d["currency"] and abs((datetime.fromisoformat(p["day"])-datetime.fromisoformat(d["day"])).days)<=3
+    def same_draw(p,d):
+        return p["account"] == d["account"] and p["currency"] == d["currency"] and close_days(p,d) and (
+            p["amount"] == -d["amount"] or (SETTLEMENT_PROCEEDS.search(d["description"]) and comparable(p,d)))
     for d in draws:
         options = [p for p in payouts if same_draw(p,d)]
         draw_options[d["id"]] = options
@@ -402,6 +449,19 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=()):
             p["financing"] = True
             draw = next(r for r in draws if r["id"] == pairs[p["id"]][0])
             draw["financing"] = True
+
+    # Solicitor's net distribution from an explicit outgoing loan drawdown is
+    # financing principal, not income. Again require an unambiguous pairing.
+    funding=[r for r in records if not r["loan_ledger"] and r["amount"]<0 and r["financing"]
+             and DRAW_LABEL.search(r["description"]) and not r["mortgage"]]
+    distributions=[r for r in records if not r["loan_ledger"] and r["amount"]>0 and
+                   SOLICITOR_BALANCE.search(r["description"]) and not r["targets"]]
+    def distribution_match(f,d):
+        return f["account"]==d["account"] and f["currency"]==d["currency"] and close_days(f,d) and comparable(f,d)
+    for d in distributions:
+        options=[f for f in funding if distribution_match(f,d)]
+        if len(options)==1 and sum(distribution_match(options[0],other) for other in distributions)==1:
+            d["financing"]=True
 
     matched_internal = reconcile_transfers(records)
     merchant_refunds = card_merchant_refunds(records, ids)
@@ -416,10 +476,31 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=()):
         candidates = [p for p in positives.get((-r["amount"], r["currency"]), [])
                       if p["account"] != r["account"] and p["id"] not in matched and not p["internal"] and
                       abs((datetime.fromisoformat(p["day"]) - datetime.fromisoformat(r["day"])).days) <= 3]
-        if len(candidates) == 1 and (r["type"] == "CREDIT CARD" or CARD_PAYMENT.search(r["description"])):
-            r["transfer"] = True
-            r["internal"] = True
-            matched.add(candidates[0]["id"])
+        # Card numbers on bank statements can be masked, so the source
+        # debit has no exact account-number match. A same-issuer explicitly
+        # labelled card repayment of the exact amount is strong paired evidence.
+        masked_card_transfer=bool(re.search(r"\bTO\s+[*xX•]{4,}\d{4}\b.*\bTRANSFER\b",r["description"],re.I))
+        def card_payment_evidence(p):
+            return (r["type"]=="CREDIT CARD" or CARD_PAYMENT.search(r["description"]) or
+                    (masked_card_transfer and is_credit_card(ids[p["account"]]) and
+                     p["provider"]==r["provider"] and CARD_PAYMENT.search(p["description"])))
+        candidates=[p for p in candidates if card_payment_evidence(p)]
+        if len(candidates)==1:
+            # An equally plausible second paying debit is not safe to pair.
+            positive=candidates[0]
+            rivals=[debit for debit in records if debit["id"]!=r["id"] and debit["amount"]<0 and
+                    debit["account"]!=positive["account"] and debit["currency"]==positive["currency"] and
+                    debit["amount"]==-positive["amount"] and close_days(debit,positive) and
+                    not (debit["transfer"] or debit["broker"] or debit["mortgage"] or debit["financing"] or debit["loan_ledger"]) and
+                    (debit["type"]=="CREDIT CARD" or CARD_PAYMENT.search(debit["description"]) or
+                     (bool(re.search(r"\bTO\s+[*xX•]{4,}\d{4}\b.*\bTRANSFER\b",debit["description"],re.I)) and
+                      is_credit_card(ids[positive["account"]]) and debit["provider"]==positive["provider"] and CARD_PAYMENT.search(positive["description"])))]
+            if not rivals:
+                r["transfer"] = True
+                r["internal"] = True
+                positive["transfer"]=True
+                positive["internal"]=True
+                matched.add(positive["id"])
     matched_internal = [(a,b) for a,b in matched_internal if int(a["day"][:4])==year or int(b["day"][:4])==year]
     records = [r for r in records if int(r["day"][:4])==year]
     expenses, excluded, excluded_financing = [], 0, 0
@@ -530,7 +611,7 @@ def account_signature(accounts):
     return hashlib.sha256(json.dumps(sorted(stable,key=lambda a:a["_id"]),sort_keys=True).encode()).hexdigest()
 
 
-def loan_review_payload(accounts, transactions, year, month, mortgage_refs=(), amex_only=False):
+def loan_review_payload(accounts, transactions, year, month, mortgage_refs=(), amex_only=False, all_rows=False):
     """Owner-only, narrow trace to audit repayment completeness without IDs."""
     by_id = {a["_id"]:a for a in accounts}
     aliases = {aid:f"A{i+1:02d}" for i,aid in enumerate(sorted(by_id))}
@@ -542,6 +623,10 @@ def loan_review_payload(accounts, transactions, year, month, mortgage_refs=(), a
         key=provider_key(a)
         return key if key in known_banks else "other"
     counts = {aid:0 for aid in by_id}
+    # Review aliases remain scoped to this response; no private identifier is
+    # included, including matched migration or shared payment references.
+    tx_aliases = {rid:f"R{i+1:05d}" for i,rid in enumerate(sorted({t["_id"] for t in transactions if isinstance(t.get("_id"),str)}))}
+    ref_aliases={}
     result=[]
     for t in transactions:
         aid=t.get("_account")
@@ -569,17 +654,25 @@ def loan_review_payload(accounts, transactions, year, month, mortgage_refs=(), a
                   (kind=="TRANSFER" or bool(targets) or TRANSFER_HINT.search(hint)))
         if amex_only:
             relevant=card_label(by_id[aid])=="amex"
-        if relevant:
-            result.append({"date":day,"account":aliases[aid],"bank":bank(by_id[aid]),
-                           "loan":aid in loans,"targets":sorted(aliases[t] for t in targets),
-                           "kind":kind,"description":original_text(description),
-                           "category":original_text(category),"amount":float(money(t.get("amount"))),
-                           "currency":(by_id[aid].get("balance") or {}).get("currency") or by_id[aid].get("currency")})
+        if relevant or all_rows:
+            row={"date":day,"account":aliases[aid],"bank":bank(by_id[aid]),
+                 "loan":aid in loans,"targets":sorted(aliases[t] for t in targets),
+                 "kind":kind,"description":original_text(description),
+                 "category":original_text(category),"amount":float(money(t.get("amount"))),
+                 "currency":(by_id[aid].get("balance") or {}).get("currency") or by_id[aid].get("currency")}
+            if all_rows:
+                conversion=conversion_key(meta)
+                row.update(record=tx_aliases.get(t.get("_id")),migrated=tx_aliases.get(t.get("_migrated")),
+                           card=card_label(by_id[aid]),merchant=original_text(name),
+                           group=original_text(safe_text((((t.get("category") or {}).get("groups") or {}).get("personal_finance") or {}).get("name"))),
+                           references=sorted(ref_aliases.setdefault(k,f"P{len(ref_aliases)+1:05d}") for k in sorted(transfer_reference(meta))),
+                           conversion={"currency":conversion[0],"amount":float(conversion[1])} if conversion else None)
+            result.append(row)
     return {"year":year,"month":month,
             "accounts":[{"account":aliases[aid],"bank":bank(a),"name":original_text(safe_text(a.get("name"))),
                          "type":safe_text(a.get("type")),"loan":aid in loans,
                          "transactionAccess":"TRANSACTIONS" in (a.get("attributes") or []),
-                         "records":counts[aid]} for aid,a in sorted(by_id.items()) if (card_label(a)=="amex" if amex_only else aid in loans or bank(a) in ("westpac","anz"))],
+                         "records":counts[aid]} for aid,a in sorted(by_id.items()) if (all_rows or (card_label(a)=="amex" if amex_only else aid in loans or bank(a) in ("westpac","anz")))],
             "rows":sorted(result,key=lambda r:(r["date"],r["account"],r["amount"]))}
 
 
@@ -681,7 +774,7 @@ class Akahu:
         summary.update(year=year, fetchedAt=datetime.now(NZ).isoformat(timespec="seconds"))
         return summary
 
-    def loan_review(self,year,month,amex_only=False):
+    def loan_review(self,year,month,amex_only=False,all_rows=False):
         begin = datetime(year,month,1,tzinfo=NZ)
         end = datetime(year+int(month==12),1 if month==12 else month+1,1,tzinfo=NZ)
         saved = self.history.read(year) if self.history else None
@@ -690,7 +783,7 @@ class Akahu:
         else:
             accounts = self.get_accounts()
             transactions = self.get_transactions(date_bounds(begin,end))
-        return loan_review_payload(accounts,transactions,year,month,getattr(self,"mortgage_refs",()),amex_only)
+        return loan_review_payload(accounts,transactions,year,month,getattr(self,"mortgage_refs",()),amex_only,all_rows)
 
 
     def archived_report(self, year, force=False):
@@ -755,9 +848,9 @@ class Reports:
         self.client, self.ttl, self.clock = client, ttl, clock
         self.cache, self.lock = {}, threading.Lock()
 
-    def loan_review(self,year,month,amex_only=False):
+    def loan_review(self,year,month,amex_only=False,all_rows=False):
         with self.lock:
-            return self.client.loan_review(year,month,amex_only)
+            return self.client.loan_review(year,month,amex_only,all_rows)
 
 
     def year(self, year, force=False):
@@ -808,15 +901,17 @@ def handler_for(reports, site, origin):
             query = parse_qs(u.query)
             values = query.get("year", [])
             now = datetime.now(NZ).year
-            if not set(query) <= {"year","refresh","loan_review","card_review"} or len(values) != 1 or not re.fullmatch(r"\d{4}", values[0]) or not now - 15 <= int(values[0]) <= now or ("refresh" in query and query["refresh"] != ["1"]):
+            if not set(query) <= {"year","refresh","loan_review","card_review","record_review"} or len(values) != 1 or not re.fullmatch(r"\d{4}", values[0]) or not now - 15 <= int(values[0]) <= now or ("refresh" in query and query["refresh"] != ["1"]):
                 return self._json(400, {"error": "invalid year or refresh"})
-            amex_only="card_review" in query
-            review=query.get("card_review" if amex_only else "loan_review")
-            if review is not None and ("refresh" in query or ("loan_review" in query and amex_only) or len(review)!=1 or not re.fullmatch(r"(?:[1-9]|1[0-2])",review[0])):
+            review_keys=set(query)&{"loan_review","card_review","record_review"}
+            amex_only="card_review" in review_keys
+            all_rows="record_review" in review_keys
+            review=query.get(next(iter(review_keys))) if review_keys else None
+            if review is not None and ("refresh" in query or len(review_keys)!=1 or len(review)!=1 or not re.fullmatch(r"(?:[1-9]|1[0-2])",review[0])):
                 return self._json(400,{"error":"invalid loan review month"})
             try:
                 if review is not None:
-                    return self._json(200,reports.loan_review(int(values[0]),int(review[0]),amex_only))
+                    return self._json(200,reports.loan_review(int(values[0]),int(review[0]),amex_only,all_rows))
                 return self._json(200, reports.year(int(values[0]),force="refresh" in query))
             except (FeedError, ValueError, TypeError, AttributeError, sqlite3.Error):
                 return self._json(503, {"error": "交易数据暂不可用，请检查 Akahu 连接后重试"})

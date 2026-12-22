@@ -138,3 +138,5 @@ Synthetic SQLite tests verify restart persistence, bounded current-month retriev
 Browser regressions cover historical/current freshness, disclosure controls, responsive monthly chart and credit-card breakdown, keyboard interaction, filter/sort and shared Financial Freedom chart-card styling. Preserve accessible cash flow totals, route comparisons, and funding warnings.
 
 Actual cashflow isolation regressions verify nominal native amounts, independent reference FX/display currency, unchanged simulator settings and the private month-scoped loan ledger review without raw account identities.
+
+Reconciliation regression: fictional revolving credit used as a transaction account, fixed repayment vs mirror, own savings round trips, mismatched bank drawdown label with contribution evidence, net settlement versus actual non-refinance payments, ATM/advance principal vs fee, masked-card payment mirrors, broker prefixes and merchant credit refunds. Month-scoped raw audit uses anonymous aliases on the private endpoint, not test fixtures with actual user data.

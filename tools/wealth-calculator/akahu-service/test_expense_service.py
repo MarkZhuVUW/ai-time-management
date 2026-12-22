@@ -99,6 +99,14 @@ class HistoryTests(unittest.TestCase):
         payload=json.dumps(result)
         for forbidden in ("secret-cash","secret-loan","hidden-id","hidden-mirror","12-4567-1234567-01","Not relevant"):
             self.assertNotIn(forbidden,payload)
+        full=Reports(self.client()).loan_review(2026,9,all_rows=True)
+        self.assertEqual(self.calls,[])
+        self.assertEqual(len(full["rows"]),3)
+        self.assertEqual(len({r["record"] for r in full["rows"]}),3)
+        self.assertIn("Not relevant",json.dumps(full))
+        for forbidden in ("secret-cash","secret-loan","hidden-id","hidden-mirror","12-4567-1234567-01"):
+            self.assertNotIn(forbidden,json.dumps(full))
+
 
 
     def test_historical_http_remains_private_and_store_not_served(self):
@@ -121,7 +129,15 @@ class HistoryTests(unittest.TestCase):
                 self.assertEqual(review["month"],7)
                 self.assertIn("no-store",response.headers["Cache-Control"])
             self.assertEqual(self.calls,[])
-            for path,headers,expected in [("/api/expenses?year=2025&loan_review=13",{},400),
+            with urlopen(base+"/api/expenses?year=2025&record_review=7") as response:
+                full=json.load(response)
+                self.assertEqual(full["month"],7)
+                self.assertIn("no-store",response.headers["Cache-Control"])
+                self.assertTrue(all(row.get("record") for row in full["rows"]))
+            self.assertEqual(self.calls,[])
+            for path,headers,expected in [("/api/expenses?year=2025&record_review=7",{"Sec-Fetch-Site":"cross-site"},403),
+                    ("/api/expenses?year=2025&card_review=7&record_review=7",{},400),
+                    ("/api/expenses?year=2025&loan_review=13",{},400),
                     ("/api/expenses?year=2025&loan_review=7",{"Sec-Fetch-Site":"cross-site"},403),
                     ("/history.sqlite3",{},404),("/../history.sqlite3",{},404),
                     ("/api/expenses?year=2025",{"Sec-Fetch-Site":"cross-site"},403)]:
@@ -438,6 +454,84 @@ class Tests(unittest.TestCase):
         self.assertEqual({r["card"] for r in spend},{"amex","platinum"})
         excluded=[r for r in result["items"] if r["category"]=="内部转账（已剔除）"]
         self.assertEqual({r["merchant"] for r in excluded},{"AMEX payment","Westpac Platinum"})
+
+    def test_revolving_credit_transaction_account_keeps_salary_spending_and_fixed_repayment(self):
+        branch="12-1234-1234567-"
+        aa=[account("revolve",type="LOAN",name="Choices Everyday Floating",connection={"name":"Westpac"},formatted_account=branch+"00"),
+            account("fixed",type="LOAN",name="Choices Fixed",connection={"name":"Westpac"},formatted_account=branch+"01"),
+            account("saver",type="SAVINGS",name="Example Saver",connection={"name":"Westpac"},formatted_account=branch+"02")]
+        data=[
+            txn("pay","revolve",4321,"Salary",description="Example salaries",type="DIRECT CREDIT"),
+            txn("grocer","revolve",-31.25,"Groceries",description="Example market",type="EFTPOS"),
+            txn("dca","revolve",-750,category=None,description="IBKR auto payment",type="STANDING ORDER"),
+            txn("regular","revolve",-945,"Mortgage",description="Loan repayment",type="FEE"),
+            txn("mirror","fixed",945,category=None,description="Loan repayment",type="LOAN"),
+            txn("interest","fixed",-380,category=None,description="Interest",type="INTEREST"),
+            txn("int2","revolve",-4,category=None,description="Interest",type="INTEREST"),
+            txn("save-move","saver",-12456,category=None,description="TO "+branch+"00",type="TRANSFER",date="2026-03-01T10:00:00+13:00"),
+            txn("cash-receipt","revolve",12456,category=None,description="FROM "+branch+"02",type="TRANSFER",date="2026-03-01T10:00:00+13:00"),
+            txn("principal","revolve",-12456,category=None,description="LOAN DRAWDOW N",type="TRANSFER",meta={"other_account":branch+"01"},date="2026-03-02T10:00:00+13:00"),
+            txn("contrib","fixed",12456,category=None,description="CONTRIBUTION",type="TRANSFER",meta={"other_account":branch+"00"},date="2026-03-02T10:00:00+13:00"),
+            txn("round-trip-out","revolve",-93000,category=None,description="TO "+branch+"02",type="TRANSFER",date="2026-04-01T10:00:00+13:00"),
+            txn("round-trip-in","saver",93000,category=None,description="FROM "+branch+"00",type="TRANSFER",date="2026-04-01T10:00:00+13:00"),
+            txn("round-trip-back","saver",-93000,category=None,description="TO "+branch+"00",type="TRANSFER",date="2026-04-01T11:00:00+13:00"),
+            txn("round-trip-back-in","revolve",93000,category=None,description="FROM "+branch+"02",type="TRANSFER",date="2026-04-01T11:00:00+13:00")]
+        report=normalized_expenses(aa,data,YEAR,configured_refs(branch+"00"))
+        totals={}
+        for r in report["cashFlows"]:
+            totals[r["category"]]=totals.get(r["category"],0)+r["amount"]
+        self.assertEqual(totals,{"salary":4321,"spend":-35.25,"invest":-750,"loan":-13401})
+        self.assertEqual(sum(r["amount"] for r in report["items"] if r["category"]=="房贷及贷款还款"),13401)
+        self.assertEqual(report["excludedFinancing"],3,"only installment ledger entries excluded")
+        self.assertEqual(sum(r["amount"] for r in report["items"] if r["category"]=="内部转账（已剔除）"),198456)
+
+    def test_refinance_settlement_net_of_fees_and_solicitor_balance_not_income(self):
+        aa=[account("old",connection={"name":"ANZ"}),
+            account("revolve",type="LOAN",name="Choices Everyday",connection={"name":"Westpac"})]
+        data=[txn("payout","old",-410000,"Mortgage",description="Home loan payout",type="LOAN"),
+              txn("settlement","old",412300,category=None,description="SETTLEMENT PROCEEDS",type="TRANSFER"),
+              txn("draw","revolve",-95000,category=None,description="LOAN DRAWDOW N",type="DEBIT"),
+              txn("distribution","revolve",94550,category=None,description="Example LAW LIMITED Balance to C",type="DIRECT CREDIT"),
+              txn("salary","revolve",3050,"Salary",description="Payroll",type="DIRECT CREDIT"),
+              txn("rebate","revolve",420,category=None,description="Professional fee contribution",type="CREDIT")]
+        result=normalized_expenses(aa,data,YEAR)
+        self.assertEqual({r["category"]:r["amount"] for r in result["cashFlows"]},{"salary":3050,"other_in":420})
+        self.assertEqual(result["excludedFinancing"],4)
+        # Ambiguous distributions must not be automatically assigned.
+        data.append(txn("other","revolve",94800,category=None,description="Another LAW LIMITED Balance to C",type="DIRECT CREDIT"))
+        ambiguous=normalized_expenses(aa,data,YEAR)
+        self.assertEqual(sum(r["amount"] for r in ambiguous["cashFlows"] if r["category"]=="other_in"),189770)
+
+    def test_masked_card_transfer_matches_payment_and_numeric_broker_prefix(self):
+        aa=[account("revolve",type="LOAN",name="Choices Everyday",connection={"name":"Westpac"}),
+            account("card",type="CREDITCARD",name="Westpac Platinum",connection={"name":"Westpac"}),
+            account("wise",name="Wise NZD",connection={"name":"Wise"})]
+        data=[txn("charge","card",-86,"Groceries",description="Example Market",type="CREDIT CARD"),
+              txn("pay","revolve",-86,category=None,description="TO ************1234 WBC INTERNET TRANSFER",type="DEBIT"),
+              txn("credit","card",86,category=None,description="Payment received",type="CREDIT"),
+              txn("broker","revolve",-540,category=None,description="1234moomoo WBC INTERNET BILL PAYMENT",type="PAYMENT"),
+              txn("broker-withdraw","revolve",20,category=None,description="MOOMOO NZ CLIENT WD",type="DIRECT CREDIT"),
+              txn("wise-transfer","revolve",-28,category=None,description="1234Wise WBC INTERNET BILL PAYMENT",type="PAYMENT")]
+        report=normalized_expenses(aa,data,YEAR)
+        totals={row["category"]:row["amount"] for row in report["cashFlows"]}
+        self.assertEqual(totals,{"spend":-86,"invest":-540,"broker_out":20,"transfer_out":-28})
+        self.assertEqual(sum(r["amount"] for r in report["items"] if r.get("card")=="platinum"),86)
+
+    def test_atm_and_card_advance_principal_are_not_consumption_but_fee_is(self):
+        aa=[account("cash",connection={"name":"Example Bank"}),
+            account("card",connection={"name":"Westpac"},name="Westpac Platinum",type="CREDITCARD")]
+        items=[
+            txn("atm","cash",-84,category=None,type="ATM",description="Example airport cash machine"),
+            txn("advance","card",-1700,category=None,type="CREDIT CARD",description="Example CASH ADVANCE"),
+            txn("interest","card",-2.35,category=None,type="CREDIT CARD",description="CASH ADVANCE INTEREST"),
+            txn("investment","cash",-500,category=None,type="TRANSFER",description="IB LLC")]
+        result=normalized_expenses(aa,items,YEAR)
+        excluded=[r for r in result["items"] if "已剔除" in r["category"]]
+        self.assertEqual({r["amount"] for r in excluded},{84,1700})
+        self.assertEqual({r["category"] for r in result["items"] if "已剔除" not in r["category"]},{"投资","银行费用及利息"})
+        totals={r["category"]:r["amount"] for r in result["cashFlows"]}
+        self.assertEqual(totals,{"invest":-500,"spend":-2.35,"transfer_out":-1784})
+        self.assertEqual([r["amount"] for r in result["items"] if r.get("card")=="platinum"],[2.35])
 
     def test_card_credit_matching_merchant_offsets_expense_without_refund_word(self):
         aa=[account("cash",connection={"name":"Example Bank"}),
