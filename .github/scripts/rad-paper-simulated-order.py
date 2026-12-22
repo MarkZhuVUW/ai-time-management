@@ -379,12 +379,13 @@ def run_browser(origin, owner, credentials, runtime, targets, scope):
             check(len(buys)==1 and Decimal(buys[0]["quantity"])==1,
                   "The one-share prior test fill is not uniquely verified")
             info=bound.manual_contract(symbol)
-            # Fresh isolated Gateway starts read-only. The same guarded,
-            # non-executing Paper preview enables its official API settings
-            # before downloading pending orders. No submit can occur here.
-            bound.manual_whatif({"symbol":symbol,"side":"BUY","quantity":1,
-                                 "type":"LMT","price":"99.60","session":session,
-                                 "tif":"DAY"},info)
+            # Fresh disposable Gateway starts read-only. Use the exact same
+            # guarded native Paper API-setting repair as the application before
+            # opening the order window. No speculative fee request or submit.
+            verify_paper(reader)
+            with bound.lock:
+                check(reader.configure_paper_api(bound.bridge.configure_paper_api),
+                      "Isolated Paper API settings not verified")
             verify_paper(reader)
             snap=bound.manual_snapshot()
             if len(sells)==1 and Decimal(sells[0]["quantity"])==1:
