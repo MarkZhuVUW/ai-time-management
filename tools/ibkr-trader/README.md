@@ -30,7 +30,10 @@ never mixed. Each account needs its own Activity Flex token/query
 (Paper's are created in the Paper Client Portal; the live token cannot
 read the Paper account), stored per account on the server only, and the
 query must include the Change in NAV fields for the Calendar/Ranking
-reconciliation bridge.
+reconciliation bridge. Security ranking uses IBKR net MTM Total (including
+security dividends and commissions). Account FX, cash interest and other fees
+are separate ranked contributions; components that cannot be attributed
+without overlap remain explicitly unattributed in reconciliation.
 No strategy order may use margin: a pre-trade cash guard requires the full
 estimated cost (including commission reserve and pending orders) to fit
 available settled cash and allocated capital, fails closed on stale or
@@ -55,7 +58,7 @@ limit would be exceeded.
   until a covering report arrives. Do not infer closed-position P&L or missing
   cash flows. Recent statements have priority; NAV and security MTM backfill
   alternate and preserve [Flex request pacing](https://www.interactivebrokers.com/docs/web-api/flex-web-service/using-flex-web-service/generate-the-report).
-- The headline shows NZD investment P&L and cash-adjusted capital return; since inception this is profit divided by verified lifetime net deposits.
+- The headline shows NZD investment P&L and cash-adjusted capital return; since inception this is profit divided by verified lifetime net deposits. The daily P&L percentage also uses verified lifetime net deposits, not prior NAV; unavailable principal leaves the percentage blank.
   The return chart and comparisons prefer broker-reported Change in NAV TWR for matching intervals and otherwise use [IBKR's daily time-weighted return (TWR) formula](https://www.interactivebrokers.com/support/faq/content/time-weighted-rate-return-different-28219741):
   geometrically link daily ending NAV / (opening NAV + external flows).
   Compare with published index levels converted to NZD, both anchored to the

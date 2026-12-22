@@ -1,48 +1,62 @@
 import {test} from 'node:test';import assert from 'node:assert/strict';
-import {calendarPeriods,calendarTotal,rankPnl,reconcilePnl} from '../site/model.js';
+import {calendarPeriods,calendarTotal,rankPnl,reconcilePnl,rankAccountPnl} from '../site/model.js';
 
-// Synthetic account: deposit, MTM gain, dividends, fees, FX, missing day.
 const points=[
  {date:'2026-01-01',value:'10000',deposits:'10000'},
  {date:'2026-01-02',value:'10600',deposits:'10000'},
- {date:'2026-01-05',value:'11300',deposits:'11000'}]; // +1000 deposit, +? pnl
+ {date:'2026-01-05',value:'11300',deposits:'11000'}];
+// First security total already includes dividends and commissions, second
+// interval has account components only. No duplicate charges or dividends.
 const bridge=[
  {date:'2026-01-02',components:{mtm:'550',dividends:'80',withholding_tax:'-12',interest:'5',commissions:'-8',fees:'-2',fx_translation:'-13'}},
- {start:'2026-01-03',date:'2026-01-05',components:{mtm:'-300',dividends:'0',commissions:'-5',fx_translation:'5'}}];
-test('calendar total reconciles exactly with ranking net plus bridge',()=>{
- const calendar=calendarTotal(calendarPeriods(points)).amount; // 600 + (11200-10600-1000)=-400 => 200
+ {start:'2026-01-03',date:'2026-01-05',components:{mtm:'-300',dividends:'10',commissions:'-5',fx_translation:'5'}}];
+const stock=rankPnl([{date:'2026-01-02',rows:[{conid:'1',symbol:'AAA',amount:'700'},{conid:'2',symbol:'BBB',amount:'-200'}]}]);
+test('net stock totals and distinct account contributions reconcile without duplicating stock dividends or commissions',()=>{
+ const calendar=calendarTotal(calendarPeriods(points)).amount;
  assert.equal(calendar,300);
- // Ranking covers only first day stock MTM 500 of 550; second interval missing.
- const ranking=rankPnl([{date:'2026-01-02',rows:[{conid:'1',symbol:'AAA',amount:'700'},{conid:'2',symbol:'BBB',amount:'-200'}]}]);
- assert.equal(ranking.profit+ranking.loss,500);
- const rec=reconcilePnl(calendar,ranking.profit+ranking.loss,bridge,'ALL');
+ const rec=reconcilePnl(calendar,stock,bridge,'ALL');
  assert.equal(rec.available,true);
- const sum=rec.ranking+rec.rows.reduce((a,r)=>a+r.amount,0);
- assert.equal(Math.round(sum*100)/100,rec.calendar);
+ assert.equal(rec.stockNet,500);
  const byKey=Object.fromEntries(rec.rows.map(r=>[r.key,r.amount]));
- assert.equal(byKey.mtm_not_in_ranking,-250); // (550-300)-500
- assert.equal(byKey.dividends,80);
- assert.equal(byKey.withholding_tax,-12);
- assert.equal(byKey.commissions,-13);
+ assert.equal(byKey.mtm,-300);
+ assert.equal(byKey.dividends,10);
+ assert.equal(byKey.withholding_tax,undefined);
+ assert.equal(byKey.commissions,-5);
  assert.equal(byKey.fx_translation,-8);
- assert.equal(byKey.residual??0,0);
+ assert.equal(byKey.interest,5);
+ assert.equal(byKey.fees,-2);
+ const result=rankAccountPnl(stock,rec);
+ assert.equal(result.gains[0].symbol,'AAA');
+ assert.ok(result.losses.some(r=>r.symbol==='FX translation'&&r.amount===-8));
+ assert.ok(result.gains.some(r=>r.symbol==='Cash interest'&&r.amount===5));
+ assert.equal(result.profit+result.loss,rec.ranking);
+ assert.equal(rec.ranking+rec.residual,rec.calendar);
 });
-test('matching definitions reconcile with no bridge rows needed beyond mtm',()=>{
- const rec=reconcilePnl(500,500,[{date:'2026-01-02',components:{mtm:'500'}}],'ALL');
- assert.equal(rec.rows.length,0);
+test('matching definitions reconcile with no added account components',()=>{
+ const rec=reconcilePnl(500,stock,[{date:'2026-01-02',components:{mtm:'500'}}],'ALL');
+ assert.equal(rec.rows.length,0);assert.equal(rec.residual,0);
  assert.equal(rec.calendar,rec.ranking);
+ assert.deepEqual(rankAccountPnl(stock,rec),stock);
 });
-test('missing bridge data labels whole difference unattributed',()=>{
- const rec=reconcilePnl(54142,33668,[],'ALL');
+test('missing bridge data leaves whole difference unattributed; no invented contribution',()=>{
+ const rec=reconcilePnl(54142,stock,[],'ALL');
  assert.equal(rec.available,false);
- assert.equal(rec.rows[0].key,'unattributed');
- assert.equal(rec.ranking+rec.rows[0].amount,rec.calendar);
+ assert.equal(rec.rows.length,0);
+ assert.equal(rec.ranking+rec.residual,rec.calendar);
+ assert.equal(reconcilePnl(null,stock,[]).residual,null);
 });
 test('period filter and overlapping intervals never double count',()=>{
- const days=[...bridge,{start:'2026-01-01',date:'2026-01-05',components:{mtm:'9999'}}];
- const rec=reconcilePnl(300,500,days,'2026');
- const sum=rec.ranking+rec.rows.reduce((a,r)=>a+r.amount,0);
- assert.equal(Math.round(sum*100)/100,300);
- const other=reconcilePnl(0,0,bridge,'2025');
+ const days=[...bridge,{start:'2026-01-01',date:'2026-01-05',components:{mtm:'9999',fx_translation:'12',dividends:'100'}}];
+ const rec=reconcilePnl(300,stock,days,'2026');
+ assert.deepEqual(rec.rows,[{key:'fx_translation',label:'FX translation',amount:12}]);
+ assert.equal(rec.ranking+rec.residual,rec.calendar);
+ const other=reconcilePnl(0,rankPnl([]),bridge,'2025');
  assert.equal(other.available,false);
+});
+test('account-only interval and zero-flow or negative components are ranked correctly',()=>{
+ const empty=rankPnl([]);
+ const rec=reconcilePnl(-5,empty,[{date:'2026-01-03',components:{mtm:'0',fx_translation:'-10',interest:'5',fees:'0'}}]);
+ const result=rankAccountPnl(empty,rec);
+ assert.equal(result.profit,5);assert.equal(result.loss,-10);assert.equal(rec.residual,0);
+ assert.equal(result.days.length,0);assert.equal(rec.available,true);
 });

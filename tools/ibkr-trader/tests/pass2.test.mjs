@@ -85,7 +85,12 @@ test('Daily P&L prefers IBKR verbatim, stale IBKR never alternates to estimate',
   const account={nav_nzd:'1100',daily_pnl_nzd:'100',daily_pnl_timestamp:now-10,timestamp:now};
   const fig=dailyPnlFigure(account,[],null,now);
   assert.equal(fig.amount,100);assert.equal(fig.source,'IBKR');assert.equal(fig.stale,false);
-  assert.ok(Math.abs(fig.percent-10)<1e-9);
+  assert.equal(fig.percent,null); // Missing principal is not prior NAV.
+  const points=[{date:"2026-01-01",value:"1000",deposits:"500"}];
+  assert.equal(dailyPnlFigure(account,points,"2026-01-01",now,true).percent,20);
+  assert.equal(dailyPnlFigure(account,points,"2026-01-01",now,false).percent,null);
+  assert.equal(dailyPnlFigure(account,points,"2025-12-31",now,true).percent,null);
+  assert.equal(dailyPnlFigure(account,[{...points[0],deposits:"0"}],"2026-01-01",now,true).percent,null);
   const stale=dailyPnlFigure({...account,daily_pnl_timestamp:now-3600},[],null,now);
   assert.equal(stale.source,'IBKR');assert.equal(stale.stale,true);assert.equal(stale.amount,100);
   assert.equal(dailyPnlFigure({nav_nzd:'1100',timestamp:now},[],null,now),null);

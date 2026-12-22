@@ -1,4 +1,4 @@
-import {strategyFigures,releaseChange,accountValuation,positionSessions,benchmarkNames,finite,range,gain,twr,twrCurve,comparison,benchmarkNzd,indexCurve,benchmarkSummary,liveHistory,nearest,path,displayPositions,netLiqPercent,positionValue,dailyPnlFigure,shouldApplySnapshot,positionCostReturn,calendarPeriods,calendarMonth,calendarSelection,topMover,rankLatestPnl,rankOpenPositions,reconcilePnl} from './model.js';
+import {strategyFigures,releaseChange,accountValuation,positionSessions,benchmarkNames,finite,range,gain,twr,twrCurve,comparison,benchmarkNzd,indexCurve,benchmarkSummary,liveHistory,nearest,path,displayPositions,netLiqPercent,positionValue,dailyPnlFigure,shouldApplySnapshot,positionCostReturn,calendarPeriods,calendarMonth,calendarSelection,topMover,rankLatestPnl,rankOpenPositions,reconcilePnl,rankAccountPnl} from './model.js';
 const $=id=>document.getElementById(id);
 // Persist only explicitly chosen UI preferences, never credentials, account data,
 // broker identity, session tokens, or automatically inferred account history.
@@ -306,7 +306,7 @@ async function api(url,body,timeout=30000){
   finally{clearTimeout(timer);activeReads.delete(controller);}
 }
 function renderDailyPnl(){
-  const daily=dailyPnlFigure(account,history.portfolio,history.confirmed_through);
+  const daily=dailyPnlFigure(account,history.portfolio,history.confirmed_through,Date.now()/1000,history.inception===true);
   const amount=$('daily-pnl-amount'),percent=$('daily-pnl-return'),detail=$('daily-pnl-detail');
   const dailyLabel=daily?.multiDay?'Period P&L':'Daily P&L';
   const heading=document.querySelector('.daily-pnl-label');
@@ -318,7 +318,8 @@ function renderDailyPnl(){
   const label=!daily?(account?'Daily P&L unavailable':'Waiting for account data')
     :daily.source==='IBKR'?'IBKR Daily P&L'+(daily.stale?' · Last reported':'')
     :'Estimate · Since '+daily.start+' close (ET)'+(daily.cashFlowsPending?' · Cash flows pending':' · Confirmed '+daily.end);
-  if(detail.textContent!==label)detail.textContent=label;
+  const basis=daily?(daily.percent==null?' · Lifetime net deposits unavailable':' · Return on confirmed net deposits'):'';
+  if(detail.textContent!==label+basis)detail.textContent=label+basis;
 }
 function renderAccount(data){
   const wasConnected=Boolean(account);
@@ -1363,16 +1364,17 @@ function renderReconciliation(el,key,total=calendarSelection(statementPeriods(pe
   if(!total){el.hidden=true;el.open=false;summary.textContent='对账 · 详情';rows.textContent='';return;}
   el.hidden=false;
   const ranking=rankLatestPnl(history.ranking_days||[],account?.holdings||[],key,Date.now()/1000,history.ranking_estimates||[]);
-  if(!ranking.days.length){
-    summary.textContent='对账 · Calendar NZ$ '+pnlMoney(total.amount)+' · Ranking unavailable · 详情';
+  const rec=reconcilePnl(total.amount,ranking,history.pnl_bridge||[],key);
+  if(!ranking.days.length&&!rec.available){
+    summary.textContent='Reconciliation · Calendar NZ$ '+pnlMoney(total.amount)+' · Ranking unavailable';
     rows.textContent='Ranking unavailable for this period (missing report data, not zero).';
     return;
   }
-  const rec=reconcilePnl(total.amount,ranking.profit+ranking.loss,history.pnl_bridge||[],key);
-  summary.textContent='对账 · Calendar NZ$ '+pnlMoney(rec.calendar)+' · Ranking NZ$ '+pnlMoney(rec.ranking)+' · 差额 NZ$ '+pnlMoney(rec.calendar-rec.ranking)+' · 详情';
-  const parts=['Calendar NZ$ '+pnlMoney(rec.calendar),'Ranking net NZ$ '+pnlMoney(rec.ranking)];
-  for(const row of rec.rows)parts.push((row.label||'Unattributed (bridge data missing; add Change in NAV fields to Flex query)')+' NZ$ '+pnlMoney(row.amount));
-  rows.textContent='Reconciliation · '+parts.join(' · ')+(rec.available?'':' · Bridge unavailable until Flex sync captures Change in NAV components');
+  summary.textContent='Reconciliation · Calendar NZ$ '+pnlMoney(rec.calendar)+' · Ranking NZ$ '+pnlMoney(rec.ranking)+' · Unattributed NZ$ '+pnlMoney(rec.residual);
+  const parts=['Calendar NZ$ '+pnlMoney(rec.calendar),'Ranking net NZ$ '+pnlMoney(rec.ranking),'Stock net NZ$ '+pnlMoney(rec.stockNet)+' (broker total includes security dividends and commissions)'];
+  for(const row of rec.rows)parts.push(row.label+' NZ$ '+pnlMoney(row.amount));
+  if(rec.residual!==0)parts.push('Unattributed P&L (missing security reports, overlapping dividend/commission attribution or timing) NZ$ '+pnlMoney(rec.residual));
+  rows.textContent=parts.join(' · ')+(rec.available?'':' · Account components unavailable until Flex sync captures Change in NAV');
 }
 function renderCalendar(){
   if(!calendarDate)calendarDate=calendarDefault();
@@ -1459,10 +1461,14 @@ function renderRanking(){
   const latest=accountValuation({timestamp:Date.now()/1000}).date;
   const key=period==='ALL'?'ALL':period==='YTD'?latest.slice(0,4):latest.slice(0,7);
   const open=period==='OPEN',holdings=account?.holdings||[];
-  const result=open?rankOpenPositions(holdings):rankLatestPnl(history.ranking_days||[],holdings,key,Date.now()/1000,history.ranking_estimates||[]);
+  const stock=open?rankOpenPositions(holdings):rankLatestPnl(history.ranking_days||[],holdings,key,Date.now()/1000,history.ranking_estimates||[]);
+  const calendar=open?null:calendarSelection(statementPeriods(performancePoints().all),key).total;
+  const rec=open?null:reconcilePnl(calendar?.amount,stock,history.pnl_bridge||[],key);
+  const result=open?stock:rankAccountPnl(stock,rec);
   const expected=(history.inception?history.portfolio:history.portfolio.slice(1)).filter(p=>key==='ALL'||p.date.startsWith(key));
   const missingCount=expected.filter(p=>!result.ranges.some(r=>r.start<=p.date&&p.date<=r.end)).length;
-  const has=result.days.length>0;
+  const has=result.days.length>0||!!rec?.available;
+  const through=result.ranges.at(-1)?.end||rec?.ranges.at(-1)?.end;
   const estimate=result.estimate;
   const estimateTime=estimate?accountValuation({timestamp:estimate.as_of}):null;
   const estimateLabel=estimate?(estimate.live?'Today estimated':'Estimated · '+estimate.date)+' · Open positions'+
@@ -1473,10 +1479,11 @@ function renderRanking(){
   $('ranking-profit').textContent=has?pnlMoney(result.profit):'—';
   $('ranking-loss').textContent=has?pnlMoney(result.loss):'—';
   const coverage=open?(account?(has?'Current holdings · unrealized P&L'+(result.missing?' · '+result.missing+' unavailable':''):'Position P&L unavailable'):'Connect IBKR to load positions'):
-    has?'Through '+result.ranges.at(-1).end+(result.provisional?' · '+estimateLabel:result.ranges.at(-1).end<latest?' · Latest confirmed':'')+(result.provisional&&result.liveMissing?' · '+result.liveMissing+' positions unavailable':'')+(missingCount?' · '+missingCount+' report days missing':'')+retry+(key==='ALL'&&!history.inception?' · Inception unverified':''):
+    has?'Through '+through+(result.provisional?' · '+estimateLabel:through<latest?' · Latest confirmed':'')+(result.provisional&&result.liveMissing?' · '+result.liveMissing+' positions unavailable':'')+(missingCount?' · '+missingCount+' report days missing':'')+retry+(key==='ALL'&&!history.inception?' · Inception unverified':''):
     historyRunning||!lastHistoryRead?'Loading reports…':'No verified P&L for this period';
-  if($('ranking-coverage').textContent!==coverage)$('ranking-coverage').textContent=coverage;
-  $('ranking-coverage-summary').textContent=(open?coverage:has?'Through '+result.ranges.at(-1).end+(result.provisional?' · Estimate':'')+(missingCount?' · '+missingCount+' days missing':''):'No verified P&L')+' · 详情';
+  const methodology=open?'':' · Stock net P&L includes broker-reported dividends and commissions; account components ranked separately when attributable.';
+  if($('ranking-coverage').textContent!==coverage+methodology)$('ranking-coverage').textContent=coverage+methodology;
+  $('ranking-coverage-summary').textContent=(open?coverage:has?'Through '+through+(result.provisional?' · Estimate':'')+(missingCount?' · '+missingCount+' days missing':''):'No verified P&L')+' · 详情';
   if(open)$('pnl-reconciliation').hidden=true;else renderReconciliation($('pnl-reconciliation'),key);
   const list=$('ranking-list');
   for(const b of document.querySelectorAll('[data-ranking-mode]'))b.setAttribute('aria-pressed',String(b.dataset.rankingMode===rankingMode));
@@ -1485,7 +1492,7 @@ function renderRanking(){
   if(signature===rankingSignature)return;
   const modeChanged=JSON.parse(rankingSignature||'[]').slice(0,2).join('|')!==[period,rankingMode].join('|');
   rankingSignature=signature;list.replaceChildren();
-  if(!rows.length){list.append(node('p',has?'No '+(rankingMode==='gains'?'profitable':'loss-making')+' securities in available reports.':'Ranking unavailable','muted'));return;}
+  if(!rows.length){list.append(node('p',has?'No '+(rankingMode==='gains'?'profitable':'loss-making')+' contributions in available reports.':'Ranking unavailable','muted'));return;}
   const max=Math.max(...rows.map(r=>Math.abs(r.amount)));
   rows.forEach((r,i)=>{
     const item=node('div','','ranking-row');item.dataset.conid=r.conid;

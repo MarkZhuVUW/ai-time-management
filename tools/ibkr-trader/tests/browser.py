@@ -103,6 +103,30 @@ def run():
                 expect(page.locator('.position-return')).to_have_text('+25.00%')
                 expect(page.locator('#daily-pnl-amount')).to_have_text('—')
                 expect(page.locator('#daily-pnl-return')).to_be_visible()
+
+                # Headline uses verified net deposits, not total account NAV.
+                principal_history={**history_fixture(),'inception':True,'confirmed_through':'2026-03-01'}
+                history.write_text(json.dumps(principal_history))
+                def principal_dashboard(route):
+                    response=route.fetch()
+                    if not response.ok:return route.fulfill(response=response)
+                    payload=response.json()
+                    payload['daily_pnl_nzd']='100'
+                    payload['daily_pnl_timestamp']=__import__('time').time()
+                    route.fulfill(response=response,json=payload)
+                page.route('**/api/dashboard',principal_dashboard)
+                try:
+                    with page.expect_response(lambda resp:resp.url.endswith('/api/history') and resp.status==200):
+                        page.locator('#refresh').click()
+                    expect(page.locator('#daily-pnl-amount')).to_have_text('NZ$ +100.00')
+                    expect(page.locator('#daily-pnl-return')).to_have_text('+5.00%')
+                    expect(page.locator('#daily-pnl-detail')).to_contain_text('confirmed net deposits')
+                finally:
+                    page.unroute('**/api/dashboard',principal_dashboard)
+                    history.write_text(json.dumps(history_fixture()))
+                    with page.expect_response(lambda resp:resp.url.endswith('/api/history') and resp.status==200):
+                        page.locator('#refresh').click()
+
                 expect(page.locator('.methodology')).not_to_have_attribute('open','')
                 for control in ('#refresh','[data-page="overview"]'):
                     bounds=page.locator(control).bounding_box()
@@ -296,6 +320,25 @@ def run():
                 expect(page.locator('#ranking-profit')).to_have_text('+450.00')
                 page.locator('[data-ranking-mode="losses"]').click()
                 expect(page.locator('#ranking-list .ranking-symbol')).to_have_text(['CCC','BBB'])
+
+                # Real account-level categories enter the same sorted list,
+                # without adding dividends/commissions already in stock Total.
+                ranked_history={**daily,'pnl_bridge':[{'date':'2026-03-01','components':{
+                    'mtm':'490','dividends':'20','commissions':'-10',
+                    'fx_translation':'-25','interest':'7','fees':'-5'}}]}
+                history.write_text(json.dumps(ranked_history))
+                with page.expect_response(lambda resp:resp.url.endswith('/api/history') and resp.status==200):
+                    page.locator('#refresh').click()
+                expect(page.locator('#ranking-loss')).to_have_text('-330.00')
+                expect(page.locator('#ranking-list .ranking-symbol')).to_have_text(['CCC','BBB','FX translation','Other fees'])
+                page.locator('[data-ranking-mode="gains"]').click()
+                expect(page.locator('#ranking-profit')).to_have_text('+457.00')
+                expect(page.locator('#ranking-list .ranking-symbol')).to_have_text(['AAA','Cash interest'])
+                history.write_text(json.dumps(daily))
+                with page.expect_response(lambda resp:resp.url.endswith('/api/history') and resp.status==200):
+                    page.locator('#refresh').click()
+                page.locator('[data-ranking-mode="losses"]').click()
+
                 page.locator('#ranking-period').select_option('MTD')
                 # MTD means the actual New York calendar month, not the last
                 # archived report month. The fixed March fixture may be older.

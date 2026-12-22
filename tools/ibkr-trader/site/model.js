@@ -467,18 +467,22 @@ export function accountDailyPnl(points, nav, day, confirmedThrough) {
  * Daily P&L verbatim when reported; the NAV-difference estimate only as
  * a labelled fallback. Once IBKR has reported, a stale IBKR value is
  * shown marked stale rather than alternating back to the estimate. */
-export function dailyPnlFigure(account,points,confirmedThrough,now=Date.now()/1000){
+export function dailyPnlFigure(account,points,confirmedThrough,now=Date.now()/1000,inception=false){
+  // Lifetime net external contributions, not prior NAV or market value.
+  // A partial ledger cannot establish lifetime principal.
+  const last=points?.at(-1);
+  const deposits=inception&&last&&!last.provisional&&confirmedThrough>=last.date&&last.deposits!=null?Number(last.deposits):NaN;
+  const capitalReturn=amount=>Number.isFinite(deposits)&&deposits>0?amount/deposits*100:null;
   const raw=account?.daily_pnl_nzd;
   if(raw!=null&&raw!==''&&Number.isFinite(Number(raw))){
-    const amount=Number(raw),nav=Number(account?.nav_nzd);
-    const prior=Number.isFinite(nav)?nav-amount:null;
+    const amount=Number(raw);
     const stamp=Number(account?.daily_pnl_timestamp);
-    return {amount,percent:prior>0?amount/prior*100:null,source:'IBKR',
+    return {amount,percent:capitalReturn(amount),source:'IBKR',
       stale:!(Number.isFinite(stamp)&&stamp>0&&now-stamp<=180),provisional:false};
   }
   const valuation=accountValuation(account);
   const estimate=accountDailyPnl(points,valuation.nav,valuation.date,confirmedThrough);
-  return estimate?{...estimate,source:'estimate',stale:false}:null;
+  return estimate?{...estimate,percent:capitalReturn(estimate.amount),source:'estimate',stale:false}:null;
 }
 /** Open-position price return in its trading currency, excluding historical FX,
  * dividends and realized trades. Current FX is not a historical cost basis. */
@@ -532,31 +536,43 @@ export function releaseChange(loaded,incoming) {
   return {loaded:loaded||incoming,changed:Boolean(loaded&&loaded!==incoming)};
 }
 
-/** Reconcile Calendar P&L (NAV change minus deposits, all-in) with
- * Ranking net (per-security stock MTM only). The bridge must sum exactly:
- * ranking + MTM not in ranking (missing report days, non-stock, intraday
- * timing) + dividends/tax/interest/commissions/fees/FX/other from
- * ChangeInNAV + residual = calendar. Without bridge data the whole
- * difference is labelled unattributed, never silently mismatched. */
-export function reconcilePnl(calendarAmount,rankingNet,bridgeDays,period='ALL'){
+/** Account-level components not already included in a security's broker MTM Total.
+ * IBKR Total includes commissions and dividends: never add them a second time.
+ * Only attribute ambiguous components independently when no security interval
+ * overlaps the bridge interval; otherwise leave them in the unattributed net.
+ * Explicitly separate missing historical coverage and live timing differences.
+ */
+export function reconcilePnl(calendarAmount,stock,bridgeDays,period='ALL'){
   const round=v=>Math.round(v*100)/100;
   const eligible=(bridgeDays||[]).filter(d=>d.components&&'mtm' in d.components&&(period==='ALL'||(d.date.startsWith(period)&&(d.start||d.date).startsWith(period))));
   eligible.sort((a,b)=>b.date.localeCompare(a.date)||(a.start||a.date).localeCompare(b.start||b.date));
   const ranges=[],totals={};
+  const labels={fx_translation:'FX translation',net_fx_trading:'FX trading',interest:'Cash interest',interest_accruals:'Interest accruals',fees:'Other fees',advisor_fees:'Advisor fees',
+    dividends:'Unallocated dividends',withholding_tax:'Unallocated withholding tax',dividend_accruals:'Unallocated dividend accruals',commissions:'Unallocated commissions',mtm:'Unallocated market P&L',other:'Other unallocated P&L'};
+  const independent=new Set(['fx_translation','net_fx_trading','interest','interest_accruals','fees','advisor_fees']);
   for(const day of eligible){
     const start=day.start||day.date;
     if(ranges.length&&day.date>=ranges.at(-1).start)continue;
     ranges.push({start,end:day.date});
-    for(const [k,v] of Object.entries(day.components))totals[k]=(totals[k]||0)+finite(v);
+    const overlaps=stock.ranges.some(r=>r.start<=day.date&&r.end>=start);
+    for(const [k,v] of Object.entries(day.components)){
+      if(k in labels&&(independent.has(k)||!overlaps))totals[k]=(totals[k]||0)+finite(v);
+    }
   }
-  const calendar=round(calendarAmount),ranking=round(rankingNet);
-  if(!ranges.length)return {calendar,ranking,available:false,rows:[{key:'unattributed',amount:round(calendar-ranking)}],ranges:[]};
-  const labels={dividends:'Dividends',withholding_tax:'Withholding tax',dividend_accruals:'Dividend accruals',interest:'Interest',interest_accruals:'Interest accruals',commissions:'Commissions',fees:'Fees',advisor_fees:'Advisor fees',fx_translation:'FX translation',net_fx_trading:'FX trading',other:'Other'};
-  const rows=[{key:'mtm_not_in_ranking',label:'MTM not in ranking (missing days / non-stock / intraday)',amount:round((totals.mtm||0)-ranking)}];
-  for(const [k,label] of Object.entries(labels))if(totals[k])rows.push({key:k,label,amount:round(totals[k])});
-  const explained=round(ranking+rows.reduce((a,r)=>a+r.amount,0));
-  rows.push({key:'residual',label:'Residual (coverage/timing)',amount:round(calendar-explained)});
-  return {calendar,ranking,available:true,rows:rows.filter(r=>r.amount!==0),ranges:ranges.reverse()};
+  const calendar=calendarAmount==null?null:round(calendarAmount),stockNet=round(stock.profit+stock.loss);
+  const rows=Object.entries(totals).map(([key,v])=>({key,label:labels[key],amount:round(v)})).filter(r=>r.amount!==0);
+  const ranking=round(stockNet+rows.reduce((a,r)=>a+r.amount,0));
+  const residual=calendar===null?null:round(calendar-ranking);
+  return {calendar,stockNet,ranking,available:ranges.length>0,rows,ranges:ranges.reverse(),residual};
+}
+
+/** Rank verified account contributions alongside stocks without treating a
+ * residual (unknown attribution) as a security or manufacturing a gain. */
+export function rankAccountPnl(stock,reconciliation){
+  const extra=reconciliation.rows.map(r=>({conid:'account:'+r.key,symbol:r.label,amount:r.amount}));
+  const gains=[...stock.gains,...extra.filter(r=>r.amount>0)].sort((a,b)=>b.amount-a.amount||a.symbol.localeCompare(b.symbol));
+  const losses=[...stock.losses,...extra.filter(r=>r.amount<0)].sort((a,b)=>a.amount-b.amount||a.symbol.localeCompare(b.symbol));
+  return {...stock,gains,losses,profit:gains.reduce((a,r)=>a+r.amount,0),loss:losses.reduce((a,r)=>a+r.amount,0)};
 }
 
 // Linked to one strategy response in one login. Never combine currencies,
