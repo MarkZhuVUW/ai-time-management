@@ -35,7 +35,7 @@ class Tests(unittest.TestCase):
                 txn("received","b",70,type="CREDIT CARD",description="Payment received"),
                 txn("real","a",-70,"Dining"),txn("unknown","c",-250),txn("unclassified","a",-6,category=None)]
         result=normalized_expenses(aa,data,YEAR)
-        self.assertAlmostEqual(sum(x["amount"] for x in result["items"]),152)
+        self.assertAlmostEqual(sum(x["amount"] for x in result["items"] if "已剔除" not in x["category"]),152)
         self.assertEqual(result["accounts"],3)
         self.assertEqual(result["unsupportedAccounts"],1)
         self.assertEqual(result["excludedTransfers"],3)
@@ -48,7 +48,8 @@ class Tests(unittest.TestCase):
     def test_only_evidenced_card_repayment_and_invalid(self):
         aa=[account("a"),account("b")]
         data=[txn("first","a",-25),txn("credit","b",25,type="CREDIT CARD"),txn("unmatched","a",-30,type="CREDIT CARD")]
-        self.assertEqual(sum(x["amount"] for x in normalized_expenses(aa,data,YEAR)["items"]),55)
+        items=normalized_expenses(aa,data,YEAR)["items"]
+        self.assertEqual(sum(x["amount"] for x in items if "已剔除" not in x["category"]),55)
         for value in [float("nan"), True, "bad"]:
             with self.assertRaises(FeedError):
                 normalized_expenses(aa,[txn("invalid","a",value)],YEAR)
@@ -78,7 +79,8 @@ class Tests(unittest.TestCase):
             ("invest","NZD"):-500,("invest","AUD"):-250,("broker_out","NZD"):40,
             ("loan","NZD"):-900,("tax","NZD"):-25,("transfer_out","NZD"):-60,
             ("unknown_out","NZD"):-9,("other_in","NZD"):21})
-        self.assertEqual(sum(row["amount"] for row in result["items"]),1024)
+        self.assertEqual(sum(row["amount"] for row in result["items"] if row["category"] not in ("投资",) and "已剔除" not in row["category"]),1024)
+        self.assertEqual({r["merchant"] for r in result["items"] if r["category"]=="投资"},{"Interactive Brokers LLC","Moomoo NZ","IBKR withdrawal"})
         self.assertTrue(all(set(row)=={"date","currency","category","amount"} for row in result["cashFlows"]))
         self.assertNotIn("IBKR",json.dumps(result["cashFlows"]))
 
@@ -101,7 +103,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(report["excludedFinancing"],5)
         self.assertEqual(report["matchedMortgageReferences"],1)
         self.assertEqual(report["excludedLoanDrawdowns"],1)
-        self.assertEqual(sum(r["amount"] for r in report["items"]),370)
+        self.assertEqual(sum(r["amount"] for r in report["items"] if "已剔除" not in r["category"]),370)
         self.assertEqual(sum(r["category"]=="房贷及贷款还款" for r in report["items"]),2)
         # Matched actual reference is not returned in either aggregation or row label.
         self.assertNotIn("76543210-4321",json.dumps(report))
@@ -140,7 +142,7 @@ class Tests(unittest.TestCase):
             {"date":"2026-01-01","currency":"NZD","category":"spend","amount":-30}])
         self.assertEqual(result["matchedInternalPairs"],4)
         self.assertEqual(result["matchedWisePairs"],2)
-        self.assertEqual(sum(r["amount"] for r in result["items"]),30)
+        self.assertEqual(sum(r["amount"] for r in result["items"] if r["category"]!="投资" and "已剔除" not in r["category"]),30)
         self.assertNotIn("01-2345-7654321-00",json.dumps(result))
 
     def test_new_account_sync_one_leg_then_both_and_force_refresh(self):
@@ -163,7 +165,7 @@ class Tests(unittest.TestCase):
         partial=cache.year(YEAR,force=True)
         self.assertEqual(partial["accounts"],2)
         self.assertEqual({r["category"]:r["amount"] for r in partial["cashFlows"]},{"salary":500,"transfer_out":-300})
-        self.assertEqual(partial["items"],[])
+        self.assertEqual([r["category"] for r in partial["items"]],["内部转账（已剔除）"])
         client.sync=2
         complete=cache.year(YEAR,force=True)
         self.assertEqual(complete["cashFlows"],[{"date":"2026-01-01","category":"salary","currency":"NZD","amount":500}])
@@ -179,9 +181,28 @@ class Tests(unittest.TestCase):
               txn("fx-unproven","wise",-40,"Transfers",description="Transfer",type="PAYMENT")]
         result=normalized_expenses(aa,data,YEAR)
         self.assertEqual(result["matchedInternalPairs"],0)
-        self.assertEqual(sum(r["amount"] for r in result["items"]),50)
+        self.assertEqual(sum(r["amount"] for r in result["items"] if "已剔除" not in r["category"]),50)
         self.assertEqual({r["category"]:r["amount"] for r in result["cashFlows"]},
                          {"salary":50,"spend":-50,"transfer_out":-140,"transfer_in":200})
+
+    def test_tiger_broker_original_text_unlabelled_refinance_duplicate_account(self):
+        aa=[account("cash",formatted_account="12-4567-1234567-00"),
+            account("cash2",formatted_account="12-4567-1234567-00")]
+        data=[txn("tiger","cash",-800,"Transfers",description="Tiger Brokers NZ",type="PAYMENT"),
+              txn("tiger-cn","cash",-200,"Transfers",description="老虎证券入金",type="PAYMENT"),
+              txn("tiger-back","cash",100,description="Tiger Brokers withdrawal",type="DIRECT CREDIT"),
+              txn("shop","cash",-50,description="Example Market 12345678"),
+              txn("shop-dup","cash2",-50,description="Example Market 12345678"),
+              txn("draw","cash",300000,category=None,description="Bank settlement credit",type="DIRECT CREDIT"),
+              txn("payout","cash",-300000,"Mortgage",description="Home loan payout",type="PAYMENT"),
+              txn("salary","cash",6000,"Salary",type="DIRECT CREDIT")]
+        result=normalized_expenses(aa,data,YEAR)
+        totals={r["category"]:r["amount"] for r in result["cashFlows"]}
+        self.assertEqual(totals,{"invest":-1000,"broker_out":100,"spend":-50,"salary":6000})
+        invest=[r for r in result["items"] if r["category"]=="投资"]
+        self.assertEqual({r["merchant"] for r in invest},{"Tiger Brokers NZ","老虎证券入金","Tiger Brokers withdrawal"})
+        self.assertEqual([r["merchant"] for r in result["items"] if r["category"]=="Groceries"],["Example Market •••"])
+        self.assertEqual(sum(r["category"]=="再融资（已剔除）" for r in result["items"]),2)
 
     def test_pagination_full_and_repeat_cursor(self):
         class Fixture(Akahu):
@@ -195,7 +216,7 @@ class Tests(unittest.TestCase):
                 return {"items":[txn("a2","a",-20)],"cursor":{"next":"page2" if self.repeat else None}}
         fixture=Fixture()
         result=fixture.report(YEAR)
-        self.assertEqual(sum(x["amount"] for x in result["items"]),30)
+        self.assertEqual(sum(x["amount"] for x in result["items"] if "已剔除" not in x["category"]),30)
         self.assertEqual(fixture.calls[2][1]["start"],fixture.calls[1][1]["start"])
         with self.assertRaises(FeedError):
             Fixture(True).report(YEAR)

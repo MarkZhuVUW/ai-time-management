@@ -933,3 +933,9 @@ i[data-line="3"]{mask:repeating-linear-gradient(to right,black 0 9px,transparent
 #annual .allocation .analytics-legend span:has(i){grid-template-columns:auto minmax(0,1fr) auto;gap:6px}
 #annual .allocation .analytics-legend b{grid-column:3;text-align:right}
 #annual .allocation .analytics-legend{grid-template-columns:1fr}
+
+/* FI tab: same panel rhythm as other tabs; small print collapsed. */
+.fi-note{margin-top:10px}
+.fi-note>summary{cursor:pointer;color:var(--muted);font-size:.85rem;font-weight:650;padding:6px 0}
+.fi-note>summary h2{display:inline;font-size:1rem;color:var(--ink)}
+.fi-note p{margin:6px 0 0}

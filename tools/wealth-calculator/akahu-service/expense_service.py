@@ -18,12 +18,12 @@ BASE = "https://api.akahu.io/v1/"
 CURRENCIES = {"NZD", "AUD", "USD", "CNY"}
 TRANSFER = re.compile(r"^(?:internal |inter-account )?transfers?$|^credit card (?:payments?|repayments?)$|^(?:savings|investment) transfers?$", re.I)
 TRANSFER_HINT = re.compile(r"\b(?:transfers?|top[ -]?ups?|add(?:ed)? money|own account|internal movement|between accounts)\b", re.I)
-CARD_PAYMENT = re.compile(r"credit card (?:payment|repayment)|card repayment|payment received|thank you for (?:your )?payment", re.I)
-BROKER = re.compile(r"\b(?:ibkr|interactive\s+brokers?|moomoo|futu(?:\s+securities)?)\b", re.I)
+CARD_PAYMENT = re.compile(r"credit card (?:payment|repayment)|card repayment|payment received|thank you for (?:your )?payment|\b(?:amex|american express)\b", re.I)
+BROKER = re.compile(r"\b(?:ibkr|interactive\s+brokers?|moomoo|futu(?:\s+securities)?|tiger\s*brokers?)\b|老虎(?:证券)?", re.I)
 SALARY = re.compile(r"\b(?:salary|salaries|wages?|payroll)\b", re.I)
 RENT = re.compile(r"\b(?:rent|rental income)\b", re.I)
 LOAN = re.compile(r"\b(?:mortgage|home loan|loan repayments?)\b", re.I)
-FINANCING = re.compile(r"\b(?:loan\s+(?:drawdowns?|draw[ -]downs?|advances?|disbursements?|settlements?)|mortgage\s+(?:drawdowns?|advances?|settlements?)|refinanc(?:e|ed|ing))\b", re.I)
+FINANCING = re.compile(r"\b(?:loan\s+(?:drawdowns?|draw[ -]downs?|advances?|disbursements?|settlements?|discharge|payout)|mortgage\s+(?:drawdowns?|advances?|settlements?|discharge|payout)|home\s+loan\s+(?:drawdowns?|advances?|settlements?)|refinanc(?:e|ed|ing)|loan\s+settlement|settlement\s+of\s+(?:loan|mortgage))\b|再融资|转贷|房贷放款", re.I)
 TAX = re.compile(r"\b(?:tax(?:es)?|rates|ird)\b", re.I)
 REFUND = re.compile(r"\b(?:refund(?:ed)?|reversal|returned purchase|chargeback)\b", re.I)
 
@@ -96,6 +96,12 @@ def safe_text(value, default="", limit=160):
     return value[:limit] if isinstance(value, str) and value.strip() else default
 
 
+def original_text(value):
+    """Original statement text, with only account-like digit runs masked."""
+    return re.sub(r"(?<![0-9])[0-9][0-9 -]{6,}[0-9](?![0-9])",
+                  lambda m: "•••" if len(re.sub(r"[^0-9]","",m.group()))>=8 else m.group(), value)
+
+
 def cash_category(record, refund=False):
     """High-level bank cash flow, not a claim about taxable income or returns."""
     category = record["category"]
@@ -127,7 +133,7 @@ def cash_category(record, refund=False):
 
 def provider_key(account):
     name = safe_text((account.get("connection") or {}).get("name")).lower()
-    for key, pattern in (("wise",r"\b(?:wise|transferwise)\b"),("anz",r"\banz\b"),("westpac",r"\bwestpac\b")):
+    for key, pattern in (("wise",r"\b(?:wise|transferwise)\b"),("anz",r"\banz\b"),("westpac",r"\bwestpac\b"),("amex",r"\b(?:amex|american express)\b"),("asb",r"\basb\b"),("bnz",r"\bbnz\b"),("kiwibank",r"\bkiwibank\b"),("tsb",r"\btsb\b"),("hsbc",r"\bhsbc\b")):
         if re.search(pattern,name):
             return key
     return name.strip()
@@ -143,7 +149,7 @@ def mentions_provider(text, provider):
 
 def transfer_reference(meta):
     generic={"transfer","payment","internetbanking","topup","ownaccount","banktransfer",
-             "wise","transferwise","westpac","anz","notprovided","none"}
+             "wise","transferwise","westpac","anz","amex","americanexpress","asb","bnz","kiwibank","notprovided","none"}
     result=set()
     for field in ("reference","particulars","code"):
         normalized=re.sub(r"[^a-z0-9]","",safe_text(meta.get(field)).lower())
@@ -284,21 +290,42 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=()):
     # Dedup migration irrespective of source order, while retaining the new record.
     migrated = {r["migrated"] for r in records if isinstance(r["migrated"], str)}
     records = [r for r in records if r["id"] not in migrated]
+    # The same bank account connected twice must not double every flow:
+    # accounts sharing an account number keep one copy of identical rows.
+    owner = {}
+    for aid, refs in account_refs.items():
+        for ref in refs:
+            owner.setdefault(ref, aid)
+    canonical = {aid: min((owner[ref] for ref in refs), default=aid) for aid, refs in account_refs.items()}
+    seen_rows, deduped = set(), []
+    for r in records:
+        key = (canonical[r["account"]], r["day"], r["amount"], r["currency"], r["description"], r["type"])
+        if canonical[r["account"]] != r["account"] and key in seen_rows:
+            continue
+        seen_rows.add(key); deduped.append(r)
+    records = deduped
     # Match a clearly identified drawdown to a single same-account mortgage
     # payout by exact amount/currency within three days. Never match arbitrary
     # expenditures, split payouts or ambiguous equal-valued repayments.
-    draws = [r for r in records if r["financing"] and r["amount"] > 0 and not r["loan_ledger"]]
-    payouts = [r for r in records if r["mortgage"] and r["amount"] < 0 and not r["financing"]]
-    pairs = {}
+    # A refinance drawdown is not always labelled: a large non-salary credit
+    # exactly matching a unique mortgage payout in the same account within
+    # three days is principal churn, not income plus a giant repayment.
+    draws = [r for r in records if r["amount"] > 0 and not r["loan_ledger"] and not r["broker"]
+             and (r["financing"] or (r["amount"] >= 5000 and not r["ordinary"]))]
+    payouts = [r for r in records if r["mortgage"] and r["amount"] < 0]
+    pairs, draw_options = {}, {}
     def same_draw(p, d):
         return p["account"] == d["account"] and p["amount"] == -d["amount"] and p["currency"] == d["currency"] and abs((datetime.fromisoformat(p["day"])-datetime.fromisoformat(d["day"])).days)<=3
     for d in draws:
         options = [p for p in payouts if same_draw(p,d)]
+        draw_options[d["id"]] = options
         if len(options)==1:
             pairs.setdefault(options[0]["id"],[]).append(d["id"])
     for p in payouts:
         if len(pairs.get(p["id"],[]))==1:
             p["financing"] = True
+            draw = next(r for r in draws if r["id"] == pairs[p["id"]][0])
+            draw["financing"] = True
 
     matched_internal = reconcile_transfers(records)
     positives = {}
@@ -321,12 +348,23 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=()):
     expenses, excluded, excluded_financing = [], 0, 0
     cash = {}
     for r in records:
+        # Detail rows keep the original statement text; we only add a
+        # category. Internal transfers and refinance principal stay visible
+        # under their own category but never enter income/expense totals.
+        label = original_text(r["description"])
         if r["financing"] or r["loan_ledger"]:
             excluded_financing += 1
+            if not r["loan_ledger"]:
+                expenses.append({"date": r["day"], "category": "再融资（已剔除）", "group": r["group"],
+                                 "merchant": label, "amount": float(-r["amount"]),
+                                 "currency": r["currency"], "refund": False})
             continue
         if r["internal"] or r["id"] in matched:
             if r["amount"] < 0:
                 excluded += 1
+                expenses.append({"date": r["day"], "category": "内部转账（已剔除）", "group": r["group"],
+                                 "merchant": label, "amount": float(-r["amount"]),
+                                 "currency": r["currency"], "refund": False})
             continue
         refund = r["amount"] > 0 and bool(REFUND.search(r["description"])) and r["category"] != "未分类"
         # Aggregate by date/currency/category only. No account identifiers,
@@ -335,14 +373,22 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=()):
             category = cash_category(r, refund)
             key = (r["day"], r["currency"], category)
             cash[key] = cash.get(key, Decimal(0)) + r["amount"]
-        if r["transfer"] or r["broker"]:
+        if r["broker"]:
+            expenses.append({"date": r["day"], "category": "投资", "group": r["group"],
+                             "merchant": label, "amount": float(-r["amount"]),
+                             "currency": r["currency"], "refund": False})
+            continue
+        if r["transfer"]:
             if r["amount"] < 0:
                 excluded += 1
+                expenses.append({"date": r["day"], "category": "内部转账（已剔除）", "group": r["group"],
+                                 "merchant": label, "amount": float(-r["amount"]),
+                                 "currency": r["currency"], "refund": False})
             continue
         if r["amount"] >= 0 and not refund:
             continue
         expenses.append({"date": r["day"], "category": "房贷及贷款还款" if r["mortgage"] else r["category"], "group": r["group"],
-                         "merchant": "房贷还款" if r["mortgage"] else r["merchant"], "amount": float(-r["amount"]),
+                         "merchant": label, "amount": float(-r["amount"]),
                          "currency": r["currency"], "refund": refund})
     cash_flows = [{"date": day, "currency": currency, "category": category, "amount": float(value)}
                   for (day, currency, category), value in sorted(cash.items()) if value]

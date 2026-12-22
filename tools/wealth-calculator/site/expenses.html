@@ -3,7 +3,7 @@
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="release" content="dev"><title>实际现金流 · 澳新复利计算器</title><link rel="stylesheet" href="./styles.css"><link rel="stylesheet" href="./expenses.css"><script src="./theme.js"></script><script type="module" src="./expenses.mjs"></script></head>
 <body>
 <button class="theme-toggle" id="themeToggle" type="button" aria-label="切换显示主题">主题</button>
-<header class="masthead"><div class="shell intro"><p class="eyebrow">财务规划 / NZ · AU</p><h1>实际现金流</h1><p>合并已连接账户，了解收入、消费与定投。</p><nav class="page-tabs" aria-label="页面导航"><a class="button secondary" href="./index.html">年度资产构成</a><a class="button secondary" href="./expenses.html" aria-current="page">现金流</a><a class="button secondary" href="./retirement.html">财务自由</a><a class="button secondary" href="./index.html#compare">参数修改</a></nav></div></header>
+<header class="masthead"><div class="shell intro"><p class="eyebrow">财务规划 / NZ · AU</p><h1>实际现金流</h1><p>合并已连接账户，了解收入、消费与投资。</p><nav class="page-tabs" aria-label="页面导航"><a class="button secondary" href="./index.html">年度资产构成</a><a class="button secondary" href="./expenses.html" aria-current="page">现金流</a><a class="button secondary" href="./retirement.html">财务自由</a><a class="button secondary" href="./index.html#compare">参数修改</a></nav></div></header>
 <main class="shell dashboard">
 <section class="panel fx-panel" aria-labelledby="fxHeading">
  <div class="section-heading"><h2 id="fxHeading">最新汇率</h2><p id="fxStatus" class="muted fx-status" role="status">正在读取汇率…</p></div>
@@ -21,8 +21,8 @@
   <div class="expense-subheading"><h3>现金流分布</h3><button class="secondary" id="expenseAll" type="button">全年</button></div>
   <p id="cashFlowPeriod" class="muted"></p>
   <div id="cashFlowPie"></div>
-  <p class="muted expense-caption">占比以净流入和净流出的金额合计为分母；定投是券商入金，不是消费。已确认账户互转剔除；待核对转账单列，不计入确认收支。</p>
-  <div class="expense-subheading"><h3>支出分类与交易</h3></div>
+  <p class="muted expense-caption">占比以净流入和净流出的金额合计为分母；投资是转入券商（IBKR/moomoo/老虎），不是消费。已确认账户互转剔除；待核对转账单列，不计入确认收支。</p>
+  <div class="expense-subheading"><h3>分类与交易明细（保留原始账单文字）</h3></div>
   <p class="muted" id="expensePeriod"></p>
   <div class="expense-filters" aria-label="支出明细筛选与排序">
     <label class="control">类别<select id="expenseFilter"><option value="">全部类别</option></select></label>
@@ -31,7 +31,7 @@
   </div>
   <p id="expenseMatch" class="muted" role="status"></p><div id="expenseCategories"></div>
  </div>
- <p class="muted expense-note">已入账交易，不包含待入账。已确认的账户互转、信用卡还款去重；券商入金不计消费；贷款发放及识别到的再融资本金划转不算收支，正常房贷现金还款仅计一次；识别到的分类退款冲减支出。无法识别的出账保留在未分类，不冒充消费分类。账户可能存在历史限制，年度统计仅代表已读记录。刷新会重新获取已授权账户及 Akahu 当前已同步的流水。</p>
+ <p class="muted expense-note">已入账交易，不包含待入账。已确认的账户互转、信用卡还款去重；转入 IBKR/moomoo/老虎按「投资」分类、保留原始账单文字，不计消费；内部转账与再融资本金在明细中单列「已剔除」，不算收支，正常房贷现金还款仅计一次；识别到的分类退款冲减支出。无法识别的出账保留在未分类，不冒充消费分类。账户可能存在历史限制，年度统计仅代表已读记录。刷新会重新获取已授权账户及 Akahu 当前已同步的流水。</p>
 </section>
 </main>
 </body></html>

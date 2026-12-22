@@ -172,6 +172,11 @@ test("P2 financial projections with independent synthetic UI oracles",{timeout:1
 
       await page.locator('nav a[href="./retirement.html"]').click();
       await page.locator("#fiCards article").last().waitFor();
+      // FI tab matches other tabs: same nav, params in own panel, small print collapsed.
+      assert.equal(await page.locator("nav.page-tabs a").count(),4);
+      assert.equal(await page.locator(".fx-panel #fiFields").count(),0);
+      assert.equal(await page.locator("details.fi-note[open]").count(),0);
+      assert.ok(await page.locator("details.fi-note").count()>=3);
       await inView(page);
       assert.match(await page.locator("#fiInflationLabel").innerText(),new RegExp(`${p.inflation}%`));
       assert.equal(await page.getByRole("slider",{name:"退休每月收入、售股与投资税"}).count(),0);

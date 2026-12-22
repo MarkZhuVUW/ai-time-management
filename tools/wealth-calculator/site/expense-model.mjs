@@ -21,14 +21,17 @@ export function summarizeExpenses(report,p,views,today=nzToday()){
   if(!row||typeof row.category!=="string"||typeof row.merchant!=="string"||typeof row.date!=="string"||!/^\d{4}-(0[1-9]|1[0-2])-\d{2}$/.test(row.date)||Number(row.date.slice(0,4))!==report.year||!Number.isFinite(row.amount))throw Error("Invalid transaction");
   const amount=conversion(row,p,views,today);
   if(amount===null){missingFx++;continue;}
-  const m=months[Number(row.date.slice(5,7))-1];m.rows.push({...row,displayAmount:amount});m.total+=amount;m.count++;
+  const m=months[Number(row.date.slice(5,7))-1];m.rows.push({...row,displayAmount:amount});
+  // Investment and excluded transfer/refinance rows stay visible in the
+  // detail list under their own category, never in spending totals.
+  if(row.category!=="投资"&&!row.category.includes("已剔除")){m.total+=amount;m.count++;}
  }
  const first=typeof report.firstDate==="string"&&report.firstDate.startsWith(String(report.year))?Number(report.firstDate.slice(5,7)):null;
  const currentYear=Number(today.slice(0,4)),end=report.year<currentYear?12:report.year===currentYear?Number(today.slice(5,7)):0;
  // Absence before first available bank transaction is not proof of no spending.
  for(const m of months)m.known=m.month<=end&&(m.count>0||first!==null&&m.month>=first);
  const rows=months.flatMap(m=>m.rows);
- return {total:rows.reduce((n,r)=>n+r.displayAmount,0),months,rows,missingFx};
+ return {total:months.reduce((n,m)=>n+m.total,0),months,rows,missingFx};
 }
 export function groupExpenses(rows){
  const groups=new Map();
@@ -44,9 +47,9 @@ export function groupExpenses(rows){
 // never a negative pie slice. Deposits/withdrawals are not investment gains.
 export const cashKinds = {
  salary:["工资","in","light-dark(#287a3e,#83df98)"],rent:["房租收入","in","light-dark(#007f79,#5bdac8)"],
- other_in:["其他入账","in","light-dark(#2458b8,#729cf1)"],broker_out:["券商出金","in","light-dark(#7243ba,#bd9bff)"],
+ other_in:["其他入账","in","light-dark(#2458b8,#729cf1)"],broker_out:["投资转回","in","light-dark(#7243ba,#bd9bff)"],
  transfer_in:["其他转入","in","light-dark(#52657b,#a6b8d0)"],
- spend:["消费","out","light-dark(#b22b2d,#e77570)"],invest:["定投","out","light-dark(#707817,#c8d771)"],
+ spend:["消费","out","light-dark(#b22b2d,#e77570)"],invest:["投资","out","light-dark(#707817,#c8d771)"],
  loan:["房贷及贷款还款","out","light-dark(#a75504,#ffb45b)"],tax:["税费","out","light-dark(#ad3156,#d590b2)"],
  unknown_out:["未分类支出","out","light-dark(#526389,#b3a5d4)"],transfer_out:["其他转出","out","light-dark(#52657b,#9aa3a8)"]
 };
