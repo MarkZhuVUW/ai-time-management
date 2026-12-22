@@ -192,10 +192,16 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
   assert.equal(await p.locator("#real").isChecked(),true);
   // Conversely the other tabs update the canonical setting, not an independent one.
   await p.locator("#currency").selectOption("USD");
+  assert.equal(await p.evaluate(key=>JSON.parse(localStorage.getItem(key)).views.currency,settingsKey),"USD");
   await p.getByRole("link",{name:"财务自由"}).click();
+  // The retirement HTML initially contains NZD until its async module graph
+  // has populated the input fields and synchronized the canonical settings.
+  await p.locator("#fiFields [data-key]").first().waitFor({state:"attached"});
+  await p.waitForFunction(()=>document.getElementById("fiCurrency")?.value==="USD");
   assert.equal(await p.locator("#fiCurrency").inputValue(),"USD");
   assert.equal(await p.locator("#fiReal").isChecked(),true);
   await p.locator("#fiCurrency").selectOption("AUD");
+  assert.equal(await p.evaluate(key=>JSON.parse(localStorage.getItem(key)).views.currency,settingsKey),"AUD");
   await p.getByRole("link",{name:"现金流"}).click();
   await p.locator("#expenseReport").waitFor({state:"visible"});
   assert.equal(await p.locator("#expenseCurrency").inputValue(),"AUD");
