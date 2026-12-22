@@ -1,0 +1,113 @@
+name: RadTrader strategy halt diagnosis (read-only)
+on:
+  workflow_dispatch:
+    inputs:
+      recipient_certificate:
+        description: One-time diagnosis recipient certificate (base64 PEM, public only)
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    if: github.repository_id == '1493607562' && github.ref == 'refs/heads/master'
+    environment: rad-operator
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    concurrency:
+      group: rad-trader-oracle-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c
+        with:
+          oauth-client-id: ${{ secrets.RAD_TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.RAD_TS_OAUTH_SECRET }}
+          tags: tag:rad-deploy
+          log-mode: quiet
+          use-cache: false
+      - name: Read current halt audit and encrypt the result
+        env:
+          RAD_DEPLOY_HOST: ${{ secrets.RAD_DEPLOY_HOST }}
+          RAD_DEPLOY_JUMP_HOST: ${{ secrets.RAD_DEPLOY_JUMP_HOST }}
+          RAD_DEPLOY_SSH_KEY: ${{ secrets.RAD_DEPLOY_SSH_KEY }}
+          RAD_DEPLOY_KNOWN_HOSTS: ${{ secrets.RAD_DEPLOY_KNOWN_HOSTS }}
+          RAD_OCI_ADMIN_SSH_KEY: ${{ secrets.RAD_OCI_ADMIN_SSH_KEY }}
+          DIAG_CERT: ${{ inputs.recipient_certificate }}
+          PYTHONPATH: tools/ibkr-trader/deploy
+        run: |
+          bash .github/scripts/private-run.sh python3 - <<'PY'
+          import base64, json, os, subprocess, tempfile
+          from pathlib import Path
+          from ssh_transport import private_target, proxy_options
+          REMOTE = r'''
+          import json, os, pwd, re, sqlite3, subprocess, time
+          TOKEN = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
+          now = time.time()
+          diagnostics = []
+          rad = pwd.getpwnam("rad-trader")
+          gid = os.getegid()
+          os.setegid(rad.pw_gid)
+          os.seteuid(rad.pw_uid)
+          try:
+              with sqlite3.connect("file:/var/lib/rad-trader/strategies.sqlite3?mode=ro", uri=True, timeout=5) as db:
+                  db.execute("PRAGMA query_only=ON")
+                  # Only current halted scopes; latest older halt still matters.
+                  scopes = db.execute("SELECT scope_hash,COUNT(*),MAX(updated_at) FROM strategies WHERE status='HALTED' GROUP BY scope_hash ORDER BY MAX(updated_at) DESC LIMIT 3").fetchall()
+                  for scope, count, latest in scopes:
+                      ctrl = db.execute("SELECT global_halt,updated_at,alert IS NOT NULL FROM strategy_controls WHERE scope_hash=?", (scope,)).fetchone()
+                      audit = []
+                      for ev, detail, at in db.execute("SELECT event,details,created_at FROM strategy_audit WHERE scope_hash=? AND event IN ('GLOBAL_HALT','GLOBAL_RESUME','LEVERAGE_LIMIT_TERMINATED','LIFECYCLE','ORDER_STATE','ORDER_INTENT') ORDER BY created_at DESC,id DESC LIMIT 20", (scope,)):
+                          clean = {k:v for k,v in json.loads(detail).items() if k in {'reason','mode','action','from','to'} and isinstance(v,str) and TOKEN.fullmatch(v)}
+                          audit.append({'event':ev,'at':at,**clean})
+                      counts = dict(db.execute("SELECT status,COUNT(*) FROM strategy_orders WHERE scope_hash=? AND updated_at>=? GROUP BY status", (scope,latest-86400)).fetchall())
+                      halt_at = max((x['at'] for x in audit if x['event'] in {'GLOBAL_HALT','LEVERAGE_LIMIT_TERMINATED'}), default=latest)
+                      diagnostics.append({'halted':count,'latest':latest,'control':ctrl,'audit':audit,'order_status_counts':counts,'halt_time':halt_at})
+          finally:
+              os.seteuid(0)
+              os.setegid(gid)
+          for item in diagnostics:
+              at = int(item['halt_time'])
+              journal = subprocess.run(["journalctl","-u","rad-trader.service","--no-pager","-o","cat","--since",f"@{at-90}","--until",f"@{at+90}","-n","1000"], capture_output=True, text=True, timeout=8)
+              clues = {}
+              for line in journal.stdout.splitlines():
+                  if not line.startswith("RAD_EVENT "):
+                      continue
+                  try:
+                      event = json.loads(line[10:])
+                  except ValueError:
+                      continue
+                  if event.get('event') not in {'strategy_runner','sdk_error','bridge_error','bridge_status','account_read_failed','account_selection_failed','resident_reauth','http_exception','http_response'}:
+                      continue
+                  if event.get('event') == 'http_response' and (event.get('method') != 'POST' or 'strategy' not in str(event.get('route',''))):
+                      continue
+                  projected = {k:v for k,v in event.items() if k in {'event','code','state','outcome','error_type','status','method'} and ((isinstance(v,str) and TOKEN.fullmatch(v)) or type(v) in (float,int))}
+                  clues[json.dumps(projected,sort_keys=True)] = {'at':event.get('time'),**projected}
+              item['logs'] = list(clues.values())[-40:]
+              item['log_available'] = journal.returncode==0
+          print(json.dumps(diagnostics,separators=(",",":")))
+          '''
+          target, jump = private_target(os.environ["RAD_DEPLOY_HOST"], os.environ.get("RAD_DEPLOY_JUMP_HOST"))
+          with tempfile.TemporaryDirectory() as folder:
+              root = Path(folder)
+              key, known, cert = (root / name for name in ("operator","known_hosts","recipient.pem"))
+              for file in (key, known, cert):
+                  file.touch(mode=0o600)
+              key.write_text(os.environ["RAD_OCI_ADMIN_SSH_KEY"].rstrip() + "\n")
+              known.write_text(os.environ["RAD_DEPLOY_KNOWN_HOSTS"])
+              cert.write_bytes(base64.b64decode(os.environ["DIAG_CERT"],validate=True))
+              subprocess.run(["openssl","x509","-checkend","0","-noout","-in",str(cert)],capture_output=True,check=True,timeout=5)
+              opts=proxy_options(root,target,jump,key,known,os.environ.get("RAD_DEPLOY_SSH_KEY"))
+              cmd=["ssh",*opts,"-i",str(key),"-o","BatchMode=yes","-o","IdentitiesOnly=yes","-o","StrictHostKeyChecking=yes","-o","UserKnownHostsFile="+str(known),"-o","ConnectTimeout=15","ubuntu@"+target,"sudo -n python3 -"]
+              result=subprocess.run(cmd,input=REMOTE.encode(),capture_output=True,check=True,timeout=65)
+              json.loads(result.stdout)
+              out=Path(os.environ["RUNNER_TEMP"])/"rad-halt-diagnostic.cms"
+              subprocess.run(["openssl","cms","-encrypt","-aes-256-gcm","-binary","-outform","DER","-out",str(out),str(cert)],input=result.stdout,capture_output=True,check=True,timeout=10)
+              out.chmod(0o600)
+          PY
+          printf 'ENCRYPTED_DIAG '
+          base64 -w0 "$RUNNER_TEMP/rad-halt-diagnostic.cms"
+          printf '\n'
+          rm -f "$RUNNER_TEMP/rad-halt-diagnostic.cms"
