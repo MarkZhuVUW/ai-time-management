@@ -7,7 +7,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from http.server import ThreadingHTTPServer
-from expense_service import Akahu, Reports, FeedError, NZ, date_range, normalized_expenses, handler_for, configured_refs, loan_review_payload
+from expense_service import Akahu, Reports, FeedError, NZ, date_range, normalized_expenses, handler_for, configured_refs, loan_review_payload, account_finance_snapshot
 
 YEAR = 2026
 def account(id_, currency="NZD", **kwargs):
@@ -135,7 +135,15 @@ class HistoryTests(unittest.TestCase):
                 self.assertIn("no-store",response.headers["Cache-Control"])
                 self.assertTrue(all(row.get("record") for row in full["rows"]))
             self.assertEqual(self.calls,[])
-            for path,headers,expected in [("/api/expenses?year=2025&record_review=7",{"Sec-Fetch-Site":"cross-site"},403),
+            with urlopen(base+"/api/expenses?year=2025&account_review=1") as response:
+                balances=json.load(response)
+                self.assertIn("no-store",response.headers["Cache-Control"])
+                self.assertEqual(len(balances["accounts"]),2)
+            self.assertEqual(self.calls,[("accounts",None)])
+            self.calls.clear()
+            for path,headers,expected in [("/api/expenses?year=2025&account_review=1",{"Sec-Fetch-Site":"cross-site"},403),
+                    ("/api/expenses?year=2025&account_review=1&record_review=7",{},400),
+                    ("/api/expenses?year=2025&record_review=7",{"Sec-Fetch-Site":"cross-site"},403),
                     ("/api/expenses?year=2025&card_review=7&record_review=7",{},400),
                     ("/api/expenses?year=2025&loan_review=13",{},400),
                     ("/api/expenses?year=2025&loan_review=7",{"Sec-Fetch-Site":"cross-site"},403),
@@ -501,6 +509,41 @@ class Tests(unittest.TestCase):
         data.append(txn("other","revolve",94800,category=None,description="Another LAW LIMITED Balance to C",type="DIRECT CREDIT"))
         ambiguous=normalized_expenses(aa,data,YEAR)
         self.assertEqual(sum(r["amount"] for r in ambiguous["cashFlows"] if r["category"]=="other_in"),189770)
+
+    def test_card_credit_outside_history_and_same_day_explicit_reversal(self):
+        aa=[account("card",type="CREDITCARD",name="Westpac Platinum",connection={"name":"Westpac"}),
+            account("cash",connection={"name":"Example Bank"})]
+        data=[
+            txn("prior-credit","card",27.12,category=None,description="Example Furniture Online",type="CREDIT CARD"),
+            txn("cashback","card",8,category=None,description="Cashback Wednesday",type="CREDIT CARD"),
+            txn("payment","card",30,category=None,description="Payment received",type="CREDIT CARD"),
+            txn("debit","cash",-99,category=None,description="Example recipient",type="DEBIT"),
+            txn("reversal","cash",99,category=None,description="Example recipient (Reversal)",type="CREDIT")]
+        result=normalized_expenses(aa,data,YEAR)
+        card=[r for r in result["items"] if r.get("card")=="platinum"]
+        self.assertEqual({r["category"] for r in card},{"信用卡退款","信用卡返现及抵扣"})
+        self.assertAlmostEqual(sum(r["amount"] for r in card),-35.12)
+        self.assertFalse(any(r["date"]=="2026-01-01" and r["category"]=="unknown_out" for r in result["cashFlows"]))
+        self.assertEqual(sum(r["category"]=="内部转账（已剔除）" for r in result["items"]),1)
+
+    def test_private_account_balance_signs_missing_fields_and_duplicates(self):
+        aa=[account("secret-account",name="Loan 123456789",type="LOAN",connection={"name":"Example Bank"},
+                    formatted_account="12-4567-1234567-00",balance={"currency":"NZD","current":-4532.10,"limit":10000},
+                    refreshed={"balance":"2026-12-21T00:01:00Z"},
+                    meta={"loan_details":{"type":"TABLE","interest":{"rate":4.5,"type":"FIXED"},
+                                          "repayment":{"frequency":"FORTNIGHTLY","next_amount":198.3}}}),
+            account("other-secret",name="Card",type="CREDITCARD",balance={"currency":"NZD","current":-42.5}),
+            account("third-secret",name="Duplicate",formatted_account="12-4567-1234567-00",balance={"currency":"NZD","current":-4532.10})]
+        result=account_finance_snapshot(aa)
+        loan=next(a for a in result["accounts"] if a["type"]=="LOAN")
+        self.assertEqual(loan["current"],-4532.10)
+        self.assertEqual(loan["loan"]["frequency"],"FORTNIGHTLY")
+        self.assertEqual(loan["loan"]["nextRepayment"],198.3)
+        self.assertIsNone(loan["available"])
+        self.assertEqual(sum(bool(a["duplicateOf"]) for a in result["accounts"]),1)
+        payload=json.dumps(result)
+        for forbidden in ("secret-account","other-secret","third-secret","123456789","12-4567-1234567-00"):
+            self.assertNotIn(forbidden,payload)
 
     def test_masked_card_transfer_matches_payment_and_numeric_broker_prefix(self):
         aa=[account("revolve",type="LOAN",name="Choices Everyday",connection={"name":"Westpac"}),

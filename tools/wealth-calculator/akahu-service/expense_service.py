@@ -29,6 +29,7 @@ RENT = re.compile(r"\b(?:rent|rental income)\b", re.I)
 LOAN = re.compile(r"\b(?:mortgage|home loan|loan repayments?)\b", re.I)
 FINANCING = re.compile(r"\b(?:loan\s+(?:drawdowns?|draw[ -]downs?|advances?|disbursements?|settlements?|discharge|payout)|mortgage\s+(?:drawdowns?|advances?|settlements?|discharge|payout)|home\s+loan\s+(?:drawdowns?|advances?|settlements?)|refinanc(?:e|ed|ing)|loan\s+settlement|settlement\s+of\s+(?:loan|mortgage))\b|再融资|转贷|房贷放款", re.I)
 TAX = re.compile(r"\b(?:tax(?:es)?|rates|ird)\b", re.I)
+CARD_CREDIT = re.compile(r"\b(?:cashback|statement credit|reward(?:s)? credit|rebate)\b",re.I)
 REFUND = re.compile(r"\b(?:refund(?:ed)?|reversal|returned purchase|chargeback)\b", re.I)
 DRAW_LABEL = re.compile(r"\bloan\s*draw[ -]*dow[ -]*n(?:s)?\b",re.I)
 SETTLEMENT_PROCEEDS = re.compile(r"\bsettlement\s+proceeds\b",re.I)
@@ -297,6 +298,14 @@ def card_merchant_refunds(records, accounts):
             # original charge category whenever available.
             categories={(c["category"],c["group"]) for c in candidates if c["category"]!="未分类"}
             refunds[row["id"]]=next(iter(categories)) if len(categories)==1 else (row["category"],row["group"])
+        elif CARD_CREDIT.search(row["description"]):
+            refunds[row["id"]]=("信用卡返现及抵扣","")
+        elif (row["type"]=="CREDIT CARD" and re.search(r"[a-z]{2,}",row["description"],re.I) and
+              not re.search(r"\b(?:payment|deposit|transfer|repayment|online banking)\b",row["description"],re.I)):
+            # Card merchant credits may refund purchases before the available
+            # history. Don't invent a matching purchase or treat a card credit
+            # as cash income; retain the original posted credit separately.
+            refunds[row["id"]]=(row["category"] if row["category"]!="未分类" else "信用卡退款","")
     return refunds
 
 
@@ -406,6 +415,26 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=()):
     # of API order or which connection currently has the most complete feed.
     records = [r for copies in duplicate_rows.values()
                for r in max(copies.values(), key=len)]
+    # An explicitly reversed same-day payment was never a completed cash
+    # expense. Match a unique opposite posting on the identical account,
+    # currency and original statement text, not a similarly-sized purchase.
+    for credit in records:
+        if credit["amount"]<=0 or not re.search(r"\breversal\b",credit["description"],re.I):
+            continue
+        key=merchant_key(credit["description"])
+        candidates=[debit for debit in records if debit["account"]==credit["account"] and
+                    debit["day"]==credit["day"] and debit["currency"]==credit["currency"] and
+                    debit["amount"]==-credit["amount"] and len(merchant_key(debit["description"]))>=5 and
+                    merchant_key(debit["description"]) in key]
+        if len(candidates)==1:
+            debit=candidates[0]
+            # Never promote a cancellation into a loan payment or import a
+            # second ambiguous credit when the source is already cancelled.
+            if not (debit["mortgage"] or debit["financing"] or debit["loan_ledger"] or debit["internal"]):
+                for row in (credit,debit):
+                    row["internal"]=True
+                    row["transfer"]=True
+
     # A bank may label a transfer "loan drawdown" even in the opposite direction.
     # Only a unique linked installment-ledger CREDIT labelled contribution or
     # repayment proves that this cash debit really paid principal.
@@ -676,6 +705,47 @@ def loan_review_payload(accounts, transactions, year, month, mortgage_refs=(), a
             "rows":sorted(result,key=lambda r:(r["date"],r["account"],r["amount"]))}
 
 
+def account_finance_snapshot(accounts):
+    """Private, on-request balances and loan metadata, never persisted.
+
+    Current negative balances are liabilities according to Akahu's model.
+    Missing optional fields are null, not guessed zero.
+    """
+    aliases={a["_id"]:f"A{i+1:02d}" for i,a in enumerate(sorted(accounts,key=lambda a:a["_id"]))}
+    if len(aliases)!=len(accounts):
+        raise FeedError("Duplicate or invalid accounts")
+    canonical={}
+    rows=[]
+    def numeric(value):
+        return float(money(value)) if value is not None else None
+    for a in sorted(accounts,key=lambda a:a["_id"]):
+        balance=a.get("balance") or {}
+        refreshed=a.get("refreshed") or {}
+        loan=(a.get("meta") or {}).get("loan_details") or {}
+        if not isinstance(loan,dict):
+            loan={}
+        interest=loan.get("interest") or {}
+        repay=loan.get("repayment") or {}
+        if not isinstance(interest,dict): interest={}
+        if not isinstance(repay,dict): repay={}
+        ids={n for field in ("formatted_account","account_number") if (n:=account_number(a.get(field)))}
+        alias=aliases[a["_id"]]
+        duplicate=next((canonical[(n,balance.get("currency"))] for n in sorted(ids) if (n,balance.get("currency")) in canonical),None)
+        for n in ids:
+            canonical.setdefault((n,balance.get("currency")),alias)
+        rows.append({"account":alias,"duplicateOf":duplicate,"institution":original_text(safe_text((a.get("connection") or {}).get("name"))),
+                     "product":original_text(safe_text(a.get("name"))),"type":safe_text(a.get("type")),
+                     "status":safe_text(a.get("status")),"currency":safe_text(balance.get("currency")) or None,
+                     "current":numeric(balance.get("current")),"available":numeric(balance.get("available")),
+                     "limit":numeric(balance.get("limit")),"balanceRefreshed":safe_text(refreshed.get("balance")) or None,
+                     "loan":{"purpose":safe_text(loan.get("purpose")) or None,"type":safe_text(loan.get("type")) or None,
+                             "interestRate":numeric(interest.get("rate")),"interestType":safe_text(interest.get("type")) or None,
+                             "interestExpires":safe_text(interest.get("expires_at")) or None,"maturesAt":safe_text(loan.get("matures_at")) or None,
+                             "frequency":safe_text(repay.get("frequency")) or None,"nextRepayment":numeric(repay.get("next_amount")),
+                             "repaymentDate":safe_text(repay.get("next_date")) or None} if loan else None})
+    return {"fetchedAt":datetime.now(NZ).isoformat(timespec="seconds"),"accounts":rows}
+
+
 class History:
     """Private service-owned SQLite snapshots, outside the served site.
 
@@ -848,6 +918,10 @@ class Reports:
         self.client, self.ttl, self.clock = client, ttl, clock
         self.cache, self.lock = {}, threading.Lock()
 
+    def account_review(self):
+        with self.lock:
+            return account_finance_snapshot(self.client.get_accounts())
+
     def loan_review(self,year,month,amex_only=False,all_rows=False):
         with self.lock:
             return self.client.loan_review(year,month,amex_only,all_rows)
@@ -901,8 +975,10 @@ def handler_for(reports, site, origin):
             query = parse_qs(u.query)
             values = query.get("year", [])
             now = datetime.now(NZ).year
-            if not set(query) <= {"year","refresh","loan_review","card_review","record_review"} or len(values) != 1 or not re.fullmatch(r"\d{4}", values[0]) or not now - 15 <= int(values[0]) <= now or ("refresh" in query and query["refresh"] != ["1"]):
+            if not set(query) <= {"year","refresh","loan_review","card_review","record_review","account_review"} or len(values) != 1 or not re.fullmatch(r"\d{4}", values[0]) or not now - 15 <= int(values[0]) <= now or ("refresh" in query and query["refresh"] != ["1"]):
                 return self._json(400, {"error": "invalid year or refresh"})
+            if "account_review" in query and (query.get("account_review")!=["1"] or set(query)!={"year","account_review"}):
+                return self._json(400,{"error":"invalid account review"})
             review_keys=set(query)&{"loan_review","card_review","record_review"}
             amex_only="card_review" in review_keys
             all_rows="record_review" in review_keys
@@ -910,6 +986,8 @@ def handler_for(reports, site, origin):
             if review is not None and ("refresh" in query or len(review_keys)!=1 or len(review)!=1 or not re.fullmatch(r"(?:[1-9]|1[0-2])",review[0])):
                 return self._json(400,{"error":"invalid loan review month"})
             try:
+                if "account_review" in query:
+                    return self._json(200,reports.account_review())
                 if review is not None:
                     return self._json(200,reports.loan_review(int(values[0]),int(review[0]),amex_only,all_rows))
                 return self._json(200, reports.year(int(values[0]),force="refresh" in query))
