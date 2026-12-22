@@ -168,8 +168,8 @@ jobs:
               # the availability of required fields and fee-related categories.
               archive=base/"history"/"reports"/scope
               reports=sorted(archive.glob("*.xml.gz"),key=lambda p:p.stat().st_mtime)
-              sampled=Counter();categories=Counter()
-              for f in dict.fromkeys(reports[:20]+reports[-30:]):
+              sampled=Counter();categories=Counter();by_year={};cash_reports={};stock_reports={};mtm_tags=Counter();cash_symbols=Counter()
+              for f in dict.fromkeys(reports[:120]+reports[-80:]):
                   if f.is_symlink() or f.stat().st_mode&0o077:continue
                   try:
                       with gzip.open(f,"rb") as stream:raw=stream.read(4_000_001)
@@ -178,10 +178,43 @@ jobs:
                       for statement in root.findall("./FlexStatements/FlexStatement"):
                           if statement.get("accountId")!=account:continue
                           sampled["statements"]+=1
+                          year=(statement.get("toDate") or "")[:4]
+                          if not re.fullmatch(r"[0-9]{4}",year):continue
+                          yc=by_year.setdefault(year,Counter());yc["statements"]+=1
                           section=statement.find("MTMPerformanceSummaryInBase")
                           if section is not None:
                               sampled["mtm_section"]+=1
                               rows=section.findall("MTMPerformanceSummaryUnderlying")
+                              for item in section:
+                                  if item.tag in {"MTMPerformanceSummaryUnderlying","MTMPerformanceSummaryAssetCategory","MTMPerformanceSummaryTotal","MTMPerformanceSummary"}:mtm_tags[item.tag]+=1
+                              date_text=statement.get("toDate","");from_text=statement.get("fromDate","")
+                              def iso(v):
+                                  return v[:4]+"-"+v[4:6]+"-"+v[6:8] if re.fullmatch(r"[0-9]{8}",v) else v
+                              finish=iso(date_text);start=iso(from_text)
+                              try:date.fromisoformat(finish);date.fromisoformat(start)
+                              except ValueError:continue
+                              raw_fx={};raw_stocks=0
+                              for item in rows:
+                                  cat=item.get("assetCategory")
+                                  if cat=="STK":
+                                      yc["stock_detail_rows"]+=1
+                                      if item.get("total") is None:yc["stock_without_total"]+=1
+                                      else:raw_stocks+=1
+                                  if cat!="CASH":continue
+                                  yc["cash_detail_rows"]+=1
+                                  sym=item.get("symbol") or item.get("currency")
+                                  if not isinstance(sym,str) or not re.fullmatch(r"[A-Z]{3}(?:[./][A-Z]{3})?",sym):
+                                      yc["cash_invalid_symbol"]+=1;continue
+                                  cash_symbols[sym]+=1
+                                  if item.get("accountId")!=account:yc["cash_wrong_account"]+=1;continue
+                                  if sym in raw_fx:yc["cash_duplicate_symbol"]+=1;continue
+                                  if item.get("reportDate") and iso(item.get("reportDate"))!=finish:yc["cash_date_mismatch"]+=1;continue
+                                  try:amt=Decimal(item.get("total",""))
+                                  except Exception:yc["cash_invalid_total"]+=1;continue
+                                  if not amt.is_finite():yc["cash_invalid_total"]+=1;continue
+                                  raw_fx[sym]=amt
+                              if raw_stocks:stock_reports[(start,finish)]=raw_stocks
+                              if raw_fx:cash_reports[(start,finish)]={"start":start,"date":finish,"amount":sum(raw_fx.values())}
                               if any(r.get("assetCategory")=="STK" and r.get("total") is not None for r in rows):sampled["stock_rows"]+=1
                               if any(r.get("assetCategory")=="CASH" and r.get("total") is not None for r in rows):sampled["fx_cash_rows"]+=1
                           for row in statement.findall("./CashTransactions/CashTransaction"):
@@ -191,7 +224,11 @@ jobs:
                               known=next((k for k in ("rebate","refund","market data","commission","interest","subscription","fee credit") if k in desc),"other fee detail")
                               categories[known]+=1
                   except (OSError,ValueError,ET.ParseError):sampled["unreadable"]+=1
-              summary.update(archive_total=len(reports),archive_sample=dict(sampled),fee_detail_categories=dict(categories))
+              cash_chosen=choose(cash_reports.values())
+              summary.update(archive_total=len(reports),archive_sample=dict(sampled),fee_detail_categories=dict(categories),
+                             archive_by_year={k:dict(v) for k,v in sorted(by_year.items())},mtm_tags=dict(mtm_tags),
+                             valid_raw_cash_currency_counts=dict(cash_symbols),distinct_stock_intervals_by_year=dict(Counter(d[:4] for _,d in stock_reports)),
+                             valid_raw_cash_intervals=len(cash_reports),raw_cash_net=str(sum(r["amount"] for r in cash_chosen)))
               results.append(summary)
           print(json.dumps(results,separators=(",",":")))
           """
