@@ -23,6 +23,7 @@ BASE = "https://api.akahu.io/v1/"
 CURRENCIES = {"NZD", "AUD", "USD", "CNY"}
 TRANSFER = re.compile(r"^(?:internal |inter-account )?transfers?$|^credit card (?:payments?|repayments?)$|^(?:savings|investment) transfers?$", re.I)
 TRANSFER_HINT = re.compile(r"\b(?:transfers?|top[ -]?ups?|add(?:ed)? money|own account|internal movement|between accounts)\b", re.I)
+WISE_CREDIT_TOPUP = re.compile(r"^(?:topped\s+up\s+(?:your\s+)?account|added\s+money(?:\s+to\s+(?:your\s+)?account)?|top[ -]?up(?:\s+(?:your\s+)?account)?)$", re.I)
 CARD_PAYMENT = re.compile(r"credit card (?:payment|repayment)|card repayment|payment received|thank you for (?:your )?payment|\b(?:amex|american express)\b|westpac\s+platinum|platinum\s+(?:card\s+)?(?:payment|repayment)", re.I)
 BROKER = re.compile(r"(?<![a-z])(?:ibkr|ib\s+llc|interactive\s+brokers?|moomoo|futu(?:\s+securities)?|tiger\s*brokers?)\b|老虎(?:证券)?", re.I)
 SALARY = re.compile(r"\b(?:salary|salaries|wages?|payroll)\b", re.I)
@@ -426,7 +427,13 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=(), rent_rul
         # prove a purchase. Keep fees/interest as real expenses and let
         # the reconciliation layer match an observable receiving account.
         cash_access = kind=="ATM" or bool(CASH_ADVANCE.search(description) and not ADVANCE_COST.search(description))
-        transfer = (internal or bool(TRANSFER.fullmatch(name)) or (loan_signal and a < 0) or cash_access) and not mortgage and not broker
+        # Wise balance funding is a transfer, not external income. Akahu may
+        # supply the generic positive CREDIT "Topped up account" without bank,
+        # transfer category or receiving reference; exclude it even if the
+        # corresponding funding debit has not synced yet. Scope to the
+        # provider's explicit funding label, never arbitrary incoming credits.
+        wise_topup = a > 0 and providers[t["_account"]] == "wise" and bool(WISE_CREDIT_TOPUP.fullmatch(description.strip()))
+        transfer = (internal or bool(TRANSFER.fullmatch(name)) or (loan_signal and a < 0) or cash_access or wise_topup) and not mortgage and not broker
         if a<0 and not loan_ledger and name=="未分类" and (kind=="INTEREST" or
                 (CASH_ADVANCE.search(description) and ADVANCE_COST.search(description))):
             name="银行费用及利息"

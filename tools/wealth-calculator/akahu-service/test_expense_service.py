@@ -401,6 +401,42 @@ class Tests(unittest.TestCase):
         self.assertEqual(complete["cashFlows"],[{"date":"2026-01-01","category":"salary","currency":"NZD","amount":500}])
         self.assertEqual(complete["matchedWisePairs"],1)
 
+    def test_wise_topup_credit_excluded_even_when_counterpart_not_synced(self):
+        aa=[account("cash",connection={"name":"Westpac"}),account("wallet",connection={"name":"Wise"})]
+        funding=txn("funding","cash",-47,category=None,description="1234Wise internet bill payment",type="PAYMENT")
+        topup=txn("topup","wallet",47,category=None,description="Topped up account",type="CREDIT")
+        salary=txn("pay","cash",810,"Salary",type="DIRECT CREDIT",description="Example payroll")
+        real_income=txn("external","wallet",62,category=None,type="CREDIT",description="External customer payment")
+        purchase=txn("purchase","wallet",-12,"Groceries",description="Example Food")
+        for debits in ([],[funding]):
+            with self.subTest(paired=bool(debits)):
+                report=normalized_expenses(aa,[topup,salary,real_income,purchase,*debits],YEAR)
+                self.assertEqual({(r["merchant"],r["amount"]) for r in report["incomeItems"]},
+                                 {("Example payroll",810),("External customer payment",62)})
+                flows={r["category"]:r["amount"] for r in report["cashFlows"]}
+                self.assertEqual(flows["other_in"],62)
+                self.assertEqual(flows["salary"],810)
+                self.assertEqual(flows["spend"],-12)
+                self.assertNotIn("unknown_out",flows)
+                self.assertEqual(report["matchedWisePairs"],int(bool(debits)))
+                if debits:
+                    self.assertNotIn("transfer_in",flows)
+                    self.assertNotIn("transfer_out",flows)
+                else:
+                    self.assertEqual(flows["transfer_in"],47)
+
+    def test_topup_label_is_provider_and_direction_specific(self):
+        aa=[account("cash",connection={"name":"ANZ"}),account("wallet",connection={"name":"Wise"})]
+        data=[txn("external","cash",77,category=None,description="Topped up account",type="CREDIT"),
+              txn("real","wallet",55,category=None,description="Topped up account refund from customer",type="CREDIT"),
+              txn("wide","wallet",95,category=None,description="Added money",type="CREDIT"),
+              txn("case","wallet",36,category=None,description="TOPPED UP ACCOUNT",type="CREDIT"),
+              txn("fee","wallet",-7,"Fees",description="Top-up fee",type="FEE")]
+        report=normalized_expenses(aa,data,YEAR)
+        self.assertIn(("Topped up account",77),{(r["merchant"],r["amount"]) for r in report["incomeItems"]})
+        self.assertFalse(any(r["amount"] in (95,36) for r in report["incomeItems"]))
+        self.assertTrue(any(r["amount"]==7 for r in report["items"]))
+
     def test_does_not_guess_ambiguous_or_unrelated_equal_amounts(self):
         aa=[account("w",connection={"name":"Westpac"}),account("a",connection={"name":"ANZ"}),account("wise",connection={"name":"Wise"})]
         data=[txn("debit","w",-100,"Transfers",description="Transfer",type="PAYMENT"),
