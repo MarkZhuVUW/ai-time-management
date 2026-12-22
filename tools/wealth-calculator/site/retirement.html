@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#12253b">
-<meta name="description" content="模拟辞职后的资产变化与退休现金流。">
+<meta name="description" content="模拟财务自由资产变化（含工作期）与退休现金流。">
 <meta name="release" content="dev">
 <title>财务自由 · 澳新复利计算器</title>
 <link rel="stylesheet" href="./styles.css">
@@ -37,15 +37,15 @@
   <details class="fi-note"><summary>参数口径</summary><p class="muted">继承主计算器参数，不改变 A–D。退休预算按今天购买力输入（不含住房，按设定通胀）；留空沿用所在国生活费，移居时切换。金额显示一位小数，计算保留精度；全局币种只改变展示。</p></details>
 </section>
 <section class="panel" id="fiResult" aria-labelledby="fiResultHeading">
-  <div class="section-heading"><h2 id="fiResultHeading">辞职后的资产变化</h2></div>
+  <div class="section-heading"><h2 id="fiResultHeading">财务自由资产变化（含工作期）</h2></div>
   <div class="chart-panel"><h3>财务自由 · 四条路线长期净资产</h3><p class="muted" id="fiCompareUnit"></p><div id="fiCompareChart" class="chart fi-chart" aria-label="财务自由四条路线长期净资产"></div><div id="fiCompareChartLegend"></div></div>
   <div id="fiTaxComparison"></div>
   <div id="fiSnapshot" class="route-family kpi" aria-live="polite"></div>
   <div id="fiCards" class="fi-cards kpis"></div>
   <p id="fiStatus" role="status" class="notice fi-result-status"></p>
-  <div class="chart-panel"><h3>所选路线 · 净资产与可动用资产</h3><p class="muted" id="fiChartUnit"></p><div class="chart fi-chart" id="fiChart" aria-label="辞职后的净资产和可动用资产走势"></div><div id="fiChartLegend"></div></div>
+  <div class="chart-panel"><h3>所选路线 · 净资产与可动用资产</h3><p class="muted" id="fiChartUnit"></p><div class="chart fi-chart" id="fiChart" aria-label="净资产和可动用资产走势"></div><div id="fiChartLegend"></div></div>
   <div id="fiVisuals" class="analytics-grid"></div>
-  <details class="fi-note"><summary>图表口径</summary><p class="muted">图表第0年为辞职时点；资产包含退休金和房产；可动用资产包含已解锁的退休金：澳洲来源 Super 满60岁退休或65岁可取，KiwiSaver（含转澳的 NZ 来源本金）满65岁可取；未扣潜在卖股税。</p></details>
+  <details class="fi-note"><summary>图表口径</summary><p class="muted">图表第0年为现在；第N年末辞职（N 为工作年数），与对比年份统一；资产包含退休金和房产；可动用资产包含已解锁的退休金：澳洲来源 Super 满60岁退休或65岁可取，KiwiSaver（含转澳的 NZ 来源本金）满65岁可取；未扣潜在卖股税。</p></details>
 </section>
 <section class="panel">
   <details class="fi-note"><summary><h2>模拟口径</h2></summary><p class="muted">辞职后工资、奖金、工作福利及供款归零，其他资产与住房安排沿用基础路线。未售房产不可支付开支。先用 IBKR 股息，再用已解锁的退休金，最后按需卖股。Super 退休收入阶段收益免税，转入上限按 CPI 估算，超额按积累阶段计税。不模拟政府养老金；缺口代表未能支付的开支，并非自动借款。</p></details>

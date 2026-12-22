@@ -599,7 +599,7 @@ export function taxComparisonMarkup(results,parameters,options,{workYears=null}=
  const trend=analyticPlot("累计投资税走势",unit,lines,labels.map(year=>year+"年"),year,"line",{compact:true,selectedRoute:options.selectedRoute??0});
  const fi=workYears!==null;
  return '<section class="tax-analysis" aria-label="税务负担对比"><h3>'+(fi?'财务自由 · ':'')+'税费对比 · 第 '+year+' 年</h3>'
-  +(fi?'<p class="muted">第 0 年为现在，第 '+workYears+' 年末辞职。从现在累计至所选对比年份，默认截至本页退休模拟期末；包含工作和退休期间实际扣税，超过本页期限则以期末为准。</p>':'')
+  +(fi?'<p class="muted">第 0 年为现在，第 '+workYears+' 年末辞职。从现在累计至所选对比年份；包含工作和退休期间实际扣税，辞职后工资税及 ACC 不再增加。超过本页期限则以期末为准。</p>':'')
   +'<p class="muted">按实际模拟扣税月份累计；股票投资税包含 FIF 或 CGT 与股息税。不含未单列的 ESCT、印花税及未实现利得潜在税款。</p>'
   +'<div class="analytics-grid tax-charts">'+trend+breakdown+'</div>'+ratioMarkup+'</section>';
 }

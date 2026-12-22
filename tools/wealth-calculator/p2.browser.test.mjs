@@ -181,11 +181,11 @@ test("P2 financial projections with independent synthetic UI oracles",{timeout:1
       assert.match(await page.locator("#fiInflationLabel").innerText(),new RegExp(`${p.inflation}%`));
       assert.equal(await page.getByRole("slider",{name:"退休每月收入、售股与投资税"}).count(),0);
       assert.equal(await page.locator("#fiVisuals .analytic-card").count(),1);
-      const retirement=await scrub(page,"退休资金缺口与可动用资产");
-      assert.equal(retirement.points.length,fi.annual.length);
-      for(const [k,row] of fi.annual.entries()){
-        near(Object.fromEntries(retirement.points[k][2])["可动用资产"],scale(row.liquid,k+p.fiWorkYears),1e-6);
-        near(Object.fromEntries(retirement.points[k][2])["未融资缺口"],scale(row.short,k+p.fiWorkYears),1e-6);
+      const retirement=await scrub(page,"资金缺口与可动用资产");
+      assert.equal(retirement.points.length,fi.fullAnnual.length);
+      for(const [k,row] of fi.fullAnnual.entries()){
+        near(Object.fromEntries(retirement.points[k][2])["可动用资产"],scale(row.liquid,k),1e-6);
+        near(Object.fromEntries(retirement.points[k][2])["未融资缺口"],scale(row.short,k),1e-6);
       }
       const start=fi.annual[0],end=fi.annual.at(-1);
       const cards=await page.locator("#fiCards article strong").allTextContents();
@@ -198,7 +198,7 @@ test("P2 financial projections with independent synthetic UI oracles",{timeout:1
       const four=await scrub(page,"财务自由四条路线长期净资产");
       for(const [j,route] of routeDefs.entries()){
         const r=simulateRetirement({...effective,fiRoute:j});
-        for(const [y,row] of r.annual.entries())near(Object.fromEntries(four.points[y][2])[route.id],scale(row.total,y+p.fiWorkYears),1e-6);
+        for(const [y,row] of r.fullAnnual.entries())near(Object.fromEntries(four.points[y][2])[route.id],scale(row.total,y),1e-6);
       }
       if(i===0)near(number(cards[2]),2*1.015);
       if(i===1)near(number(cards[2]),5/.95);
@@ -209,7 +209,7 @@ test("P2 financial projections with independent synthetic UI oracles",{timeout:1
         const first=fi.months[0];
         near(first.life+first.ownRent+first.propertyCost+first.mortgage,expectedNominal,1e-6);
         await page.locator("#fiReal").uncheck();
-        const nominal=await scrub(page,"退休资金缺口与可动用资产");
+        const nominal=await scrub(page,"资金缺口与可动用资产");
         near(Object.fromEntries(nominal.points.at(-1)[2])["可动用资产"],fi.annual.at(-1).liquid/10000,1e-6);
         await page.reload();await page.locator("#fiCards article").last().waitFor();
         assert.equal(await page.locator("#fiReal").isChecked(),false);

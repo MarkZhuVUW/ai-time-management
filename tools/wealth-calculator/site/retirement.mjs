@@ -16,14 +16,15 @@ function draw(){
  const value=(v,y)=>fmt.format(scale(v,result.workYears+y,10000));
  const first=result.annual[0],last=result.annual.at(-1),n=result.retirementYears;
  const selected=state.views.snapshotYear??p.years;
+ const horizon=result.workYears+n,year=Math.min(horizon,selected);
  const point=result.fullAnnual[selected];
  const at=(v,y)=>fmt.format(scale(v,y,10000));
  $("fiChartUnit").textContent="万 "+cur+(real?" · 今天购买力":" · 名义金额");
- $("fiCompareUnit").textContent=$("fiChartUnit").textContent+" · 辞职后第0–"+n+"年";
- const chartOptions={metric:"total",currency:cur,real,yearOffset:result.workYears,snapshotYear:selected>=result.workYears&&selected<=result.workYears+n?selected-result.workYears:null};
- renderChart($("fiCompareChart"),routeDefs.map((route,i)=>({...routeResults[i],...route,annual:routeResults[i].annual})),{...p,years:n},{...chartOptions,selectedRoute:p.fiRoute});
+ $("fiCompareUnit").textContent=$("fiChartUnit").textContent+" · 从现在起第0–"+horizon+"年 · 第"+result.workYears+"年末辞职";
+ const chartOptions={metric:"total",currency:cur,real,snapshotYear:year};
+ renderChart($("fiCompareChart"),routeDefs.map((route,i)=>({...routeResults[i],...route,annual:routeResults[i].fullAnnual})),{...p,years:horizon},{...chartOptions,selectedRoute:p.fiRoute});
 
- const taxHorizon=result.workYears+n,taxYear=Math.min(taxHorizon,state.views.snapshotYear??taxHorizon);
+ const taxYear=year;
  const taxRoutes=routeResults.map((r,i)=>({...routeDefs[i],annual:r.fullAnnual,months:r.fullMonths}));
  updateContent($("fiTaxComparison"),taxComparisonMarkup(taxRoutes,p,{currency:cur,real,snapshotYear:taxYear,selectedRoute:p.fiRoute},{workYears:result.workYears}));
 
@@ -39,9 +40,9 @@ function draw(){
   $("fiPeriod").textContent+=" "+message;
  }
  $("fiStatus").textContent=short===null?"模拟期内未出现退休资金缺口（并非保证财务自由）。":`首次资金缺口：辞职后第 ${Math.floor(short/12)+1} 年、第 ${short%12+1} 个月；${last.short<=1e-7?"期末缺口已弥补。":fmt.format(scale(last.short,result.workYears+n,10000))==="0.0"?`期末累计缺口 ${fmt.format(scale(last.short,result.workYears+n))} ${cur}。`:`期末累计缺口 ${value(last.short,n)} 万 ${cur}。`}`;
- const labels=result.annual.map(r=>r.year),cursor=Math.max(0,Math.min(n,selected-result.workYears)),unit="万 "+cur+(real?" · 今天购买力":""),line=(name,key,direction)=>({name,direction,values:labels.map(y=>scale(result.annual[y][key],result.workYears+y,10000))});
- updateContent($("fiVisuals"),analyticPlot("退休资金缺口与可动用资产",unit,[line("可动用资产","liquid",1),line("未融资缺口","short",-1)],labels,cursor));
- renderChart($("fiChart"),[{id:"净资产",annual:result.annual},{id:"可动用资产",annual:result.annual.map(r=>({...r,total:r.liquid}))}],{...p,years:n},chartOptions);
+ const labels=result.fullAnnual.map(r=>r.year),cursor=year,unit="万 "+cur+(real?" · 今天购买力":""),line=(name,key,direction)=>({name,direction,values:labels.map(y=>scale(result.fullAnnual[y][key],y,10000))});
+ updateContent($("fiVisuals"),analyticPlot("资金缺口与可动用资产",unit,[line("可动用资产","liquid",1),line("未融资缺口","short",-1)],labels,cursor));
+ renderChart($("fiChart"),[{id:"净资产",annual:result.fullAnnual},{id:"可动用资产",annual:result.fullAnnual.map(r=>({...r,total:r.liquid}))}],{...p,years:horizon},chartOptions);
 }
 let lastKey=null;function recalc(){
  const ready=calculationReadiness(state.parameters,{retirement:true});

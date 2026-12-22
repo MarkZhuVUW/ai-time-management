@@ -1351,3 +1351,19 @@ test("retirement fiscal tax is charged in June and reconciles nominal and real i
   }
  }
 });
+
+test("retirement cumulative salary tax stops exactly when the configured work period ends",async()=>{
+ const {simulateRetirement}=await import("./site/model.mjs");
+ const {taxComparisonData}=await import("./site/view.mjs");
+ const p={...defaults,base:135000,bonus:4000,fiWorkYears:5,fiYears:7,fiLife:1200};
+ const routes=routeDefs.map((r,i)=>({...r,months:simulateRetirement({...p,fiRoute:i}).fullMonths}));
+ const options={currency:"NZD",real:true,snapshotYear:5};
+ const before=taxComparisonData(routes,p,{...options,snapshotYear:4});
+ const at=taxComparisonData(routes,p,options);
+ const after=taxComparisonData(routes,p,{...options,snapshotYear:10});
+ for(const [i,r] of routes.entries()){
+   assert.ok(at[i].totals[0]>before[i].totals[0]);
+   assert.equal(after[i].totals[0],at[i].totals[0]);
+   assert.ok(r.months.slice(60).every(m=>m.tax===0));
+ }
+});

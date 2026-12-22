@@ -751,9 +751,23 @@ test("staged UI: refresh, cross-tab state, full JSON export/import, personal def
   const zeroTax=await fi.locator('#fiTaxComparison svg[aria-label="各路径累计税费"]').locator("..").evaluate(el=>JSON.parse(el.dataset.scrub));
   assert.ok(zeroTax.points.every(p=>p[2].every(([,v])=>v===0)));
   await slideTo(fiSlider,7);await waitSaved(fi,"snapshotYear",7);
+  // Work-year 7 is visible on the absolute timeline, not clamped to the resignation origin.
+  for(const selector of ["#fiCompareChart","#fiChart","#fiVisuals"]){
+   const data=await fi.locator(selector+" [data-scrub]").evaluate(el=>JSON.parse(el.dataset.scrub));
+   assert.equal(data.points.length,18);
+   assert.equal(await fi.locator(selector+" svg[role=slider]").getAttribute("aria-valuenow"),"7");
+   assert.match(data.points[7][1],/7/);
+  }
   assert.match(await fi.locator("#fiSnapshot").innerText(),/第 7 年.*工作阶段/);assert.match(await fi.locator("#fiTaxComparison h3").first().innerText(),/第 7 年/);
   await page.waitForFunction(()=>document.querySelector("#snapshotYear").value==="7");
   await slideTo(fiSlider,10);await waitSaved(fi,"snapshotYear",10);
+  const comparePosition=await fi.locator("#fiCompareChart").evaluate(el=>{
+    const data=JSON.parse(el.querySelector("[data-scrub]").dataset.scrub);
+    const x=Number(el.querySelector("circle[data-snapshot-marker]").getAttribute("cx"));
+    return {x,selected:data.points[10][0],start:data.points[0][0]};
+  });
+  assert.ok(comparePosition.x>comparePosition.start);
+  assert.ok(Math.abs(comparePosition.x-comparePosition.selected)<1);
   await assertRetirementCharts();
   assert.match(await fi.locator("#fiTaxComparison h3").first().innerText(),/第 10 年/);
   const fiTax=fi.getByRole("slider",{name:"累计投资税走势"});
@@ -763,7 +777,7 @@ test("staged UI: refresh, cross-tab state, full JSON export/import, personal def
   await fi.locator("#fiCurrency").selectOption("RMB");
   await page.waitForFunction(()=>document.querySelector("#currency").value==="RMB");await overview.waitForFunction(()=>document.querySelector("#currency").value==="RMB");
   assert.equal(await fi.locator("#fiReal").isChecked(),false);
-  assert.match(await fi.locator("#fiTaxComparison").innerText(),/万 RMB/);assert.match(await fi.locator("#fiChartUnit").innerText(),/万 RMB/);assert.equal(await fi.locator("#fiVisuals svg").count(),1);assert.deepEqual(await fi.locator("#fiVisuals .analytic-card h3").allTextContents(),["退休资金缺口与可动用资产"]);assert.match(await fi.locator("#fiPeriod").innerText(),/辞职首月：卖出股票.*股息.*Super 养老金/);assert.doesNotMatch(await fi.locator("#fiVisuals").innerHTML(),/NaN|Infinity|undefined/);
+  assert.match(await fi.locator("#fiTaxComparison").innerText(),/万 RMB/);assert.match(await fi.locator("#fiChartUnit").innerText(),/万 RMB/);assert.equal(await fi.locator("#fiVisuals svg").count(),1);assert.deepEqual(await fi.locator("#fiVisuals .analytic-card h3").allTextContents(),["资金缺口与可动用资产"]);assert.match(await fi.locator("#fiPeriod").innerText(),/辞职首月：卖出股票.*股息.*Super 养老金/);assert.doesNotMatch(await fi.locator("#fiVisuals").innerHTML(),/NaN|Infinity|undefined/);
   assert.equal(await fi.locator("#fiTable,section:has(#fiVisuals) table").count(),0);assert.match(await fi.locator("#fiVisuals").innerText(),/万 RMB/);
   assert.match(await page.locator("#cashVisuals small").nth(1).innerText(),/RMB/);
    await fi.locator("#fiReal").check();await waitSaved(fi,"real",true);
@@ -812,7 +826,7 @@ test("staged UI: refresh, cross-tab state, full JSON export/import, personal def
     move:0,sellAU:0,home:0,loan:0,ks:0,stock:100000,ausuper:3000000,base:0,bonus:0,gift:0,
     auRent:0,fx:1,return:4,pensionReturn:4,dividendYield:2,superDividendYield:4});
   await copyFi.bringToFront();await copyFi.reload();await dismissBoot(copyFi);
-  const graph=copyFi.getByRole("slider",{name:"退休资金缺口与可动用资产"});
+  const graph=copyFi.getByRole("slider",{name:"资金缺口与可动用资产"});
   await graph.waitFor();
   const state=await saved(copyFi);
   const {calculationReadiness}=await import("./site/parameters.mjs");
@@ -868,7 +882,7 @@ test("staged UI: refresh, cross-tab state, full JSON export/import, personal def
     }
   }
   await compare.press("End");assert.match(await compare.getAttribute("aria-valuetext"),/第 2 年.*A.*B.*C.*D/);
-  const liquidPlot=copyFi.getByRole("slider",{name:"辞职后的净资产和可动用资产走势"});
+  const liquidPlot=copyFi.getByRole("slider",{name:"净资产和可动用资产走势"});
   const liquidPoints=await liquidPlot.locator("..").evaluate(el=>JSON.parse(el.dataset.scrub).points);
   const selectedRun=simulateRetirement(p);
   assert.equal(selectedRun.annual[0].liquid,selectedRun.annual[0].stock);
@@ -1134,7 +1148,7 @@ test("automatic update popup defers safely and upgrades after approval without c
   await cp(resolve("tools/wealth-calculator/site"),resolve(project,"site"),{recursive:true});
   await cp(resolve("tools/wealth-calculator/scripts/stage.py"),resolve(project,"scripts/stage.py"));
   await appendFile(resolve(project,"site/styles.css"),"\n/* synthetic previous release */\n");
-  execFileSync("python3",[resolve(project,"scripts/stage.py"),oldRoot]);
+  execFileSync(process.env.WEALTH_PYTHON||"python3",[resolve(project,"scripts/stage.py"),oldRoot]);
   const old=JSON.parse(await readFile(resolve(oldRoot,"release.json"),"utf8")).version;
   const next=JSON.parse(await readFile(resolve(root,"release.json"),"utf8")).version;
   assert.notEqual(old,next);
@@ -1307,7 +1321,7 @@ test("editable CPI and streamlined retirement controls",{timeout:90000},async()=
  const server=createServer(async(req,res)=>{
   try{const u=new URL(req.url,"http://localhost"),path=resolve(root,"."+(u.pathname==="/" ? "/index.html":u.pathname));
    if(!path.startsWith(root+sep)){res.writeHead(403).end();return;}
-   res.writeHead(200,{"Content-Type":mime[extname(path)]??"application/octet-stream","Cache-Control":"no-store"}).end(await readFile(path));
+   const body=await readFile(path);res.writeHead(200,{"Content-Type":mime[extname(path)]??"application/octet-stream","Cache-Control":"no-store"}).end(body);
   }catch{res.writeHead(404).end();}
  });
  await new Promise(r=>server.listen(0,"127.0.0.1",r));let browser;

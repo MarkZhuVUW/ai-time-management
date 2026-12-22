@@ -184,9 +184,9 @@ test("each independent mock profile through rendered UI: all route cards, asset/
    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),"retirement has no horizontal overflow");
    assert.equal(await page.locator("#decision-analysis").count(),0);
    const ft=await chart(page,"#fiTaxComparison","累计投资税走势"),fb=await chart(page,"#fiTaxComparison","各路径累计税费");
-   const horizon=p.fiWorkYears+p.fiYears;
+   const horizon=p.fiWorkYears+p.fiYears,selectedYear=Math.min(horizon,p.years);
    assert.equal(ft.points.length,horizon+1);
-   assert.match(await page.locator("#fiTaxComparison h3").first().innerText(),new RegExp("第 "+horizon+" 年"));
+   assert.match(await page.locator("#fiTaxComparison h3").first().innerText(),new RegExp("第 "+selectedYear+" 年"));
    assert.equal(await page.locator("#fiTaxComparison details").count(),0,"only the requested tax charts");
    for(const [i,r] of retired.entries()){
     const sums=Object.fromEntries(taxes.map(([label])=>[label,0]));
@@ -195,11 +195,11 @@ test("each independent mock profile through rendered UI: all route cards, asset/
      for(const [label,k] of taxes)sums[label]+=sc(row[k]??0,row.year);
      if((m+1)%12===0)close(point(ft,(m+1)/12)[routeDefs[i].id],sums[taxes[1][0]]+sums[taxes[2][0]]+sums[taxes[3][0]]+sums[taxes[6][0]],name+" FI continuous cumulative investment tax");
     }
-    for(const [label,value] of Object.entries(sums))close(point(fb,i)[label],value,name+" FI all-phase tax "+label);
+    for(const [label,key] of taxes)close(point(fb,i)[label],r.fullMonths.slice(0,selectedYear*12).reduce((sum,row)=>sum+sc(row[key]??0,row.year),0),name+" FI selected-year cumulative tax "+label);
    }
    const four=await chart(page,"#fiCompareChart","财务自由四条路线长期净资产");
-   assert.equal(four.points.length,p.fiYears+1);
-   for(const [i,r] of retired.entries())for(const [y,row] of r.annual.entries())close(point(four,y)[routeDefs[i].id],sc(row.total,y+r.workYears),name+" retirement compare");
+   assert.equal(four.points.length,horizon+1);
+   for(const [i,r] of retired.entries())for(const [y,row] of r.fullAnnual.entries())close(point(four,y)[routeDefs[i].id],sc(row.total,y),name+" retirement compare");
    for(const i of [0,1,2,3,p.fiRoute]){
     await page.locator('[data-key="fiRoute"]').selectOption(String(i));
     const patterns=[0,1,2,3].map(j=>String(j===i?0:j===0?i:j));
@@ -209,16 +209,16 @@ test("each independent mock profile through rendered UI: all route cards, asset/
    }
    const selected=retired[p.fiRoute],now=selected.annual[0],last=selected.annual.at(-1),kpis=await page.locator("#fiCards article strong").allTextContents();
    for(const [j,value] of [now.total,now.liquid,last.total,last.liquid].entries())close(fmt(kpis[j].split(" 万 ")[0]),sc(value,j<2?p.fiWorkYears:p.fiWorkYears+p.fiYears),name+" retirement card",.0500001);
-   const retirement=await chart(page,"#fiChart","辞职后的净资产和可动用资产走势"),gap=await chart(page,"#fiVisuals","退休资金缺口与可动用资产");
-   for(const [y,row] of selected.annual.entries()){
-    close(point(retirement,y)["净资产"],sc(row.total,y+p.fiWorkYears),name+" retirement net");
-    const age=p.currentAge+p.fiWorkYears+y,unlocked=age>=65?row.au+row.ks:age>=60?row.au-row.auLockedNZ:0;
-    close(point(retirement,y)["可动用资产"],sc(row.stock+row.housingCash-row.short+unlocked,y+p.fiWorkYears),name+" retirement liquid");
-    close(point(gap,y)["未融资缺口"],sc(row.short,y+p.fiWorkYears),name+" retirement gap");
+   const retirement=await chart(page,"#fiChart","净资产和可动用资产走势"),gap=await chart(page,"#fiVisuals","资金缺口与可动用资产");
+   for(const [y,row] of selected.fullAnnual.entries()){
+    close(point(retirement,y)["净资产"],sc(row.total,y),name+" retirement net");
+    const age=p.currentAge+y,unlocked=age>=65?row.au+row.ks:age>=60&&y>=p.fiWorkYears?row.au-row.auLockedNZ:0;
+    close(point(retirement,y)["可动用资产"],sc(row.stock+row.housingCash-row.short+unlocked,y),name+" retirement liquid");
+    close(point(gap,y)["未融资缺口"],sc(row.short,y),name+" retirement gap");
    }
    assert.equal(await page.locator("#fiVisuals .analytic-card").count(),1);
    assert.equal(await page.getByRole("slider",{name:"退休每月收入、售股与投资税"}).count(),0);
-   for(const [y,row] of selected.annual.entries())close(point(gap,y)["可动用资产"],sc(row.liquid,y+p.fiWorkYears),name+" gap chart liquid");
+   for(const [y,row] of selected.fullAnnual.entries())close(point(gap,y)["可动用资产"],sc(row.liquid,y),name+" gap chart liquid");
    const first=selected.months[0],period=await page.locator("#fiPeriod").innerText(),fmtCash=new Intl.NumberFormat("zh-CN",{minimumFractionDigits:1,maximumFractionDigits:1});
    for(const [label,amount] of [["卖出股票",first.withdrawal],["股息",first.dividendCash],["Super 养老金",first.superPension],["KiwiSaver 提款",first.kiwiPension],["IBKR 投资税",first.ibkrTax],["Super 实际投资税",first.superTax+first.div296]]){
     assert.ok(period.includes(label+" "+fmtCash.format(sc(amount,first.year,1))),name+" first month "+label);
