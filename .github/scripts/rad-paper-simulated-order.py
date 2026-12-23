@@ -36,9 +36,7 @@ from rad.tws import TWSReader, settled_currency_cash
 # A bounded paper simulation only, not an investment recommendation.
 # Candidate quotes were checked for this acceptance window; only the
 # selected symbol may ever be submitted, and at most three one-share orders.
-CANDIDATES = {"SGOV":("100.00","100.40","100.20","99","102"),
-              "SOFI":("12.80","13.15","12.80","12","14"),
-              "F":("12.40","12.70","12.30","11.5","14")}
+CANDIDATES = {"SGOV":("100.00","100.40","100.20","90","105")}
 ORIGINAL_SUBMIT = TWSReader.manual_submit
 ORIGINAL_CANCEL = TWSReader.manual_cancel
 
@@ -58,7 +56,10 @@ def verify_paper(reader):
 def verify_ticket(order, info, symbol):
     check(symbol in CANDIDATES and order["symbol"] == info["symbol"] == symbol
           and info["currency"] == "USD" and order["quantity"] == 1
-          and order["side"] in {"BUY", "SELL"} and order["tif"] == "DAY",
+          and order["side"] in {"BUY", "SELL"}
+          and (order["tif"]=="DAY" or (
+              os.environ.get("RAD_PAPER_LIFETIME_TIF")=="GTC"
+              and order["tif"]=="GTC" and order["session"]=="EXTENDED")),
           "Test order outside reviewed one-share scope")
     if order["type"] == "LMT":
         check(Decimal(CANDIDATES[symbol][3]) <= Decimal(order["price"]) <= Decimal(CANDIDATES[symbol][4]),
@@ -342,15 +343,15 @@ def run_browser(origin, owner, credentials, runtime, targets, scope):
                                   if row["symbol"]==symbol and row["side"]==side)
         page.locator('[data-page="trade"]').click()
         if os.environ.get("RAD_PAPER_PREPARE_USD")=="true":
-            # Non-executing WhatIf also performs the existing Paper-only native
-            # read-only API settings repair before the funding check.
-            known=bound.manual_contract("MU")
-            bound.manual_whatif({"symbol":"MU","side":"BUY","quantity":1,"type":"LMT","price":"775","session":"EXTENDED","tif":"DAY"},known)
+            with bound.lock:
+                check(reader.configure_paper_api(bound.bridge.configure_paper_api),
+                      "Isolated Paper API settings not verified")
+            verify_paper(reader)
             prepare_simulated_usd(reader)
         session=market_session()
         report("test_session",session=session)
 
-        def preview_ticket(ticker,side,price,kind="LMT"):
+        def preview_ticket(ticker,side,price,kind="LMT",tif="DAY"):
             page.locator("#trade-symbol").fill(ticker)
             page.locator("#trade-side").select_option(side)
             page.locator("#trade-quantity").fill("1")
@@ -358,6 +359,7 @@ def run_browser(origin, owner, credentials, runtime, targets, scope):
             if kind=="LMT":
                 page.locator("#trade-price").fill(price)
                 page.locator("#trade-session").select_option(session)
+                page.locator("#trade-tif").select_option(tif)
             with page.expect_response(lambda x:x.url.endswith("/api/manual-order/preview"),timeout=90000) as response:
                 page.locator("#trade-preview").click()
             data=response.value.json()
@@ -378,7 +380,37 @@ def run_browser(origin, owner, credentials, runtime, targets, scope):
         # Non-executing candidate previews are bounded. Never retry a submit;
         # select a ticker only if both realistic Limit previews are valid.
         resume=os.environ.get("RAD_PAPER_RESUME_SELL")=="true"
-        if resume:
+        lifetime=os.environ.get("RAD_PAPER_LIFETIME_TIF","NONE")
+        check(lifetime in {"NONE","DAY","GTC"} and not(resume and lifetime!="NONE"),
+              "Ambiguous Paper test mode")
+        lifetime_side=None
+        if lifetime!="NONE":
+            # Only the actual final 15 minutes of the extended exchange
+            # session can exercise a broker-driven DAY expiry. Never simulate
+            # the clock or cancel a DAY order ourselves to claim success.
+            ny=datetime.now(ZoneInfo("America/New_York"))
+            check(session=="EXTENDED" and ny.hour==19 and 45<=ny.minute<=57,
+                  "Lifetime test requires actual 19:45–19:57 ET")
+            symbol="SGOV";scope.symbol=symbol
+            with bound.lock:
+                check(reader.configure_paper_api(bound.bridge.configure_paper_api),
+                      "Isolated Paper API settings not verified")
+            verify_paper(reader)
+            snap=bound.manual_snapshot()
+            check(not snap["open_orders"],"Existing Paper orders; no lifecycle test")
+            info=bound.manual_contract(symbol)
+            held=Decimal(snap["positions"].get(info["conid"],"0"))
+            buys=[r for r in baseline_recent.get("rows",[]) if r["symbol"]==symbol and r["side"]=="BUY"]
+            sells=[r for r in baseline_recent.get("rows",[]) if r["symbol"]==symbol and r["side"]=="SELL"]
+            if held==1 and len(buys)==1 and Decimal(buys[0]["quantity"])==1 and not sells:
+                lifetime_side="SELL";lifetime_price="105"
+            elif held==0:
+                lifetime_side="BUY";lifetime_price="95"
+            else:
+                raise RuntimeError("SGOV test position not uniquely verified")
+            check(preview_ticket(symbol,lifetime_side,lifetime_price,tif=lifetime),
+                  "SGOV lifetime preview blocked; no order submitted")
+        elif resume:
             symbol="SGOV";scope.symbol=symbol
             # The preceding isolated run proved one new SGOV buy, no sell.
             # Never exit any other Paper holdings or repeat a pending sell.
@@ -426,8 +458,8 @@ def run_browser(origin, owner, credentials, runtime, targets, scope):
             verify_paper(reader)
             before=bound.manual_snapshot()
             check(not before["open_orders"],"Existing Paper orders; no new test orders")
-            # Prefer a liquid lower-notional ticker for subsequent sessions.
-            for candidate in ("F","SOFI","SGOV"):
+            # Scope fixed by owner: SGOV only, no other stock.
+            for candidate in ("SGOV",):
                 cancel_price,buy_price,sell_price,_,_=CANDIDATES[candidate]
                 info=bound.manual_contract(candidate)
                 if Decimal(before["positions"].get(info["conid"],"0"))!=0:
@@ -439,8 +471,8 @@ def run_browser(origin, owner, credentials, runtime, targets, scope):
             check(symbol is not None,"No verified no-leverage simulated test ticket")
         cancel_price,buy_price,sell_price,_,_=CANDIDATES[symbol]
 
-        def ticket(side,price,kind="LMT"):
-            check(preview_ticket(symbol,side,price,kind) is not None,"Paper ticket not approved")
+        def ticket(side,price,kind="LMT",tif="DAY"):
+            check(preview_ticket(symbol,side,price,kind,tif) is not None,"Paper ticket not approved")
             old=set(scope.refs)
             page.once("dialog",lambda dlg:dlg.accept() if "PAPER SIMULATION" in dlg.message else dlg.dismiss())
             with page.expect_response(lambda x:x.url.endswith("/api/manual-order/submit"),timeout=90000) as response:
@@ -464,6 +496,37 @@ def run_browser(origin, owner, credentials, runtime, targets, scope):
                     return row
                 time.sleep(.8)
             raise RuntimeError("Expected Paper order status not observed")
+
+        if lifetime!="NONE":
+            stage("paper_lifetime_"+lifetime.lower())
+            ref=ticket(lifetime_side,lifetime_price,tif=lifetime)
+            initial=wait_status(ref,{"PreSubmitted","Submitted"},20)
+            check(Decimal(initial.get("filled","0"))==0,"Lifetime test unexpectedly filled")
+            report("lifetime_pending_verified",tif=lifetime)
+            deadline=time.monotonic()+17*60
+            while time.monotonic()<deadline:
+                row=order_state(ref)
+                local=datetime.now(ZoneInfo("America/New_York"))
+                past_close=local.hour>=20
+                if row and row.get("status")=="Filled":
+                    raise RuntimeError("Paper lifetime test unexpectedly filled")
+                if (lifetime=="DAY" and past_close and row and row.get("observed") is not False
+                        and row.get("status") in {"Cancelled","Canceled","ApiCancelled"}
+                        and row.get("filled_verified") is True and Decimal(row["filled"])==0):
+                    report("day_expired_by_broker_without_cancel");break
+                if (lifetime=="GTC" and past_close and local.minute>=1 and row and row.get("observed") is not False
+                        and row.get("status") in {"Submitted","PreSubmitted"} and row.get("active")):
+                    report("gtc_retained_across_close")
+                    # Only cancel the exact simulated test reference.
+                    with scope.reader.lock:scope.cancel(scope.reader,row["id"],ref,row.get("perm_id"))
+                    wait_status(ref,{"Cancelled","Canceled","ApiCancelled"},30)
+                    report("gtc_cancel_confirmed");break
+                if row and row.get("status") in {"Cancelled","Canceled","ApiCancelled","Rejected","Inactive"} and not past_close:
+                    raise RuntimeError("Order terminated before observed closing window")
+                time.sleep(5)
+            else:raise RuntimeError("Broker lifecycle evidence not confirmed")
+            context.close();browser.close()
+            return
 
         if resume:
             stage("paper_resume_existing_sell")

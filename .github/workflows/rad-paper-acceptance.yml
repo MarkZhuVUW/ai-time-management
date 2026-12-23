@@ -28,6 +28,11 @@ on:
         description: Verify and sell only the one previously bought simulated SGOV test share (never Live)
         type: boolean
         default: false
+      lifetime_tif:
+        description: SGOV one-share Paper-only lifetime test across extended close
+        type: choice
+        options: [NONE, DAY, GTC]
+        default: NONE
 permissions:
   contents: read
 concurrency:
@@ -108,6 +113,7 @@ jobs:
           RAD_PAPER_ACCEPTANCE_CREDENTIALS: ${{ secrets.RAD_PAPER_ACCEPTANCE_CREDENTIALS }}
           RAD_PAPER_PREPARE_USD: ${{ inputs.prepare_simulated_usd }}
           RAD_PAPER_RESUME_SELL: ${{ inputs.resume_simulated_sell }}
+          RAD_PAPER_LIFETIME_TIF: ${{ inputs.lifetime_tif }}
         run: |
           ulimit -c 0
           PYTHONPATH=.:tests xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
