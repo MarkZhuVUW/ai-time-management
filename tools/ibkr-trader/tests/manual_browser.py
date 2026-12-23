@@ -258,6 +258,23 @@ def run():
                 expect(page.locator("#trade-dialog-title")).to_have_text("Order details")
                 expect(page.locator("#trade-detail-values")).to_contain_text("TEST")
                 expect(page.locator("#trade-detail-values")).to_contain_text("24-hour")
+                expect(page.locator("#trade-detail-values")).to_contain_text("Sent by RadTrader")
+                for width in (320,375,402,430):
+                    page.set_viewport_size({"width":width,"height":874})
+                    geometry=page.locator("#trade-detail-values").evaluate("""dl=>{
+                      const rect=dl.getBoundingClientRect(),terms=[...dl.querySelectorAll('dt')],values=[...dl.querySelectorAll('dd')];
+                      return {width:rect.width,overflow:dl.scrollWidth>dl.clientWidth+1,
+                        rows:terms.map((term,i)=>{const a=term.getBoundingClientRect(),b=values[i].getBoundingClientRect(),range=document.createRange();
+                          range.selectNodeContents(term);
+                          const lines=new Set([...range.getClientRects()].map(r=>Math.round(r.top))).size;
+                          return {label:term.textContent,lines,labelWidth:a.width,valueWidth:b.width,overlap:a.right>b.left+1,bounded:a.left>=rect.left-1&&b.right<=rect.right+1};})};
+                    }""")
+                    if os.environ.get("RAD_ORDER_DETAIL_SCREENSHOT") and width==320:
+                        page.locator("#trade-dialog").screenshot(path=os.environ["RAD_ORDER_DETAIL_SCREENSHOT"])
+                    assert not geometry["overflow"],geometry
+                    assert all(r["lines"]<=2 and r["labelWidth"]>=80 and r["valueWidth"]>=100 and not r["overlap"] and r["bounded"] for r in geometry["rows"]),geometry
+                    assert page.locator("#trade-dialog").evaluate("(el)=>el.scrollWidth<=el.clientWidth+1")
+                page.set_viewport_size({"width":402,"height":874})
                 expect(page.locator("#trade-form")).not_to_be_visible()
                 expect(page.locator("#trade-submit")).to_be_disabled()
                 expect(page.locator("#trade-edit")).to_be_visible()

@@ -263,9 +263,12 @@ button,select,input{min-height:44px}
 .manual-ticket label{display:grid;gap:5px;font-size:.85rem}
 .manual-ticket input,.manual-ticket select{width:100%;min-width:0;padding:9px;font:inherit;box-sizing:border-box}
 .manual-options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
-.manual-values{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 12px;margin:12px 0}
-.manual-values dt,.manual-values dd{margin:0;overflow-wrap:anywhere}
-.manual-values dd{text-align:right;font-variant-numeric:tabular-nums}
+/* Bound both tracks: an auto/max-content value column can consume the
+   complete dialog width when it contains a submission-time or session label. */
+.manual-values{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:7px 12px;margin:12px 0;align-items:start}
+.manual-values dt,.manual-values dd{min-width:0;margin:0;line-height:1.4}
+.manual-values dt{overflow-wrap:normal;word-break:normal}
+.manual-values dd{text-align:right;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;word-break:normal}
 .manual-ticket button.primary{min-height:44px;width:100%}
 .manual-order-row{display:flex;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid var(--line,#35443a);overflow-wrap:anywhere}
 .manual-order-row:last-child{border-bottom:0}
