@@ -34,6 +34,17 @@ class OwnBridge:
         self.state="awaiting_confirmation"
         return response(self.state)
 
+def new_auth_window(app):
+    """Independent synthetic browser scenarios share an HTTP fixture for speed.
+
+    Treat each as a separate server's elapsed authentication window; retain
+    the real rate limiter (including its limits) for all requests inside it.
+    The server unit tests exercise exhaustion and denial.
+    """
+    with app.auth_lock:
+        for attempts in app.public_attempts.values():attempts.clear()
+        app.attempts.clear()
+
 def run():
     with tempfile.TemporaryDirectory() as tmp,sync_playwright() as p:
         root=Path(tmp);history=PrivateHistory(root/"history")
@@ -52,6 +63,7 @@ def run():
         thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
         try:
             for name in os.environ.get("RAD_TEST_BROWSERS","chromium,webkit").split(","):
+                new_auth_window(app)
                 browser=getattr(p,name).launch(headless=True)
                 a,b,c=(browser.new_context(viewport={"width":402,"height":874},is_mobile=True,has_touch=True) for _ in range(3))
                 pages=[a.new_page(),b.new_page(),c.new_page()]
@@ -257,6 +269,7 @@ def run_resident():
         thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
         try:
             for name in os.environ.get("RAD_TEST_BROWSERS","chromium,webkit").split(","):
+                new_auth_window(app)
                 app.owner_key=None
                 app.tenant_pool=pool()
                 app.tenant_pool.warm()  # BEFORE any page or login request
@@ -379,6 +392,9 @@ def run_resident():
                     page.remove_listener("request",record_submit)
                     # Enable the real production owner gate after the legacy
                     # recovery regression above. Logout must not restart Gateway.
+                    # The owner security/reclaim scenario is a new request
+                    # window, independent of the preceding offline-recovery case.
+                    new_auth_window(app)
                     app.owner_key=b"x"*32
                     session=context.request.get(app.origin+"/api/session").json()
                     old_cookie=next(c["value"] for c in context.cookies() if c["name"]=="rad_session")
@@ -482,6 +498,7 @@ def run_resident():
                     assert not state.exists()
                     # Fresh Live MFA: verify the actual browser login entrypoint
                     # automatically sends one scoped POST after identity verification.
+                    new_auth_window(app)
                     app.tenant_pool.warm()
                     fresh=app.tenant_pool.warmed
                     rb=runtime[0];rb.paper=False;rb.account="U123";rb.manual_enabled=True
@@ -539,6 +556,7 @@ def run_displaced():
         thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
         try:
             for name in os.environ.get("RAD_TEST_BROWSERS","chromium,webkit").split(","):
+                new_auth_window(app)
                 now=[100];runtimes=[];submissions=[];errors=[]
                 def prepare():
                     broker=Displaced();runtimes.append(broker)
@@ -641,6 +659,7 @@ def run_captcha():
         thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
         try:
             for name in os.environ.get("RAD_TEST_BROWSERS","chromium,webkit").split(","):
+                new_auth_window(app)
                 browser=getattr(p,name).launch(headless=True);context=browser.new_context(viewport={"width":402,"height":874})
                 app.tenant_pool.warm()
                 page=context.new_page();attempts=[];errors=[]
