@@ -134,6 +134,12 @@ def run():
                 expect(page.locator(".position-effective-cost")).to_contain_text("USD 80.3")
                 check_theme_viewport(page)
                 theme_capture(page,name,"overview-wuxia")
+                assert page.locator("#wuxia-page-title").inner_text()=="江湖账"
+                expect(page.locator('[data-page="overview"] .wuxia-icon')).to_be_visible()
+                page.set_viewport_size({"width":1280,"height":900})
+                assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
+                theme_capture(page,name,"desktop-wuxia")
+                page.set_viewport_size({"width":402,"height":874})
                 portfolio=page.locator("#portfolio-path")
                 values=lambda: [page.locator("#"+key).inner_text() for key in ("nav","cash","profit")]
                 before=values();curve=portfolio.get_attribute("d");ink=portfolio.evaluate("(el)=>getComputedStyle(el).stroke")
@@ -141,6 +147,8 @@ def run():
                 assert values()==before and portfolio.get_attribute("d")==curve
                 assert portfolio.evaluate("(el)=>getComputedStyle(el).stroke")!=ink
                 theme_capture(page,name,"overview-fallout")
+                expect(page.locator("#wuxia-page-title")).not_to_be_visible()
+                expect(page.locator('[data-page="overview"] .wuxia-icon')).not_to_be_visible()
                 switch_theme(page,"wuxia")
                 assert values()==before and portfolio.get_attribute("d")==curve
                 for view in ("calendar","ranking","trade","trade-history"):

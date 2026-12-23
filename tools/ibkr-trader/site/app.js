@@ -78,7 +78,7 @@ function remember(key,value){
 function applyTheme(theme){
   const wuxia=theme==='wuxia',button=$('theme-toggle');
   document.documentElement.dataset.theme=wuxia?'wuxia':'fallout';
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content',wuxia?'#101819':'#0c1510');
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content',wuxia?'#11151d':'#0c1510');
   button.setAttribute('aria-pressed',String(wuxia));
   button.title=wuxia?'切换至辐射风格':'切换至燕云风格';
   button.querySelector('.theme-glyph').hidden=wuxia;
@@ -1501,6 +1501,7 @@ function selectPage(page){
   document.querySelectorAll('[data-view]').forEach(el=>el.hidden=el.dataset.view!==page);
   document.querySelectorAll('[data-page]').forEach(el=>{el.classList.remove('pnl-positive','pnl-negative');if(el.dataset.page===page)el.setAttribute('aria-current','page');else el.removeAttribute('aria-current');});
   $('page-label').textContent=page==='trade'?'TRADING':page==='strategies'?'TRADING STRATEGIES':page==='overview'?'OVERVIEW':'ANALYSIS';
+  if($('wuxia-page-title'))$('wuxia-page-title').textContent=({overview:'江湖账',calendar:'盈亏历',ranking:'风云榜',trade:'交易', 'trade-history':'交易录',strategies:'策略'})[page]||'江湖账';
   $('page-title').textContent=page==='calendar'?'P&L Calendar':page==='ranking'?'P&L Ranking':page==='trade'?'Trade':page==='trade-history'?'Trade History':page==='strategies'?'Trading Strategies':'Portfolio';
   if(page==='calendar')renderCalendar();
   if(page==='ranking')renderRanking();

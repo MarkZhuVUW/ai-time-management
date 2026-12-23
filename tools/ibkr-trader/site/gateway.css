@@ -11,3 +11,9 @@
 :root[data-theme=wuxia] .text-row button{background:#d2ab64;color:#20251f}
 :root[data-theme=wuxia] :is(button,input,a):focus-visible{outline-color:#f5d59b}
 :root[data-theme=wuxia] .show-text input{accent-color:#e5c488}
+
+:root[data-theme=wuxia]{background:#11151d;color:#f0eee4}
+:root[data-theme=wuxia] :is(header,#keyboard){background:linear-gradient(145deg,#303641,#191e27);border-color:#646873}
+:root[data-theme=wuxia] :is(#gateway-state,#input-help,#input-status,.credit){color:#c0c1c1}
+:root[data-theme=wuxia] button{background:#2c3038;border-color:#77716b;border-radius:2px}
+:root[data-theme=wuxia] .text-row input{background:#171c24;border-color:#646873;color:#f0eee4;border-radius:2px}
