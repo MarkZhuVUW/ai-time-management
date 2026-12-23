@@ -95,10 +95,11 @@ runtime. It has no strategy scheduler. Each order requires an IBKR WhatIf fee
 and margin preview plus an explicit account-mode confirmation. A fresh
 account/positions/orders snapshot is checked again before submission. Orders
 reserve pending commitments and never allow selling more than unreserved
-long shares. Cash/unknown account types retain settled-cash and unlevered
-buy limits; borrowing is permitted only for a broker-confirmed margin
-account with verified native currency balances and an adequate WhatIf initial
-and maintenance margin cushion. The preview estimates current and post-fill
+long shares. Verified cash accounts retain settled-cash and unlevered
+buy limits; borrowing is permitted in attended orders with verified native currency
+balances when the broker has not rejected the preview. The broker decides final credit. Known cash accounts cannot borrow,
+confirmed insufficient credit and broker warnings or rejections block the order.
+Missing optional WhatIf margin fields are shown as unverified, not as approval. The preview estimates current and post-fill
 native currency debits, additional borrowing with pending buys and conservative
 fee reserves, and NZD equivalent only where FX is verified. Aggregate cash
 does not offset another currency's debit; trade-date estimates are not
@@ -113,8 +114,8 @@ type is unavailable, include **Account Information → Account Capabilities
 and Customer Type** in the Activity Flex query. The next successful current
 official Flex download can establish capability for the exact Live account
 for up to 24 hours, until the next expected business-day report; archived
-or manually supplied reports never grant permission. Missing or conflicting
-account capability blocks borrowing. See [IBKR WhatIf credit check](https://www.interactivebrokers.com/docs/tws-api/doc/orders/whatif)
+or manually supplied reports never grant permission. Unknown account capability is shown as an advisory rather than an app-only
+veto; IBKR decides whether the personally confirmed order is eligible. See [IBKR WhatIf credit check](https://www.interactivebrokers.com/docs/tws-api/doc/orders/whatif)
 and [IBKR margin accounting](https://www.interactivebrokers.com/support/faq/content/margin-work-interactive-brokers-account-696231716). [Extended-session limit orders](https://www.interactivebrokers.com/support/faq/content/did-market-stop-order-u-35803691)
 and [24-hour EARLY/legacy overnight routing](https://www.interactivebrokers.com/docs/tws-api/doc/orders/place-order)
 remain subject to IBKR eligibility and permission. Commission is the broker

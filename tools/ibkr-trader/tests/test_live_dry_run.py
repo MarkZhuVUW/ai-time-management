@@ -20,7 +20,7 @@ class LiveDryRunTests(unittest.TestCase):
         self.broker.manual_whatif.return_value={"commission":"1","maximum":"1","currency":"USD"}
         self.broker.manual_snapshot.return_value={"authenticated":True,"timestamp":"1000","cash":{
             "USD":{"balance":"250","settled":"250","settled_source":"broker_settled","fx_nzd":"1.6"}},
-            "positions":{"101":"5"},"orders":[],"open_orders":[],"nav_nzd":"1000","gross_nzd":"500"}
+            "positions":{"101":"5"},"orders":[],"open_orders":[],"nav_nzd":"1000","gross_nzd":"500","cash_account":True}
         self.data={"authenticated":True,"nav_nzd":"1000","cash":{"USD":{}},
                    "holdings":[{"conid":101,"symbol":"SGOV","currency":"USD","quantity":"5","market_price":"20"}]}
 
@@ -75,7 +75,7 @@ class LiveDryRunTests(unittest.TestCase):
 
     def test_verified_margin_whatif_can_use_native_trade_date_balance_without_faking_settlement(self):
         snapshot=self.broker.manual_snapshot.return_value
-        snapshot["margin_account"]=True
+        snapshot.update(margin_account=True,cash_account=False)
         snapshot["cash"]["USD"].update(settled=None,settled_source="unverified",balance_source="broker_native_balance")
         rows={"initial_margin":{"current":"100","change":"100","after":"200"},
               "maintenance_margin":{"current":"80","change":"80","after":"160"},

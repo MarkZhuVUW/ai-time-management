@@ -44,7 +44,7 @@ class PaperFixture(FakeBroker):
         return result
     def manual_quote(self,contract):return self.quote(contract["conid"])
     def manual_snapshot(self):
-        snapshot={**self.snapshot(),"gross_nzd":"2000","cash_account":False,"margin_account":self.margin_enabled}
+        snapshot={**self.snapshot(),"gross_nzd":"2000","cash_account":not self.margin_enabled,"margin_account":self.margin_enabled}
         if self.native_only:
             snapshot["cash"]["USD"].update(balance_source="broker_native_balance",settled_source="unverified",settled=None)
         return snapshot
@@ -209,14 +209,16 @@ def run():
                 expect(page.locator("#trade-preview-status")).to_have_text("Insufficient margin")
                 expect(page.locator("#trade-margin-impact")).to_contain_text("margin credit is insufficient")
                 expect(page.locator(".trade-margin-matrix").first).to_contain_text("-31.00")
-                # Unverified margin cannot authorize borrowing, even with native balance data.
+                # Missing optional margin fields are advisory; user must still confirm.
                 broker.margin_insufficient=False;broker.margin_matrix_enabled=False
                 page.locator("#trade-price").fill("602")
                 expect(page.locator("#trade-submit")).to_be_disabled()
                 page.locator("#trade-preview").click()
-                expect(page.locator("#trade-preview-blockers")).to_contain_text("margin, credit or maintenance cushion")
-                expect(page.locator("#trade-submit")).to_be_disabled()
-                expect(page.locator("#trade-margin-impact")).to_contain_text("not verified")
+                expect(page.locator("#trade-preview-status")).to_have_text("Broker decision pending")
+                expect(page.locator("#trade-submit")).to_be_enabled()
+                expect(page.locator("#trade-margin-impact")).to_contain_text("IBKR makes the final")
+                expect(page.locator("#trade-margin-warning")).to_contain_text("Margin credit not verified")
+                assert broker.submit_calls==0
                 broker.margin_enabled=False;broker.native_only=False;broker.margin_matrix_enabled=True
                 page.locator("#trade-close").click()
                 expect(page.locator("#trade-submit")).to_be_disabled()

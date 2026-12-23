@@ -1614,9 +1614,9 @@ function renderManualMargin(data){
   const rows=[['initial_margin','Initial margin'],['maintenance_margin','Maintenance margin'],['equity_with_loan','Equity with loan'],['available_funds','Est. available funds'],['excess_liquidity','Est. maintenance cushion']];
   target.append(node('h4','IBKR margin impact'));
   if(!data.margin){
-    target.append(node('p','Broker margin matrix not verified.','footnote'));return;
+    target.append(node('p','Broker margin data not returned or unverified. IBKR makes the final trading decision.','footnote'));return;
   }
-  if(data.margin_evidence!=='verified')target.append(node('p',data.margin_credit==='insufficient'?'Estimated broker margin credit is insufficient. Cash-funded orders do not rely on credit.':'Margin credit is not verified. Cash-funded orders do not rely on credit.','footnote'));
+  if(data.margin_evidence!=='verified')target.append(node('p',data.margin_credit==='insufficient'?'Estimated broker margin credit is insufficient. Cash-funded orders do not rely on credit.':'Margin credit is not verified. IBKR makes the final decision; this is not approval.','footnote'));
   const makeMatrix=(value,caption)=>{
     const table=node('table','','trade-margin-matrix');
     table.append(node('caption',caption+' · '+data.margin.currency));
@@ -1656,11 +1656,11 @@ function renderManualPreview(data){
   }
   summary.append(identity,tiles);
   const status=$('trade-preview-status');status.dataset.state=data.allowed&&data.token?'ready':'blocked';
-  status.textContent=data.allowed&&data.token?(data.financing==='margin'?'Margin verified':'Ready to confirm'):(data.margin_credit==='insufficient'?'Insufficient margin':'Blocked');
+  status.textContent=data.allowed&&data.token?(data.financing==='margin'?'Margin verified':data.financing==='unverified'||data.would_use_leverage?'Broker decision pending':'Ready to confirm'):(data.margin_credit==='insufficient'?'Insufficient margin':'Blocked');
   renderManualBorrowing(data);renderManualMargin(data);
   const risk=$('trade-margin-warning'),leveraged=data.financing==='margin'||data.would_use_leverage===true||manualDebtRows(data).some(row=>Number(row.after_loan)>0);
   risk.hidden=!leveraged&&data.financing!=='unverified';
-  risk.textContent=leveraged?'Margin risk: borrowing incurs interest and magnifies losses; IBKR can liquidate positions if requirements change.':'Financing is unverified; no estimated debt is assumed.';
+  risk.textContent=leveraged?'Margin risk: borrowing incurs interest and magnifies losses; IBKR can liquidate positions if requirements change.'+(data.margin_credit==='unverified'?' Margin credit not verified; IBKR makes the final decision.':'')+(data.account_capability==='unknown'?' Account type unverified.':''):'Financing is unverified; IBKR makes the final decision.';
   for(const [label,value] of [
     ['Order value source',data.price_source==='delayed'?'Delayed quote':data.order.type==='LMT'?'Limit price':'Broker quote'],
     [data.fee_source==='broker_upper_bound'?'IBKR estimated commission · upper bound':'IBKR estimated commission',fmtVal(data.estimated_fee,data.fee_currency)],
@@ -1670,8 +1670,8 @@ function renderManualPreview(data){
   ])list.append(node('dt',label),node('dd',String(value)));
   $('trade-preview-panel').hidden=false;
   $('trade-preview-blockers').dataset.state=data.allowed?'ready':'blocked';
-  $('trade-preview-blockers').textContent=data.allowed?'WhatIf preview only — no order placed. Valid for up to 30 seconds; submission rechecks broker credit and cash.':(data.blockers||[]).join(' · ');
-  if(data.paper&&(data.settled_cash_source==='paper_cash_balance'||data.fee_cash_source==='paper_cash_balance'))$('trade-preview-blockers').textContent+=' · Paper simulator: IBKR did not provide settlement fields; uses its verified native cash only. Cash-funded Live orders require verified settlement cash; verified margin uses native trade-date balances and broker credit.';
+  $('trade-preview-blockers').textContent=data.allowed?'WhatIf preview only — no order placed. Valid for up to 30 seconds; submission rechecks order and cash evidence; IBKR decides whether to accept.':(data.blockers||[]).join(' · ');
+  if(data.paper&&(data.settled_cash_source==='paper_cash_balance'||data.fee_cash_source==='paper_cash_balance'))$('trade-preview-blockers').textContent+=' · Paper simulator: IBKR did not provide settlement fields; uses its verified native cash only. Cash-funded Live orders require verified settlement cash; native trade-date balances estimate borrowing; IBKR decides final credit.';
   if(data.price_source==='delayed')$('trade-preview-blockers').textContent+=' · Delayed broker quote: actual market fill price can differ.';
   $('trade-submit').disabled=!data.allowed||!data.token;
   $('trade-submit').dataset.financing=data.financing||'unverified';
@@ -1738,7 +1738,7 @@ $('trade-submit').addEventListener('click',event=>{
   const order=preview.order;
   const desc=order.side+' '+order.quantity+' '+order.symbol+' '+(order.type==='LMT'?'limit USD '+order.price:'at market')+' · '+order.session;
   const debt=manualDebtText(preview),marginRisk=preview.financing==='margin'||preview.would_use_leverage===true||manualDebtRows(preview).some(row=>Number(row.after_loan)>0);
-  if(!confirm((preview.paper?'PAPER SIMULATION':'LIVE — REAL MONEY')+'\n'+desc+'\n'+(preview.fee_source==='broker_upper_bound'?'Commission upper bound ':'Estimated commission ')+manualMoney(preview.estimated_fee,preview.fee_currency)+'\n'+debt+(marginRisk?'\nMargin estimate may change. Borrowing incurs interest and may trigger liquidation.':'')+(preview.amend?'\nModify this existing order? Original may fill before the edit is confirmed.':'\nSubmit this order?')))return;
+  if(!confirm((preview.paper?'PAPER SIMULATION':'LIVE — REAL MONEY')+'\n'+desc+'\n'+(preview.fee_source==='broker_upper_bound'?'Commission upper bound ':'Estimated commission ')+manualMoney(preview.estimated_fee,preview.fee_currency)+'\n'+debt+(marginRisk?'\nMargin estimate may change. Borrowing incurs interest and may trigger liquidation.':'')+(preview.financing==='unverified'?'\nMargin eligibility is unverified. IBKR makes the final decision.':'')+(preview.amend?'\nModify this existing order? Original may fill before the edit is confirmed.':'\nSubmit this order?')))return;
   action(async()=>{
     manualTradeBusy=true;const token=preview.token,requestSession=csrf,requestEpoch=manualListEpoch;invalidateManualPreview();$('trade-message').textContent='Submitting once…';
     try{

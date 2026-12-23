@@ -91,7 +91,7 @@ class ManualTradeTests(unittest.TestCase):
         # No netting against another currency and no actual broker dispatch.
         self.broker.manual_submit.assert_not_called()
 
-    def test_margin_fails_closed_on_missing_or_inadequate_credit_and_account(self):
+    def test_margin_advisory_or_confirmed_blocker(self):
         self.margin_evidence()
         self.snapshot["cash"]["USD"].update(balance="100",settled="100")
         for reason in ("unknown_account","cash_account","missing_matrix","unknown_margin_currency","missing_outside","negative_cushion","inconsistent","warning","rejected"):
@@ -106,22 +106,33 @@ class ManualTradeTests(unittest.TestCase):
                 elif reason=="inconsistent":self.fee["margin"]["initial_margin"]["after"]="1"
                 else:self.fee[reason]=True
                 p=self.service.preview(raw())
-                self.assertFalse(p["allowed"]);self.assertIsNone(p["token"])
+                allowed=reason not in {"cash_account","negative_cushion","warning","rejected"}
+                self.assertEqual(p["allowed"],allowed);self.assertEqual(bool(p["token"]),allowed)
                 self.assertEqual(p["margin_credit"],"insufficient" if reason=="negative_cushion" else "unverified")
                 if reason=="negative_cushion":self.assertIsNotNone(p["margin"])
         self.broker.manual_submit.assert_not_called()
 
-    def test_live_unknown_capability_explains_exact_flex_fields_without_borrowing(self):
+    def test_live_unknown_capability_is_advisory_with_verified_native_balances(self):
         self.snapshot.update(paper=False,margin_account=False,cash_account=False)
         self.broker.paper=False
         self.snapshot["cash"]["USD"].update(balance="100",settled="100")
         for missing in (False,True):
-            if missing:self.snapshot["cash"]["USD"]["settled_source"]="unverified"
+            if missing:self.snapshot["cash"]["USD"].update(settled_source="unverified",balance_source="broker_native_balance")
             result=self.service.preview(raw())
-            self.assertFalse(result["allowed"])
-            self.assertIsNone(result["token"])
-            self.assertTrue(any("Account Capabilities and Customer Type" in s for s in result["blockers"]))
+            self.assertTrue(result["allowed"]);self.assertTrue(result["token"])
+            self.assertEqual(result["account_capability"],"unknown");self.assertEqual(result["margin_credit"],"unverified")
+            self.assertEqual(result["borrowing_evidence"],"verified")
         self.broker.manual_submit.assert_not_called()
+
+    def test_advisory_margin_permits_only_explicit_mock_submission(self):
+        self.margin_evidence();self.snapshot["cash"]["USD"].update(balance="100",settled="100")
+        del self.fee["margin"]
+        p=self.service.preview(raw())
+        self.assertTrue(p["allowed"]);self.assertTrue(p["would_use_leverage"])
+        self.assertEqual(p["margin_credit"],"unverified")
+        self.broker.manual_submit.assert_not_called()
+        self.assertEqual(self.service.submit(p["token"],"SUBMIT PAPER ORDER")["state"],"accepted")
+        self.broker.manual_submit.assert_called_once()
 
     def test_margin_worse_borrowing_on_recheck_requires_new_preview(self):
         self.margin_evidence();self.snapshot["cash"]["USD"].update(balance="100",settled="100")
@@ -145,7 +156,7 @@ class ManualTradeTests(unittest.TestCase):
         self.margin_evidence();self.snapshot["cash"]["USD"].update(balance="100",settled="100")
         self.snapshot["cash"]["AUD"]={"balance":"-50","settled":"-50","fx_nzd":None}
         p=self.service.preview(raw())
-        self.assertFalse(p["allowed"]);self.assertIsNone(p["borrowing"]["after_nzd"])
+        self.assertTrue(p["allowed"]);self.assertIsNone(p["borrowing"]["after_nzd"])
         self.assertEqual(next(r for r in p["borrowing"]["currencies"] if r["currency"]=="AUD")["after_loan"],"50.00")
 
     def test_acknowledgement_persists_host_order_id_privately(self):
@@ -170,6 +181,7 @@ class ManualTradeTests(unittest.TestCase):
         self.broker.manual_submit.assert_not_called()
 
     def test_cash_and_gross_leverage_are_independent(self):
+        self.snapshot["cash_account"]=True
         self.snapshot["cash"]["USD"].update(settled="100",balance="100")
         p=self.service.preview(raw())
         self.assertFalse(p["allowed"]);self.assertTrue(p["would_use_leverage"]);self.assertIsNone(p["token"])
@@ -180,6 +192,7 @@ class ManualTradeTests(unittest.TestCase):
         self.broker.manual_submit.assert_not_called()
 
     def test_upper_bound_is_labeled_and_conservative_cash_and_leverage_stay_in_force(self):
+        self.snapshot["cash_account"]=True
         self.fee.update(commission="5",maximum="5",fee_source="broker_upper_bound")
         p=self.service.preview(raw())
         self.assertTrue(p["allowed"])
@@ -198,6 +211,7 @@ class ManualTradeTests(unittest.TestCase):
         self.broker.manual_submit.assert_not_called()
 
     def test_pending_buy_reservation_and_short_sell_blocked(self):
+        self.snapshot["cash_account"]=True
         self.snapshot["open_orders"]=[{"side":"BUY","quantity":"19","filled":"0","type":"LMT","currency":"USD","price":"20","conid":"123"}]
         self.assertFalse(self.service.preview(raw())["allowed"])
         self.snapshot["open_orders"]=[{"side":"SELL","quantity":"4","filled":"1","type":"LMT","currency":"USD","price":"20","conid":"101"}]
@@ -207,7 +221,7 @@ class ManualTradeTests(unittest.TestCase):
 
     def test_market_buy_requires_cash_account_and_live_quote_extended_limit(self):
         market=raw(type="MKT",price=None,session="REGULAR")
-        self.assertFalse(self.service.preview(market)["allowed"])
+        self.assertTrue(self.service.preview(market)["allowed"])
         self.snapshot["cash_account"]=True
         self.assertTrue(self.service.preview(market)["allowed"])
         with self.assertRaises(Rejected):self.service.preview({**market,"session":"EXTENDED"})
@@ -283,6 +297,7 @@ class ManualTradeTests(unittest.TestCase):
         with self.assertRaises(Rejected):self.service.preview(raw(type="MKT",price=None,session="REGULAR"))
 
     def test_pending_order_missing_attributes_and_other_currency_debt(self):
+        self.snapshot["cash_account"]=True
         base={"side":"BUY","quantity":"5","filled":"0","currency":"USD","conid":"101","type":"LMT","price":"20"}
         for change in ({"type":"MKT"},{"currency":"AUD"},{"price":None},{"side":"UNKNOWN"}):
             self.snapshot["open_orders"]=[{**base,**change}]
@@ -298,6 +313,7 @@ class ManualTradeTests(unittest.TestCase):
         self.assertFalse(self.service.preview(raw())["allowed"])
 
     def test_broker_warning_and_reject_block_submit_and_gross_balance_checks(self):
+        self.snapshot["cash_account"]=True
         self.fee["warning"]=True
         self.assertFalse(self.service.preview(raw())["allowed"])
         self.fee["warning"]=False;self.fee["rejected"]=True
@@ -363,6 +379,7 @@ class ManualTradeTests(unittest.TestCase):
         self.broker.manual_submit.assert_not_called()
 
     def test_base_currency_commission_keeps_separate_cash_and_leverage(self):
+        self.snapshot["cash_account"]=True
         self.fee["currency"]="NZD"
         self.snapshot["cash"]["NZD"]={"settled":"100","balance":"100","fx_nzd":"1"}
         p=self.service.preview(raw())
