@@ -282,10 +282,20 @@ jobs:
           print(json.dumps(results,separators=(",",":")))
           """
           MANUAL_ACCEPTANCE = r"""
-          import json, os, pwd, re, time
+          import json, os, pwd, re, time, subprocess
           from pathlib import Path
           active=Path("/opt/rad-trader/current").resolve(strict=True).name
           if re.fullmatch(r"[a-f0-9]{40}",active) is None:raise ValueError("Invalid deployed revision")
+          # Read only a bounded log interval and project fixed event categories.
+          journal=subprocess.run(["journalctl","-u","rad-trader.service","--since","5 minutes ago","--no-pager","-o","cat","-n","350"],capture_output=True,text=True,timeout=8)
+          clues=[]
+          for line in journal.stdout.splitlines():
+              if not line.startswith("RAD_EVENT "):continue
+              try:ev=json.loads(line[10:])
+              except ValueError:continue
+              if ev.get("event") not in {"tenant_slot","sdk_error","sdk_wait","sdk_timeout","account_read_failed","resident_identity","resident_reauth","manual_live_dryrun"}:continue
+              safe={k:v for k,v in ev.items() if k in {"event","stage","outcome","code","connected"} and (type(v) in (int,bool) or isinstance(v,str) and re.fullmatch(r"[a-z0-9_]{1,64}",v))}
+              if safe not in clues:clues.append(safe)
           rad=pwd.getpwnam("rad-trader")
           os.setgroups([])
           os.setgid(rad.pw_gid)
@@ -305,7 +315,7 @@ jobs:
               if re.fullmatch(r"(?:DU|DUR)[0-9]+",account):mode="paper_session"
               elif re.fullmatch(r"U[0-9]+",account):mode="live_session"
           receipt=read("live-dry-run.json")
-          result={"release":active,"resident_mode":mode,"status":"not_observed"}
+          result={"release":active,"resident_mode":mode,"status":"not_observed","redacted_events":clues[-20:]}
           if receipt.get("revision")==active:
               for k in ("stage","outcome","code"):
                   v=receipt.get(k)
