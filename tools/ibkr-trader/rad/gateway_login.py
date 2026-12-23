@@ -38,6 +38,25 @@ def response(state):
     return {"state": state, "message": MESSAGES[state], "can_submit": state in {"login_ready", "login_rejected"}}
 
 
+def validate_login_body(body):
+    if set(body) not in ({"attempt_id", "username", "password"},
+                         {"attempt_id", "username", "password", "paper"}):
+        raise Rejected("登录请求格式无效")
+    paper = body.get("paper", False)
+    if type(paper) is not bool:
+        raise Rejected("登录模式无效")
+    attempt = body["attempt_id"]
+    if not isinstance(attempt, str) or not re.fullmatch(r"[0-9a-f-]{36}", attempt):
+        raise Rejected("登录请求标识无效")
+    for name in ("username", "password"):
+        value = body[name]
+        if (not isinstance(value, str) or not 0 < len(value) <= 256
+                or any(ord(c) < 32 or ord(c) == 127 for c in value)):
+            raise Rejected("请填写有效的 IBKR 账号和密码")
+        try: value.encode("utf-8")
+        except UnicodeError: raise Rejected("账号或密码字符无效") from None
+    return attempt, paper
+
 class GatewayLogin:
     def __init__(self, path="/run/rad-gateway-login/control.sock", clock=time.time):
         self.path, self.clock = path, clock
@@ -117,22 +136,7 @@ class GatewayLogin:
             self.lock.release()
 
     def login(self, body):
-        if set(body) not in ({"attempt_id", "username", "password"},
-                             {"attempt_id", "username", "password", "paper"}):
-            raise Rejected("登录请求格式无效")
-        paper = body.get("paper", False)
-        if type(paper) is not bool:
-            raise Rejected("登录模式无效")
-        attempt = body["attempt_id"]
-        if not isinstance(attempt, str) or not re.fullmatch(r"[0-9a-f-]{36}", attempt):
-            raise Rejected("登录请求标识无效")
-        for name in ("username", "password"):
-            value = body[name]
-            if (not isinstance(value, str) or not 0 < len(value) <= 256
-                    or any(ord(c) < 32 or ord(c) == 127 for c in value)):
-                raise Rejected("请填写有效的 IBKR 账号和密码")
-            try: value.encode("utf-8")
-            except UnicodeError: raise Rejected("账号或密码字符无效") from None
+        attempt, paper = validate_login_body(body)
         if not self.lock.acquire(blocking=False): raise Rejected("已有登录操作正在处理，请勿重复提交")
         try:
             now = self.clock()
@@ -162,6 +166,10 @@ class GatewayLogin:
                 # starts working once the updated bridge is installed.
                 command = "LOGIN_PAPER" if paper else "LOGIN"
                 result = self.exchange(command, attempt, body["username"], body["password"])
+                # These native responses are returned before doClick, so a
+                # ready form can keep the transient draft rather than erase it.
+                if result["state"] in {"window_starting","unsupported_layout","invalid_request","rate_limited"}:
+                    result={**result,"submitted":False}
                 event("bridge_submit",state=result["state"])
             except (OSError,ValueError,UnicodeError) as exc:
                 event("bridge_error",stage="submit",error_type=type(exc).__name__)

@@ -189,11 +189,12 @@ let brokerPhase='checking',brokerDeadline=0,brokerRetryAt=0,brokerUncertain=fals
 let recoverySince=null,recoveryTimer,recoveryStopped=false;
 const brokerBusy=()=>brokerPhase==='submitting'||brokerPhase==='preparing';
 const brokerHeaders={
-  approval:'等待手机验证',manual:'重新连接 IBKR',preparing:'准备重新登录',
+  approval:'等待手机验证',manual:'重新连接 IBKR',preparing:'准备重新登录',submitting:'正在提交登录',
   restoring:'检查已有连接',stopped:'连接检查已暂停',mismatch:'账户不一致'
 };
 const brokerInstructions={
   approval:'批准后，Rad Trader 会自动检查连接。',
+  submitting:'正在连接 IBKR，请等待状态更新，无需再次输入。',
   manual:'在其他设备登录 IBKR 后，这里的连接可能会失效。请先结束冲突的会话，再重新登录。',
   preparing:'正在准备新的登录窗口，不会自动重发上次的请求。'
 };
@@ -220,7 +221,7 @@ function brokerControls(){
   $('ibkr-step').textContent=approval&&$('ibkr-paper').checked?'等待 Paper 连接':brokerHeaders[brokerPhase]||'连接 IBKR';
   $('ibkr-intro').textContent=approval&&$('ibkr-paper').checked?'模拟盘可能无需手机验证；Rad Trader 会自动核实账户连接。':brokerInstructions[brokerPhase]||'连接 IBKR 查看资产并管理订单，Rad Trader 不保存券商密码。';
   $('ibkr-login-form').hidden=approval||checking||preparing||stopped||brokerPhase==='mismatch';
-  for(const id of ['ibkr-username','ibkr-password'])$(id).disabled=locked;
+  for(const id of ['ibkr-username','ibkr-password','ibkr-paper'])$(id).disabled=locked;
   $('ibkr-connect').disabled=brokerPhase!=='form';
   $('ibkr-connect').textContent=brokerPhase==='submitting'?'正在提交登录…':'连接 IBKR';
   $('ibkr-connect').hidden=manual;
@@ -336,7 +337,7 @@ function clearPrivate(){
 }
 async function api(url,body,timeout=30000){
   const strategyWrite=typeof url==='string'&&(/^\/api\/strategy-control$/.test(url)||/^\/api\/strategies(?:\/[A-Za-z0-9_-]+(?:\/(?:archive|capital-events|lifecycle|orders|fills|audit))?)?$/.test(url));
-  const manualWrite=manualTradingAvailable&&['/api/manual-order/contract','/api/manual-order/preview','/api/manual-order/submit','/api/manual-order/amend-preview','/api/manual-order/amend','/api/manual-order/cancel'].includes(url);
+  const manualWrite=manualTradingAvailable&&['/api/manual-order/enable','/api/manual-order/contract','/api/manual-order/preview','/api/manual-order/submit','/api/manual-order/amend-preview','/api/manual-order/amend','/api/manual-order/cancel'].includes(url);
   if(body!==undefined&&!strategyWrite&&!manualWrite&&!['/api/start','/api/login','/api/owner/unlock','/api/logout','/api/disconnect','/api/gateway-login','/api/gateway-login/reset','/api/history/sync'].includes(url))throw new Error('此版本仅供查看');
   const session=csrf,read=body===undefined;
   if(read&&pageLeaving)throw new Error('页面已离开');
@@ -409,6 +410,7 @@ function renderAccount(data){
   $('account-mode').textContent=(data.paper?'IBKR Paper':'IBKR Live')+' · '+(estimated?'Est. Net Liq (fallback)':'IBKR Net Liq')+(data.market_session?' · '+data.market_session:'');
   $('account-mode').title=estimated?'IBKR NetLiquidation unavailable; showing a local estimate':'IBKR NetLiquidation, as reported by IBKR · '+feed;
   const tradePermission=data.manual_api_state;
+  updateManualPermission();
   $('connection').textContent=tradePermission==='enabled'?'交易 API 已核实':tradePermission==='unverified'?'已连接 · 权限待核实':manualTradingAvailable?'已连接 · 交易未启用':'只读已连接';
   $('connection').classList.add('connected');
   $('connection').title=tradePermission==='enabled'?'Broker API permission verified; order preview and confirmation are still required.':tradePermission==='read_only'?'IBKR Gateway API is read-only. Orders are blocked.':'Broker order permission has not been verified.';
@@ -715,7 +717,7 @@ async function pollBrokerLogin(){
     }else if(brokerPhase==='approval'&&!(residentMode&&status.can_submit)){
       // Keep waiting after an ambiguous reply. Never replay the request.
     }else if(status.can_submit){
-      const message=brokerPhase==='approval'?'本次登录未确认，请重新输入账号密码。':status.relogin_ready?'请重新输入 IBKR 账号密码。':'';
+      const message=brokerPhase==='approval'?'本次登录未确认，请重新输入账号密码。':brokerPhase==='form'?$('ibkr-login-status').textContent:status.relogin_ready?'请输入 IBKR 账号密码。':$('ibkr-username').value&&$('ibkr-password').value?'登录窗口已就绪，点击连接 IBKR。':'登录窗口已就绪，请输入账号密码。';
       brokerStep('form',message);return;
     }else{
       if(brokerPhase!=='checking')beginBrokerCheck();
@@ -744,6 +746,7 @@ async function resetBrokerLogin(){
   const form=$('ibkr-login-form');
   const submit=!retry&&Boolean($('ibkr-username').value&&$('ibkr-password').value);
   if(!retry&&!submit&&($('ibkr-username').value||$('ibkr-password').value)){form.reportValidity();return;}
+  if(submit){void submitBrokerLogin(true);return;}
   const session=csrf,generation=nextBrokerGeneration();
   brokerStep('preparing','正在准备 IBKR 登录窗口，请勿重复点击。',true);
   try{
@@ -751,9 +754,6 @@ async function resetBrokerLogin(){
     if(!brokerCurrent(generation,session))return;
     if(result.can_submit){
       brokerStep('form','请输入 IBKR 账号密码。');
-      // Only a single deliberate, filled-in login may continue. A recovery
-      // click, ambiguous reply or trip to the background can never send it.
-      if(submit&&!document.hidden&&!pageLeaving&&$('ibkr-username').value&&$('ibkr-password').value)form.requestSubmit();
     }else{
       clearBrokerFields();verifyRestoredSession();
     }
@@ -780,27 +780,53 @@ $('ibkr-retry').addEventListener('click',()=>{
   }else void resetBrokerLogin();
 });
 $('ibkr-connect').addEventListener('click',event=>{event.preventDefault();if(brokerPhase==='form')$('ibkr-login-form').requestSubmit();});
-$('ibkr-login-form').addEventListener('submit',async event=>{
+$('ibkr-login-form').addEventListener('submit',event=>{
   event.preventDefault();
   if(brokerPhase==='manual'){void resetBrokerLogin();return;}
-  if(brokerPhase!=='form'||!csrf||!$('gateway-dialog').open||document.hidden)return;
+  if(brokerPhase==='form')void submitBrokerLogin(false);
+});
+async function submitBrokerLogin(recover){
+  if(brokerPhase!==(recover?'manual':'form')||!csrf||!$('gateway-dialog').open||document.hidden||pageLeaving)return;
+  const form=$('ibkr-login-form');
+  if(!form.reportValidity())return;
   const session=csrf,generation=nextBrokerGeneration();
   const body={attempt_id:crypto.randomUUID(),username:$('ibkr-username').value,password:$('ibkr-password').value,paper:$('ibkr-paper').checked};
-  clearBrokerFields();brokerStep('submitting','正在向 IBKR 提交本次登录…',true);
+  clearBrokerFields();brokerStep('submitting',recover?'正在准备新的 IBKR 登录窗口并提交本次登录，请勿重复输入…':'正在向 IBKR 提交本次登录…',true);
+  $('gateway-auth').scrollTop=0;$('ibkr-step').focus({preventScroll:true});
+  const send=async recovery=>{
+    if(recovery)body.recover=true;
+    return api('/api/gateway-login',body,recovery?180000:30000);
+  };
   try{
-    const result=await api('/api/gateway-login',body);
+    let result;
+    try{result=await send(recover);}catch(error){
+      // This exact server rejection occurs before any native credential
+      // transfer. A stale form can safely recover within the original click.
+      // Network timeouts, unknown errors and ambiguous submissions never replay.
+      if(!recover&&error.code==='reauth_required'&&brokerCurrent(generation,session)&&!document.hidden&&!pageLeaving){
+        recover=true;loginStatus('旧会话已失效，正在准备新的 IBKR 登录窗口…',true);
+        result=await send(true);
+      }else throw error;
+    }
     if(!brokerCurrent(generation,session))return;
-    if(result.submitted!==false&&['awaiting_confirmation','uncertain'].includes(result.state)){
+    if(result.check_session&&residentMode){verifyRestoredSession();}
+    else if(result.submitted!==false&&['awaiting_confirmation','uncertain'].includes(result.state)){
       waitForApproval(result);
     }else if(result.state==='login_rejected'||result.state==='rate_limited'){
       brokerStep('form',result.state==='login_rejected'?'IBKR 未完成本次登录。请重新输入账号密码后重试。':'登录过于频繁，请稍后重试。');
     }else{
+      // The backend explicitly confirms no credentials were sent. Preserve
+      // the draft only in this visible form so it need not be typed again.
+      if(result.submitted===false&&!document.hidden&&!pageLeaving){
+        $('ibkr-username').value=body.username;$('ibkr-password').value=body.password;
+      }
       beginBrokerCheck();loginStatus('窗口尚未就绪，未提交登录。正在检查。',true);
     }
   }catch(error){
     if(!brokerCurrent(generation,session))return;
-    if(error.code==='reauth_required')pauseBrokerRecovery();
-    else if(error.code==='already_connected')verifyRestoredSession();
+    if(error.code==='reauth_required'||error.code==='reauth_reset_failed')pauseBrokerRecovery('IBKR 登录窗口准备失败，请稍后重试。');
+    else if(error.code==='broker_identity_changed')rejectMismatchedAccount();
+    else if(error.code==='already_connected'||error.code==='reauth_not_required')verifyRestoredSession();
     else if(error.status>=400&&error.status<500)brokerStep('form',error.message);
     else waitForApproval({uncertain:true});
   }finally{
@@ -810,7 +836,7 @@ $('ibkr-login-form').addEventListener('submit',async event=>{
       brokerPoll=setTimeout(pollBrokerLogin,residentMode&&brokerPhase==='approval'?1500:0);
     }
   }
-});
+}
 function resumeBrokerDialog(){
   if(!brokerCanPoll())return;
   brokerTick();
@@ -1386,11 +1412,18 @@ function selectPage(page){
   }
 }
 // Manual order interaction is user-initiated only. No timer submits orders.
+let manualPermissionBusy=false;
+function updateManualPermission(){
+  const button=$('trade-enable-live');
+  button.hidden=!(residentMode&&manualTradingAvailable&&account?.authenticated&&account.paper===false&&account.manual_api_state==='read_only');
+  button.disabled=manualPermissionBusy;
+}
 let manualPreview=null,manualTradeBusy=false,manualEpoch=0,manualListEpoch=0,manualOrdersLoading=false,manualSelectedOrder=null,manualEditOrder=null;
 function invalidateManualPreview(){
   manualEpoch++;manualPreview=null;$('trade-submit').disabled=true;$('trade-preview-panel').hidden=true;
 }
 function clearManualTrade(){
+  $('trade-enable-live').hidden=true;
   manualListEpoch++;manualSelectedOrder=manualEditOrder=null;closeManualTicket();$('trade-message').textContent='';$('trade-order-notice').textContent='';$('trade-detail-values').replaceChildren();$('trade-order-detail').hidden=true;$('trade-form').hidden=false;$('trade-dialog-mode').textContent='';
   $('trade-orders-list').textContent='No orders loaded';$('trade-monitor').textContent='Order status not verified';
   $('trade-form').reset();updateTradeInputs();
@@ -1489,9 +1522,10 @@ function renderManualPreview(data){
   $('trade-submit').textContent=(data.amend?'Confirm changes · ':'Submit ')+(data.paper?'Paper':'Live')+(data.amend?'':' order');
 }
 async function loadManualOrders(){
-  if(!manualTradingAvailable||!csrf||manualOrdersLoading)return;
+  if(!manualTradingAvailable||!csrf||manualOrdersLoading||manualPermissionBusy)return;
   manualOrdersLoading=true;
   const permission=account?.manual_api_state;
+  updateManualPermission();
   $('trade-mode').textContent=account?.authenticated?((account.paper?'PAPER · simulated':'LIVE · real money')+' · '+(permission==='enabled'?'Manual API verified':permission==='read_only'?'Trading unavailable':'Permission not verified')):'Verify IBKR account';
   const session=csrf,epoch=manualListEpoch;
   try{
@@ -1503,7 +1537,7 @@ async function loadManualOrders(){
     const status=monitor?.state==='verified'?'Order status checked':monitor?.state==='attention'?'Attention required': 'Order status unavailable';
     const stamp=monitor?.checked_at?new Date(Number(monitor.checked_at)*1000).toLocaleTimeString():'';
     $('trade-monitor').textContent=[status,stamp,...(monitor?.alerts||[]).map(a=>(labels[a.code]||'Check IBKR order status')+' ('+a.count+')')].filter(Boolean).join(' · ');
-    if(!data.orders.length){list.textContent=monitor?.state==='unavailable'?'No verified order data':'No recent orders';return;}
+    if(!data.orders.length){list.textContent=monitor?.state==='unavailable'?(account?.paper===false&&account.manual_api_state==='read_only'?'Gateway API is read-only. Enable Live trading to recover order access.':'No verified order data'):'No recent orders';return;}
     for(const row of data.orders){
       const el=node('div','','manual-order-row');
       const display=manualOrderDisplay(row);
@@ -1557,6 +1591,20 @@ $('trade-submit').addEventListener('click',event=>{
     }catch(error){if(requestSession===csrf&&requestEpoch===manualListEpoch){$('trade-message').textContent=error.message;$('trade-order-notice').textContent=error.message;}}
     finally{manualTradeBusy=false;}
   });
+});
+$('trade-enable-live').addEventListener('click',async event=>{
+  if(!event.isTrusted||manualPermissionBusy||manualTradeBusy||!residentMode||!csrf||account?.paper!==false||account.manual_api_state!=='read_only')return;
+  if(!confirm('Enable manual trading on the verified LIVE account? This only restores API permission. No order will be placed. All orders still require preview and your confirmation.'))return;
+  const session=csrf,epoch=manualListEpoch;manualPermissionBusy=true;updateManualPermission();
+  invalidateManualPreview();$('trade-order-notice').textContent='Verifying Live API permission…';
+  try{
+    const result=await api('/api/manual-order/enable',{confirmation:'ENABLE LIVE MANUAL API'},90000);
+    if(session!==csrf||epoch!==manualListEpoch)return;
+    if(result.manual_api_state==='enabled'){
+      account.manual_api_state='enabled';$('trade-order-notice').textContent='Live API verified. No order placed.';
+    }
+  }catch(error){if(session===csrf&&epoch===manualListEpoch)$('trade-order-notice').textContent=error.message;}
+  finally{manualPermissionBusy=false;updateManualPermission();if(session===csrf&&epoch===manualListEpoch){void refresh();void loadManualOrders();}}
 });
 $('trade-refresh').addEventListener('click',()=>void loadManualOrders());
 setInterval(()=>{if(manualTradingAvailable&&csrf&&account&&!document.hidden&&!manualTradeBusy&&!document.querySelector('[data-view="trade"]').hidden)void loadManualOrders();},15000);

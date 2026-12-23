@@ -103,6 +103,34 @@ class TenantTests(unittest.TestCase):
         self.assertEqual(b.manual_api_state(),"unverified")
         self.assertFalse(b.configure_live_manual_api(consent))
 
+    def test_attended_live_enable_once_on_verified_current_account(self):
+        target,broker,bridge=fixture();b=target.engine.broker
+        consent="ENABLE LIVE MANUAL API"
+        b.account=broker.account="U123";b.resident=b.submitted=b.verified_session=True
+        broker.manual_enabled=True;broker.manual_api_state.return_value="read_only"
+        def enable(*args):
+            broker.manual_api_state.return_value="enabled"
+            return True
+        broker.configure_live_manual_api.side_effect=enable
+        with self.assertRaises(Rejected):b.enable_attended_live_manual_api("wrong")
+        broker.history_identity.return_value="U456"
+        with self.assertRaises(Rejected):b.enable_attended_live_manual_api(consent)
+        broker.history_identity.return_value="U123"
+        self.assertEqual(b.enable_attended_live_manual_api(consent),{"manual_api_state":"enabled"})
+        self.assertEqual(b.enable_attended_live_manual_api(consent),{"manual_api_state":"enabled"})
+        broker.configure_live_manual_api.assert_called_once()
+        broker.manual_submit.assert_not_called()
+
+    def test_attended_live_enable_does_not_repeat_uncertain_native_change(self):
+        target,broker,bridge=fixture();b=target.engine.broker
+        b.account=broker.account="U123";b.resident=b.submitted=b.verified_session=True
+        broker.manual_enabled=True;broker.manual_api_state.return_value="read_only"
+        broker.configure_live_manual_api.side_effect=OSError()
+        for _ in range(2):
+            with self.assertRaises(Rejected):b.enable_attended_live_manual_api("ENABLE LIVE MANUAL API")
+        broker.configure_live_manual_api.assert_called_once()
+        broker.manual_submit.assert_not_called()
+
     def test_pending_live_permission_read_only_reconnect_keeps_normal_outage_guard(self):
         target,broker,bridge=fixture();b=target.engine.broker
         consent="ENABLE LIVE MANUAL API"
@@ -802,6 +830,34 @@ class AttendedRecoveryTests(unittest.TestCase):
         self.assertTrue(b.verify_login()["identity_verified"])
         self.assertFalse(b.login_info()["broker_pending"])
         self.new_bridge.login.assert_called_once()
+
+    def test_recovery_submission_is_atomic_and_does_not_replay(self):
+        self.connect(); b=self.bound
+        self.broker.history_identity.return_value=None
+        self.broker.snapshot.side_effect=Rejected("offline")
+        with self.assertRaises(Rejected):b.snapshot()
+        request={"attempt_id":"a"*36,"username":"mock-user","password":"mock-pass","paper":False}
+        with self.assertRaises(Rejected):b.recover_and_login(self.prepare,{**request,"password":""})
+        self.prepare.assert_not_called()
+        result=b.recover_and_login(self.prepare,request)
+        self.assertTrue(result["broker_pending"])
+        self.prepare.assert_called_once()
+        self.new_bridge.login.assert_called_once_with(request)
+        self.now+=30
+        b.recover_and_login(self.prepare,request)
+        self.prepare.assert_called_once()
+        self.new_bridge.login.assert_called_once_with(request)
+        self.assertEqual(b.account,"U123")
+
+    def test_recovery_submission_does_not_forward_if_session_recovers(self):
+        self.connect(); b=self.bound
+        self.broker.snapshot.return_value={"authenticated":False}
+        with self.assertRaises(Rejected):b.snapshot()
+        self.broker.snapshot.return_value={"authenticated":True}
+        result=b.recover_and_login(self.prepare,{"attempt_id":"b"*36,"username":"mock-user","password":"mock-pass"})
+        self.assertTrue(result["check_session"])
+        self.prepare.assert_not_called()
+        self.new_bridge.login.assert_not_called()
 
     def test_paper_sdk_timeout_and_returned_form_requires_explicit_recovery(self):
         from rad.tenant import TenantError

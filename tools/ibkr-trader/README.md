@@ -129,6 +129,18 @@ outcome/status categories, not account IDs, order refs, prices or amounts.
 Owner-only Trade view displays the latest query status and alerts; no external
 notification service or paid monitoring infrastructure is required.
 
+### Attended reconnect
+When the owner has filled the reconnect form, a single submission validates
+its fields, prepares the isolated native window if required, and forwards
+credentials once within the same request. A lost response is resolved by
+status/identity reads, not credential replay. Already recovered sessions are
+verified without forwarding credentials again. Credentials are not retained.
+The deliberately fresh runtime can reset Gateway to its default read-only
+API. A verified Live owner can use the Trade screen’s Enable Live trading
+action to restore the native checkbox once for that session. The existing
+trusted device, CSRF and exact account verification are required; successful
+order reads prove permission. This action does not place or replay orders.
+
 ### Release validation
 Master changes to this project automatically run isolated credentialed Paper
 browser acceptance (no order writes); the deployment gate requires a pass on

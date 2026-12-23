@@ -13,7 +13,7 @@ import socket
 import threading
 import time
 from .risk import Rejected
-from .gateway_login import GatewayLogin,response
+from .gateway_login import GatewayLogin,response,validate_login_body
 from .eventlog import event
 
 class TenantError(Rejected):
@@ -45,6 +45,8 @@ class BoundBroker:
         self.on_verified=None
         self.on_close=None
         self.login_paper=None
+        self.recovery_attempts={}
+        self.attended_live_enable_attempted=False
         self.lock=threading.RLock()
     @property
     def paper(self):
@@ -148,6 +150,29 @@ class BoundBroker:
                         and self.live_permission_identity(confirmation)==identity
                         and self.live_permission_state(confirmation)=="enabled")
 
+    def enable_attended_live_manual_api(self,confirmation):
+        """Owner-confirmed repair for this exact verified native session only."""
+        with self.lock:
+            identity=self.live_permission_identity(confirmation)
+            if (not self.resident or not identity or not self._strategy_session_ready()
+                    or identity!=self.history_identity()):
+                raise TenantError("manual_permission_unverified","Verify the same Live account before enabling trading")
+            state=self.manual_api_state()
+            if state=="enabled":return {"manual_api_state":"enabled"}
+            if state!="read_only" or self.attended_live_enable_attempted:
+                raise TenantError("manual_permission_unverified","Native API permission has not been verified; do not repeat an uncertain change")
+            self.attended_live_enable_attempted=True
+            event("manual_live_permission",stage="attended",outcome="requested")
+            try:
+                if self.configure_live_manual_api(confirmation) and self.history_identity()==identity:
+                    event("manual_live_permission",stage="attended",outcome="verified")
+                    return {"manual_api_state":"enabled"}
+            except Exception as exc:
+                event("manual_live_permission",stage="attended",outcome="unverified",error_type=type(exc).__name__)
+            else:
+                event("manual_live_permission",stage="attended",outcome="unverified")
+            raise TenantError("manual_permission_unverified","Gateway permission change could not be verified. Recheck IBKR; this session will not repeat an uncertain change")
+
     def recent_trade_history(self):
         with self.lock:
             return self._strategy_broker().recent_trade_history()
@@ -221,6 +246,7 @@ class BoundBroker:
         self.attempt_uncertain=self.identity_at_loss=False
         self.attempt_error=None
         self.attempt_returned=False
+        self.attended_live_enable_attempted=False
         return {**native,"relogin_ready":True}
     def _session_check(self):
         return {**response("awaiting_confirmation"),"check_session":True,"broker_pending":False}
@@ -313,6 +339,21 @@ class BoundBroker:
             except Exception as exc:
                 event("resident_reauth",outcome="reset_failed",error_type=type(exc).__name__)
                 raise TenantError("reauth_reset_failed","Gateway 重置失败，请再次点击重新登录") from None
+    def recover_and_login(self,prepare,body):
+        # Same explicit owner action prepares the native window and transfers
+        # credentials once; a lost HTTP reply can only trigger status reads.
+        attempt,_=validate_login_body(body)
+        with self.lock:
+            now=self.clock()
+            self.recovery_attempts={key:time for key,time in self.recovery_attempts.items() if now-time<300}
+            if attempt in self.recovery_attempts:
+                return self.status()
+            self.recovery_attempts[attempt]=now
+            result=self.reset_login(prepare)
+            if result.get("can_submit"):
+                return self.login(body)
+            return result
+
     def login(self,body):
         with self.lock:
             if self.reauth_required:raise TenantError("reauth_required","IBKR 会话已失效，请重新登录")

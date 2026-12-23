@@ -361,11 +361,21 @@ def run_resident():
                     def record_submit(request):
                         if request.method=="POST" and request.url.endswith("/api/gateway-login"):submissions.append(True)
                     page.on("request",record_submit)
+                    # The recovery and credential submit are now one explicit
+                    # request. Even if the proxy loses its response, the
+                    # phone/SDK state (not a second form) resolves the attempt.
+                    def lose_combined_reply(route):
+                        assert route.request.post_data_json["recover"] is True
+                        response=route.fetch(timeout=20000)
+                        assert response.status==202
+                        route.abort("failed")
+                    page.route("**/api/gateway-login",lose_combined_reply)
                     page.locator("#ibkr-reset").click()
                     expect(page.locator("#gateway-dialog")).to_be_hidden(timeout=20000)
                     expect(page.locator("#nav")).to_have_text("1,111.00")
                     assert submissions==[True]
                     assert counts["prepare"]==warmed+2
+                    page.unroute("**/api/gateway-login",lose_combined_reply)
                     page.remove_listener("request",record_submit)
                     # Enable the real production owner gate after the legacy
                     # recovery regression above. Logout must not restart Gateway.
@@ -392,6 +402,35 @@ def run_resident():
                     expect(page.locator("#gateway-dialog")).to_be_hidden()
                     assert counts["prepare"]==old_prepare and counts["release"]==old_release
                     assert next(c["value"] for c in context.cookies() if c["name"]=="rad_session")!=old_cookie
+                    # Verified owner-only Live API restore, then visible
+                    # existing order read. Synthetic broker; no order write.
+                    lease=next(iter(app.tenant_pool.leases.values()));bound=lease.target.engine.broker
+                    rb=runtime[0];rb.paper=False;rb.account="U123";rb.manual_enabled=True
+                    permission=["read_only"];enable_calls=[]
+                    rb.manual_api_state=lambda:permission[0]
+                    bound.bridge.configure_live_manual_api=lambda identity:identity=="U123"
+                    def configure_live(configure,confirmation):
+                        assert confirmation=="ENABLE LIVE MANUAL API" and configure("U123")
+                        enable_calls.append(True);permission[0]="enabled";return True
+                    rb.configure_live_manual_api=configure_live
+                    def monitor():
+                        enabled=permission[0]=="enabled"
+                        return {"orders":[{"id":"123","symbol":"TEST","side":"BUY","quantity":"1","filled":"0","filled_verified":True,"status":"Submitted","active":True,"observed":True,"session":"REGULAR","tif":"DAY","type":"LMT","currency":"USD","price":"20"}] if enabled else [],"monitor":{"state":"verified" if enabled else "unavailable","alerts":[]},"paper":False}
+                    factory=lambda broker,account:SimpleNamespace(monitor=monitor)
+                    app.manual_factory=lease.target.manual_factory=factory
+                    page.reload();expect(page.locator("#nav")).to_have_text("1,111.00",timeout=20000)
+                    page.locator('[data-page="trade"]').click()
+                    expect(page.locator("#trade-enable-live")).to_be_visible()
+                    assert not enable_calls
+                    page.once("dialog",lambda dialog:dialog.dismiss())
+                    page.locator("#trade-enable-live").click();assert not enable_calls
+                    page.once("dialog",lambda dialog:dialog.accept())
+                    page.locator("#trade-enable-live").click()
+                    expect(page.locator("#trade-orders-list")).to_contain_text("TEST",timeout=20000)
+                    expect(page.locator("#trade-enable-live")).to_be_hidden()
+                    assert enable_calls==[True] and rb.submit_calls==0
+                    page.locator('[data-page="overview"]').click()
+                    app.manual_factory=lease.target.manual_factory=None
                     # Simulate the real out-of-band broker account change. The
                     # application must reject it without displaying the new NAV,
                     # or inheriting the old account's history/session.

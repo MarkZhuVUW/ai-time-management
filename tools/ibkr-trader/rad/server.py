@@ -366,7 +366,7 @@ class App:
 
 def handler(app):
     class Handler(BaseHTTPRequestHandler):
-        ROUTES = {'/api/owner/unlock':'owner_unlock','/api/start':'tenant_start','/api/login':'website_login','/api/session':'website_session','/api/gateway-login':'broker_login','/api/gateway-login/reset':'broker_reauth','/api/gateway-login/status':'broker_status','/api/gateway-login/ready':'broker_ready','/api/dashboard':'dashboard','/api/diagnostics':'diagnostics','/api/events':'events','/api/logout':'logout','/api/disconnect':'broker_disconnect','/api/history':'history','/api/history/sync':'history_sync','/api/manual-order/contract':'manual_contract','/api/manual-order/preview':'manual_preview','/api/manual-order/submit':'manual_submit','/api/manual-order/amend-preview':'manual_amend_preview','/api/manual-order/amend':'manual_amend','/api/manual-order/orders':'manual_orders','/api/manual-order/cancel':'manual_cancel'}
+        ROUTES = {'/api/owner/unlock':'owner_unlock','/api/start':'tenant_start','/api/login':'website_login','/api/session':'website_session','/api/gateway-login':'broker_login','/api/gateway-login/reset':'broker_reauth','/api/gateway-login/status':'broker_status','/api/gateway-login/ready':'broker_ready','/api/dashboard':'dashboard','/api/diagnostics':'diagnostics','/api/events':'events','/api/logout':'logout','/api/disconnect':'broker_disconnect','/api/history':'history','/api/history/sync':'history_sync','/api/manual-order/enable':'manual_enable','/api/manual-order/contract':'manual_contract','/api/manual-order/preview':'manual_preview','/api/manual-order/submit':'manual_submit','/api/manual-order/amend-preview':'manual_amend_preview','/api/manual-order/amend':'manual_amend','/api/manual-order/orders':'manual_orders','/api/manual-order/cancel':'manual_cancel'}
 
         def setup(self):
             # Bound idle/partial request reads; broker operations have their
@@ -723,7 +723,22 @@ def handler(app):
                         if target.gateway_login is None:
                             return self.output(503, login_response("unavailable"))
                         app.throttle("broker_login")
+                        if body.get("recover") is True:
+                            if lease is None or not isinstance(app.tenant_pool,ResidentPool):
+                                return self.output(405,{"error":"仅允许原会话所有者重新登录"})
+                            body.pop("recover")
+                            return self.output(202,target.gateway_login.recover_and_login(lease.slot.prepare,body))
                         return self.output(202, target.gateway_login.login(body))
+                    if self.path == "/api/manual-order/enable":
+                        # Explicit owner action, not an automatic reconnect side effect.
+                        # Require the existing trusted-device and resident account gates.
+                        if (lease is None or not isinstance(app.tenant_pool,ResidentPool)
+                                or not app.owner_key or not app.owner_device(self.device_token())
+                                or target.manual_factory is None):
+                            return self.output(403,{"error":"Verified owner device required"})
+                        if body!={"confirmation":"ENABLE LIVE MANUAL API"}:
+                            return self.output(400,{"error":"Explicit Live trading confirmation required"})
+                        return self.output(200,target.engine.broker.enable_attended_live_manual_api(body["confirmation"]))
                     if self.path == "/api/manual-order/contract":
                         if set(body)!={"symbol"}:return self.output(400,{"error":"Invalid ticker request"})
                         service=target.manual_service()

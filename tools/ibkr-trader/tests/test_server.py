@@ -672,6 +672,35 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(prepare.call_count,2)
         bridge.login.assert_called_once();next_bridge.login.assert_not_called()
 
+    def test_enable_live_api_requires_trusted_owner_and_explicit_confirmation(self):
+        from rad.tenant import ResidentPool,Slot
+        from test_tenant import fixture
+        target,broker,bridge=fixture();bound=target.engine.broker
+        target.gateway_login=bound;target.manual_factory=Mock()
+        pool=ResidentPool([Slot("primary",lambda:target,Mock())],Path(self.tmp.name)/"resident.json")
+        self.app.tenant_pool=pool;self.app.owner_key=b'x'*32;pool.warm()
+        path='/api/manual-order/enable';body={"confirmation":"ENABLE LIVE MANUAL API"}
+        self.assertEqual(self.request(path,body)[0],401)
+        _,h,_=self.request('/api/owner/unlock',{'password':PASSWORD})
+        device=h['Set-Cookie'].split(';')[0];self.cookie=device
+        _,h,data=self.request('/api/start',{})
+        session=h['Set-Cookie'].split(';')[0];self.cookie=device+'; '+session;self.csrf=data['csrf']
+        self.assertEqual(self.request(path,body,headers={'Cookie':session})[0],403)
+        self.assertEqual(self.request(path,body,headers={'Origin':'https://evil.example'})[0],403)
+        self.assertEqual(self.request(path,body,headers={'X-CSRF-Token':'bad'})[0],403)
+        self.assertEqual(self.request(path,{})[0],400)
+        self.assertEqual(self.request(path,body)[0],409)
+        broker.configure_live_manual_api.assert_not_called()
+        bound.account=broker.account="U123";bound.submitted=bound.verified_session=True
+        broker.manual_enabled=True;broker.manual_api_state.return_value="read_only"
+        def enable(*args):
+            broker.manual_api_state.return_value="enabled";return True
+        broker.configure_live_manual_api.side_effect=enable
+        self.assertEqual(self.request(path,body)[2],{"manual_api_state":"enabled"})
+        self.assertEqual(self.request(path,body)[2],{"manual_api_state":"enabled"})
+        broker.configure_live_manual_api.assert_called_once()
+        broker.manual_submit.assert_not_called()
+
     def test_resident_fast_identity_http_gate(self):
         from rad.tenant import ResidentPool,Slot
         from test_tenant import fixture

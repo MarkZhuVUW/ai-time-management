@@ -20,6 +20,14 @@ class GatewayLoginTests(unittest.TestCase):
             self.assertEqual(login.login(BODY)['state'],'awaiting_confirmation')
             self.assertEqual(call.call_count,3)
 
+    def test_native_pre_submit_return_is_not_a_login_attempt_confirmation(self):
+        for state in ("window_starting","unsupported_layout","invalid_request","rate_limited"):
+            login=GatewayLogin()
+            with patch.object(login,"exchange",side_effect=[response("login_ready"),response(state)]) as call:
+                self.assertIs(login.login(BODY)["submitted"],False)
+                self.assertIs(login.login(BODY)["submitted"],False)
+                self.assertEqual(call.call_count,2)
+
     def test_explicit_transfer_preserves_password_and_deduplicates_without_storing_credentials(self):
         login=GatewayLogin(clock=lambda:1000)
         with patch.object(login,'exchange',side_effect=[response('login_ready'),response('awaiting_confirmation')]) as call:
