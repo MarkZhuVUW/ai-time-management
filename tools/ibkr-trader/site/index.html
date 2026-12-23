@@ -70,12 +70,17 @@
         <label>Session <select id="trade-session"><option value="REGULAR">Regular</option><option value="EXTENDED">Regular + extended</option><option value="ALL_DAY">24-hour eligible</option></select></label>
         <label>Duration <select id="trade-tif"><option value="DAY">Day</option><option value="GTC">Good Till Cancelled</option></select></label>
       </div>
-      <p id="trade-session-note" class="footnote">Limit orders cap your purchase price; no shorts or borrowed cash.</p>
+      <p id="trade-session-note" class="footnote">Limit orders cap the execution price. Margin purchases require verified broker credit; short selling is not supported.</p>
       <button id="trade-preview" type="submit" class="primary">Preview (no order)</button>
     </form>
     <section id="trade-preview-panel" hidden aria-label="Order preview">
-      <h3>Preview</h3><dl id="trade-preview-values" class="manual-values"></dl>
+      <div class="trade-review-heading"><h3 id="trade-preview-title" tabindex="-1">Review order</h3><span id="trade-preview-status" class="trade-preview-status"></span></div>
+      <div id="trade-preview-summary" class="trade-review-summary"></div>
+      <section id="trade-borrowing" class="trade-finance" aria-label="Estimated borrowing"></section>
+      <p id="trade-margin-warning" class="trade-risk-warning" hidden></p>
       <p id="trade-preview-blockers" role="status" class="footnote"></p>
+      <dl id="trade-preview-values" class="manual-values trade-review-values"></dl>
+      <section id="trade-margin-impact" class="trade-margin-impact" aria-label="Broker margin impact"></section>
       <button id="trade-submit" type="button" class="primary" disabled>Submit order</button>
     </section>
     <section id="trade-order-detail" hidden aria-label="Existing order details"><dl id="trade-detail-values" class="manual-values"></dl><p id="trade-detail-note" class="footnote"></p><div class="trade-detail-actions"><button id="trade-edit" class="primary" type="button" hidden>Edit order</button><button id="trade-detail-cancel" class="secondary" type="button" hidden>Cancel order</button></div></section>

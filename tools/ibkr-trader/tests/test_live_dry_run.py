@@ -73,6 +73,20 @@ class LiveDryRunTests(unittest.TestCase):
         self.assertEqual(self.receipt()["cases"][0]["code"],"native_settlement_unverified")
         self.broker.manual_submit.assert_not_called()
 
+    def test_verified_margin_whatif_can_use_native_trade_date_balance_without_faking_settlement(self):
+        snapshot=self.broker.manual_snapshot.return_value
+        snapshot["margin_account"]=True
+        snapshot["cash"]["USD"].update(settled=None,settled_source="unverified",balance_source="broker_native_balance")
+        rows={"initial_margin":{"current":"100","change":"100","after":"200"},
+              "maintenance_margin":{"current":"80","change":"80","after":"160"},
+              "equity_with_loan":{"current":"1000","change":"-1","after":"999"}}
+        self.broker.manual_whatif.return_value["margin"]={"currency":"NZD",**rows,"outside_rth":rows}
+        for _ in CASES:self.probe.run(self.broker,self.data)
+        self.assertEqual(self.receipt()["outcome"],"verified")
+        self.assertTrue(any(r["allowed"] and r["would_use_leverage"] for r in self.receipt()["cases"]))
+        self.assertTrue(all(r["financing"]=="margin" and r["margin_evidence"]=="verified" for r in self.receipt()["cases"]))
+        self.broker.manual_submit.assert_not_called();self.broker.manual_cancel.assert_not_called()
+
     def test_explicit_read_only_gateway_rejection_is_not_a_pass(self):
         exc=Rejected("Read-only API");exc.code="gateway_api_read_only"
         self.broker.manual_whatif.side_effect=exc

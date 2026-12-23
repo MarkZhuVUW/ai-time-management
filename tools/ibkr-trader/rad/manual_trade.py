@@ -81,139 +81,258 @@ def _fee_reserve(fee, notional):
     return estimate, ceil_cent(max(maximum, estimate + 1, notional * Decimal(".01") + 1))
 
 
-def assess(order, contract, snapshot, fee, quote, now):
-    """Compute cash and projected gross leverage; fail closed on missing data.
+def _fx(row):
+    try:return positive(row.get("fx_nzd"))
+    except (Rejected,AttributeError):return None
 
-    Preview may show a blocked ticket so the user can adjust it. Only a valid,
-    freshly rechecked ticket can reach the explicit user submission endpoint.
-    """
+
+def _margin_matrix(fee, current_nav=None, after_nav=None):
+    raw=fee.get("margin")
+    if not isinstance(raw,dict) or not re.fullmatch(r"[A-Z]{3}",str(raw.get("currency",""))):return None
+    def matrix(data):
+        if not isinstance(data,dict):return None
+        out={}
+        for key in ("initial_margin","maintenance_margin","equity_with_loan"):
+            try:values={k:number(data[key][k]) for k in ("current","change","after")}
+            except (Rejected,TypeError,KeyError):return None
+            if abs(values["after"]-values["current"]-values["change"])>Decimal(".03"):return None
+            if key!="equity_with_loan" and min(values["current"],values["after"])<0:return None
+            out[key]=values
+        out["available_funds"]={k:out["equity_with_loan"][k]-out["initial_margin"][k] for k in ("current","change","after")}
+        # Securities and commodity segments use different equity definitions.
+        # For the estimated liquidation cushion use the lower of WhatIf
+        # equity-with-loan and estimated NAV after our conservative fee.
+        equity=out["equity_with_loan"]
+        current=min(equity["current"],current_nav) if current_nav is not None else equity["current"]
+        after=min(equity["after"],after_nav) if after_nav is not None else equity["after"]
+        cushion_before=current-out["maintenance_margin"]["current"]
+        cushion_after=after-out["maintenance_margin"]["after"]
+        out["excess_liquidity"]={"current":cushion_before,"change":cushion_after-cushion_before,"after":cushion_after}
+        return {key:{k:str(v) for k,v in values.items()} for key,values in out.items()}
+    normal=matrix(raw)
+    if normal is None:return None
+    return {"currency":raw["currency"],**normal,"outside_rth":matrix(raw.get("outside_rth")),
+            "maintenance_cushion_basis":"conservative_nav_or_equity" if current_nav is not None and after_nav is not None else "equity_only"}
+
+
+def _borrowing(ledger, reserves, deltas):
+    """Native trade-date cash debit, never offset by cash in another currency."""
+    rows=[];totals={key:Decimal(0) for key in ("current_nzd","pending_nzd","after_nzd","additional_nzd")}
+    keys=("current_loan","pending_loan","after_loan","additional_loan")
+    for ccy,row in sorted(ledger.items()):
+        current=number(row["balance"])
+        pending=current-reserves.get(ccy,Decimal(0))
+        after=pending+deltas.get(ccy,Decimal(0))
+        amounts=(max(Decimal(0),-current),max(Decimal(0),-pending),max(Decimal(0),-after),
+                 max(Decimal(0),max(Decimal(0),-after)-max(Decimal(0),-pending)))
+        if not any(amounts) and ccy not in deltas and ccy not in reserves:continue
+        rows.append({"currency":ccy,**{key:str(ceil_cent(value)) for key,value in zip(keys,amounts)}})
+        rate=_fx(row)
+        for key,value in zip(totals,amounts):
+            if value and rate is None:totals[key]=None
+            elif totals[key] is not None and value:totals[key]+=value*rate
+    return {"currencies":rows,**{key:str(ceil_cent(v)) if v is not None else None for key,v in totals.items()}}
+
+
+def _margin_credit(margin, order, ledger, commitments_nzd):
+    if margin is None or margin.get("maintenance_cushion_basis")!="conservative_nav_or_equity" or commitments_nzd is None:return None
+    rate=Decimal(1) if margin["currency"]=="NZD" else _fx(ledger.get(margin["currency"]))
+    if rate is None:return None
+    matrices=[margin]
+    outside=margin.get("outside_rth")
+    if outside is not None:matrices.append(outside)
+    elif order["session"]!="REGULAR":return None
+    # WhatIf is account-wide and may already include outstanding orders.
+    # Conservatively reserve full pending buy outlay against both cushions;
+    # never opt into leverage using an unknown pending order commitment.
+    reserve=commitments_nzd/rate
+    for data in matrices:
+        for key in ("available_funds","excess_liquidity"):
+            if number(data[key]["after"])<=reserve:return False
+    return True
+
+
+def assess(order, contract, snapshot, fee, quote, now):
+    """Attended order preview; cash-only or broker-certified margin evidence."""
     if snapshot.get("authenticated") is not True:
         raise Rejected("Broker account not authenticated")
     _fresh(snapshot["timestamp"], now)
-    qty = number(order["quantity"])
-    ccy = contract["currency"]
-    ledger = snapshot["cash"]
+    qty=number(order["quantity"]);ccy=contract["currency"];ledger=snapshot["cash"]
     fee_ccy=fee.get("currency")
     if not isinstance(fee_ccy,str) or not re.fullmatch(r"[A-Z]{3}",fee_ccy):
         raise Rejected("Broker commission currency is not verified for this order")
-    if order["type"] == "MKT":
-        _fresh(quote["timestamp"], now)
-        bid, ask = positive(quote["bid"]), positive(quote["ask"])
-        if ask < bid:
-            raise Rejected("Broker quote is inconsistent")
-        price = ask if order["side"] == "BUY" else bid
-    else:
-        price = positive(order["price"])
+    if order["type"]=="MKT":
+        _fresh(quote["timestamp"],now)
+        bid,ask=positive(quote["bid"]),positive(quote["ask"])
+        if ask<bid:raise Rejected("Broker quote is inconsistent")
+        price=ask if order["side"]=="BUY" else bid
+    else:price=positive(order["price"])
     price_source=quote.get("quote_source","real_time") if order["type"]=="MKT" else "limit"
-    if price_source not in {"real_time","delayed","limit"}:
-        raise Rejected("Broker quote source is not verified")
-    notional = qty * price
-    # IBKR WhatIf may quote fees in the account base currency while a stock
-    # settles in USD. Keep the original quoted currency; verify both
-    # ledgers and never silently assume a currency conversion or borrowing.
-    missing=[currency for currency in dict.fromkeys((ccy,fee_ccy))
-             if currency not in ledger or ledger[currency].get("settled_source")=="unverified"]
+    if price_source not in {"real_time","delayed","limit"}:raise Rejected("Broker quote source is not verified")
+    notional=qty*price
+    known_margin=snapshot.get("margin_account") is True and snapshot.get("cash_account") is not True
+    margin=_margin_matrix(fee)
+    base={"currency":ccy,"fee_currency":fee_ccy,"estimated_price":str(price),"price_source":price_source,
+          "notional":str(ceil_cent(notional)),"estimated_fee":str(_fee_reserve(fee,Decimal(0))[0]),
+          "fee_source":fee.get("fee_source","broker_estimate"),"margin_impact":fee.get("margin_impact"),
+          "margin_currency":margin["currency"] if margin else fee.get("margin_currency"),
+          "margin":margin,"margin_evidence":"unverified","margin_credit":"unverified","financing":"unverified",
+          "borrowing":None,"borrowing_evidence":"unverified","fee_reserve":None,"cash_available":None,
+          "cash_after_estimate":None,"available_shares":None,"projected_leverage":None,
+          "settled_cash_source":None,"fee_cash_source":None,"would_use_leverage":True,"leverage_evidence":"unverified"}
+
+    def settled_verified(row):
+        return row.get("settled_source")!="unverified" and row.get("settled") is not None
+
+    required=list(dict.fromkeys((ccy,fee_ccy)))
+    missing=[]
+    for currency in required:
+        row=ledger.get(currency)
+        if not row or row.get("balance") is None:
+            missing.append(currency);continue
+        if not settled_verified(row) and not (known_margin and row.get("balance_source")=="broker_native_balance"):
+            missing.append(currency)
     if missing:
-        estimate,_=_fee_reserve(fee,Decimal(0))
-        return {"allowed":False,"blockers":[f"IBKR has not provided verified {currency} settled cash; refresh before submitting" for currency in missing],
-                "currency":ccy,"fee_currency":fee_ccy,"estimated_price":str(price),"price_source":price_source,"notional":str(ceil_cent(notional)),
-                "estimated_fee":str(estimate),"fee_source":fee.get("fee_source","broker_estimate"),"fee_reserve":None,"cash_available":None,
-                "cash_after_estimate":None,"available_shares":None,"projected_leverage":None,
-                "settled_cash_source":None,"fee_cash_source":None,
-                "margin_impact":fee.get("margin_impact"),"margin_currency":fee.get("margin_currency"),
-                "would_use_leverage":True,"leverage_evidence":"unverified"}
-    fx = positive(ledger[ccy]["fx_nzd"])
-    fee_fx=positive(ledger[fee_ccy]["fx_nzd"])
-    estimate,reserve=_fee_reserve(fee,notional*fx/fee_fx)
-    cash = _cash(ledger[ccy])
-    reserves = {}
-    reserved_shares = Decimal(0)
-    pending_gross = Decimal(0)
-    blockers = []
-    for active in snapshot.get("open_orders", []):
-        remaining = number(active["quantity"]) - number(active["filled"])
-        if remaining <= 0:
-            continue
-        if active.get("side") == "BUY":
-            if active.get("type") != "LMT" or not active.get("currency") or not active.get("price"):
-                blockers.append("An open buy order has an unbounded or unknown cost")
-                continue
-            other = ledger.get(active["currency"])
-            if other is None:
-                blockers.append("An open buy order has unverified settlement currency")
-                continue
-            cost = remaining * positive(active["price"])
-            pending_gross += cost * positive(other["fx_nzd"])
-            reserve_for_order=ceil_cent(cost + max(cost * Decimal(".01") + 1, Decimal(1)))
-            reserves[active["currency"]]=reserves.get(active["currency"],Decimal(0))+reserve_for_order
-            # Another outstanding buy's exact fee currency is not known;
-            # reserve an additional converted fee buffer if different.
-            if active["currency"]!=fee_ccy:
-                extra=ceil_cent(max(cost*positive(other["fx_nzd"])/fee_fx*Decimal(".01")+1,Decimal(1)))
-                reserves[fee_ccy]=reserves.get(fee_ccy,Decimal(0))+extra
-        elif active.get("side") == "SELL":
+        return {**base,"allowed":False,"blockers":[f"IBKR has not provided verified {currency} cash evidence; refresh before submitting" for currency in missing]}
+    # Margin uses verified trade-date balances; unknown settlement is not
+    # substituted with zero. A cash/unknown account retains the strict policy.
+    def eligible_cash(row):
+        if settled_verified(row):return _cash(row)
+        return number(row["balance"]) if known_margin and row.get("balance_source")=="broker_native_balance" else None
+
+    fx,fee_fx=_fx(ledger[ccy]),_fx(ledger[fee_ccy])
+    if ccy!=fee_ccy and (fx is None or fee_fx is None):
+        return {**base,"allowed":False,"blockers":["Commission conversion FX is unverified"]}
+    estimate,reserve=_fee_reserve(fee,notional if ccy==fee_ccy else notional*fx/fee_fx)
+    cash=eligible_cash(ledger[ccy]);reserves={};reserved_shares=Decimal(0)
+    pending_gross=Decimal(0);commitments_nzd=Decimal(0);blockers=[]
+    complete_commitments=True
+    for active in snapshot.get("open_orders",[]):
+        total=positive(active["quantity"])
+        # A status-only callback may lack a verified fill count. Reserving
+        # the whole quantity is conservative for both cash and long shares.
+        filled=Decimal(0) if active.get("filled_verified") is False else number(active["filled"])
+        if not 0<=filled<=total:
+            blockers.append("An open order has an unverified fill quantity");complete_commitments=False;continue
+        remaining=total-filled
+        if remaining<=0:continue
+        if active.get("side")=="BUY":
+            if active.get("type")!="LMT" or not active.get("currency") or not active.get("price"):
+                blockers.append("An open buy order has an unbounded or unknown cost");complete_commitments=False;continue
+            currency=active["currency"];other=ledger.get(currency)
+            if other is None or eligible_cash(other) is None:
+                blockers.append("An open buy order has unverified settlement currency");complete_commitments=False;continue
+            cost=remaining*positive(active["price"]);other_fx=_fx(other)
+            reservation=ceil_cent(cost+max(cost*Decimal(".01")+1,Decimal(1)))
+            reserves[currency]=reserves.get(currency,Decimal(0))+reservation
+            if other_fx is None:
+                blockers.append("An open buy order has unverified FX");complete_commitments=False
+            else:
+                pending_gross+=cost*other_fx;commitments_nzd+=reservation*other_fx
+            if currency!=fee_ccy:
+                if other_fx is None or fee_fx is None:
+                    blockers.append("An open order commission has unverified FX");complete_commitments=False
+                else:
+                    extra=ceil_cent(max(cost*other_fx/fee_fx*Decimal(".01")+1,Decimal(1)))
+                    reserves[fee_ccy]=reserves.get(fee_ccy,Decimal(0))+extra;commitments_nzd+=extra*fee_fx
+        elif active.get("side")=="SELL":
             if not str(active.get("conid","")).isdigit():
                 if order["side"]=="SELL":blockers.append("An open sell has an unverified contract")
-            elif str(active.get("conid")) == str(contract["conid"]):
-                reserved_shares += remaining
-        else:
-            blockers.append("An open order has unverified side")
+            elif str(active.get("conid"))==str(contract["conid"]):reserved_shares+=remaining
+        else:blockers.append("An open order has unverified side");complete_commitments=False
+
     same_fee_currency=fee_ccy==ccy
     order_fee=reserve if same_fee_currency else Decimal(0)
-    debit = notional + order_fee if order["side"] == "BUY" else order_fee
-    available = cash - reserves.get(ccy,Decimal(0))
-    fee_available=_cash(ledger[fee_ccy])-reserves.get(fee_ccy,Decimal(0))
+    debit=notional+order_fee if order["side"]=="BUY" else order_fee
+    available=cash-reserves.get(ccy,Decimal(0))
+    fee_available=eligible_cash(ledger[fee_ccy])-reserves.get(fee_ccy,Decimal(0))
     fee_shortfall=not same_fee_currency and fee_available<reserve
-    positions = snapshot["positions"]
-    held = number(positions.get(str(contract["conid"]), "0"))
-    nav = positive(snapshot["nav_nzd"])
-    gross = number(snapshot["gross_nzd"])
-    if gross < 0:
-        raise Rejected("Broker gross position value is unavailable")
-    denominator = nav - reserve * fee_fx
-    if denominator <= 0:
-        raise Rejected("Equity after fees is unavailable")
-    sign = 1 if order["side"] == "BUY" else -1
-    leverage = max(Decimal(0), gross + pending_gross + sign * notional * fx) / denominator
-    negative_cash=any(_cash(row) < 0 for row in ledger.values())
-    pending_shortfall=any(total>_cash(ledger[currency]) for currency,total in reserves.items())
-    if fee_shortfall:
-        blockers.append(f"Insufficient {fee_ccy} settled cash for commission")
-    if order["side"] == "BUY":
-        if pending_shortfall:
-            blockers.append("Existing buy orders exceed verified cash")
-        if negative_cash:
-            blockers.append("Existing negative currency cash balance")
-        if available < ceil_cent(debit):
-            blockers.append("Insufficient settled cash; this order would use borrowed funds")
-        if leverage > 1:
-            blockers.append("Projected leverage exceeds 1.00×")
-        # Unbounded market buys on a margin/unknown account cannot promise
-        # no borrowing. Only broker-confirmed cash accounts qualify.
-        if order["type"] == "MKT" and snapshot.get("cash_account") is not True:
-            blockers.append("Market buy requires a verified cash-only account; choose Limit to cap the price")
-    else:
-        if qty > held - reserved_shares or held <= 0:
+    held=number(snapshot["positions"].get(str(contract["conid"]),"0"))
+    nav=positive(snapshot["nav_nzd"]);gross=number(snapshot["gross_nzd"])
+    if gross<0:raise Rejected("Broker gross position value is unavailable")
+    sign=1 if order["side"]=="BUY" else -1
+    leverage=None
+    if fx is not None and fee_fx is not None and complete_commitments:
+        denominator=nav-reserve*fee_fx
+        if denominator<=0:raise Rejected("Equity after fees is unavailable")
+        leverage=max(Decimal(0),gross+pending_gross+sign*notional*fx)/denominator
+        if margin is not None:
+            margin_fx=Decimal(1) if margin["currency"]=="NZD" else _fx(ledger.get(margin["currency"]))
+            if margin_fx is not None:margin=_margin_matrix(fee,nav/margin_fx,denominator/margin_fx)
+    balances_complete=all(
+        row.get("balance") is not None and (settled_verified(row) or known_margin and row.get("balance_source")=="broker_native_balance")
+        for row in ledger.values())
+    if not balances_complete:blockers.append("A native currency cash balance is unverified")
+    deltas={ccy:-sign*notional}
+    deltas[fee_ccy]=deltas.get(fee_ccy,Decimal(0))-reserve
+    borrowing=_borrowing(ledger,reserves,deltas) if balances_complete and complete_commitments else None
+    after_debt=bool(borrowing and any(number(row["after_loan"])>0 for row in borrowing["currencies"]))
+    new_debt=bool(borrowing and any(number(row["additional_loan"])>0 for row in borrowing["currencies"]))
+    negative_cash=any(eligible_cash(row) is not None and eligible_cash(row)<0 for row in ledger.values())
+    pending_shortfall=any(total>eligible_cash(ledger[currency]) for currency,total in reserves.items())
+    would_use_leverage=bool(fee_shortfall or after_debt or new_debt or leverage is None or (leverage>1 and order["side"]=="BUY") or
+                           (order["side"]=="BUY" and (available<ceil_cent(debit) or negative_cash or pending_shortfall)))
+    # On verified margin accounts the full broker WhatIf margin matrix is
+    # required for any leveraged order. Unknown account capability remains
+    # subject to the original settled-cash and <=1× rules.
+    credit=None
+    if (known_margin and margin is not None and not fee.get("rejected") and not fee.get("warning")
+            and complete_commitments and leverage is not None and borrowing is not None
+            and borrowing["after_nzd"] is not None):
+        credit=_margin_credit(margin,order,ledger,commitments_nzd)
+    margin_verified=credit is True
+    margin_credit="approved" if credit is True else "insufficient" if credit is False else "unverified"
+    allow_margin=would_use_leverage and margin_verified
+    if would_use_leverage and not allow_margin:
+        if fee_shortfall:blockers.append(f"Insufficient {fee_ccy} settled cash for commission")
+        if order["side"]=="BUY":
+            if pending_shortfall:blockers.append("Existing buy orders exceed verified cash")
+            if negative_cash:blockers.append("Existing negative currency cash balance")
+            if available<ceil_cent(debit):blockers.append("Insufficient settled cash; this order would use borrowed funds")
+            if leverage is not None and leverage>1:blockers.append("Projected leverage exceeds 1.00×")
+        if known_margin:blockers.append("IBKR margin, credit or maintenance cushion is unverified or insufficient")
+        else:blockers.append("Borrowing requires a verified margin account")
+    if leverage is None:blockers.append("Projected leverage or FX is unverified")
+    if order["side"]=="BUY" and order["type"]=="MKT":
+        if snapshot.get("cash_account") is not True and not (known_margin and margin_verified and price_source=="real_time"):
+            blockers.append("Market buy requires a verified cash account or real-time quote and sufficient verified margin; choose Limit to cap the price")
+    if order["side"]=="SELL":
+        if qty>held-reserved_shares or held<=0:
             blockers.append("Sell quantity exceeds available long shares (short selling is disabled)")
-        if same_fee_currency and available < reserve and (order["type"]=="MKT" or notional < reserve):
+        if not allow_margin and same_fee_currency and available<reserve and (order["type"]=="MKT" or notional<reserve):
             blockers.append("Insufficient cash for commissions; use a funded limit sell")
-    if fee.get("rejected"):
-        blockers.append("IBKR did not accept the order preview")
-    if fee.get("warning"):
-        blockers.append("IBKR raised an order warning; review it in IBKR")
-    return {"allowed": not blockers, "blockers": list(dict.fromkeys(blockers)), "currency": ccy,
-            "estimated_price": str(price), "price_source":price_source, "notional": str(ceil_cent(notional)),
-            "estimated_fee": str(estimate), "fee_source":fee.get("fee_source","broker_estimate"), "fee_currency":fee_ccy, "fee_reserve": str(reserve),
-            "cash_available": str(available),
+    if fee.get("rejected"):blockers.append("IBKR did not accept the order preview")
+    if fee.get("warning"):blockers.append("IBKR raised an order warning; review it in IBKR")
+    # Unsettled balances may be used only with verified margin and a proper
+    # broker credit check; not even a nominal cash-covered ticket may guess.
+    unsettled=any(not settled_verified(ledger[currency]) for currency in required)
+    if unsettled and not margin_verified:blockers.append("Broker settlement data or margin credit evidence is unverified")
+    financing="margin" if margin_verified and (would_use_leverage or unsettled) else "cash" if not would_use_leverage and not unsettled else "unverified"
+    return {**base,"allowed":not blockers,"blockers":list(dict.fromkeys(blockers)),
+            "estimated_fee":str(estimate),"fee_reserve":str(reserve),
+            "cash_available":str(available) if settled_verified(ledger[ccy]) else None,
             "settled_cash_source":ledger[ccy].get("settled_source","broker_settled"),
             "fee_cash_source":ledger[fee_ccy].get("settled_source","broker_settled"),
-            "cash_after_estimate": str(available - notional - order_fee if order["side"] == "BUY"
-                                       else available + notional - order_fee),
-            "available_shares": str(max(Decimal(0), held-reserved_shares)),
-            "projected_leverage": str(leverage.quantize(Decimal(".0001"))),
-            "margin_impact": fee.get("margin_impact"), "margin_currency":fee.get("margin_currency"),
-            "would_use_leverage": bool(fee_shortfall or (order["side"] == "BUY" and
-                (available < ceil_cent(debit) or leverage > 1 or negative_cash or pending_shortfall)))}
+            "cash_after_estimate":str(available-sign*notional-order_fee) if settled_verified(ledger[ccy]) else None,
+            "available_shares":str(max(Decimal(0),held-reserved_shares)),
+            "projected_leverage":str(leverage.quantize(Decimal(".0001"))) if leverage is not None else None,
+            "would_use_leverage":would_use_leverage,"leverage_evidence":"verified" if leverage is not None and borrowing is not None else "unverified",
+            "financing":financing,"margin":margin,"margin_evidence":"verified" if margin_verified else "unverified",
+            "margin_credit":margin_credit,
+            "borrowing":borrowing,"borrowing_evidence":"verified" if borrowing is not None else "unverified"}
+
+
+def _no_new_borrowing(result, original):
+    """Fresh recheck cannot increase any currency debt beyond the preview."""
+    if result.get("would_use_leverage") and not original.get("would_use_leverage"):return False
+    if result.get("financing")=="margin" and original.get("financing")!="margin":return False
+    if result.get("borrowing") is None or original.get("borrowing") is None:return False
+    before={r["currency"]:r for r in original["borrowing"]["currencies"]}
+    for row in result["borrowing"]["currencies"]:
+        prior=before.get(row["currency"],{})
+        for key in ("after_loan","additional_loan"):
+            if number(row[key])>number(prior.get(key,0)):return False
+    return True
 
 
 class ManualJournal:
@@ -327,12 +446,16 @@ class ManualTrade:
                     raise Rejected("Original order changed; refresh and preview again")
                 risk_snapshot={**snapshot,"open_orders":[r for r in snapshot["open_orders"] if r is not rows[0]]}
             result = assess(order, contract, risk_snapshot, fee, quote, self.clock())
-            # Defense in depth: a leveraged or indeterminate preview can
-            # never mint a submit token, even if a risk result is inconsistent.
-            if result.get("would_use_leverage") is not False:
+            # A leveraged preview needs independently verified margin/credit
+            # and native loan evidence before a submit token can be minted.
+            if (result.get("would_use_leverage") is not False or result.get("financing")=="margin") and not (
+                type(result.get("would_use_leverage")) is bool and result.get("financing")=="margin"
+                and result.get("margin_evidence")==result.get("borrowing_evidence")=="verified"
+                and result.get("margin_credit")=="approved"
+                and isinstance(result.get("borrowing"),dict) and isinstance(result.get("margin"),dict)):
                 result["allowed"]=False
                 if not result.get("blockers"):
-                    result["blockers"]=["Borrowed funds or leverage cannot be ruled out"]
+                    result["blockers"]=["Borrowing or margin credit cannot be verified"]
         except Rejected as exc:
             # Never log broker payloads, prices, account data, or arbitrary messages.
             reasons = {"Broker commission currency is not verified for this order":"fee_currency",
@@ -404,7 +527,7 @@ class ManualTrade:
             if not record or record.get("terminal") or record.get("amend_pending") or record.get("cancel_pending"):
                 raise Rejected("Current order or an earlier action is unresolved")
             result,contract=self._checks(preview["order"],original)
-            if (not result["allowed"] or contract!=preview["contract"] or result["fee_currency"]!=preview["result"]["fee_currency"]
+            if (not result["allowed"] or not _no_new_borrowing(result,preview["result"]) or contract!=preview["contract"] or result["fee_currency"]!=preview["result"]["fee_currency"]
                     or number(result["fee_reserve"])>number(preview["result"]["fee_reserve"]) or preview["expires"]<self.clock()):
                 raise Rejected("Broker or cash state changed; preview again")
             # Persist before transport. The monitor must confirm the exact
@@ -472,7 +595,7 @@ class ManualTrade:
             if confirmation != ("SUBMIT PAPER ORDER" if preview["paper"] else "SUBMIT LIVE ORDER"):
                 raise Rejected("Confirm the exact order and account mode")
             result, contract = self._checks(preview["order"])
-            if not result["allowed"] or contract != preview["contract"]:
+            if not result["allowed"] or not _no_new_borrowing(result,preview["result"]) or contract != preview["contract"]:
                 raise Rejected("Broker or cash state changed; preview again")
             if (result["fee_currency"]!=preview["result"]["fee_currency"] or
                     number(result["fee_reserve"]) > number(preview["result"]["fee_reserve"])):

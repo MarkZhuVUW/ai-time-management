@@ -43,6 +43,99 @@ class ManualTradeTests(unittest.TestCase):
         self.broker.manual_submit.assert_called_once()
         self.assertFalse(self.service.preview(raw())["allowed"])  # broker has not confirmed order in list yet
 
+    def margin_evidence(self):
+        rows={"initial_margin":{"current":"100","change":"100","after":"200"},
+              "maintenance_margin":{"current":"80","change":"80","after":"160"},
+              "equity_with_loan":{"current":"1000","change":"-2","after":"998"}}
+        self.snapshot.update(margin_account=True,cash_account=False)
+        self.fee["margin"]={"currency":"NZD",**rows,"outside_rth":{k:dict(v) for k,v in rows.items()}}
+
+    def test_verified_margin_projects_native_currency_loan_and_requires_exact_confirmation(self):
+        self.margin_evidence()
+        self.snapshot["cash"]["USD"].update(balance="100",settled="0",settled_source="unverified",
+                                          balance_source="broker_native_balance")
+        self.snapshot["cash"]["NZD"]={"balance":"1000","settled":"1000","fx_nzd":"1"}
+        p=self.service.preview(raw())
+        self.assertTrue(p["allowed"]);self.assertTrue(p["would_use_leverage"])
+        self.assertEqual(p["financing"],"margin");self.assertEqual(p["margin_evidence"],"verified");self.assertEqual(p["margin_credit"],"approved")
+        self.assertEqual(p["borrowing"]["currencies"],[{"currency":"USD","current_loan":"0.00","pending_loan":"0.00",
+                                                        "after_loan":"103.00","additional_loan":"103.00"}])
+        self.assertEqual(p["borrowing"]["after_nzd"],"164.80")
+        self.assertEqual(p["margin"]["available_funds"]["after"],"798")
+        self.assertEqual(p["margin"]["excess_liquidity"]["after"],"835.200")
+        self.assertEqual(p["margin"]["maintenance_cushion_basis"],"conservative_nav_or_equity")
+        self.assertIsNone(p["cash_available"]);self.assertEqual(p["settled_cash_source"],"unverified")
+        self.broker.manual_submit.assert_not_called()
+        with self.assertRaises(Rejected):self.service.submit(p["token"],"SUBMIT LIVE ORDER")
+        p=self.service.preview(raw());self.service.submit(p["token"],"SUBMIT PAPER ORDER")
+        self.broker.manual_submit.assert_called_once()
+
+    def test_margin_loan_multi_currency_and_pending_order_commitments(self):
+        self.margin_evidence()
+        self.snapshot["cash"]["USD"].update(balance="-10",settled="-10")
+        self.snapshot["cash"]["NZD"]={"balance":"1","settled":"1","fx_nzd":"1"}
+        self.fee["currency"]="NZD"
+        self.snapshot["open_orders"]=[{"side":"BUY","type":"LMT","quantity":"5","filled":"0","filled_verified":True,
+                                      "currency":"USD","price":"20","conid":"123"}]
+        p=self.service.preview(raw())
+        self.assertTrue(p["allowed"])
+        loans={r["currency"]:r for r in p["borrowing"]["currencies"]}
+        self.assertEqual(loans["USD"]["current_loan"],"10.00")
+        self.assertEqual(loans["USD"]["pending_loan"],"112.00")
+        self.assertEqual(loans["USD"]["after_loan"],"312.00")
+        self.assertEqual(loans["USD"]["additional_loan"],"200.00")
+        self.assertEqual(loans["NZD"]["pending_loan"],"1.60")
+        self.assertEqual(loans["NZD"]["after_loan"],"5.80")
+        self.assertEqual(p["borrowing"]["after_nzd"],"505.00")
+        self.assertEqual(p["borrowing"]["additional_nzd"],"324.20")
+        # No netting against another currency and no actual broker dispatch.
+        self.broker.manual_submit.assert_not_called()
+
+    def test_margin_fails_closed_on_missing_or_inadequate_credit_and_account(self):
+        self.margin_evidence()
+        self.snapshot["cash"]["USD"].update(balance="100",settled="100")
+        for reason in ("unknown_account","cash_account","missing_matrix","unknown_margin_currency","missing_outside","negative_cushion","inconsistent","warning","rejected"):
+            with self.subTest(reason=reason):
+                self.margin_evidence();self.fee.pop("warning",None);self.fee.pop("rejected",None)
+                if reason=="unknown_account":self.snapshot["margin_account"]=False
+                elif reason=="cash_account":self.snapshot["cash_account"]=True
+                elif reason=="missing_matrix":del self.fee["margin"]
+                elif reason=="unknown_margin_currency":self.fee["margin"]["currency"]="AUD"
+                elif reason=="missing_outside":self.fee["margin"]["outside_rth"]=None
+                elif reason=="negative_cushion":self.fee["margin"]["initial_margin"]={"current":"100","change":"1000","after":"1100"}
+                elif reason=="inconsistent":self.fee["margin"]["initial_margin"]["after"]="1"
+                else:self.fee[reason]=True
+                p=self.service.preview(raw())
+                self.assertFalse(p["allowed"]);self.assertIsNone(p["token"])
+                self.assertEqual(p["margin_credit"],"insufficient" if reason=="negative_cushion" else "unverified")
+                if reason=="negative_cushion":self.assertIsNotNone(p["margin"])
+        self.broker.manual_submit.assert_not_called()
+
+    def test_margin_worse_borrowing_on_recheck_requires_new_preview(self):
+        self.margin_evidence();self.snapshot["cash"]["USD"].update(balance="100",settled="100")
+        p=self.service.preview(raw());self.assertTrue(p["allowed"])
+        self.snapshot["cash"]["USD"].update(balance="90",settled="90")
+        with self.assertRaises(Rejected):self.service.submit(p["token"],"SUBMIT PAPER ORDER")
+        self.broker.manual_submit.assert_not_called()
+
+    def test_margin_market_requires_real_time_price_and_no_short(self):
+        self.margin_evidence();self.snapshot["cash"]["USD"].update(balance="100",settled="100")
+        market=raw(type="MKT",price=None,session="REGULAR")
+        self.assertTrue(self.service.preview(market)["allowed"])
+        self.broker.manual_quote.return_value["quote_source"]="delayed"
+        self.assertFalse(self.service.preview(market)["allowed"])
+        self.assertFalse(self.service.preview(raw(side="SELL",quantity="11"))["allowed"])
+        self.snapshot["open_orders"]=[{"side":"SELL","quantity":"5","filled":"0","type":"LMT","currency":"USD","conid":"101"}]
+        self.assertFalse(self.service.preview(raw(side="SELL",quantity="6"))["allowed"])
+        self.broker.manual_submit.assert_not_called()
+
+    def test_native_debt_shown_when_unrelated_currency_fx_missing(self):
+        self.margin_evidence();self.snapshot["cash"]["USD"].update(balance="100",settled="100")
+        self.snapshot["cash"]["AUD"]={"balance":"-50","settled":"-50","fx_nzd":None}
+        p=self.service.preview(raw())
+        self.assertFalse(p["allowed"]);self.assertIsNone(p["borrowing"]["after_nzd"])
+        self.assertEqual(next(r for r in p["borrowing"]["currencies"] if r["currency"]=="AUD")["after_loan"],"50.00")
+
     def test_acknowledgement_persists_host_order_id_privately(self):
         self.broker.manual_submit.return_value={"order_id":"123","status":"Submitted","perm_id":"456"}
         preview=self.service.preview(raw())
@@ -295,6 +388,17 @@ class ManualTradeTests(unittest.TestCase):
         self.snapshot["orders"]=[row];self.snapshot["open_orders"]=[row]
         self.broker.manual_orders_snapshot.return_value=self.snapshot
         return issued["token"],row
+
+    def test_margin_amend_excludes_original_then_blocks_worsened_loan(self):
+        key,row=self._existing_edit()
+        self.margin_evidence();self.snapshot["cash"]["USD"].update(balance="100",settled="100")
+        p=self.service.preview_amend({"order_id":"123","quantity":"15","price":"20"})
+        self.assertTrue(p["allowed"])
+        self.assertEqual(p["borrowing"]["currencies"][0]["pending_loan"],"0.00")
+        self.assertEqual(p["borrowing"]["currencies"][0]["after_loan"],"204.00")
+        self.snapshot["cash"]["USD"].update(balance="90",settled="90")
+        with self.assertRaises(Rejected):self.service.amend(p["token"],"AMEND PAPER ORDER")
+        self.broker.manual_amend.assert_not_called()
 
     def test_amend_excludes_only_original_pending_reservation_and_cannot_replay(self):
         key,row=self._existing_edit()

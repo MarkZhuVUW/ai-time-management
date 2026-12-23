@@ -168,13 +168,17 @@ class LiveDryRun:
             self._same_identity(bound)
             stage="risk"
             result=assess(order,self.info,snapshot,fee,None,self.clock())
-            if (result.get("settled_cash_source") not in SOURCES
-                    or result.get("fee_cash_source") not in SOURCES):
+            settled=(result.get("settled_cash_source") in SOURCES and result.get("fee_cash_source") in SOURCES)
+            verified_margin=(result.get("financing")=="margin"
+                             and result.get("margin_evidence")==result.get("borrowing_evidence")=="verified")
+            if not (settled or verified_margin):
                 row.update(status="blocked",code="native_settlement_unverified")
             else:
                 row.update(status="verified",code="preview_allowed" if result["allowed"] else "risk_correctly_blocked",
                            fee=result["estimated_fee"],fee_currency=result["fee_currency"],fee_source=result["fee_source"],
-                           allowed=result["allowed"],would_use_leverage=result["would_use_leverage"])
+                           allowed=result["allowed"],would_use_leverage=result["would_use_leverage"],
+                           financing=result["financing"],margin_evidence=result["margin_evidence"],
+                           borrowing_evidence=result["borrowing_evidence"])
         except Exception as exc:
             code=category(exc)
             row.update(status="blocked",code=code)

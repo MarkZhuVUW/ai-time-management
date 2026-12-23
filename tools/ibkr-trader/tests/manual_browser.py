@@ -17,6 +17,10 @@ from test_trade_history import report, trade
 class PaperFixture(FakeBroker):
     account="DU123"
     api_permission="unverified"
+    margin_enabled=False
+    margin_matrix_enabled=True
+    margin_insufficient=False
+    native_only=False
     def manual_api_state(self):return self.api_permission
     def history_identity(self):return self.account
     def snapshot(self):
@@ -27,11 +31,23 @@ class PaperFixture(FakeBroker):
     def manual_contract(self,symbol):return {"symbol":symbol,"currency":"USD","conid":"100","primary":"NASDAQ"}
     def manual_whatif(self,order,contract):
         self.api_permission="enabled"
+        result={"commission":"1","maximum":"2","currency":"USD","margin_impact":"20","margin_currency":"NZD"}
         if order["price"]=="20":
-            return {"commission":"2","maximum":"2","fee_source":"broker_upper_bound","currency":"USD","margin_impact":"20","margin_currency":"NZD"}
-        return {"commission":"1","maximum":"2","currency":"USD","margin_impact":"20","margin_currency":"NZD"}
+            result.update(commission="2",fee_source="broker_upper_bound")
+        if self.margin_enabled and self.margin_matrix_enabled:
+            matrix={"initial_margin":{"current":"100","change":"60","after":"160"},
+                    "maintenance_margin":{"current":"80","change":"50","after":"130"},
+                    "equity_with_loan":{"current":"1000","change":"-1","after":"999"}}
+            if self.margin_insufficient:
+                matrix["equity_with_loan"]={"current":"100","change":"-1","after":"99"}
+            result["margin"]={"currency":"NZD",**matrix,"outside_rth":matrix}
+        return result
     def manual_quote(self,contract):return self.quote(contract["conid"])
-    def manual_snapshot(self):return {**self.snapshot(),"gross_nzd":"2000","cash_account":False}
+    def manual_snapshot(self):
+        snapshot={**self.snapshot(),"gross_nzd":"2000","cash_account":False,"margin_account":self.margin_enabled}
+        if self.native_only:
+            snapshot["cash"]["USD"].update(balance_source="broker_native_balance",settled_source="unverified",settled=None)
+        return snapshot
     def manual_orders_snapshot(self):return self.snapshot()
     def manual_submit(self,order,contract,ref):
         self.submit_calls+=1
@@ -152,6 +168,56 @@ def run():
                 expect(page.locator("#trade-preview-values")).to_contain_text("IBKR estimated commission")
                 expect(page.locator("#trade-preview-values")).to_contain_text("upper bound")
                 expect(page.locator("#trade-preview-blockers")).to_contain_text("WhatIf preview only")
+                expect(page.locator("#trade-borrowing .trade-debt-amount")).to_have_text("USD 0.00")
+                # Broker-supplied credit matrix authorizes an estimate beyond native
+                # cash, but no submit occurs until a real trusted click + confirmation.
+                broker.margin_enabled=True;broker.native_only=True
+                page.locator("#trade-price").fill("600")
+                page.locator("#trade-preview").click()
+                expect(page.locator("#trade-submit")).to_be_enabled()
+                expect(page.locator("#trade-preview-status")).to_have_text("Margin verified")
+                expect(page.locator("#trade-borrowing .trade-debt-amount")).to_have_text("USD 107.00")
+                expect(page.locator("#trade-borrowing")).to_contain_text("Additional loan")
+                expect(page.locator("#trade-borrowing")).to_contain_text("NZD 214.00")
+                expect(page.locator("#trade-borrowing")).to_contain_text("USD 0.00")
+                # Amounts are stacked under their labels, even on narrow mobile screens.
+                assert page.locator(".trade-debt-details>div").first.evaluate("(el)=>getComputedStyle(el).flexDirection==='column'")
+
+                expect(page.locator("#trade-margin-warning")).to_contain_text("liquidate")
+                expect(page.locator("#trade-margin-impact")).to_contain_text("Post-trade")
+                expect(page.locator("#trade-margin-impact")).to_contain_text("Est. maintenance cushion")
+                expect(page.locator(".trade-margin-matrix").first).to_contain_text("869.00")
+                expect(page.locator(".trade-margin-outside")).to_have_attribute("open","")
+                for width in (320,375,402,430):
+                    page.set_viewport_size({"width":width,"height":874})
+                    assert page.locator("#trade-dialog").evaluate("(el)=>el.scrollWidth<=el.clientWidth+1")
+                    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+                page.set_viewport_size({"width":402,"height":874})
+                if os.environ.get("RAD_MANUAL_SCREENSHOT"):
+                    page.locator("#trade-preview-panel").screenshot(path=os.environ["RAD_MANUAL_SCREENSHOT"])
+                def dismiss_margin(dialog):
+                    assert "PAPER SIMULATION" in dialog.message and "USD 107.00" in dialog.message and "liquidation" in dialog.message
+                    dialog.dismiss()
+                page.once("dialog",dismiss_margin)
+                page.locator("#trade-submit").click()
+                assert broker.submit_calls==0
+                # Insufficient margin still exposes the broker matrix/cushion to explain the rejection.
+                broker.margin_insufficient=True
+                page.locator("#trade-price").fill("601")
+                page.locator("#trade-preview").click()
+                expect(page.locator("#trade-submit")).to_be_disabled()
+                expect(page.locator("#trade-preview-status")).to_have_text("Insufficient margin")
+                expect(page.locator("#trade-margin-impact")).to_contain_text("margin credit is insufficient")
+                expect(page.locator(".trade-margin-matrix").first).to_contain_text("-31.00")
+                # Unverified margin cannot authorize borrowing, even with native balance data.
+                broker.margin_insufficient=False;broker.margin_matrix_enabled=False
+                page.locator("#trade-price").fill("602")
+                expect(page.locator("#trade-submit")).to_be_disabled()
+                page.locator("#trade-preview").click()
+                expect(page.locator("#trade-preview-blockers")).to_contain_text("margin, credit or maintenance cushion")
+                expect(page.locator("#trade-submit")).to_be_disabled()
+                expect(page.locator("#trade-margin-impact")).to_contain_text("not verified")
+                broker.margin_enabled=False;broker.native_only=False;broker.margin_matrix_enabled=True
                 page.locator("#trade-close").click()
                 expect(page.locator("#trade-submit")).to_be_disabled()
                 page.locator("#refresh").click()
@@ -207,7 +273,7 @@ def run():
                 assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
                 assert not errors
                 context.close();browser.close()
-                print(name+": manual preview, no leverage/no short, explicit submission, cancel and retired strategy navigation passed (synthetic)")
+                print(name+": manual preview, broker-verified margin/no short, explicit submission, cancel and retired strategy navigation passed (synthetic)")
             finally:
                 server.shutdown();server.server_close();thread.join()
 

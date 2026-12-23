@@ -39,6 +39,28 @@ class ManualBrokerTests(unittest.TestCase):
         self.assertFalse(reader.execution_enabled("PAPER")) # does not enable quant strategy writes
         with self.assertRaises(Rejected):reader.submit_strategy_order({})
 
+    def test_whatif_verified_margin_fields_and_unset_sentinel(self):
+        from ibapi.order_state import OrderState
+        reader,session,client=make_reader("U123",manual_enabled=True)
+        info=reader.manual_contract("TEST")
+        state=OrderState();state.marginCurrency="NZD"
+        state.commissionAndFees=1.0;state.commissionAndFeesCurrency="USD"
+        for prefix,values in (("initMargin",("100","40","140")),("maintMargin",("80","30","110")),
+                              ("equityWithLoan",("1000","-1","999"))):
+            for kind,value in zip(("Before","Change","After"),values):
+                setattr(state,prefix+kind,value);setattr(state,prefix+kind+"OutsideRTH",float(value))
+        def place(oid,c,o):session.openOrder(oid,c,o,state)
+        with patch.object(client,"placeOrder",side_effect=place):
+            result=reader.manual_whatif(normalize(raw()),info)
+            self.assertEqual(result["margin"]["currency"],"NZD")
+            self.assertEqual(result["margin"]["initial_margin"]["after"],"140")
+            self.assertEqual(result["margin"]["outside_rth"]["maintenance_margin"]["after"],"110.0")
+            state.initMarginAfterOutsideRTH=1.7976931348623157e308
+            self.assertIsNone(reader.manual_whatif(normalize(raw()),info)["margin"]["outside_rth"])
+            state.marginCurrency=""
+            self.assertIsNone(reader.manual_whatif(normalize(raw()),info)["margin"])
+        self.assertFalse(client.placed);self.assertFalse(client.cancelled)
+
     def test_whatif_hard_guard_blocks_nonpreview_ticket_before_broker_call(self):
         reader,session,client=make_reader(manual_enabled=True)
         info=reader.manual_contract("TEST")
@@ -271,6 +293,24 @@ class ManualBrokerTests(unittest.TestCase):
         self.assertEqual(snapshot["cash"]["USD"]["settled_source"],"unverified")
         self.assertEqual(client.placed,[])
 
+    def test_verified_margin_preserves_native_trade_date_balance_without_settlement(self):
+        reader,session,client=make_reader("U123",manual_enabled=True)
+        session.values.pop(("SettledCash","USD"))
+        session.values[("TradingType-S","")]="MARGIN"
+        session.values[("GrossPositionValue","NZD")]="200"
+        session.values[("CashBalance","NZD")]="1000"
+        client.account_values=session.values.copy()
+        session.positions_downloaded_at=reader.clock()
+        client.reqAccountUpdatesMulti=Mock()
+        data=reader.manual_snapshot()
+        self.assertTrue(data["margin_account"])
+        self.assertEqual(data["cash"]["USD"]["balance_source"],"broker_native_balance")
+        self.assertIsNone(data["cash"]["USD"]["settled"])
+        self.assertEqual(data["cash"]["USD"]["settled_source"],"unverified")
+        # Already verified native USD and NZD require no settlement-only call.
+        client.reqAccountUpdatesMulti.assert_not_called()
+        self.assertFalse(client.placed)
+
     def test_mixed_prefix_dated_settlement_is_native_not_base_aggregate(self):
         now=1797981800
         stream={("SettledCashByDate","USD"):"20261222:100;20261224:130",
@@ -347,7 +387,15 @@ class ManualBrokerTests(unittest.TestCase):
         self.assertEqual(data["nav_nzd"],"10000")
         self.assertEqual(data["gross_nzd"],"200")
         self.assertTrue(data["cash_account"])
+        self.assertFalse(data["margin_account"])
+        self.assertEqual(data["cash"]["USD"]["balance_source"],"broker_native_balance")
         self.assertEqual(len(data["orders"]),2)
+        for value,expected in (("MARGIN",True),("PORTFOLIO MARGIN",True),("INDIVIDUAL",False),("UNKNOWN",False)):
+            session.values[("TradingType-S","")]=value
+            client.account_values=session.values.copy()
+            data=reader.manual_snapshot()
+            self.assertFalse(data["cash_account"])
+            self.assertIs(data["margin_account"],expected)
 
     def test_manual_cancel_checks_matching_fresh_broker_reference(self):
         reader,session,client=make_reader(manual_enabled=True)

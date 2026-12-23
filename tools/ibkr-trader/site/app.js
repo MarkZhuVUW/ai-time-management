@@ -1565,7 +1565,7 @@ function updateTradeInputs(){
   if(market)$('trade-session').value='REGULAR';
   const all=$('trade-session').value==='ALL_DAY';
   $('trade-tif').querySelector('option[value="GTC"]').disabled=all;if(all)$('trade-tif').value='DAY';
-  $('trade-session-note').textContent=market?'Market orders require a broker quote; delayed quotes are indicative. On margin or unverified accounts, buys must use Limit to cap cash risk.':'Limit orders cap your purchase price; no shorts or borrowed cash.';
+  $('trade-session-note').textContent=market?'Market prices can differ from the estimate. Margin market buys require a verified live quote and credit; Limit caps the price.':'Limit orders cap the execution price. Margin purchases require verified broker credit; no short selling.';
 }
 function manualTicket(){
   return {symbol:$('trade-symbol').value.trim().toUpperCase(),side:$('trade-side').value,
@@ -1573,24 +1573,110 @@ function manualTicket(){
           price:$('trade-type').value==='LMT'?$('trade-price').value:null,
           session:$('trade-session').value,tif:$('trade-tif').value};
 }
+// The broker supplies all risk values. Missing evidence is never displayed as zero.
+function manualMoney(value,currency){
+  if(value===null||value===undefined||value===''||!Number.isFinite(Number(value)))return 'Not verified';
+  return (currency?currency+' ':'')+fmt.format(Number(value));
+}
+function manualDebtRows(data){
+  const rows=data.borrowing_evidence==='verified'&&data.borrowing?.currencies;
+  return Array.isArray(rows)?rows.filter(row=>row.currency===data.currency||[row.current_loan,row.pending_loan,row.after_loan,row.additional_loan].some(value=>Number(value)>0)).sort((a,b)=>Number(b.currency===data.currency)-Number(a.currency===data.currency)):[];
+}
+function manualDebtText(data){
+  const rows=manualDebtRows(data);
+  if(!rows.length)return 'Estimated borrowing: not verified';
+  return rows.map(row=>row.currency+' loan estimate: '+manualMoney(row.current_loan,row.currency)+' current · '+manualMoney(row.pending_loan,row.currency)+' pending · '+manualMoney(row.after_loan,row.currency)+' after · '+manualMoney(row.additional_loan,row.currency)+' additional').join('\n');
+}
+function renderManualBorrowing(data){
+  const target=$('trade-borrowing');target.replaceChildren();
+  target.dataset.financing=data.financing||'unverified';
+  const rows=manualDebtRows(data);
+  const title=node('div','','trade-finance-heading');
+  title.append(node('h4','Estimated loan after trade'),node('span',data.borrowing_evidence==='verified'&&rows.length?'Verified balances':'Not verified','trade-finance-evidence'));target.append(title);
+  if(!rows.length){
+    target.append(node('strong','Not verified','trade-debt-amount'),node('p','IBKR loan estimate is unavailable.','footnote'));
+    return;
+  }
+  for(const row of rows){
+    const box=node('div','','trade-debt-currency');
+    box.append(node('strong',manualMoney(row.after_loan,row.currency),'trade-debt-amount'));
+    const details=node('dl','','trade-debt-details');
+    for(const [key,value] of [['Current loan',row.current_loan],['With pending orders',row.pending_loan],['Additional loan',row.additional_loan]]){
+      const cell=node('div','');cell.append(node('dt',key),node('dd',manualMoney(value,row.currency)));details.append(cell);
+    }
+    box.append(details);target.append(box);
+  }
+  if(rows.some(row=>row.currency!=='NZD'))target.append(node('p','Estimated total NZD equivalent: '+manualMoney(data.borrowing.after_nzd,'NZD'),'trade-debt-total'));
+  target.append(node('p','Conservative estimate from native cash balances, pending buys and fee reserve; not a guaranteed settled balance. Interest not included.','footnote'));
+}
+function renderManualMargin(data){
+  const target=$('trade-margin-impact');target.replaceChildren();
+  const rows=[['initial_margin','Initial margin'],['maintenance_margin','Maintenance margin'],['equity_with_loan','Equity with loan'],['available_funds','Est. available funds'],['excess_liquidity','Est. maintenance cushion']];
+  target.append(node('h4','IBKR margin impact'));
+  if(!data.margin){
+    target.append(node('p','Broker margin matrix not verified.','footnote'));return;
+  }
+  if(data.margin_evidence!=='verified')target.append(node('p',data.margin_credit==='insufficient'?'Estimated broker margin credit is insufficient. Cash-funded orders do not rely on credit.':'Margin credit is not verified. Cash-funded orders do not rely on credit.','footnote'));
+  const makeMatrix=(value,caption)=>{
+    const table=node('table','','trade-margin-matrix');
+    table.append(node('caption',caption+' · '+data.margin.currency));
+    const header=node('thead',''),line=node('tr','');
+    for(const label of ['Metric','Current','Change','Post-trade']){const th=node('th',label);th.scope='col';line.append(th);}
+    header.append(line);table.append(header);
+    const body=node('tbody','');
+    for(const [key,label] of rows){
+      const tr=node('tr',''),head=node('th',label);head.scope='row';tr.append(head);
+      for(const period of ['current','change','after']){
+        const number=value[key]?.[period],cell=node('td',manualMoney(number,''));
+        if(period==='after')cell.className='trade-margin-after';
+        if(period==='after'&&['available_funds','excess_liquidity'].includes(key)&&Number(number)<0)cell.classList.add('trade-negative');
+        tr.append(cell);
+      }
+      body.append(tr);
+    }
+    table.append(body);return table;
+  };
+  target.append(makeMatrix(data.margin,'Broker preview'));
+  target.append(node('p','Estimated available funds = equity with loan less initial margin. Maintenance cushion is estimated using '+(data.margin.maintenance_cushion_basis==='conservative_nav_or_equity'?'the lower of NAV and equity with loan':'equity with loan (NAV not verified)')+' less maintenance margin; not a guaranteed IBKR excess-liquidity value.','footnote'));
+  if(data.margin.outside_rth){
+    const outside=node('details','','trade-margin-outside');
+    outside.open=data.order.session!=='REGULAR';
+    outside.append(node('summary','Outside regular hours'),makeMatrix(data.margin.outside_rth,'Outside-hours margin'));target.append(outside);
+  }else if(data.order.session!=='REGULAR')target.append(node('p','Outside-hours margin matrix not returned.','footnote'));
+}
 function renderManualPreview(data){
   const list=$('trade-preview-values');list.replaceChildren();
-  const fmtVal=(value,currency=data.currency)=>value==null?'—':currency+' '+fmt.format(Number(value));
+  const fmtVal=(value,currency=data.currency)=>manualMoney(value,currency);
+  const summary=$('trade-preview-summary');summary.replaceChildren();
+  const identity=node('div','','trade-review-identity'),side=node('span',data.order.side,'trade-side '+data.order.side.toLowerCase());
+  identity.append(side,node('strong',data.order.quantity+' '+data.order.symbol),node('small',(data.order.type==='LMT'?'Limit '+data.currency+' '+data.order.price:'Market')+' · '+data.order.session.replaceAll('_',' ')+' · '+data.order.tif));
+  const tiles=node('div','','trade-review-tiles');
+  for(const [label,value] of [['Estimated order value',fmtVal(data.notional)],['Projected leverage',data.projected_leverage==null?'Not verified':Number(data.projected_leverage).toFixed(3)+'×']]){
+    const tile=node('div','');tile.append(node('small',label),node('strong',value));tiles.append(tile);
+  }
+  summary.append(identity,tiles);
+  const status=$('trade-preview-status');status.dataset.state=data.allowed&&data.token?'ready':'blocked';
+  status.textContent=data.allowed&&data.token?(data.financing==='margin'?'Margin verified':'Ready to confirm'):(data.margin_credit==='insufficient'?'Insufficient margin':'Blocked');
+  renderManualBorrowing(data);renderManualMargin(data);
+  const risk=$('trade-margin-warning'),leveraged=data.financing==='margin'||data.would_use_leverage===true||manualDebtRows(data).some(row=>Number(row.after_loan)>0);
+  risk.hidden=!leveraged&&data.financing!=='unverified';
+  risk.textContent=leveraged?'Margin risk: borrowing incurs interest and magnifies losses; IBKR can liquidate positions if requirements change.':'Financing is unverified; no estimated debt is assumed.';
   for(const [label,value] of [
-    ['Order',data.order.side+' '+data.order.quantity+' '+data.order.symbol+' · '+data.order.type],
-    ['Estimated amount'+(data.price_source==='delayed'?' · delayed quote':''),fmtVal(data.notional)],[data.fee_source==='broker_upper_bound'?'IBKR estimated commission · upper bound':'IBKR estimated commission',fmtVal(data.estimated_fee,data.fee_currency)],
+    ['Order value source',data.price_source==='delayed'?'Delayed quote':data.order.type==='LMT'?'Limit price':'Broker quote'],
+    [data.fee_source==='broker_upper_bound'?'IBKR estimated commission · upper bound':'IBKR estimated commission',fmtVal(data.estimated_fee,data.fee_currency)],
     ['Cash fee reserve',fmtVal(data.fee_reserve,data.fee_currency)],[(data.paper&&data.settled_cash_source==='paper_cash_balance')?'Available simulated Paper cash':'Available settlement cash',fmtVal(data.cash_available)],
-    ['Estimated cash after',fmtVal(data.cash_after_estimate)],['Estimated leverage',data.projected_leverage==null?'—':Number(data.projected_leverage).toFixed(3)+'×'],
-    ['Would use leverage',data.leverage_evidence==='unverified'?'Cannot verify':data.would_use_leverage?'Yes':'No'],
-    ['Available long shares',data.available_shares??'—'],
-    ['IBKR initial margin change',data.margin_impact==null?'Not returned':(data.margin_currency?data.margin_currency+' ':'')+data.margin_impact],
+    ['Estimated cash after',fmtVal(data.cash_after_estimate)],
+    ['Available long shares',data.available_shares??'Not verified'],
   ])list.append(node('dt',label),node('dd',String(value)));
   $('trade-preview-panel').hidden=false;
-  $('trade-preview-blockers').textContent=data.allowed?'WhatIf preview only — no order placed. Valid for up to 30 seconds; submission rechecks cash and leverage.':data.blockers.join(' · ');
-  if(data.paper&&(data.settled_cash_source==='paper_cash_balance'||data.fee_cash_source==='paper_cash_balance'))$('trade-preview-blockers').textContent+=' · Paper simulator: IBKR did not provide settlement fields; uses its verified native cash only. Live requires actual settled cash.';
+  $('trade-preview-blockers').dataset.state=data.allowed?'ready':'blocked';
+  $('trade-preview-blockers').textContent=data.allowed?'WhatIf preview only — no order placed. Valid for up to 30 seconds; submission rechecks broker credit and cash.':(data.blockers||[]).join(' · ');
+  if(data.paper&&(data.settled_cash_source==='paper_cash_balance'||data.fee_cash_source==='paper_cash_balance'))$('trade-preview-blockers').textContent+=' · Paper simulator: IBKR did not provide settlement fields; uses its verified native cash only. Cash-funded Live orders require verified settlement cash; verified margin uses native trade-date balances and broker credit.';
   if(data.price_source==='delayed')$('trade-preview-blockers').textContent+=' · Delayed broker quote: actual market fill price can differ.';
-  $('trade-submit').disabled=!data.allowed||data.would_use_leverage!==false||!data.token;
+  $('trade-submit').disabled=!data.allowed||!data.token;
+  $('trade-submit').dataset.financing=data.financing||'unverified';
   $('trade-submit').textContent=(data.amend?'Confirm changes · ':'Submit ')+(data.paper?'Paper':'Live')+(data.amend?'':' order');
+  $('trade-preview-title').focus({preventScroll:true});$('trade-preview-title').scrollIntoView({block:'start',behavior:'auto'});
 }
 async function loadManualOrders(){
   if(!manualTradingAvailable||!csrf||!account?.authenticated||manualOrdersLoading||manualPermissionBusy)return;
@@ -1651,7 +1737,8 @@ $('trade-submit').addEventListener('click',event=>{
   const preview=manualPreview;
   const order=preview.order;
   const desc=order.side+' '+order.quantity+' '+order.symbol+' '+(order.type==='LMT'?'limit USD '+order.price:'at market')+' · '+order.session;
-  if(!confirm((preview.paper?'PAPER SIMULATION':'LIVE — REAL MONEY')+'\n'+desc+'\n'+(preview.fee_source==='broker_upper_bound'?'Commission upper bound ':'Estimated commission ')+preview.fee_currency+' '+preview.estimated_fee+(preview.amend?'\nModify this existing order? Original may fill before the edit is confirmed.':'\nSubmit this order?')))return;
+  const debt=manualDebtText(preview),marginRisk=preview.financing==='margin'||preview.would_use_leverage===true||manualDebtRows(preview).some(row=>Number(row.after_loan)>0);
+  if(!confirm((preview.paper?'PAPER SIMULATION':'LIVE — REAL MONEY')+'\n'+desc+'\n'+(preview.fee_source==='broker_upper_bound'?'Commission upper bound ':'Estimated commission ')+manualMoney(preview.estimated_fee,preview.fee_currency)+'\n'+debt+(marginRisk?'\nMargin estimate may change. Borrowing incurs interest and may trigger liquidation.':'')+(preview.amend?'\nModify this existing order? Original may fill before the edit is confirmed.':'\nSubmit this order?')))return;
   action(async()=>{
     manualTradeBusy=true;const token=preview.token,requestSession=csrf,requestEpoch=manualListEpoch;invalidateManualPreview();$('trade-message').textContent='Submitting once…';
     try{

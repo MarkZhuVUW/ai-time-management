@@ -94,10 +94,20 @@ The Trade tab is available only in the owner-authenticated resident Gateway
 runtime. It has no strategy scheduler. Each order requires an IBKR WhatIf fee
 and margin preview plus an explicit account-mode confirmation. A fresh
 account/positions/orders snapshot is checked again before submission. Orders
-reserve settled same-currency cash and pending commitments; selling more
-than unreserved holdings is blocked. A Market buy is blocked unless a broker
-cash-only account is verified, because the fill price is otherwise unbounded;
-a Limit buy provides a price cap. [Extended-session limit orders](https://www.interactivebrokers.com/support/faq/content/did-market-stop-order-u-35803691)
+reserve pending commitments and never allow selling more than unreserved
+long shares. Cash/unknown account types retain settled-cash and unlevered
+buy limits; borrowing is permitted only for a broker-confirmed margin
+account with verified native currency balances and an adequate WhatIf initial
+and maintenance margin cushion. The preview estimates current and post-fill
+native currency debits, additional borrowing with pending buys and conservative
+fee reserves, and NZD equivalent only where FX is verified. Aggregate cash
+does not offset another currency's debit; trade-date estimates are not
+settled cash or an exact interest calculation. Margin-funded Market buys
+require a real-time quote; the fill price and margin requirements can change.
+Limit buys cap the trade price but not commissions or margin interest.
+The recheck refuses newly increased currency borrowing. Interest and forced
+liquidation are risks of margin financing. See [IBKR WhatIf credit check](https://www.interactivebrokers.com/docs/tws-api/doc/orders/whatif)
+and [IBKR margin accounting](https://www.interactivebrokers.com/support/faq/content/margin-work-interactive-brokers-account-696231716). [Extended-session limit orders](https://www.interactivebrokers.com/support/faq/content/did-market-stop-order-u-35803691)
 and [24-hour EARLY/legacy overnight routing](https://www.interactivebrokers.com/docs/tws-api/doc/orders/place-order)
 remain subject to IBKR eligibility and permission. Commission is the broker
 estimate, not an invented fixed amount; the cash reserve is displayed

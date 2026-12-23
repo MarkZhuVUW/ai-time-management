@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from zoneinfo import ZoneInfo
 from .account_identity import valid_account_id, paper_account_id
 from .risk import Rejected, number, positive
@@ -59,6 +60,23 @@ def _broker_fee_field(raw):
     except Rejected:pass
     return None,"invalid"
 
+
+def _preview_margin_details(state):
+    """Explicit IBKR OrderState fields, no guessed currency or unset values."""
+    currency=getattr(state,"marginCurrency",None)
+    if not isinstance(currency,str) or not re.fullmatch(r"[A-Z]{3}",currency):return None
+    def rows(suffix=""):
+        out={}
+        for key,prefix in (("initial_margin","initMargin"),("maintenance_margin","maintMargin"),("equity_with_loan","equityWithLoan")):
+            try:
+                current,change,after=(number(getattr(state,prefix+phase+suffix,None)) for phase in ("Before","Change","After"))
+            except Rejected:return None
+            if abs(after-current-change)>Decimal(".03") or (key!="equity_with_loan" and min(current,after)<0):return None
+            out[key]={"current":str(current),"change":str(change),"after":str(after)}
+        return out
+    main=rows()
+    if main is None:return None
+    return {"currency":currency,**main,"outside_rth":rows("OutsideRTH")}
 
 def _preview_fee_details(state):
     """Return only a vendor-supplied point estimate or documented upper bound.
@@ -2198,12 +2216,17 @@ class TWSReader:
             if any(str(value).strip().lower()=="false" for (tag,_),value in values.items()
                    if tag.lower()=="accountready"):
                 raise failure("account_download_timeout","IBKR account data is resetting; refresh before trading")
+            # AccountType describes structure; TradingType-S is the native
+            # account capability. Missing or conflicting values remain unknown.
+            types={str(v).strip().upper() for (tag,_),v in values.items() if tag=="TradingType-S"}
+            margin_types={"MARGIN","REG T MARGIN","REG-T MARGIN","REGTMARGIN","PORTFOLIO MARGIN","PORTFOLIOMARGIN"}
+            native_margin=force_orders and len(types)==1 and next(iter(types)) in margin_types
             prefixed = any(tag.startswith("$LEDGER-") for tag, _ in values)
             ledger = {(tag.removeprefix("$LEDGER-"), ccy): value
                       for (tag, ccy), value in values.items()
                       if tag.startswith("$LEDGER-") == prefixed}
             cash = {}
-            for tag in ("CashBalance", "TotalCashBalance"):
+            for tag in (("CashBalance",) if native_margin else ("CashBalance","TotalCashBalance")):
                 for (key, ccy), value in ledger.items():
                     if key != tag or ccy == "BASE" or ccy in cash:
                         continue
@@ -2218,7 +2241,8 @@ class TWSReader:
                         settled,source=manual_currency_cash(ledger,ccy,value,self.clock(),True)
                     cash[ccy] = {
                         "balance": str(number(value)),
-                        "settled": str(settled) if settled is not None else "0",
+                        "balance_source":"broker_native_balance" if tag=="CashBalance" else "broker_total_cash_balance",
+                        "settled": str(settled) if settled is not None else None if native_margin else "0",
                         "settled_source":source,
                         "fx_nzd": str(positive(fx)) if fx is not None else None,
                     }
@@ -2228,11 +2252,15 @@ class TWSReader:
                     "verified" if cash and all(row.get("settled_source")=="broker_settled" for row in cash.values())
                     else "partial" if any(row.get("settled_source")=="broker_settled" for row in cash.values())
                     else "unverified"))
-            if force_orders and not self.paper and ("USD" not in cash or
-                    any(row.get("settled_source")=="unverified" for row in cash.values())):
+            # Verified Margin accounts can use native trade-date cash.
+            # Avoid the expensive settlement-only fallback when both the
+            # trading currency and base fee currency are already evidenced.
+            needs_ledger=("USD" not in cash or ("NZD" not in cash if native_margin else
+                          any(row.get("settled_source")=="unverified" for row in cash.values())))
+            if force_orders and not self.paper and needs_ledger:
                 for source in ("multi","summary"):
-                    if source=="summary" and "USD" in cash and all(
-                            row.get("settled_source")!="unverified" for row in cash.values()):
+                    if source=="summary" and "USD" in cash and (
+                            "NZD" in cash if native_margin else all(row.get("settled_source")!="unverified" for row in cash.values())):
                         break
                     extra=self._verified_live_currency_ledger(source)
                     for ccy in {ccy for _,ccy in extra}:
@@ -2241,17 +2269,24 @@ class TWSReader:
                         # A separately verified native balance from this
                         # complete snapshot may accompany a settlement-only
                         # response. Never substitute the balance for settlement.
-                        balance=extra.get(("CashBalance",ccy),extra.get(("TotalCashBalance",ccy),old.get("balance")))
-                        if verified is None or balance is None:continue
+                        exact_balance=extra.get(("CashBalance",ccy))
+                        native_balance=exact_balance if exact_balance is not None else None if native_margin else extra.get(("TotalCashBalance",ccy))
+                        balance=native_balance if native_balance is not None else old.get("balance")
+                        if balance is None:continue
+                        if verified is None and not (native_margin and native_balance is not None):continue
                         value=number(balance)
                         if "balance" in old:value=min(value,number(old["balance"]))
                         if old.get("settled_source") in {"broker_settled","broker_account_currency_ledger"}:
-                            verified=min(verified,number(old["settled"]))
+                            prior=number(old["settled"])
+                            verified=min(verified,prior) if verified is not None else prior
                         fx="1" if ccy=="NZD" else extra.get(("ExchangeRate",ccy),old.get("fx_nzd"))
                         if fx is not None and old.get("fx_nzd") is not None:
                             fx=max(positive(fx),positive(old["fx_nzd"]))
-                        cash[ccy]={"balance":str(value),"settled":str(verified),
-                                   "settled_source":"broker_account_currency_ledger",
+                        cash[ccy]={"balance":str(value),
+                                   "balance_source":"broker_native_balance" if exact_balance is not None else
+                                       old.get("balance_source","broker_total_cash_balance"),
+                                   "settled":str(verified) if verified is not None else None,
+                                   "settled_source":"broker_account_currency_ledger" if verified is not None else "unverified",
                                    "fx_nzd":str(positive(fx)) if fx is not None else None}
             if not cash:
                 raise failure("account_download_timeout", "账户现金数据未完整返回，交易已阻止")
@@ -2275,9 +2310,8 @@ class TWSReader:
                     gross=number(0)
                 result["nav_nzd"] = str(nav) if nav is not None else None
                 result["gross_nzd"] = str(gross) if gross is not None else None
-                # AccountType identifies the account structure, NOT cash vs margin.
-                types = {str(v).strip().upper() for (tag, _), v in values.items() if tag == "TradingType-S"}
                 result["cash_account"] = types == {"CASH"}
+                result["margin_account"] = native_margin
             return result
 
     @staticmethod
@@ -2507,6 +2541,7 @@ class TWSReader:
                 with session.mutex: session.manual_api_evidence="enabled"
             return {**details,
                     "margin_impact":impact,"margin_currency":getattr(state,"marginCurrency",""),
+                    "margin":_preview_margin_details(state),
                     "rejected":bool(getattr(state,"rejectReason","")),
                     "warning":bool(request.get("warning_seen") or getattr(state,"warningText",""))}
 

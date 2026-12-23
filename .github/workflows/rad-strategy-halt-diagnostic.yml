@@ -356,6 +356,10 @@ jobs:
                               or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?",str(row.get("fee","")))):
                           raise ValueError("Invalid broker preview evidence")
                       safe.update({k:row[k] for k in ("allowed","would_use_leverage","fee_currency","fee")})
+                      for key,accepted in (("financing",{"cash","margin","unverified"}),("margin_evidence",{"verified","unverified"}),("borrowing_evidence",{"verified","unverified"})):
+                          if key in row:
+                              if row[key] not in accepted:raise ValueError("Invalid financing evidence")
+                              safe[key]=row[key]
                       if "fee_source" in row:
                           if row["fee_source"] not in {"broker_estimate","broker_upper_bound"}:raise ValueError("Invalid broker fee source")
                           safe["fee_source"]=row["fee_source"]
