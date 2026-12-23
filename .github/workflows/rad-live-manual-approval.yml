@@ -6,18 +6,23 @@ on:
         description: Exact deployed release SHA (not an account number)
         required: true
         type: string
+      tested_run_id:
+        description: Successful Rad Trader CI run for exact deployed release
+        required: true
+        type: string
       confirm_enable_live_manual_api:
-        description: Owner explicitly authorizes enabling Live manual API; no real order is submitted
+        description: Owner explicitly authorizes enabling Live manual API; may require reauthentication; no real order is submitted
         type: boolean
         default: false
 permissions:
   contents: read
+  actions: read
 jobs:
   approve:
     if: github.repository_id == '1493607562' && github.ref == 'refs/heads/master' && github.event_name == 'workflow_dispatch' && inputs.confirm_enable_live_manual_api == true
     environment: rad-operator
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     concurrency:
       group: rad-trader-oracle-production
       cancel-in-progress: false
@@ -25,6 +30,37 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - name: Verify exact tested release, deployment and native artifact provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RELEASE_SHA: ${{ inputs.release }}
+          TESTED_RUN_ID: ${{ inputs.tested_run_id }}
+        run: |
+          python tools/ibkr-trader/deploy/check_current.py
+          python - <<'PY'
+          import json, os, re, subprocess
+          rid=os.environ["TESTED_RUN_ID"]; repo=os.environ["REPOSITORY"]
+          if not re.fullmatch(r"[0-9]{1,20}",rid):raise ValueError("Invalid run ID")
+          base="repos/"+repo+"/actions/runs/"+rid
+          def get(path):return json.loads(subprocess.check_output(["gh","api",path],text=True))
+          run=get(base)
+          if (run.get("path")!=".github/workflows/rad-trader-ci.yml"
+              or run.get("head_branch")!="master" or run.get("head_sha")!=os.environ["RELEASE_SHA"]
+              or run.get("conclusion")!="success"):
+              raise ValueError("Not the approved tested production release")
+          jobs=get(base+"/jobs?per_page=100")["jobs"]
+          names={j["name"] for j in jobs if j["conclusion"]=="success"}
+          if not {"verify","Deploy tested release to Oracle","Stage or explicitly refresh the tested Gateway login agent","Production Playwright read-only acceptance"}<=names:
+              raise ValueError("Required tested native/deployment steps are missing")
+          print("Exact CI, native build and production deployment verified.")
+          PY
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: rad-gateway-agent-${{ inputs.release }}
+          path: ${{ runner.temp }}/rad-agent
+          run-id: ${{ inputs.tested_run_id }}
+          github-token: ${{ github.token }}
       - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c
         with:
           oauth-client-id: ${{ secrets.RAD_TS_OAUTH_CLIENT_ID }}
@@ -32,6 +68,17 @@ jobs:
           tags: tag:rad-deploy
           log-mode: quiet
           use-cache: false
+      - name: Activate the exact previously tested native bridge
+        env:
+          RAD_GATEWAY_DEFER_RESTART: 'false'
+          RAD_GATEWAY_AGENT_JAR: ${{ runner.temp }}/rad-agent/gateway-agent.jar
+          RELEASE_SHA: ${{ inputs.release }}
+          RAD_DEPLOY_HOST: ${{ secrets.RAD_DEPLOY_HOST }}
+          RAD_DEPLOY_JUMP_HOST: ${{ secrets.RAD_DEPLOY_JUMP_HOST }}
+          RAD_DEPLOY_SSH_KEY: ${{ secrets.RAD_DEPLOY_SSH_KEY }}
+          RAD_DEPLOY_KNOWN_HOSTS: ${{ secrets.RAD_DEPLOY_KNOWN_HOSTS }}
+          RAD_OCI_ADMIN_SSH_KEY: ${{ secrets.RAD_OCI_ADMIN_SSH_KEY }}
+        run: bash .github/scripts/private-run.sh python tools/ibkr-trader/deploy/refresh_gateway_bridge.py
       - name: Stage one-time account-bound permission authorization (no order calls)
         env:
           RAD_DEPLOY_HOST: ${{ secrets.RAD_DEPLOY_HOST }}
