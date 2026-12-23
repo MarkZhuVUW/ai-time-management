@@ -10,6 +10,10 @@ on:
         description: Successful Rad Trader CI run for exact deployed release
         required: true
         type: string
+      diagnose_only:
+        description: Read-only host prerequisite check; never restart or write
+        type: boolean
+        default: false
       confirm_enable_live_manual_api:
         description: Owner explicitly authorizes enabling Live manual API; may require reauthentication; no real order is submitted
         type: boolean
@@ -71,6 +75,7 @@ jobs:
       - name: Activate the exact previously tested native bridge
         env:
           PYTHONPATH: tools/ibkr-trader/deploy
+          DIAGNOSE_ONLY: ${{ inputs.diagnose_only }}
           RAD_GATEWAY_AGENT_JAR: ${{ runner.temp }}/rad-agent/gateway-agent.jar
           RELEASE_SHA: ${{ inputs.release }}
           RAD_DEPLOY_HOST: ${{ secrets.RAD_DEPLOY_HOST }}
@@ -78,8 +83,9 @@ jobs:
           RAD_DEPLOY_SSH_KEY: ${{ secrets.RAD_DEPLOY_SSH_KEY }}
           RAD_DEPLOY_KNOWN_HOSTS: ${{ secrets.RAD_DEPLOY_KNOWN_HOSTS }}
           RAD_OCI_ADMIN_SSH_KEY: ${{ secrets.RAD_OCI_ADMIN_SSH_KEY }}
-        run: bash .github/scripts/private-run.sh python .github/scripts/rad-activate-staged-bridge.py
+        run: python .github/scripts/rad-activate-staged-bridge.py
       - name: Stage one-time account-bound permission authorization (no order calls)
+        if: inputs.diagnose_only == false
         env:
           RAD_DEPLOY_HOST: ${{ secrets.RAD_DEPLOY_HOST }}
           RAD_DEPLOY_JUMP_HOST: ${{ secrets.RAD_DEPLOY_JUMP_HOST }}
