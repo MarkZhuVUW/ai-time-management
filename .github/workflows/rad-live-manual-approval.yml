@@ -14,6 +14,10 @@ on:
         description: Read-only host prerequisite check; never restart or write
         type: boolean
         default: false
+      reuse_active_bridge:
+        description: Verify and reuse the running reviewed native bridge; fail closed instead of restarting
+        type: boolean
+        default: false
       confirm_enable_live_manual_api:
         description: Owner explicitly authorizes enabling Live manual API; may require reauthentication; no real order is submitted
         type: boolean
@@ -40,10 +44,14 @@ jobs:
           REPOSITORY: ${{ github.repository }}
           RELEASE_SHA: ${{ inputs.release }}
           TESTED_RUN_ID: ${{ inputs.tested_run_id }}
+          DIAGNOSE_ONLY: ${{ inputs.diagnose_only }}
+          REUSE_ACTIVE_BRIDGE: ${{ inputs.reuse_active_bridge }}
         run: |
           python tools/ibkr-trader/deploy/check_current.py
           python - <<'PY'
           import json, os, re, subprocess
+          if os.environ.get("DIAGNOSE_ONLY")=="true" and os.environ.get("REUSE_ACTIVE_BRIDGE")=="true":
+              raise ValueError("Select diagnose-only or reuse mode, not both")
           rid=os.environ["TESTED_RUN_ID"]; repo=os.environ["REPOSITORY"]
           if not re.fullmatch(r"[0-9]{1,20}",rid):raise ValueError("Invalid run ID")
           base="repos/"+repo+"/actions/runs/"+rid
@@ -73,6 +81,7 @@ jobs:
           log-mode: quiet
           use-cache: false
       - name: Activate the exact previously tested native bridge
+        if: inputs.reuse_active_bridge == false
         env:
           PYTHONPATH: tools/ibkr-trader/deploy
           DIAGNOSE_ONLY: ${{ inputs.diagnose_only }}
@@ -93,21 +102,55 @@ jobs:
           RAD_DEPLOY_KNOWN_HOSTS: ${{ secrets.RAD_DEPLOY_KNOWN_HOSTS }}
           RAD_OCI_ADMIN_SSH_KEY: ${{ secrets.RAD_OCI_ADMIN_SSH_KEY }}
           EXPECTED_RELEASE: ${{ inputs.release }}
+          REUSE_ACTIVE_BRIDGE: ${{ inputs.reuse_active_bridge }}
+          RAD_GATEWAY_AGENT_JAR: ${{ runner.temp }}/rad-agent/gateway-agent.jar
           PYTHONPATH: tools/ibkr-trader/deploy
         run: |
           bash .github/scripts/private-run.sh python3 - <<'PY'
-          import json, os, subprocess, tempfile, re
+          import hashlib, json, os, subprocess, tempfile, re
           from pathlib import Path
           from ssh_transport import private_target, proxy_options
           revision=os.environ["EXPECTED_RELEASE"]
           if not re.fullmatch(r"[a-f0-9]{40}",revision):raise ValueError("Invalid release")
           REMOTE = r'''
-          import json, os, pwd, re, stat, time
+          import hashlib, json, os, pwd, re, socket, stat, struct, time
           from pathlib import Path
           expected=__REVISION__
+          reuse_active=__REUSE__
+          expected_digest=__DIGEST__
           deployed=Path("/opt/rad-trader/current").resolve(strict=True)
           if deployed.name!=expected or not (deployed/"rad/live_api_approval.py").is_file():
               raise ValueError("Expected reviewed release is not running")
+          if reuse_active:
+              # Only reuse the exact tested artifact that is currently loaded
+              # by the local native JVM. Never alter settings in this probe.
+              jar=Path("/opt/rad-ibgateway/login-agent.jar")
+              if jar.is_symlink() or not jar.is_file() or hashlib.sha256(jar.read_bytes()).hexdigest()!=expected_digest:
+                  raise ValueError("Reviewed bridge artifact does not match")
+              control="/run/rad-gateway-login/control.sock"
+              with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as sock:
+                  sock.settimeout(5)
+                  sock.connect(control)
+                  pid,uid,gid=struct.unpack("3i",sock.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))
+                  proc=Path("/proc")/str(pid)
+                  args=(proc/"cmdline").read_bytes().split(b"\0")
+                  if ("-javaagent:"+str(jar)+"="+control).encode() not in args:
+                      raise ValueError("Unexpected running bridge process")
+                  raw=(proc/"stat").read_text()
+                  start_ticks=int(raw.rsplit(")",1)[1].split()[19])
+                  uptime=float(Path("/proc/uptime").read_text().split()[0])
+                  start_epoch=time.time()-uptime+start_ticks/os.sysconf("SC_CLK_TCK")
+                  if start_epoch+1 < jar.stat().st_mtime:
+                      raise ValueError("Running JVM predates staged bridge")
+                  def send(value):
+                      raw=value.encode("ascii")
+                      sock.sendall(struct.pack(">I",len(raw))+raw)
+                  send("LIVE_API_SETTINGS")
+                  send("INVALID_SYNTHETIC_ACCOUNT")
+                  with sock.makefile("rb") as stream:
+                      expected_reply=b"live_api_blocked"
+                      if stream.read(4)!=struct.pack(">I",len(expected_reply)) or stream.read(len(expected_reply))!=expected_reply:
+                          raise ValueError("Running native bridge capability not verified")
           user=pwd.getpwnam("rad-trader")
           os.setgroups([]);os.setgid(user.pw_gid);os.setuid(user.pw_uid)
           root=Path("/var/lib/rad-trader")
@@ -137,7 +180,10 @@ jobs:
               stream.flush();os.fsync(stream.fileno())
           print("One-time Live API settings authorization staged; no orders sent.")
           '''
-          remote=REMOTE.replace("__REVISION__",repr(revision))
+          reuse=os.environ.get("REUSE_ACTIVE_BRIDGE")=="true"
+          digest=hashlib.sha256(Path(os.environ["RAD_GATEWAY_AGENT_JAR"]).read_bytes()).hexdigest()
+          remote=(REMOTE.replace("__REVISION__",repr(revision))
+                        .replace("__REUSE__",repr(reuse)).replace("__DIGEST__",repr(digest)))
           host,jump=private_target(os.environ["RAD_DEPLOY_HOST"],os.environ.get("RAD_DEPLOY_JUMP_HOST"))
           with tempfile.TemporaryDirectory() as folder:
               root=Path(folder);key=root/"operator";known=root/"known_hosts"
