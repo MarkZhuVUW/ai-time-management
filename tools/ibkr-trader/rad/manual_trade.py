@@ -50,7 +50,9 @@ def _fee_reserve(fee, notional):
     # at least the reported upper bound plus a conservative buffer.
     estimate = number(fee["commission"])
     maximum = number(fee.get("maximum") if fee.get("maximum") is not None else estimate)
-    if estimate < 0 or maximum < estimate:
+    source=fee.get("fee_source","broker_estimate")
+    if (estimate < 0 or maximum < estimate or source not in {"broker_estimate","broker_upper_bound"}
+            or (source=="broker_upper_bound" and (fee.get("maximum") is None or estimate!=maximum or maximum<=0))):
         raise Rejected("Broker fee estimate unavailable")
     return estimate, ceil_cent(max(maximum, estimate + 1, notional * Decimal(".01") + 1))
 
@@ -90,7 +92,7 @@ def assess(order, contract, snapshot, fee, quote, now):
         estimate,_=_fee_reserve(fee,Decimal(0))
         return {"allowed":False,"blockers":[f"No verified {currency} settlement cash; fund the currency first" for currency in missing],
                 "currency":ccy,"fee_currency":fee_ccy,"estimated_price":str(price),"price_source":price_source,"notional":str(ceil_cent(notional)),
-                "estimated_fee":str(estimate),"fee_reserve":None,"cash_available":None,
+                "estimated_fee":str(estimate),"fee_source":fee.get("fee_source","broker_estimate"),"fee_reserve":None,"cash_available":None,
                 "cash_after_estimate":None,"available_shares":None,"projected_leverage":None,
                 "settled_cash_source":None,"fee_cash_source":None,
                 "margin_impact":fee.get("margin_impact"),"margin_currency":fee.get("margin_currency"),
@@ -176,7 +178,7 @@ def assess(order, contract, snapshot, fee, quote, now):
         blockers.append("IBKR raised an order warning; review it in IBKR")
     return {"allowed": not blockers, "blockers": list(dict.fromkeys(blockers)), "currency": ccy,
             "estimated_price": str(price), "price_source":price_source, "notional": str(ceil_cent(notional)),
-            "estimated_fee": str(estimate), "fee_currency":fee_ccy, "fee_reserve": str(reserve),
+            "estimated_fee": str(estimate), "fee_source":fee.get("fee_source","broker_estimate"), "fee_currency":fee_ccy, "fee_reserve": str(reserve),
             "cash_available": str(available),
             "settled_cash_source":ledger[ccy].get("settled_source","broker_settled"),
             "fee_cash_source":ledger[fee_ccy].get("settled_source","broker_settled"),

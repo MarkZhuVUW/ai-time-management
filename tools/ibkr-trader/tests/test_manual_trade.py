@@ -74,6 +74,24 @@ class ManualTradeTests(unittest.TestCase):
         self.assertFalse(p["allowed"]);self.assertTrue(p["would_use_leverage"])
         self.broker.manual_submit.assert_not_called()
 
+    def test_upper_bound_is_labeled_and_conservative_cash_and_leverage_stay_in_force(self):
+        self.fee.update(commission="5",maximum="5",fee_source="broker_upper_bound")
+        p=self.service.preview(raw())
+        self.assertTrue(p["allowed"])
+        self.assertEqual(p["fee_source"],"broker_upper_bound")
+        self.assertEqual(p["estimated_fee"],"5")
+        self.assertGreaterEqual(float(p["fee_reserve"]),5.0)
+        self.snapshot["cash"]["USD"].update(settled="204",balance="204")
+        p=self.service.preview(raw())
+        self.assertFalse(p["allowed"])
+        self.assertTrue(p["would_use_leverage"])
+        self.assertIsNone(p["token"])
+        self.fee["maximum"]="4"
+        with self.assertRaises(Rejected):self.service.preview(raw())
+        self.fee["maximum"]=None
+        with self.assertRaises(Rejected):self.service.preview(raw())
+        self.broker.manual_submit.assert_not_called()
+
     def test_pending_buy_reservation_and_short_sell_blocked(self):
         self.snapshot["open_orders"]=[{"side":"BUY","quantity":"19","filled":"0","type":"LMT","currency":"USD","price":"20","conid":"123"}]
         self.assertFalse(self.service.preview(raw())["allowed"])

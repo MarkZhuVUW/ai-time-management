@@ -27,6 +27,8 @@ class PaperFixture(FakeBroker):
     def manual_contract(self,symbol):return {"symbol":symbol,"currency":"USD","conid":"100","primary":"NASDAQ"}
     def manual_whatif(self,order,contract):
         self.api_permission="enabled"
+        if order["price"]=="20":
+            return {"commission":"2","maximum":"2","fee_source":"broker_upper_bound","currency":"USD","margin_impact":"20","margin_currency":"NZD"}
         return {"commission":"1","maximum":"2","currency":"USD","margin_impact":"20","margin_currency":"NZD"}
     def manual_quote(self,contract):return self.quote(contract["conid"])
     def manual_snapshot(self):return {**self.snapshot(),"gross_nzd":"2000","cash_account":False}
@@ -138,6 +140,7 @@ def run():
                 page.locator("#trade-preview").click()
                 expect(page.locator("#trade-submit")).to_be_enabled()
                 expect(page.locator("#trade-preview-values")).to_contain_text("IBKR estimated commission")
+                expect(page.locator("#trade-preview-values")).to_contain_text("upper bound")
                 expect(page.locator("#trade-preview-blockers")).to_contain_text("WhatIf preview only")
                 page.locator("#trade-close").click()
                 expect(page.locator("#trade-submit")).to_be_disabled()

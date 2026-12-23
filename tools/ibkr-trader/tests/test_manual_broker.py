@@ -58,6 +58,107 @@ class ManualBrokerTests(unittest.TestCase):
         self.assertEqual(result["currency"],"NZD")
         self.assertEqual(result["commission"],"1")
 
+    def test_whatif_accepts_explicit_upper_bound_only_with_verified_currency(self):
+        from ibapi.order_state import OrderState
+        reader,session,client=make_reader("U123",manual_enabled=True)
+        info=reader.manual_contract("TEST")
+        state=OrderState()
+        state.minCommissionAndFees=1.0
+        state.maxCommissionAndFees=2.5
+        state.commissionAndFeesCurrency="NZD"
+        def place(oid,c,o):
+            self.assertIs(o.whatIf,True)
+            session.openOrder(oid,c,o,state)
+        with patch.object(client,"placeOrder",side_effect=place):
+            result=reader.manual_whatif(normalize(raw()),info)
+        self.assertEqual(result["commission"],"2.5")
+        self.assertEqual(result["maximum"],"2.5")
+        self.assertEqual(result["currency"],"NZD")
+        self.assertEqual(result["fee_source"],"broker_upper_bound")
+        self.assertFalse(session.order_state)
+        self.assertFalse(client.placed)
+        self.assertFalse(client.cancelled)
+
+    def test_whatif_protobuf_upper_bound_and_incomplete_trailing_state(self):
+        from ibapi.protobuf.OrderState_pb2 import OrderState as OrderStateProto
+        from ibapi.decoder_utils import decodeOrderState
+        state=decodeOrderState(OrderStateProto(maxCommissionAndFees=2.5,commissionAndFeesCurrency="USD"))
+        blank=decodeOrderState(OrderStateProto())
+        reader,session,client=make_reader("U123",manual_enabled=True)
+        info=reader.manual_contract("TEST")
+        def place(oid,c,o):
+            self.assertIs(o.whatIf,True)
+            session.openOrder(oid,c,o,state)
+            session.openOrder(oid,c,o,blank)
+        with patch.object(client,"placeOrder",side_effect=place):
+            result=reader.manual_whatif(normalize(raw()),info)
+        self.assertEqual(result["commission"],"2.5")
+        self.assertEqual(result["fee_source"],"broker_upper_bound")
+        self.assertFalse(session.order_state)
+
+    def test_whatif_cannot_clear_earlier_warning_or_rejection(self):
+        reader,session,client=make_reader("U123",manual_enabled=True)
+        info=reader.manual_contract("TEST")
+        priced=SimpleNamespace(commissionAndFees=1,commissionAndFeesCurrency="USD")
+        def warning_then_price(oid,c,o):
+            session.openOrder(oid,c,o,SimpleNamespace(warningText="Broker warning"))
+            session.openOrder(oid,c,o,priced)
+        with patch.object(client,"placeOrder",side_effect=warning_then_price):
+            result=reader.manual_whatif(normalize(raw()),info)
+        self.assertTrue(result["warning"])
+        def reject_then_price(oid,c,o):
+            session.openOrder(oid,c,o,SimpleNamespace(status="Rejected",rejectReason="Price rejected"))
+            session.openOrder(oid,c,o,priced)
+        with patch.object(client,"placeOrder",side_effect=reject_then_price),self.assertRaises(Rejected) as exc:
+            reader.manual_whatif(normalize(raw()),info)
+        self.assertEqual(exc.exception.code,"manual_preview_broker_price")
+        self.assertFalse(client.placed)
+        self.assertFalse(client.cancelled)
+
+    def test_whatif_upper_bound_invalid_and_wrong_currency_never_prices(self):
+        from ibapi.order_state import OrderState
+        reader,session,client=make_reader("U123",manual_enabled=True)
+        info=reader.manual_contract("TEST")
+        cases=[
+            {"maxCommissionAndFees":2.5,"marginCurrency":"USD"},
+            {"maxCommissionAndFees":2.5,"commissionAndFeesCurrency":"USD","minCommissionAndFees":3.0},
+            {"maxCommissionAndFees":0,"commissionAndFeesCurrency":"USD"},
+            {"maxCommissionAndFees":2.5,"commissionAndFeesCurrency":"USD","commissionAndFees":-1},
+            {"maxCommissionAndFees":2.5,"commissionCurrency":"USD"},
+        ]
+        for fields in cases:
+            state=OrderState()
+            for k,v in fields.items():setattr(state,k,v)
+            def place(oid,c,o):
+                self.assertIs(o.whatIf,True)
+                session.openOrder(oid,c,o,state)
+                self.assertFalse(session.manual_previews[oid]["event"].is_set())
+            with patch.object(client,"placeOrder",side_effect=place),patch.object(reader,"_wait_event",side_effect=failure("broker_callback_timeout","missing")),self.assertRaises(Rejected) as exc:
+                reader.manual_whatif(normalize(raw()),info)
+            self.assertEqual(exc.exception.code,"manual_preview_fee_missing")
+        self.assertFalse(client.placed)
+        self.assertFalse(client.cancelled)
+
+    def test_whatif_shape_logging_contains_categories_only(self):
+        from ibapi.order_state import OrderState
+        reader,session,client=make_reader("U123",manual_enabled=True)
+        info=reader.manual_contract("TEST")
+        state=OrderState()
+        state.commissionAndFeesCurrency="SECRET USD"
+        state.maxCommissionAndFees=2.5
+        state.initMarginChange="1234.56"
+        state.warningText="PRIVATE WARNING TEXT"
+        def place(oid,c,o):session.openOrder(oid,c,o,state)
+        with patch("rad.tws.event") as log,patch.object(client,"placeOrder",side_effect=place),patch.object(reader,"_wait_event",side_effect=failure("broker_callback_timeout","missing")),self.assertRaises(Rejected):
+            reader.manual_whatif(normalize(raw()),info)
+        shape=[c.kwargs for c in log.call_args_list if c.kwargs.get("stage")=="whatif_fee_shape"]
+        self.assertTrue(shape)
+        self.assertEqual(shape[0]["outcome"],"point_missing_min_missing_max_present_ccy_invalid")
+        self.assertEqual(shape[0]["code"],"margin_present_warning_present_status_other")
+        self.assertNotIn("1234.56",str(shape))
+        self.assertNotIn("SECRET",str(shape))
+        self.assertNotIn("WARNING TEXT",str(shape))
+
     def test_whatif_broker_price_rejection_is_typed(self):
         reader,session,client=make_reader(manual_enabled=True)
         info=reader.manual_contract("TEST")

@@ -293,7 +293,7 @@ jobs:
               if not line.startswith("RAD_EVENT "):continue
               try:ev=json.loads(line[10:])
               except ValueError:continue
-              if ev.get("event") not in {"tenant_slot","sdk_error","sdk_wait","sdk_timeout","account_read_failed","resident_identity","resident_reauth","manual_live_dryrun"}:continue
+              if ev.get("event") not in {"tenant_slot","sdk_error","sdk_wait","sdk_timeout","account_read_failed","resident_identity","resident_reauth","manual_live_dryrun","manual_preview_check"}:continue
               safe={k:v for k,v in ev.items() if k in {"event","stage","outcome","code","connected"} and (type(v) in (int,bool) or isinstance(v,str) and re.fullmatch(r"[a-z0-9_]{1,64}",v))}
               if safe not in clues:clues.append(safe)
           rad=pwd.getpwnam("rad-trader")
@@ -341,6 +341,9 @@ jobs:
                               or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?",str(row.get("fee","")))):
                           raise ValueError("Invalid broker preview evidence")
                       safe.update({k:row[k] for k in ("allowed","would_use_leverage","fee_currency","fee")})
+                      if "fee_source" in row:
+                          if row["fee_source"] not in {"broker_estimate","broker_upper_bound"}:raise ValueError("Invalid broker fee source")
+                          safe["fee_source"]=row["fee_source"]
                   sanitized.append(safe)
               result["cases"]=sanitized
               result["case_count"]=receipt.get("case_count",0)

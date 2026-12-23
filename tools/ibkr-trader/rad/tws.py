@@ -9,6 +9,7 @@ Gateway GUI. Account and quote values are held in memory only.
 import copy
 import logging
 import re
+import sys
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -41,6 +42,53 @@ def us_market_session(now):
     if minute<570:return "Pre-market"
     if minute<regular_end(day)*60:return "Regular"
     return "After-hours"
+
+def _broker_fee_field(raw):
+    # The official SDK OrderState defaults to the UNSET_DOUBLE sentinel.
+    # Missing values are distinct from malformed/negative broker values.
+    if raw is None or raw=="" or (type(raw) is float and raw==sys.float_info.max):
+        return None,"missing"
+    try:
+        parsed=number(raw)
+        if parsed>=0:return parsed,"present"
+    except Rejected:pass
+    return None,"invalid"
+
+
+def _preview_fee_details(state):
+    """Return only a vendor-supplied point estimate or documented upper bound.
+
+    Never infer commission currency from contract/margin/base currency. A
+    point estimate missing from the OrderState may be replaced conservatively
+    only by its explicit nonzero maxCommissionAndFees in the same fee currency.
+    """
+    fee,point_kind=_broker_fee_field(getattr(state,"commissionAndFees",None))
+    minimum,min_kind=_broker_fee_field(getattr(state,"minCommissionAndFees",None))
+    maximum,max_kind=_broker_fee_field(getattr(state,"maxCommissionAndFees",None))
+    currency=getattr(state,"commissionAndFeesCurrency",None)
+    currency_kind=("present" if isinstance(currency,str) and re.fullmatch(r"[A-Z]{3}",currency)
+                   else "missing" if currency is None or currency=="" else "invalid")
+    shape=f"point_{point_kind}_min_{min_kind}_max_{max_kind}_ccy_{currency_kind}"
+    try:
+        number(getattr(state,"initMarginChange",None))
+        margin_kind="present"
+    except Rejected:
+        margin_kind="missing"
+    warning_kind="present" if getattr(state,"warningText","") else "missing"
+    status=getattr(state,"status","") or ""
+    status_kind=status.lower() if status in {"PendingSubmit","PreSubmitted","Submitted","Inactive","Rejected","Cancelled","ApiCancelled","Filled"} else "other"
+    log_code=f"margin_{margin_kind}_warning_{warning_kind}_status_{status_kind}"
+    details=None
+    if currency_kind=="present" and point_kind=="present" and max_kind!="invalid" and min_kind!="invalid":
+        if (maximum is None or maximum>=fee) and (minimum is None or minimum<=fee):
+            details={"commission":str(fee),"maximum":str(maximum) if maximum is not None else None,
+                     "currency":currency,"fee_source":"broker_estimate"}
+    elif (currency_kind=="present" and point_kind=="missing" and max_kind=="present"
+            and maximum>0 and min_kind!="invalid" and (minimum is None or minimum<=maximum)):
+        details={"commission":str(maximum),"maximum":str(maximum),
+                 "currency":currency,"fee_source":"broker_upper_bound"}
+    return details,shape,log_code
+
 
 def broker_order_session(contract, order):
     """Return a known US stock/ETF order session only from broker routing flags."""
@@ -722,20 +770,29 @@ class Session:
                 if (getattr(order, "whatIf", False) is True
                         and getattr(order, "account", None) == preview["account"]
                         and str(getattr(contract,"conId", "")) == preview["conid"]):
-                    preview["state"] = state
-                    currency=getattr(state,"commissionAndFeesCurrency",None)
-                    try:
-                        valid_fee=number(getattr(state,"commissionAndFees",None))>=0
-                    except Rejected:
-                        valid_fee=False
+                    details,shape,log_code=_preview_fee_details(state)
+                    previous=preview["state"]
+                    previous_details=_preview_fee_details(previous)[0] if previous is not None else None
+                    event("manual_preview_check",stage="whatif_fee_shape",outcome=shape,code=log_code)
                     reject=getattr(state,"rejectReason","") or ""
                     status=getattr(state,"status","") or ""
-                    if reject or status in {"Rejected","Inactive","Cancelled"}:
+                    preview["warning_seen"]=bool(preview.get("warning_seen") or getattr(state,"warningText",""))
+                    if preview.get("rejected_seen"):
+                        return
+                    if reject or status in {"Rejected","Inactive","Cancelled","ApiCancelled"}:
+                        preview["rejected_seen"]=True
+                        preview["state"]=state
                         event("manual_preview_check",stage="whatif_callback",outcome="broker_rejected")
                         preview["event"].set()
-                    elif valid_fee and isinstance(currency,str) and re.fullmatch(r"[A-Z]{3}",currency):
+                    elif details is not None:
+                        preview["state"]=state
                         preview["event"].set()
                     else:
+                        # A trailing incomplete callback must not overwrite a
+                        # previously verified priced response; a warning or
+                        # rejection must always fail closed instead.
+                        if previous_details is None or getattr(state,"warningText",""):
+                            preview["state"]=state
                         # IBKR can first send a preliminary OrderState with
                         # no currency or commission; wait for the priced
                         # callback instead of treating a placeholder as a fee.
@@ -2200,7 +2257,7 @@ class TWSReader:
                     self._wait_event(request["event"])
                 except Rejected as exc:
                     if getattr(exc,"code",None)=="broker_callback_timeout" and request["state"] is not None:
-                        raise failure("manual_preview_fee_missing","IBKR preview did not provide a commission currency; try a realistic limit or check IBKR") from None
+                        raise failure("manual_preview_fee_missing","IBKR preview did not return verified commission/fee evidence; try a realistic limit or check IBKR") from None
                     raise
             finally:
                 with session.mutex:session.manual_previews.pop(order_id,None)
@@ -2212,33 +2269,30 @@ class TWSReader:
             if request["error"] or state is None:
                 raise failure("manual_preview_rejected", "IBKR did not return a valid commission and margin preview")
             reason=getattr(state,"rejectReason","") or ""
-            if reason or (getattr(state,"status","") or "") in {"Rejected","Inactive","Cancelled"}:
+            if reason or (getattr(state,"status","") or "") in {"Rejected","Inactive","Cancelled","ApiCancelled"}:
                 # Categorize only, never log private broker reject text.
                 category=("price" if re.search(r"price|limit",reason,re.I) else
                           "permissions" if re.search(r"permission|eligible|restricted",reason,re.I) else
                           "cash" if re.search(r"fund|cash|margin",reason,re.I) else "other")
                 event("manual_preview_check",stage="broker_reject",outcome=category)
                 raise failure("manual_preview_broker_"+category,"IBKR rejected the preview; check the order details or broker permissions")
-            try:
-                fee=number(getattr(state,"commissionAndFees",None))
-            except Rejected:
-                raise failure("manual_preview_fee_missing", "IBKR did not return a valid commission estimate") from None
-            maximum=getattr(state,"maxCommissionAndFees",None)
-            try:maximum=str(number(maximum))
-            except Rejected:maximum=None
+            details,shape,log_code=_preview_fee_details(state)
+            if details is None:
+                event("manual_preview_check",stage="whatif_fee_shape",outcome=shape,code=log_code)
+                raise failure("manual_preview_fee_missing","IBKR did not return a valid commission estimate or upper bound")
             impact=getattr(state,"initMarginChange",None)
             try:impact=str(number(impact))
             except Rejected:impact=None
-            currency=getattr(state,"commissionAndFeesCurrency",None)
+            currency=details["currency"]
             currency_kind=("order_currency" if currency==info["currency"] else "verified_iso_currency"
                            if isinstance(currency,str) and re.fullmatch(r"[A-Z]{3}",currency) else "currency_missing")
             event("manual_preview_check",stage="whatif_currency",outcome=currency_kind)
             if self.history_identity()==self.account and session is self.session and currency_kind!="currency_missing":
                 with session.mutex: session.manual_api_evidence="enabled"
-            return {"commission":str(fee),"maximum":maximum,"currency":currency,
+            return {**details,
                     "margin_impact":impact,"margin_currency":getattr(state,"marginCurrency",""),
                     "rejected":bool(getattr(state,"rejectReason","")),
-                    "warning":bool(getattr(state,"warningText",""))}
+                    "warning":bool(request.get("warning_seen") or getattr(state,"warningText",""))}
 
     def manual_submit(self,order,info,reference):
         with self.lock:

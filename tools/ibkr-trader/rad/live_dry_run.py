@@ -173,7 +173,7 @@ class LiveDryRun:
                 row.update(status="blocked",code="native_settlement_unverified")
             else:
                 row.update(status="verified",code="preview_allowed" if result["allowed"] else "risk_correctly_blocked",
-                           fee=result["estimated_fee"],fee_currency=result["fee_currency"],
+                           fee=result["estimated_fee"],fee_currency=result["fee_currency"],fee_source=result["fee_source"],
                            allowed=result["allowed"],would_use_leverage=result["would_use_leverage"])
         except Exception as exc:
             code=category(exc)
