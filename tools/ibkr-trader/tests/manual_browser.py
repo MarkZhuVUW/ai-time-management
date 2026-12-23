@@ -16,6 +16,8 @@ from test_trade_history import report, trade
 
 class PaperFixture(FakeBroker):
     account="DU123"
+    api_permission="unverified"
+    def manual_api_state(self):return self.api_permission
     def history_identity(self):return self.account
     def snapshot(self):
         value=super().snapshot()
@@ -23,7 +25,9 @@ class PaperFixture(FakeBroker):
         return value
     def recent_trade_history(self):return {"status":"ready","rows":[]}
     def manual_contract(self,symbol):return {"symbol":symbol,"currency":"USD","conid":"100","primary":"NASDAQ"}
-    def manual_whatif(self,order,contract):return {"commission":"1","maximum":"2","currency":"USD","margin_impact":"20","margin_currency":"NZD"}
+    def manual_whatif(self,order,contract):
+        self.api_permission="enabled"
+        return {"commission":"1","maximum":"2","currency":"USD","margin_impact":"20","margin_currency":"NZD"}
     def manual_quote(self,contract):return self.quote(contract["conid"])
     def manual_snapshot(self):return {**self.snapshot(),"gross_nzd":"2000","cash_account":False}
     def manual_submit(self,order,contract,ref):
@@ -64,6 +68,7 @@ def run():
                 page.locator("#password").fill("fixture")
                 page.locator("#entry-button").click()
                 expect(page.locator("#workspace")).to_be_visible()
+                expect(page.locator("#connection")).to_have_text("已连接 · 权限待核实")
                 expect(page.locator('[data-page="strategies"]')).to_have_count(0)
                 expect(page.locator(".position-average-cost")).to_contain_text("USD 80")
                 expect(page.locator(".position-effective-cost")).to_contain_text("USD 80.3")
@@ -124,6 +129,9 @@ def run():
                 page.locator("#trade-preview").click()
                 expect(page.locator("#trade-submit")).to_be_enabled()
                 expect(page.locator("#trade-preview-values")).to_contain_text("IBKR estimated commission")
+                expect(page.locator("#trade-preview-blockers")).to_contain_text("WhatIf preview only")
+                page.locator("#refresh").click()
+                expect(page.locator("#connection")).to_have_text("交易 API 已核实")
                 assert broker.submit_calls==0
                 page.once("dialog",lambda dialog:dialog.accept())
                 page.locator("#trade-submit").click()

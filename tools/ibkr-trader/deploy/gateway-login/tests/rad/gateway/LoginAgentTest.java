@@ -142,6 +142,49 @@ public final class LoginAgentTest {
         LoginAgent.onUi(() -> {check(!field[0].isSelected(),"menu path unchecked the Paper checkbox");return true;});
     }
 
+    static void liveSettingsTest() throws Exception {
+        final JCheckBox[] field=new JCheckBox[1];
+        final AtomicInteger applied=new AtomicInteger(), closed=new AtomicInteger();
+        LoginAgent.onUi(() -> {
+            for (Window w:Window.getWindows()) w.dispose();
+            LoginAgent.lastSubmit=System.currentTimeMillis();
+            LoginAgent.lastSubmitPaper=false;
+            LoginAgent.liveSettingsAccount="";
+            LoginAgent.liveSettingsApplied=false;LoginAgent.liveSettingsClosed=false;
+            JFrame paper=new JFrame("DU123 Trader Workstation Configuration (Simulated Trading)");
+            JCheckBox paperField=new JCheckBox("Read-Only API",true);paper.add(paperField);paper.pack();paper.setVisible(true);
+            check(LoginAgent.liveApiStep("U123").equals("live_api_blocked") && paperField.isSelected(),"Paper title blocks Live");
+            paper.dispose();
+            JFrame config=new JFrame("U123 Trader Workstation Configuration");
+            config.setLayout(new FlowLayout());field[0]=new JCheckBox("Read-Only API",true);
+            JButton apply=new JButton("Apply"),ok=new JButton("OK");
+            apply.addActionListener(e -> applied.incrementAndGet());
+            ok.addActionListener(e -> {closed.incrementAndGet();config.dispose();});
+            config.add(field[0]);config.add(apply);config.add(ok);config.pack();config.setVisible(true);
+            LoginAgent.lastSubmitPaper=true;
+            check(LoginAgent.liveApiStep("U123").equals("live_api_blocked"),"Paper submission blocks Live");
+            LoginAgent.lastSubmitPaper=false;
+            check(LoginAgent.liveApiStep("DU123").equals("live_api_blocked"),"Paper account passed to Live blocks");
+            check(LoginAgent.liveApiStep("U123").equals("live_api_pending"),"exact account checkbox queued");
+            return true;
+        });
+        LoginAgent.onUi(() -> {
+            check(!field[0].isSelected(),"Live checkbox unchecked");
+            check(LoginAgent.liveApiStep("U999").equals("live_api_blocked"),"other account cannot apply");
+            check(LoginAgent.liveApiStep("U123").equals("live_api_pending"),"Live apply queued");
+            return true;
+        });
+        LoginAgent.onUi(() -> {
+            check(applied.get()==1,"Live apply once");
+            check(LoginAgent.liveApiStep("U123").equals("live_api_pending"),"Live close queued");
+            return true;
+        });
+        LoginAgent.onUi(() -> {
+            check(closed.get()==1 && LoginAgent.liveApiStep("U123").equals("live_api_ready"),"Live setting closed after apply");
+            return true;
+        });
+    }
+
     public static void main(String[] ignored) throws Exception {
         try {
             EventQueue.invokeAndWait(() -> {
@@ -303,6 +346,7 @@ public final class LoginAgentTest {
             });
             paperSettingsTest();
             paperSettingsMenuTest();
+            liveSettingsTest();
             check(LoginAgent.onUi(() -> EventQueue.isDispatchThread()), "mutations execute on Swing thread");
             System.out.println("Synthetic Swing: exact field transfer, one click, nonce, rate limit, wrong/ambiguous/disabled forms, explicit retry PASS");
             System.exit(0);

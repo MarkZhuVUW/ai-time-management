@@ -325,6 +325,7 @@ class Session:
         self.order_window_pending = False
         self.order_window_generation = 0
         self.order_window_error = None
+        self.manual_api_evidence = "unverified"
         self.contract_requests = {}
         self.manual_previews = {}
         self.currency_ledger_requests = {}
@@ -374,6 +375,7 @@ class Session:
             # not a lost broker session; wake the waiter without publishing
             # partial/cached orders as a complete reconciliation.
             if code == 321 and re.search(r"read[\s-]*only", str(text), re.I) and self.order_window_pending:
+                self.manual_api_evidence = "read_only"
                 self.order_window_error = "gateway_api_read_only"
                 self.open_orders_end.set()
                 self.completed_orders_end.set()
@@ -401,6 +403,8 @@ class Session:
                     requests[req_id]["error"] = ("gateway_api_read_only"
                         if requests is self.manual_previews and code==321 and re.search(r"read[\s-]*only",str(text),re.I)
                         else int(code))
+                    if requests[req_id]["error"] == "gateway_api_read_only":
+                        self.manual_api_evidence = "read_only"
                     requests[req_id]["event"].set()
 
     def accountSummary(self, req_id, account, tag, value, currency):
@@ -1685,6 +1689,7 @@ class TWSReader:
                 session.open_orders_end.clear()
                 session.completed_orders_end.clear()
                 session.order_window_error = None
+                session.manual_api_evidence = "unverified"
                 session.order_window_pending = True
                 session.order_window_generation += 1
                 generation=session.order_window_generation
@@ -1725,6 +1730,9 @@ class TWSReader:
                     "type": row.get("type", ""), "currency": row.get("currency", ""),
                     "conid": row.get("conid", ""),
                 })
+            if self.history_identity()==self.account and session is self.session:
+                with session.mutex:
+                    session.manual_api_evidence = "enabled"
             self._orders_cache = (self.clock(), copy.deepcopy(output))
             return output
 
@@ -1787,6 +1795,33 @@ class TWSReader:
                 return False
             self._reconnect_pinned_sdk()
             return True
+
+    def manual_api_state(self):
+        with self.lock:
+            if not self.account or self.history_identity()!=self.account:
+                return "unverified"
+            session=self.session
+            with session.mutex:
+                return session.manual_api_evidence
+
+    def configure_live_manual_api(self, configure, confirmation):
+        """Only an explicit owner-authorized Live native API setting change.
+        Never places a trade, and verifies the result through fresh order reads.
+        """
+        with self.lock:
+            if (confirmation!="ENABLE LIVE MANUAL API" or self.manual_enabled is not True
+                    or self.paper or self.port!=self.live_port or self.login_paper is True
+                    or not isinstance(self.account,str) or re.fullmatch(r"U[0-9]+",self.account) is None):
+                return False
+            self.ready()
+            account=self.account
+            if self.history_identity()!=account:return False
+            self._retire_sdk()
+            if configure(account) is not True:return False
+            self._reconnect_pinned_sdk()
+            if self.history_identity()!=account:return False
+            self.manual_orders_snapshot()
+            return self.history_identity()==account and self.manual_api_state()=="enabled"
 
     def strategy_snapshot(self):
         with self.lock:
@@ -2157,6 +2192,8 @@ class TWSReader:
             currency_kind=("order_currency" if currency==info["currency"] else "verified_iso_currency"
                            if isinstance(currency,str) and re.fullmatch(r"[A-Z]{3}",currency) else "currency_missing")
             event("manual_preview_check",stage="whatif_currency",outcome=currency_kind)
+            if self.history_identity()==self.account and session is self.session and currency_kind!="currency_missing":
+                with session.mutex: session.manual_api_evidence="enabled"
             return {"commission":str(fee),"maximum":maximum,"currency":currency,
                     "margin_impact":impact,"margin_currency":getattr(state,"marginCurrency",""),
                     "rejected":bool(getattr(state,"rejectReason","")),

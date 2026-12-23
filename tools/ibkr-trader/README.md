@@ -139,7 +139,7 @@ The production resident performs a bounded read-only Live release dry-run when
 an already authenticated owner Live lease is idle. It verifies dashboard,
 holdings and recent history, then previews fixed SGOV BUY limits (90, 95 and
 99 USD; one share in regular, extended and all-day sessions, GTC in regular
-and extended; and 5, 10, 25 and 50 share risk boundary cases). These are test
+and extended; 2–5 share risk boundary cases, plus SELL limits at 105 USD). These are test
 fixtures, not investment recommendations. One case runs at a time, using the
 shared IBKR WhatIf and risk code. It never logs in, generates a submit token,
 transmits a real order, changes Gateway permissions, or restarts the broker.

@@ -104,6 +104,30 @@ class BoundBroker:
             configure=getattr(self.bridge,"configure_paper_api",None)
             return bool(callable(configure) and broker.configure_paper_api(configure))
 
+    def manual_api_state(self):
+        with self.lock:
+            if not self._strategy_session_ready() or self.broker.history_identity()!=self.account:
+                return "unverified"
+            state=getattr(self.broker,"manual_api_state",None)
+            return state() if callable(state) else "unverified"
+
+    def configure_live_manual_api(self, confirmation):
+        # Never invoked by an ordinary WhatIf request. Owner consent must
+        # be supplied through the separate private operational path.
+        with self.lock:
+            if (confirmation!="ENABLE LIVE MANUAL API" or not self._strategy_session_ready()
+                    or self.mode!="LIVE" or not re.fullmatch(r"U[0-9]+",self.account)
+                    or self.login_paper is True):
+                return False
+            broker=self._strategy_broker()
+            if getattr(broker,"manual_enabled",False) is not True or broker.paper is not False:
+                return False
+            broker.ready()
+            if broker.history_identity()!=self.account:return False
+            configure=getattr(self.bridge,"configure_live_manual_api",None)
+            return bool(callable(configure) and broker.configure_live_manual_api(configure,confirmation)
+                        and broker.history_identity()==self.account)
+
     def recent_trade_history(self):
         with self.lock:
             return self._strategy_broker().recent_trade_history()

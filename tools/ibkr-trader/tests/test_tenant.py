@@ -80,6 +80,28 @@ class TenantTests(unittest.TestCase):
         bridge.configure_paper_api=None
         self.assertFalse(b.configure_paper_api())
 
+    def test_live_native_requires_verified_owner_scope(self):
+        target,broker,bridge=fixture()
+        b=target.engine.broker
+        consent="ENABLE LIVE MANUAL API"
+        broker.manual_enabled=True
+        broker.configure_live_manual_api.return_value=True
+        self.assertFalse(b.configure_live_manual_api(consent))
+        b.account=broker.account="U123"
+        b.submitted=b.verified_session=True
+        self.assertFalse(b.configure_live_manual_api("other"))
+        broker.history_identity.return_value="U456"
+        self.assertFalse(b.configure_live_manual_api(consent))
+        broker.configure_live_manual_api.assert_not_called()
+        broker.history_identity.return_value="U123"
+        self.assertTrue(b.configure_live_manual_api(consent))
+        broker.configure_live_manual_api.assert_called_once_with(bridge.configure_live_manual_api,consent)
+        broker.manual_api_state.return_value="enabled"
+        self.assertEqual(b.manual_api_state(),"enabled")
+        b.reauth_required=True
+        self.assertEqual(b.manual_api_state(),"unverified")
+        self.assertFalse(b.configure_live_manual_api(consent))
+
     def test_paper_recovery_classification_does_not_grant_broker_access(self):
         from rad.tenant import TenantError
         target, broker, _ = fixture()

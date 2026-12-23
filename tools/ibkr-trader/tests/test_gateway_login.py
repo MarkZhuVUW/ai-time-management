@@ -106,6 +106,18 @@ class GatewayLoginTests(unittest.TestCase):
         with patch("rad.gateway_login.time.monotonic",side_effect=[0,19]):
             self.assertFalse(login.configure_paper_api())
 
+    def test_live_settings_is_exact_account_and_dedicated_protocol(self):
+        bridge=GatewayLogin()
+        with patch.object(bridge,"exchange",side_effect=[response("live_api_pending"),response("live_api_ready")]) as call, patch("rad.gateway_login.time.sleep"):
+            self.assertTrue(bridge.configure_live_manual_api("U123"))
+            self.assertEqual([c.args for c in call.call_args_list],[("LIVE_API_SETTINGS","U123")]*2)
+        with patch.object(bridge,"exchange") as call:
+            for account in ("DU123","DUR123","U123 ",None,"UABC"):
+                self.assertFalse(bridge.configure_live_manual_api(account))
+            call.assert_not_called()
+        with patch.object(bridge,"exchange",return_value=response("paper_api_ready")):
+            self.assertFalse(bridge.configure_live_manual_api("U123"))
+
     def test_unavailable_service_returns_no_details(self):
         with patch('rad.gateway_login.socket.socket',side_effect=OSError('sensitive diagnostic')):
             result=GatewayLogin().status()

@@ -12,14 +12,24 @@ from .eventlog import event
 from .history_import import atomic_json
 from .manual_trade import normalize, assess
 from .risk import Rejected, positive
+from .live_api_approval import claim_live_api_approval, CONFIRMATION
 
 # Reviewed diagnostic inputs only; not trading recommendations.
-CASES = tuple(
-    (session, "DAY", 1, price)
-    for session in ("REGULAR", "EXTENDED", "ALL_DAY")
-    for price in ("90", "95", "99")
-) + (("REGULAR", "GTC", 1, "95"), ("EXTENDED", "GTC", 1, "95")) + tuple(
-    ("REGULAR", "DAY", quantity, "95") for quantity in (5, 10, 25, 50)
+CASES = (
+    ("REGULAR", "DAY", "BUY", 1, "90"),
+    ("REGULAR", "DAY", "BUY", 1, "95"),
+    ("REGULAR", "DAY", "BUY", 1, "99"),
+    ("EXTENDED", "DAY", "BUY", 1, "95"),
+    ("ALL_DAY", "DAY", "BUY", 1, "95"),
+    ("REGULAR", "GTC", "BUY", 1, "95"),
+    ("EXTENDED", "GTC", "BUY", 1, "95"),
+) + tuple(("REGULAR", "DAY", "BUY", q, "95") for q in (2,3,4,5)) + (
+    ("REGULAR", "DAY", "SELL", 1, "105"),
+    ("EXTENDED", "DAY", "SELL", 1, "105"),
+    ("ALL_DAY", "DAY", "SELL", 1, "105"),
+    ("REGULAR", "GTC", "SELL", 1, "105"),
+    ("EXTENDED", "GTC", "SELL", 1, "105"),
+    ("REGULAR", "DAY", "SELL", 5, "105"),
 )
 SOURCES = {"broker_settled", "broker_account_currency_ledger"}
 FATAL = {"gateway_api_read_only", "broker_login_required", "broker_identity_changed",
@@ -32,7 +42,7 @@ def category(exc):
     return code if isinstance(code,str) and re.fullmatch(r"[a-z0-9_]{1,64}",code) else "unavailable"
 
 class LiveDryRun:
-    def __init__(self, revision, state, clock):
+    def __init__(self, revision, state, clock, approval=None):
         if not re.fullmatch(r"[a-f0-9]{40}",revision):
             raise ValueError("Invalid release identity")
         self.revision, self.state, self.clock = revision, Path(state), clock
@@ -41,6 +51,8 @@ class LiveDryRun:
         self.identity=None
         self.info=None
         self.rows=[]
+        self.approval=Path(approval) if approval is not None else None
+        self.force_retry=False
 
     @property
     def ongoing(self):
@@ -65,14 +77,31 @@ class LiveDryRun:
             raise Rejected("Live identity changed")
 
     def run(self, bound, dashboard):
-        if self.finished or bound.paper is not False:
+        if bound.paper is not False:
             return
         identity=bound.history_identity()
         if (not valid_account_id(identity) or paper_account_id(identity)
                 or dashboard.get("authenticated") is not True):
             return
+        if self.approval is not None and claim_live_api_approval(
+                self.approval,self.revision,identity,self.clock()):
+            # This is an independent, explicit one-time native settings
+            # authorization; never inferred from login or from WhatIf.
+            self._report("permission","started","owner_grant_claimed")
+            try:
+                if (bound.history_identity()!=identity or bound.paper is not False
+                        or bound.configure_live_manual_api(CONFIRMATION) is not True
+                        or bound.history_identity()!=identity or bound.paper is not False
+                        or bound.manual_api_state()!="enabled"):
+                    self._finish("permission","blocked","live_native_enable_failed");return
+            except Exception as exc:
+                self._finish("permission","blocked",category(exc));return
+            self.finished=False;self.attempted=False;self.force_retry=True
+            self.identity=None;self.info=None;self.rows=[]
+            self._report("permission","verified","manual_api_enabled")
+        if self.finished:return
         if not self.attempted:
-            if self.state.exists():
+            if self.state.exists() and not self.force_retry:
                 if self.state.is_symlink() or self.state.stat().st_mode & 0o077:
                     raise RuntimeError("Unsafe dry-run receipt")
                 if json.loads(self.state.read_text()).get("revision")==self.revision:
@@ -81,6 +110,7 @@ class LiveDryRun:
                     self.finished=True
                     return
             self.attempted=True
+            self.force_retry=False
             self.identity=identity
             stage="dashboard"
             self._report(stage,"started","authenticated_live")
@@ -108,9 +138,9 @@ class LiveDryRun:
             self._same_identity(bound)
         except Rejected:
             self._finish("identity","blocked","live_identity_changed");return
-        session,tif,quantity,price=CASES[len(self.rows)]
-        row={"session":session,"tif":tif,"quantity":quantity,"limit_usd":price}
-        order=normalize({"symbol":"SGOV","side":"BUY","quantity":quantity,
+        session,tif,side,quantity,price=CASES[len(self.rows)]
+        row={"session":session,"tif":tif,"side":side,"quantity":quantity,"limit_usd":price}
+        order=normalize({"symbol":"SGOV","side":side,"quantity":quantity,
                          "type":"LMT","price":price,"session":session,"tif":tif})
         stage="whatif"
         try:

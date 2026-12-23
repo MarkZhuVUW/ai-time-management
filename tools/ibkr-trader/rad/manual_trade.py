@@ -289,6 +289,12 @@ class ManualTrade:
             snapshot = self.broker.manual_snapshot()
             stage = "risk"
             result = assess(order, contract, snapshot, fee, quote, self.clock())
+            # Defense in depth: a leveraged or indeterminate preview can
+            # never mint a submit token, even if a risk result is inconsistent.
+            if result.get("would_use_leverage") is not False:
+                result["allowed"]=False
+                if not result.get("blockers"):
+                    result["blockers"]=["Borrowed funds or leverage cannot be ruled out"]
         except Rejected as exc:
             # Never log broker payloads, prices, account data, or arbitrary messages.
             reasons = {"Broker commission currency is not verified for this order":"fee_currency",

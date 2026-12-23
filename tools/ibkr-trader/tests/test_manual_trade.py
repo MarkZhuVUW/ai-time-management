@@ -1,7 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from types import SimpleNamespace
 from rad.manual_trade import ManualTrade, ManualJournal, normalize, assess
 from rad.risk import Rejected
@@ -53,6 +53,16 @@ class ManualTradeTests(unittest.TestCase):
         self.assertNotIn("perm_id",result)
         self.assertEqual(self.service.submit(preview["token"],"SUBMIT PAPER ORDER"),result)
         self.broker.manual_submit.assert_called_once()
+
+    def test_inconsistent_leverage_result_never_issues_submit_token(self):
+        # Even an internally inconsistent risk adapter cannot grant a token
+        # for a leveraged or unknown order.
+        for flag in (True,None):
+            with patch("rad.manual_trade.assess",return_value={"allowed":True,"would_use_leverage":flag,"blockers":[]}):
+                p=self.service.preview(raw())
+                self.assertFalse(p["allowed"])
+                self.assertIsNone(p["token"])
+        self.broker.manual_submit.assert_not_called()
 
     def test_cash_and_gross_leverage_are_independent(self):
         self.snapshot["cash"]["USD"].update(settled="100",balance="100")

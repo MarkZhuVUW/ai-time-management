@@ -24,6 +24,9 @@ public final class LoginAgent {
     static boolean paperWarningAcknowledged = false;
     static boolean paperSettingsApplied = false;
     static boolean paperSettingsClosed = false;
+    static String liveSettingsAccount = "";
+    static boolean liveSettingsApplied = false;
+    static boolean liveSettingsClosed = false;
     static final ArrayDeque<Long> attempts = new ArrayDeque<>();
     static final Set<String> loginLabels = Set.of("Login", "Log In");
     // Paper forms label the submit "Paper Log In" on current Gateway builds;
@@ -78,6 +81,10 @@ public final class LoginAgent {
         String result;
         if (command.equals("STATUS")) result = onUi(() -> state());
         else if (command.equals("PAPER_API_SETTINGS")) result = onUi(LoginAgent::paperApiStep);
+        else if (command.equals("LIVE_API_SETTINGS")) {
+            String account = field(channel, deadline);
+            result = onUi(() -> liveApiStep(account));
+        }
         else if (command.equals("LOGIN") || command.equals("LOGIN_PAPER")) {
             String id = field(channel, deadline), user = field(channel, deadline), password = field(channel, deadline);
             boolean paper = command.equals("LOGIN_PAPER");
@@ -353,6 +360,100 @@ public final class LoginAgent {
         return queuePaperClick(ok);
     }
 
+    // Explicitly separated from Paper. A verified SDK account is supplied
+    // over the private socket; the native configuration title must match it
+    // exactly, including absence of the simulated-trading suffix.
+    static boolean liveSettingsTitle(Window window, String account) {
+        return account.matches("U[0-9]+") && window != null &&
+            warningTitle(window).equals(account + " Trader Workstation Configuration");
+    }
+
+    static boolean liveModeReady(String account) {
+        return account.matches("U[0-9]+") && lastSubmit > 0 && !lastSubmitPaper
+            && loginWindow() == null;
+    }
+
+    static String queueLiveClick(AbstractButton b, Window owner, String account) {
+        if (b == null || !b.isEnabled() || !b.isShowing()) return "live_api_blocked";
+        long submission = lastSubmit;
+        EventQueue.invokeLater(() -> {
+            if (lastSubmit == submission && liveModeReady(account) && owner.isShowing()
+                && b.isShowing() && b.isEnabled()
+                && (!(b instanceof JCheckBox checkbox) || checkbox.isSelected())
+                && (liveSettingsTitle(owner, account) || gateway(owner) || readOnlyWarning(owner)))
+                b.doClick(0);
+        });
+        return "live_api_pending";
+    }
+
+    static String openLiveSettingsMenu(String account) {
+        List<Window> gateways = Arrays.stream(Window.getWindows()).filter(LoginAgent::gateway).toList();
+        if (gateways.size() != 1) return "live_api_pending";
+        Window main = gateways.get(0);
+        AbstractButton configure = button(visibleComponents(main), Set.of("Configure"));
+        if (configure == null || !configure.isEnabled()) return "live_api_pending";
+        JPopupMenu root = configure instanceof JMenu menu ? menu.getPopupMenu() : null;
+        if (root == null) {
+            for (MenuElement element : MenuSelectionManager.defaultManager().getSelectedPath())
+                if (element instanceof JPopupMenu popup && popup.getInvoker()==configure) root=popup;
+        }
+        if (root == null || !root.isShowing()) {
+            if (configure instanceof JMenu menu) {
+                long submission=lastSubmit;
+                EventQueue.invokeLater(() -> {
+                    if (submission==lastSubmit && liveModeReady(account) && main.isShowing()
+                        && menu.isShowing() && menu.isEnabled()) menu.setPopupMenuVisible(true);
+                });
+                return "live_api_pending";
+            }
+            return queueLiveClick(configure, main, account);
+        }
+        JMenuItem settings=menuEntry(root, Set.of("Settings"));
+        return settings instanceof JMenu ? "live_api_blocked" : queueLiveClick(settings, main, account);
+    }
+
+    static String liveApiStep(String account) {
+        if (!liveModeReady(account)) return "live_api_blocked";
+        if (!liveSettingsAccount.isEmpty() && !liveSettingsAccount.equals(account)) return "live_api_blocked";
+        liveSettingsAccount=account;
+        List<Window> configs = Arrays.stream(Window.getWindows()).filter(Window::isShowing)
+            .filter(w -> warningTitle(w).contains("Trader Workstation Configuration")).toList();
+        if (configs.size()>1 || (!configs.isEmpty() && !liveSettingsTitle(configs.get(0), account)))
+            return "live_api_blocked";
+        Window config=configs.isEmpty()?null:configs.get(0);
+        AbstractButton setting=config==null?null:button(visibleComponents(config),Set.of("Read-Only API"));
+        List<Window> warnings=Arrays.stream(Window.getWindows()).filter(LoginAgent::readOnlyWarning).toList();
+        if (warnings.size()>1) return "live_api_blocked";
+        if (warnings.size()==1) {
+            liveSettingsClosed=false;
+            return queueLiveClick(button(visibleComponents(warnings.get(0)),
+                Set.of(setting instanceof JCheckBox ? "Close" : "Configure API Settings")),warnings.get(0), account);
+        }
+        if (config==null) {
+            if (liveSettingsApplied && liveSettingsClosed) {
+                liveSettingsApplied=false;liveSettingsClosed=false;liveSettingsAccount="";
+                return "live_api_ready";
+            }
+            return openLiveSettingsMenu(account);
+        }
+        if (!(setting instanceof JCheckBox checkbox))
+            return selectApiSettings(config) ? "live_api_pending" : "live_api_blocked";
+        if (checkbox.isSelected()) {
+            liveSettingsApplied=false;liveSettingsClosed=false;
+            return queueLiveClick(checkbox,config,account);
+        }
+        if (!liveSettingsApplied) {
+            AbstractButton apply=button(visibleComponents(config),Set.of("Apply"));
+            if (apply==null) return "live_api_blocked";
+            liveSettingsApplied=true;
+            if (apply.isEnabled()) return queueLiveClick(apply,config,account);
+        }
+        AbstractButton ok=button(visibleComponents(config),Set.of("OK"));
+        if (ok==null || !ok.isEnabled()) return "live_api_blocked";
+        liveSettingsClosed=true;
+        return queueLiveClick(ok,config,account);
+    }
+
     static String state() {
         if (rejection() != null) return "login_rejected";
         if (acknowledgePaperWarning()) return "awaiting_confirmation";
@@ -438,6 +539,7 @@ public final class LoginAgent {
         }
         // Dedupe before the actual action; a lost response is never a new login.
         lastId = id; lastSubmit = now; lastSubmitPaper = paper;
+        liveSettingsAccount="";liveSettingsApplied=false;liveSettingsClosed=false;
         paperWarningAcknowledged = false; paperSettingsApplied = false; paperSettingsClosed = false; attempts.addLast(now);
         submit.doClick(0);
         return "awaiting_confirmation";

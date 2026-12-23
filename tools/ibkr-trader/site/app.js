@@ -408,7 +408,10 @@ function renderAccount(data){
   $('auto-refresh-status').hidden=false;
   $('account-mode').textContent=(data.paper?'IBKR Paper':'IBKR Live')+' · '+(estimated?'Est. Net Liq (fallback)':'IBKR Net Liq')+(data.market_session?' · '+data.market_session:'');
   $('account-mode').title=estimated?'IBKR NetLiquidation unavailable; showing a local estimate':'IBKR NetLiquidation, as reported by IBKR · '+feed;
-  $('connection').textContent='只读已连接';$('connection').classList.add('connected');
+  const tradePermission=data.manual_api_state;
+  $('connection').textContent=tradePermission==='enabled'?'交易 API 已核实':tradePermission==='unverified'?'已连接 · 权限待核实':'只读已连接';
+  $('connection').classList.add('connected');
+  $('connection').title=tradePermission==='enabled'?'Broker API permission verified; order preview and confirmation are still required.':tradePermission==='read_only'?'IBKR Gateway API is read-only. Orders are blocked.':'Broker order permission has not been verified.';
   if(!wasConnected&&strategyLoaded)renderStrategyStatus();
   $('gateway-help').hidden=true;gatewayButtons(true);
   const performanceKey=String(displayedNav)+'|'+date;
@@ -1414,16 +1417,17 @@ function renderManualPreview(data){
     ['IBKR initial margin change',data.margin_impact==null?'Not returned':(data.margin_currency?data.margin_currency+' ':'')+data.margin_impact],
   ])list.append(node('dt',label),node('dd',String(value)));
   $('trade-preview-panel').hidden=false;
-  $('trade-preview-blockers').textContent=data.allowed?'Preview valid for up to 30 seconds. Final submission rechecks the broker.':data.blockers.join(' · ');
+  $('trade-preview-blockers').textContent=data.allowed?'WhatIf preview only — no order placed. Valid for up to 30 seconds; submission rechecks cash and leverage.':data.blockers.join(' · ');
   if(data.paper&&(data.settled_cash_source==='paper_cash_balance'||data.fee_cash_source==='paper_cash_balance'))$('trade-preview-blockers').textContent+=' · Paper simulator: IBKR did not provide settlement fields; uses its verified native cash only. Live requires actual settled cash.';
   if(data.price_source==='delayed')$('trade-preview-blockers').textContent+=' · Delayed broker quote: actual market fill price can differ.';
-  $('trade-submit').disabled=!data.allowed||!data.token;
+  $('trade-submit').disabled=!data.allowed||data.would_use_leverage!==false||!data.token;
   $('trade-submit').textContent='Submit '+(data.paper?'Paper':'Live')+' order';
 }
 async function loadManualOrders(){
   if(!manualTradingAvailable||!csrf||manualOrdersLoading)return;
   manualOrdersLoading=true;
-  $('trade-mode').textContent=account?.authenticated?(account.paper?'PAPER · simulated trading':'LIVE · real money'):'Verify IBKR account';
+  const permission=account?.manual_api_state;
+  $('trade-mode').textContent=account?.authenticated?((account.paper?'PAPER · simulated':'LIVE · real money')+' · '+(permission==='enabled'?'Manual API verified':permission==='read_only'?'API read-only':'Permission not verified')):'Verify IBKR account';
   const session=csrf,epoch=manualEpoch;
   try{
     const data=await api('/api/manual-order/orders',undefined,30000);

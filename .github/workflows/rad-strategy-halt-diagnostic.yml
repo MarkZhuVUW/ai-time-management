@@ -323,15 +323,18 @@ jobs:
                       raise ValueError("Invalid dry-run category")
                   result[k]=v
               cases=receipt.get("cases",[])
-              if not isinstance(cases,list) or len(cases)>15:raise ValueError("Invalid test receipt")
+              if not isinstance(cases,list) or len(cases)>17:raise ValueError("Invalid test receipt")
               sanitized=[]
               for row in cases:
                   if (not isinstance(row,dict) or row.get("session") not in {"REGULAR","EXTENDED","ALL_DAY"}
-                          or row.get("tif") not in {"DAY","GTC"} or row.get("quantity") not in {1,5,10,25,50}
-                          or row.get("limit_usd") not in {"90","95","99"} or row.get("status") not in {"verified","blocked"}
+                          or row.get("tif") not in {"DAY","GTC"} or row.get("quantity") not in {1,2,3,4,5,10,25,50}
+                          or row.get("limit_usd") not in {"90","95","99","105"} or row.get("status") not in {"verified","blocked"}
                           or not re.fullmatch(r"[a-z0-9_]{1,64}",str(row.get("code","")))):
                       raise ValueError("Invalid test result")
                   safe={k:row[k] for k in ("session","tif","quantity","limit_usd","status","code")}
+                  if "side" in row:
+                      if row["side"] not in {"BUY","SELL"}:raise ValueError("Invalid test side")
+                      safe["side"]=row["side"]
                   if row["status"]=="verified":
                       if (type(row.get("allowed")) is not bool or type(row.get("would_use_leverage")) is not bool
                               or not re.fullmatch(r"[A-Z]{3}",str(row.get("fee_currency","")))

@@ -355,8 +355,13 @@ class App:
             self.observe_pnl(self.history_account(),source)
         allowed = {"authenticated", "timestamp", "cash", "holdings", "nav_nzd", "leverage",
                    "source", "quote_status", "quotes_partial", "cash_total_nzd", "nav_timestamp", "estimated_nav_nzd", "market_session", "positions_value_nzd", "live_mark_count", "delayed_mark_count", "last_mark_count", "market_data_down", "quote_timestamp", "mark_timestamp", "pnl_mark_count", "daily_pnl_nzd", "daily_pnl_timestamp"}
+        status=getattr(self.engine.broker,"manual_api_state",None)
+        manual_state=status() if callable(status) else "read_only"
+        if manual_state not in {"enabled","read_only","unverified"}:
+            manual_state="unverified"
         return {**{k: v for k, v in source.items() if k in allowed},
-                "paper": self.engine.broker.paper, "read_only": True}
+                "paper": self.engine.broker.paper, "read_only": True,
+                "manual_api_state":manual_state}
 
 
 def handler(app):
@@ -974,7 +979,8 @@ def main():
             if manual_enabled and RELEASE_ROOT.parent==Path("/opt/rad-trader/releases"):
                 from .live_dry_run import LiveDryRun
                 app.tenant_pool.live_dry_run=LiveDryRun(
-                    RELEASE_ROOT.name,private/"live-dry-run.json",time.time)
+                    RELEASE_ROOT.name,private/"live-dry-run.json",time.time,
+                    approval=private/"live-manual-api-approval.json")
             # Separate random signing key, not derived from user password.
             keypath=private/"owner-device.key"
             try:

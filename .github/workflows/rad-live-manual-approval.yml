@@ -1,0 +1,100 @@
+name: RadTrader owner-approved Live manual API settings
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Exact deployed release SHA (not an account number)
+        required: true
+        type: string
+      confirm_enable_live_manual_api:
+        description: Owner explicitly authorizes enabling Live manual API; no real order is submitted
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  approve:
+    if: github.repository_id == '1493607562' && github.ref == 'refs/heads/master' && github.event_name == 'workflow_dispatch' && inputs.confirm_enable_live_manual_api == true
+    environment: rad-operator
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: rad-trader-oracle-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c
+        with:
+          oauth-client-id: ${{ secrets.RAD_TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.RAD_TS_OAUTH_SECRET }}
+          tags: tag:rad-deploy
+          log-mode: quiet
+          use-cache: false
+      - name: Stage one-time account-bound permission authorization (no order calls)
+        env:
+          RAD_DEPLOY_HOST: ${{ secrets.RAD_DEPLOY_HOST }}
+          RAD_DEPLOY_JUMP_HOST: ${{ secrets.RAD_DEPLOY_JUMP_HOST }}
+          RAD_DEPLOY_SSH_KEY: ${{ secrets.RAD_DEPLOY_SSH_KEY }}
+          RAD_DEPLOY_KNOWN_HOSTS: ${{ secrets.RAD_DEPLOY_KNOWN_HOSTS }}
+          RAD_OCI_ADMIN_SSH_KEY: ${{ secrets.RAD_OCI_ADMIN_SSH_KEY }}
+          EXPECTED_RELEASE: ${{ inputs.release }}
+          PYTHONPATH: tools/ibkr-trader/deploy
+        run: |
+          bash .github/scripts/private-run.sh python3 - <<'PY'
+          import json, os, subprocess, tempfile, re
+          from pathlib import Path
+          from ssh_transport import private_target, proxy_options
+          revision=os.environ["EXPECTED_RELEASE"]
+          if not re.fullmatch(r"[a-f0-9]{40}",revision):raise ValueError("Invalid release")
+          REMOTE = r'''
+          import json, os, pwd, re, stat, time
+          from pathlib import Path
+          expected=__REVISION__
+          deployed=Path("/opt/rad-trader/current").resolve(strict=True)
+          if deployed.name!=expected or not (deployed/"rad/live_api_approval.py").is_file():
+              raise ValueError("Expected reviewed release is not running")
+          user=pwd.getpwnam("rad-trader")
+          os.setgroups([]);os.setgid(user.pw_gid);os.setuid(user.pw_uid)
+          root=Path("/var/lib/rad-trader")
+          state=root/"resident-session.json"
+          if state.is_symlink() or not state.is_file() or state.stat().st_mode&0o077:
+              raise ValueError("No valid saved session")
+          resident=json.loads(state.read_text())
+          account=resident.get("account","")
+          now=time.time()
+          if (not isinstance(account,str) or not re.fullmatch(r"U[0-9]+",account)
+                  or resident.get("expires",0)<=now):
+              raise ValueError("A valid pinned Live session is required")
+          marker=root/"live-manual-api-approval.json"
+          if marker.exists():
+              st=marker.lstat()
+              if not stat.S_ISREG(st.st_mode) or st.st_mode&0o077 or st.st_uid!=os.geteuid():
+                  raise ValueError("Invalid existing authorization")
+              previous=json.loads(marker.read_text())
+              if previous.get("expires",0)>now:
+                  raise ValueError("An unexpired authorization is already queued")
+              marker.unlink()
+          payload={"revision":expected,"account":account,"expires":now+1700,
+                   "confirmation":"ENABLE LIVE MANUAL API"}
+          fd=os.open(marker,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
+          with os.fdopen(fd,"w") as stream:
+              json.dump(payload,stream)
+              stream.flush();os.fsync(stream.fileno())
+          print("One-time Live API settings authorization staged; no orders sent.")
+          '''
+          remote=REMOTE.replace("__REVISION__",repr(revision))
+          host,jump=private_target(os.environ["RAD_DEPLOY_HOST"],os.environ.get("RAD_DEPLOY_JUMP_HOST"))
+          with tempfile.TemporaryDirectory() as folder:
+              root=Path(folder);key=root/"operator";known=root/"known_hosts"
+              key.touch(mode=0o600);known.touch(mode=0o600)
+              key.write_text(os.environ["RAD_OCI_ADMIN_SSH_KEY"].rstrip()+"\n")
+              known.write_text(os.environ["RAD_DEPLOY_KNOWN_HOSTS"])
+              opts=proxy_options(root,host,jump,key,known,os.environ.get("RAD_DEPLOY_SSH_KEY"))
+              result=subprocess.run(["ssh",*opts,"-i",str(key),"-o","BatchMode=yes","-o","IdentitiesOnly=yes","-o","StrictHostKeyChecking=yes","-o","UserKnownHostsFile="+str(known),"-o","ConnectTimeout=15","ubuntu@"+host,"sudo -n python3 -"],
+                  input=remote.encode(),capture_output=True,check=True,timeout=65)
+              if result.stdout.strip()!=b"One-time Live API settings authorization staged; no orders sent.":
+                  raise ValueError("No verified approval receipt")
+              print("One-time Live API settings authorization staged; no orders sent.")
+          PY

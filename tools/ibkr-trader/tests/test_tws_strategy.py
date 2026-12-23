@@ -239,6 +239,43 @@ class TwsStrategyPathTests(unittest.TestCase):
         self.assertEqual(reader._orders_cache,(0.0,None))
         self.assertFalse(old_client.placed+conflict_client.placed+fresh_client.placed)
 
+    def test_live_native_permission_requires_explicit_consent_and_fresh_read(self):
+        reader,old,old_client=make_reader("U123",manual_enabled=True)
+        _,fresh,fresh_client=make_reader("U123",manual_enabled=True)
+        reader.factory=Mock(return_value=fresh)
+        configure=Mock(return_value=True)
+        self.assertFalse(reader.configure_live_manual_api(configure,""))
+        configure.assert_not_called()
+        self.assertEqual(reader.manual_api_state(),"unverified")
+        with patch.object(old_client,"reqAllOpenOrders",side_effect=lambda:old.error(-1,0,321,"API is Read-Only")):
+            with self.assertRaises(Rejected):
+                reader.manual_orders_snapshot()
+        self.assertEqual(reader.manual_api_state(),"read_only")
+        self.assertTrue(reader.configure_live_manual_api(configure,"ENABLE LIVE MANUAL API"))
+        configure.assert_called_once_with("U123")
+        self.assertFalse(old.connected())
+        self.assertEqual(reader.manual_api_state(),"enabled")
+        fresh.connectionClosed()
+        self.assertEqual(reader.manual_api_state(),"unverified")
+        self.assertEqual(old_client.placed+fresh_client.placed,[])
+        self.assertEqual(old_client.cancelled+fresh_client.cancelled,[])
+
+    def test_live_configuration_never_touches_paper_port_or_other_account(self):
+        configure=Mock(return_value=True)
+        for reader in (make_reader("DU123",manual_enabled=True)[0],
+                       make_reader("U123",manual_enabled=False)[0]):
+            self.assertFalse(reader.configure_live_manual_api(configure,"ENABLE LIVE MANUAL API"))
+        reader,_,_=make_reader("U123",manual_enabled=True)
+        reader.port=reader.paper_port
+        self.assertFalse(reader.configure_live_manual_api(configure,"ENABLE LIVE MANUAL API"))
+        configure.assert_not_called()
+        reader.port=reader.live_port
+        _,other,_=make_reader("U999",manual_enabled=True)
+        reader.factory=Mock(return_value=other)
+        with self.assertRaises(Rejected):
+            reader.configure_live_manual_api(configure,"ENABLE LIVE MANUAL API")
+        self.assertEqual(reader.manual_api_state(),"unverified")
+
     def test_native_configuration_never_changes_live_or_accepts_other_identity(self):
         live, old, _ = make_reader("U123",live_execution_enabled=True)
         configure=Mock(return_value=True)

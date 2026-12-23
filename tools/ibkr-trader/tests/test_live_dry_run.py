@@ -17,7 +17,7 @@ class LiveDryRunTests(unittest.TestCase):
         self.broker.manual_contract.return_value={"conid":"101","currency":"USD","symbol":"SGOV"}
         self.broker.manual_whatif.return_value={"commission":"1","maximum":"1","currency":"USD"}
         self.broker.manual_snapshot.return_value={"authenticated":True,"timestamp":"1000","cash":{
-            "USD":{"balance":"500","settled":"500","settled_source":"broker_settled","fx_nzd":"1.6"}},
+            "USD":{"balance":"250","settled":"250","settled_source":"broker_settled","fx_nzd":"1.6"}},
             "positions":{"101":"5"},"orders":[],"open_orders":[],"nav_nzd":"1000","gross_nzd":"500"}
         self.data={"authenticated":True,"nav_nzd":"1000","cash":{"USD":{}},
                    "holdings":[{"conid":101,"symbol":"SGOV","currency":"USD","quantity":"5","market_price":"20"}]}
@@ -36,9 +36,9 @@ class LiveDryRunTests(unittest.TestCase):
         self.assertTrue(any(r["would_use_leverage"] and not r["allowed"] for r in rows))
         for args,_ in self.broker.manual_whatif.call_args_list:
             self.assertEqual(args[0]["symbol"],"SGOV")
-            self.assertEqual(args[0]["side"],"BUY")
+            self.assertIn(args[0]["side"],{"BUY","SELL"})
             self.assertEqual(args[0]["type"],"LMT")
-            self.assertLessEqual(args[0]["quantity"],50)
+            self.assertLessEqual(args[0]["quantity"],5)
         self.broker.manual_submit.assert_not_called()
         self.broker.manual_cancel.assert_not_called()
         self.probe.run(self.broker,self.data)
@@ -81,6 +81,27 @@ class LiveDryRunTests(unittest.TestCase):
         self.broker.manual_whatif.assert_called_once()
         self.broker.manual_submit.assert_not_called()
 
+    def test_explicit_grant_can_resume_blocked_matrix_without_real_orders(self):
+        from rad.live_api_approval import CONFIRMATION
+        marker=self.path.with_name("approval.json")
+        self.probe.approval=marker
+        exc=Rejected("Read-only API");exc.code="gateway_api_read_only"
+        self.broker.manual_whatif.side_effect=exc
+        self.probe.run(self.broker,self.data)
+        self.assertTrue(self.probe.finished)
+        self.broker.manual_whatif.side_effect=None
+        self.broker.configure_live_manual_api.return_value=True
+        self.broker.manual_api_state.return_value="enabled"
+        marker.write_text(json.dumps({"revision":"a"*40,"account":"U123","expires":1100,
+                                      "confirmation":CONFIRMATION}));marker.chmod(0o600)
+        self.probe.run(self.broker,self.data)
+        self.broker.configure_live_manual_api.assert_called_once_with(CONFIRMATION)
+        self.assertFalse(marker.exists())
+        self.assertEqual(len(self.receipt()["cases"]),1)
+        self.broker.manual_submit.assert_not_called()
+        self.broker.manual_cancel.assert_not_called()
+        self.probe.run(self.broker,self.data)
+        self.broker.configure_live_manual_api.assert_called_once()
     def test_rejected_history_cannot_pass(self):
         self.broker.recent_trade_history.return_value={"status":"partial","rows":[]}
         self.probe.run(self.broker,self.data)

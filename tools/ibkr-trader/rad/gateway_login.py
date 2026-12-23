@@ -12,8 +12,12 @@ from .eventlog import event
 
 STATES = {"login_ready", "awaiting_confirmation", "login_rejected", "unsupported_layout",
           "window_starting", "rate_limited", "invalid_request",
-          "paper_api_ready", "paper_api_pending", "paper_api_blocked"}
+          "paper_api_ready", "paper_api_pending", "paper_api_blocked",
+          "live_api_ready", "live_api_pending", "live_api_blocked"}
 MESSAGES = {
+    "live_api_ready": "实盘 API 原生配置已处理，正在核实订单读取权限。",
+    "live_api_pending": "正在处理实盘 API 原生配置。",
+    "live_api_blocked": "Gateway 实盘 API 原生设置无法安全核实。",
     "paper_api_ready": "模拟盘 API 原生配置已处理，正在核实券商订单权限。",
     "paper_api_pending": "正在处理模拟盘 API 原生配置。",
     "paper_api_blocked": "Gateway 原生设置未能安全核实；全局停止保持启用。",
@@ -88,6 +92,26 @@ class GatewayLogin:
             return False
         except (OSError,ValueError,UnicodeError) as exc:
             event("bridge_error",stage="paper_api_settings",error_type=type(exc).__name__)
+            return False
+        finally:
+            self.lock.release()
+
+    def configure_live_manual_api(self, account):
+        if not isinstance(account,str) or re.fullmatch(r"U[0-9]+",account) is None:
+            return False
+        if not self.lock.acquire(blocking=False):return False
+        try:
+            deadline=time.monotonic()+18
+            for _ in range(12):
+                if time.monotonic()>=deadline:return False
+                result=self.exchange("LIVE_API_SETTINGS",account)
+                event("bridge_status",stage="live_api_settings",state=result["state"])
+                if result["state"]=="live_api_ready":return True
+                if result["state"]!="live_api_pending":return False
+                time.sleep(.35)
+            return False
+        except (OSError,ValueError,UnicodeError) as exc:
+            event("bridge_error",stage="live_api_settings",error_type=type(exc).__name__)
             return False
         finally:
             self.lock.release()
