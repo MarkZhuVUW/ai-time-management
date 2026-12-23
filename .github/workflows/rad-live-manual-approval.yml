@@ -18,6 +18,18 @@ on:
         description: Verify and reuse the running reviewed native bridge; fail closed instead of restarting
         type: boolean
         default: false
+      prior_bridge_release:
+        description: Optional previously verified running bridge release, when product deployment only changes non-native code
+        type: string
+        required: false
+      prior_bridge_ci_run_id:
+        description: Successful CI of the previously verified bridge release
+        type: string
+        required: false
+      prior_reuse_run_id:
+        description: Successful prior no-restart Live bridge verification run for that release
+        type: string
+        required: false
       confirm_enable_live_manual_api:
         description: Owner explicitly authorizes enabling Live manual API; may require reauthentication; no real order is submitted
         type: boolean
@@ -46,6 +58,9 @@ jobs:
           TESTED_RUN_ID: ${{ inputs.tested_run_id }}
           DIAGNOSE_ONLY: ${{ inputs.diagnose_only }}
           REUSE_ACTIVE_BRIDGE: ${{ inputs.reuse_active_bridge }}
+          PRIOR_RELEASE: ${{ inputs.prior_bridge_release }}
+          PRIOR_CI: ${{ inputs.prior_bridge_ci_run_id }}
+          PRIOR_REUSE: ${{ inputs.prior_reuse_run_id }}
         run: |
           python tools/ibkr-trader/deploy/check_current.py
           python - <<'PY'
@@ -62,16 +77,75 @@ jobs:
               or run.get("conclusion")!="success"):
               raise ValueError("Not the approved tested production release")
           jobs=get(base+"/jobs?per_page=100")["jobs"]
-          names={j["name"] for j in jobs if j["conclusion"]=="success"}
-          if not {"verify","Deploy tested release to Oracle","Stage or explicitly refresh the tested Gateway login agent","Production Playwright read-only acceptance"}<=names:
-              raise ValueError("Required tested native/deployment steps are missing")
-          print("Exact CI, native build and production deployment verified.")
+          names={j["name"]:j["conclusion"] for j in jobs}
+          if not all(names.get(name)=="success" for name in ("verify","Deploy tested release to Oracle","Production Playwright read-only acceptance")):
+              raise ValueError("Required tested production deployment steps are missing")
+          prior_release,prior_ci,prior_reuse=(os.environ.get(k,"") for k in ("PRIOR_RELEASE","PRIOR_CI","PRIOR_REUSE"))
+          native_job=names.get("Stage or explicitly refresh the tested Gateway login agent")
+          if prior_release:
+              if native_job!="skipped":raise ValueError("Cross-release reuse requires unchanged, unstaged native bridge")
+          elif native_job!="success":
+              raise ValueError("Native bridge stage must have succeeded")
+          print("Exact CI and production deployment verified.")
+          if any((prior_release,prior_ci,prior_reuse)):
+              if (os.environ.get("REUSE_ACTIVE_BRIDGE")!="true"
+                      or prior_release==os.environ["RELEASE_SHA"]
+                      or not re.fullmatch(r"[a-f0-9]{40}",prior_release)
+                      or not all(re.fullmatch(r"[0-9]{1,20}",v) for v in (prior_ci,prior_reuse))):
+                  raise ValueError("Invalid cross-release reuse provenance")
+              old=get("repos/"+repo+"/actions/runs/"+prior_ci)
+              if (old.get("path")!=".github/workflows/rad-trader-ci.yml" or old.get("head_branch")!="master"
+                      or old.get("head_sha")!=prior_release or old.get("conclusion")!="success"):
+                  raise ValueError("Previous bridge release was not tested")
+              old_names={j["name"] for j in get("repos/"+repo+"/actions/runs/"+prior_ci+"/jobs?per_page=100")["jobs"] if j["conclusion"]=="success"}
+              if not {"verify","Deploy tested release to Oracle","Stage or explicitly refresh the tested Gateway login agent","Production Playwright read-only acceptance"}<=old_names:
+                  raise ValueError("Previous bridge provenance incomplete")
+              base="repos/"+repo+"/actions/runs/"+prior_reuse
+              verified=get(base)
+              if (verified.get("path")!=".github/workflows/rad-live-manual-approval.yml"
+                      or verified.get("head_branch")!="master" or verified.get("conclusion")!="success"):
+                  raise ValueError("Prior no-restart verification missing")
+              jobs=[j for j in get(base+"/jobs?per_page=100")["jobs"] if j["name"]=="approve" and j["conclusion"]=="success"]
+              if len(jobs)!=1:raise ValueError("Prior verified job missing")
+              job=jobs[0]
+              steps={x["name"]:x["conclusion"] for x in job.get("steps",[])}
+              if (steps.get("Activate the exact previously tested native bridge")!="skipped"
+                      or steps.get("Stage one-time account-bound permission authorization (no order calls)")!="success"):
+                  raise ValueError("Previous no-restart capability not proved")
+              logs=subprocess.check_output(["gh","api","repos/"+repo+"/actions/jobs/"+str(job["id"])+"/logs"],text=True)
+              if not (re.search(r"(?m)^.*  EXPECTED_RELEASE: "+prior_release+r"\s*$",logs) and
+                      re.search(r"(?m)^.*  REUSE_ACTIVE_BRIDGE: true\s*$",logs)):
+                  raise ValueError("Previous no-restart receipt differs from selected release")
+              # A UI/backend-only release uses the already tested prior JAR,
+              # never stages a new native build. Compare exact Git tree IDs
+              # for all native source/tests, build script, pinned JDK workflow,
+              # and host refresh tooling. Truncated tree responses fail closed.
+              def tree(revision):
+                  commit=get("repos/"+repo+"/git/commits/"+revision)
+                  result=get("repos/"+repo+"/git/trees/"+commit["tree"]["sha"]+"?recursive=1")
+                  if result.get("truncated") is not False:raise ValueError("Git tree incomplete")
+                  return {row["path"]:row["sha"] for row in result["tree"]}
+              paths=("tools/ibkr-trader/deploy/gateway-login","tools/ibkr-trader/deploy/build_gateway_agent.py",
+                     "tools/ibkr-trader/deploy/gateway_bridge_host.py","tools/ibkr-trader/deploy/refresh_gateway_bridge.py",
+                     ".github/workflows/rad-trader-ci.yml")
+              old_tree=tree(prior_release);new_tree=tree(os.environ["RELEASE_SHA"])
+              if any(not old_tree.get(path) or old_tree[path]!=new_tree.get(path) for path in paths):
+                  raise ValueError("Native source, build or tooling changed; reuse denied")
+              print("Previous running-bridge verification provenance verified.")
           PY
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: inputs.prior_bridge_release == ''
         with:
           name: rad-gateway-agent-${{ inputs.release }}
           path: ${{ runner.temp }}/rad-agent
           run-id: ${{ inputs.tested_run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: inputs.prior_bridge_release != ''
+        with:
+          name: rad-gateway-agent-${{ inputs.prior_bridge_release }}
+          path: ${{ runner.temp }}/rad-agent
+          run-id: ${{ inputs.prior_bridge_ci_run_id }}
           github-token: ${{ github.token }}
       - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c
         with:
@@ -104,6 +178,7 @@ jobs:
           EXPECTED_RELEASE: ${{ inputs.release }}
           REUSE_ACTIVE_BRIDGE: ${{ inputs.reuse_active_bridge }}
           RAD_GATEWAY_AGENT_JAR: ${{ runner.temp }}/rad-agent/gateway-agent.jar
+          PRIOR_RELEASE: ${{ inputs.prior_bridge_release }}
           PYTHONPATH: tools/ibkr-trader/deploy
         run: |
           bash .github/scripts/private-run.sh python3 - <<'PY'
@@ -118,6 +193,7 @@ jobs:
           expected=__REVISION__
           reuse_active=__REUSE__
           expected_digest=__DIGEST__
+          prior_release=__PRIOR_RELEASE__
           deployed=Path("/opt/rad-trader/current").resolve(strict=True)
           if deployed.name!=expected or not (deployed/"rad/live_api_approval.py").is_file():
               raise ValueError("Expected reviewed release is not running")
@@ -141,7 +217,7 @@ jobs:
                   uptime=float(Path("/proc/uptime").read_text().split()[0])
                   start_epoch=time.time()-uptime+start_ticks/os.sysconf("SC_CLK_TCK")
                   if start_epoch+1 < jar.stat().st_mtime:
-                      raise ValueError("Running JVM predates staged bridge")
+                      raise ValueError("Running JVM predates the verified staged bridge")
                   def send(value):
                       raw=value.encode("ascii")
                       sock.sendall(struct.pack(">I",len(raw))+raw)
@@ -170,7 +246,13 @@ jobs:
                   raise ValueError("Invalid existing authorization")
               previous=json.loads(marker.read_text())
               if previous.get("expires",0)>now:
-                  raise ValueError("An unexpired authorization is already queued")
+                  if not (prior_release and previous.get("revision")==prior_release
+                          and previous.get("account")==account
+                          and previous.get("confirmation")=="ENABLE LIVE MANUAL API"):
+                      raise ValueError("An unexpired authorization is already queued")
+                  # A new explicitly approved release supersedes its own
+                  # now-invalid predecessor grant only, never a different user.
+
               marker.unlink()
           payload={"revision":expected,"account":account,"expires":now+1700,
                    "confirmation":"ENABLE LIVE MANUAL API"}
@@ -181,9 +263,12 @@ jobs:
           print("One-time Live API settings authorization staged; no orders sent.")
           '''
           reuse=os.environ.get("REUSE_ACTIVE_BRIDGE")=="true"
-          digest=hashlib.sha256(Path(os.environ["RAD_GATEWAY_AGENT_JAR"]).read_bytes()).hexdigest()
+          jar=Path(os.environ["RAD_GATEWAY_AGENT_JAR"])
+          digest=hashlib.sha256(jar.read_bytes()).hexdigest()
+          old_release=os.environ.get("PRIOR_RELEASE","")
           remote=(REMOTE.replace("__REVISION__",repr(revision))
-                        .replace("__REUSE__",repr(reuse)).replace("__DIGEST__",repr(digest)))
+                        .replace("__REUSE__",repr(reuse)).replace("__DIGEST__",repr(digest))
+                        .replace("__PRIOR_RELEASE__",repr(old_release)))
           host,jump=private_target(os.environ["RAD_DEPLOY_HOST"],os.environ.get("RAD_DEPLOY_JUMP_HOST"))
           with tempfile.TemporaryDirectory() as folder:
               root=Path(folder);key=root/"operator";known=root/"known_hosts"

@@ -66,7 +66,7 @@ def main():
                 expect(page.locator("#workspace")).to_be_visible(timeout=30000)
                 expect(page.locator('[data-page="strategies"]')).to_have_count(0)
                 stage="real_account"
-                expect(page.locator("#connection")).to_have_text(re.compile(r"^(只读已连接|已连接 · 权限待核实|交易 API 已核实)$"),timeout=75000)
+                expect(page.locator("#connection")).to_have_text(re.compile(r"^(只读已连接|已连接 · 交易未启用|已连接 · 权限待核实|交易 API 已核实)$"),timeout=75000)
                 snapshot=context.request.get(origin+"/api/dashboard")
                 assert snapshot.status==200
                 data=snapshot.json()

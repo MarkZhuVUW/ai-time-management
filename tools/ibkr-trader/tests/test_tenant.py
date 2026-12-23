@@ -94,12 +94,38 @@ class TenantTests(unittest.TestCase):
         self.assertFalse(b.configure_live_manual_api(consent))
         broker.configure_live_manual_api.assert_not_called()
         broker.history_identity.return_value="U123"
+        broker.manual_api_state.return_value="enabled"
         self.assertTrue(b.configure_live_manual_api(consent))
         broker.configure_live_manual_api.assert_called_once_with(bridge.configure_live_manual_api,consent)
         broker.manual_api_state.return_value="enabled"
         self.assertEqual(b.manual_api_state(),"enabled")
         b.reauth_required=True
         self.assertEqual(b.manual_api_state(),"unverified")
+        self.assertFalse(b.configure_live_manual_api(consent))
+
+    def test_pending_live_permission_read_only_reconnect_keeps_normal_outage_guard(self):
+        target,broker,bridge=fixture();b=target.engine.broker
+        consent="ENABLE LIVE MANUAL API"
+        b.account=broker.account="U123"
+        b.resident=b.submitted=b.verified_session=True
+        b.lost_since=1
+        broker.manual_enabled=True
+        broker.history_identity.return_value=None
+        broker.ready.side_effect=lambda:setattr(broker.history_identity,"return_value","U123")
+        self.assertIsNone(b.live_permission_identity(consent))
+        broker.ready.assert_not_called()
+        self.assertEqual(b.live_permission_identity(consent,connect=True),"U123")
+        broker.ready.assert_called_once()
+        broker.snapshot.assert_not_called()
+        self.assertIsNone(b.history_identity())
+        broker.manual_api_state.return_value="enabled"
+        broker.configure_live_manual_api.return_value=True
+        self.assertTrue(b.configure_live_manual_api(consent))
+        self.assertEqual(b.live_permission_state(consent),"enabled")
+        self.assertIsNone(b.history_identity())
+        broker.manual_submit.assert_not_called()
+        b.reauth_required=True
+        self.assertIsNone(b.live_permission_identity(consent,connect=True))
         self.assertFalse(b.configure_live_manual_api(consent))
 
     def test_paper_recovery_classification_does_not_grant_broker_access(self):
@@ -504,6 +530,31 @@ class TenantTests(unittest.TestCase):
                 pool.warm();prepare.assert_called_once()
             release.assert_called_once();pool.warm()
             self.assertEqual(prepare.call_count,2)
+
+    def test_idle_live_permission_is_checked_before_dashboard_timeout(self):
+        with tempfile.TemporaryDirectory() as folder:
+            now=[1000]
+            target,broker,bridge=fixture()
+            pool=ResidentPool([Slot("primary",lambda:target,Mock())],Path(folder)/"resident.json",
+                              clock=lambda:now[0],wall=lambda:now[0])
+            pool.warm();token,_=pool.start()
+            with pool.access(token) as lease:
+                bound=lease.target.engine.broker
+                bound.login({});bound.snapshot()
+            sequence=[]
+            probe=Mock(ongoing=False)
+            probe.apply_permission.side_effect=lambda _:sequence.append("permission") or True
+            def fail_dashboard():
+                sequence.append("dashboard")
+                raise Rejected("Synthetic account download timeout")
+            bound.snapshot=Mock(side_effect=fail_dashboard)
+            pool.live_dry_run=probe
+            now[0]+=31
+            stop=Mock();stop.is_set.side_effect=[False,True]
+            pool.worker(stop)
+            self.assertEqual(sequence,["permission","dashboard"])
+            probe.apply_permission.assert_called_once_with(bound)
+            probe.run.assert_not_called()
 
     def test_resident_warm_is_nondestructive_and_retries_after_cooldown(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -41,3 +41,24 @@ class ManualHTTPTests(unittest.TestCase):
         self.assertEqual(status,200);self.assertEqual(submitted['status'],'Submitted')
         self.b.manual_submit.assert_called_once()
         self.assertEqual(self.request('/api/strategies')[0],409)
+
+    def test_order_display_fields_are_sanitized_and_current(self):
+        self.login()
+        self.b.rows=[{"id":"101","ref":"rad-manual-"+"a"*32,"account":"PRIVATE",
+                      "symbol":"TEST","side":"BUY","quantity":"1","filled":"0",
+                      "filled_verified":True,"status":"Submitted","active":True,
+                      "observed":True,"session":"ALL_DAY","tif":"DAY","type":"LMT",
+                      "currency":"USD","price":"20","conid":"100"}]
+        status,_,data=self.request('/api/manual-order/orders')
+        self.assertEqual(status,200)
+        row=data["orders"][0]
+        self.assertEqual((row["session"],row["tif"]),("ALL_DAY","DAY"))
+        self.assertIn(row["session_eligibility"],{"open","closed"})
+        self.assertIn(row["market_session"],{"Regular","Pre-market","After-hours","Overnight","Early","Closed"})
+        self.assertNotIn("ref",row);self.assertNotIn("account",row)
+        self.assertNotIn("conid",row)
+        self.b.rows[0]["observed"]=False
+        row=self.request('/api/manual-order/orders')[2]["orders"][0]
+        self.assertEqual(row["session_eligibility"],"unknown")
+        self.assertFalse(row["cancellable"])
+        self.b.manual_submit.assert_not_called()

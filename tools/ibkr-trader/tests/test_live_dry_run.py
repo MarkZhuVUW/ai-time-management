@@ -13,6 +13,8 @@ class LiveDryRunTests(unittest.TestCase):
         self.probe=LiveDryRun("a"*40,self.path,lambda:1000)
         self.broker=Mock(paper=False)
         self.broker.history_identity.return_value="U123"
+        self.broker.live_permission_identity.return_value="U123"
+        self.broker.live_permission_state.return_value="enabled"
         self.broker.recent_trade_history.return_value={"status":"ready","rows":[]}
         self.broker.manual_contract.return_value={"conid":"101","currency":"USD","symbol":"SGOV"}
         self.broker.manual_whatif.return_value={"commission":"1","maximum":"1","currency":"USD"}
@@ -102,6 +104,63 @@ class LiveDryRunTests(unittest.TestCase):
         self.broker.manual_cancel.assert_not_called()
         self.probe.run(self.broker,self.data)
         self.broker.configure_live_manual_api.assert_called_once()
+    def test_permission_can_verify_without_dashboard_and_never_replays_grant(self):
+        from rad.live_api_approval import CONFIRMATION
+        marker=self.path.with_name("approval.json")
+        self.probe.approval=marker
+        self.broker.configure_live_manual_api.return_value=True
+        self.broker.manual_api_state.return_value="enabled"
+        def grant(**updates):
+            value={"revision":"a"*40,"account":"U123","expires":1100,"confirmation":CONFIRMATION}
+            value.update(updates)
+            marker.write_text(json.dumps(value));marker.chmod(0o600)
+        for update in ({"expires":900},{"account":"U456"},{"revision":"b"*40}):
+            grant(**update)
+            self.assertIsNone(self.probe.apply_permission(self.broker))
+            self.assertTrue(marker.exists())
+        grant()
+        for paper,identity in ((True,"U123"),(False,"DU123"),(False,None),(False,"U456")):
+            self.broker.paper=paper
+            self.broker.history_identity.return_value=identity
+            self.assertIsNone(self.probe.apply_permission(self.broker))
+            self.assertTrue(marker.exists())
+        self.broker.paper=False;self.broker.history_identity.return_value="U123"
+        self.broker.snapshot.side_effect=Rejected("account download timeout")
+        self.broker.configure_live_manual_api.assert_not_called()
+        self.assertTrue(self.probe.apply_permission(self.broker))
+        self.assertEqual(self.receipt()["code"],"manual_api_enabled")
+        self.assertFalse(marker.exists())
+        self.assertIsNone(self.probe.apply_permission(self.broker))
+        self.broker.configure_live_manual_api.assert_called_once_with(CONFIRMATION)
+        self.broker.snapshot.assert_not_called()
+        self.broker.manual_whatif.assert_not_called()
+        self.broker.manual_submit.assert_not_called()
+        self.broker.manual_cancel.assert_not_called()
+
+    def test_pending_grant_allows_only_pinned_identity_handshake(self):
+        from rad.live_api_approval import CONFIRMATION
+        marker=self.path.with_name("approval.json");self.probe.approval=marker
+        self.broker.account="U123";self.broker.history_identity.return_value=None
+        self.broker.live_permission_identity.side_effect=Rejected("handshake timeout")
+        self.assertIsNone(self.probe.apply_permission(self.broker))
+        self.broker.live_permission_identity.assert_not_called()
+        marker.write_text(json.dumps({"revision":"a"*40,"account":"U123","expires":1100,
+                                      "confirmation":CONFIRMATION}));marker.chmod(0o600)
+        self.assertIsNone(self.probe.apply_permission(self.broker))
+        self.assertTrue(marker.exists())
+        self.broker.configure_live_manual_api.assert_not_called()
+        self.broker.live_permission_identity.side_effect=None
+        self.broker.live_permission_identity.return_value="U123"
+        self.broker.configure_live_manual_api.return_value=True
+        self.assertTrue(self.probe.apply_permission(self.broker))
+        self.assertFalse(marker.exists())
+        self.broker.live_permission_identity.assert_any_call(CONFIRMATION,connect=True)
+        self.broker.configure_live_manual_api.assert_called_once()
+        self.broker.snapshot.assert_not_called()
+        self.broker.manual_submit.assert_not_called()
+        self.assertIsNone(self.probe.apply_permission(self.broker))
+        self.broker.configure_live_manual_api.assert_called_once()
+
     def test_rejected_history_cannot_pass(self):
         self.broker.recent_trade_history.return_value={"status":"partial","rows":[]}
         self.probe.run(self.broker,self.data)

@@ -33,7 +33,7 @@ class PaperFixture(FakeBroker):
     def manual_submit(self,order,contract,ref):
         self.submit_calls+=1
         self.rows=[{"id":"123","ref":ref,"symbol":order["symbol"],"side":order["side"],"quantity":str(order["quantity"]),
-                    "filled":"0","type":order["type"],"currency":"USD","conid":contract["conid"],"price":order["price"],"status":"Submitted","active":True}]
+                    "filled":"0","type":order["type"],"currency":"USD","conid":contract["conid"],"price":order["price"],"status":"Submitted","active":True,"session":order["session"],"tif":order["tif"],"observed":True,"filled_verified":True}]
         return {"order_id":"123","status":"Submitted"}
     def manual_cancel(self,oid,ref):
         assert self.rows[0]["id"]==oid and self.rows[0]["ref"]==ref
@@ -112,6 +112,15 @@ def run():
                 page.locator('[data-page="trade"]').click()
                 expect(page.locator('[data-view="trade"]')).to_be_visible()
                 expect(page.locator("#trade-submit")).to_be_disabled()
+                expect(page.locator("#trade-dialog")).not_to_be_visible()
+                page.locator("#trade-new").click()
+                expect(page.locator("#trade-dialog")).to_be_visible()
+                for width in (320,375,402,430):
+                    page.set_viewport_size({"width":width,"height":874})
+                    box=page.locator("#trade-dialog").bounding_box()
+                    assert box and box["x"]>=0 and box["x"]+box["width"]<=width+1
+                    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+                page.set_viewport_size({"width":402,"height":874})
                 page.locator("#trade-symbol").fill("TEST")
                 page.locator("#trade-price").fill("9999")
                 page.locator("#trade-preview").click()
@@ -130,13 +139,36 @@ def run():
                 expect(page.locator("#trade-submit")).to_be_enabled()
                 expect(page.locator("#trade-preview-values")).to_contain_text("IBKR estimated commission")
                 expect(page.locator("#trade-preview-blockers")).to_contain_text("WhatIf preview only")
+                page.locator("#trade-close").click()
+                expect(page.locator("#trade-submit")).to_be_disabled()
                 page.locator("#refresh").click()
                 expect(page.locator("#connection")).to_have_text("交易 API 已核实")
                 assert broker.submit_calls==0
+                page.locator("#trade-new").click()
+                page.locator("#trade-symbol").fill("TEST")
+                page.locator("#trade-price").fill("20")
+                page.locator("#trade-session").select_option("ALL_DAY")
+                page.locator("#trade-preview").click()
+                expect(page.locator("#trade-submit")).to_be_enabled()
                 page.once("dialog",lambda dialog:dialog.accept())
                 page.locator("#trade-submit").click()
-                expect(page.locator("#trade-message")).to_contain_text("Submitted")
+                expect(page.locator("#trade-order-notice")).to_contain_text("Submitted")
+                expect(page.locator("#trade-dialog")).not_to_be_visible()
                 expect(page.locator("#trade-orders-list")).to_contain_text("Submitted")
+                expect(page.locator("#trade-orders-list")).to_contain_text("24-hour")
+                page.locator(".manual-order-info").click()
+                expect(page.locator("#trade-dialog")).to_be_visible()
+                expect(page.locator("#trade-dialog-title")).to_have_text("Order details")
+                expect(page.locator("#trade-detail-values")).to_contain_text("TEST")
+                expect(page.locator("#trade-detail-values")).to_contain_text("24-hour")
+                expect(page.locator("#trade-form")).not_to_be_visible()
+                expect(page.locator("#trade-submit")).to_be_disabled()
+                page.locator("#trade-close").click()
+                expect(page.locator("#trade-dialog")).not_to_be_visible()
+                page.locator("#trade-new").click()
+                expect(page.locator("#trade-symbol")).to_have_value("")
+                expect(page.locator("#trade-submit")).to_be_disabled()
+                page.locator("#trade-close").click()
                 assert broker.submit_calls==1
                 page.once("dialog",lambda dialog:dialog.accept())
                 page.locator("#trade-orders-list").get_by_role("button",name="Cancel").click()

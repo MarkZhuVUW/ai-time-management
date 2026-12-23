@@ -42,6 +42,44 @@ def us_market_session(now):
     if minute<regular_end(day)*60:return "Regular"
     return "After-hours"
 
+def broker_order_session(contract, order):
+    """Return a known US stock/ETF order session only from broker routing flags."""
+    primary=getattr(contract,"primaryExchange",None)
+    exchange=getattr(contract,"exchange",None)
+    us={"NASDAQ","ISLAND","NYSE","ARCA","AMEX","NYSEAMERICAN","BATS","IEX"}
+    manual=bool(re.fullmatch(r"rad-manual-[a-f0-9]{32}",str(getattr(order,"orderRef",""))))
+    if (getattr(contract,"secType",None)!="STK" or getattr(contract,"currency",None)!="USD"
+            or not (primary in us or exchange in us or (manual and exchange=="SMART"))):
+        return None
+    outside=getattr(order,"outsideRth",None)
+    early=getattr(order,"includeEarly",False)
+    overnight=getattr(order,"includeOvernight",False)
+    if type(outside) is not bool or type(early) is not bool or type(overnight) is not bool:
+        return None
+    if early or overnight:
+        return "ALL_DAY" if outside and exchange=="SMART" else None
+    if exchange in {"EARLY","OVERNIGHT"}:
+        return None
+    return "EXTENDED" if outside else "REGULAR"
+
+
+def order_session_window(row, now):
+    """Calendar-based eligibility, not a guarantee of exchange execution."""
+    phase=us_market_session(now)
+    if row.get("observed") is not True:
+        eligibility="unknown"
+    elif not row.get("active") or row.get("status") in {"Rejected","Filled","Cancelled","Canceled","ApiCancelled","Inactive"}:
+        eligibility="ended"
+    elif row.get("session") not in {"REGULAR","EXTENDED","ALL_DAY"}:
+        eligibility="unknown"
+    elif phase=="Regular" or (phase in {"Pre-market","After-hours"} and row["session"]!="REGULAR") or (
+            phase in {"Early","Overnight"} and row["session"]=="ALL_DAY"):
+        eligibility="open"
+    else:
+        eligibility="closed"
+    return {"market_session":phase,"session_eligibility":eligibility}
+
+
 def session_key(stamp):
     local=datetime.fromtimestamp(stamp,NY)
     phase=us_market_session(stamp)
@@ -658,6 +696,8 @@ class Session:
                 "type": getattr(order, "orderType", "") or "",
                 "price": str(getattr(order, "lmtPrice", "") or "") if getattr(order, "orderType", "") == "LMT" else "",
                 "status": getattr(state, "status", "") or row.get("status", ""),
+                "session": broker_order_session(contract,order),
+                "tif": getattr(order,"tif",None) if getattr(order,"tif",None) in {"DAY","GTC","GTD","IOC","FOK","OPG","AUC","DTC"} else None,
             })
             if self.order_window_pending:
                 row["observed_generation"]=self.order_window_generation
@@ -1728,6 +1768,7 @@ class TWSReader:
                     "observed": row.get("observed_generation")==generation and not row.get("identity_conflict"),
                     "price": row.get("price", ""), "ref": row.get("ref", ""),
                     "type": row.get("type", ""), "currency": row.get("currency", ""),
+                    "session": row.get("session"), "tif": row.get("tif"),
                     "conid": row.get("conid", ""),
                 })
             if self.history_identity()==self.account and session is self.session:
@@ -1748,7 +1789,7 @@ class TWSReader:
             previous.connectionClosed()
             previous.client.disconnect()
 
-    def _reconnect_pinned_sdk(self):
+    def _reconnect_pinned_sdk(self, *, fetch_account=True):
         # A native settings save or retired socket may leave client ID 73
         # temporarily occupied. Retry only the read-only local handshake,
         # with a shared deadline; an account mismatch must never be retried.
@@ -1763,7 +1804,7 @@ class TWSReader:
                 self.session.wait(self.session.handshake, "API 握手", deadline)
                 self.session.wait(self.session.managed, "账户授权", deadline)
                 self.ready()
-                self.session.fetch(self.account)
+                if fetch_account:self.session.fetch(self.account)
                 return
             except Rejected as error:
                 # Do not disrupt a Gateway recovering its upstream link.
@@ -1818,7 +1859,7 @@ class TWSReader:
             if self.history_identity()!=account:return False
             self._retire_sdk()
             if configure(account) is not True:return False
-            self._reconnect_pinned_sdk()
+            self._reconnect_pinned_sdk(fetch_account=False)
             if self.history_identity()!=account:return False
             self.manual_orders_snapshot()
             return self.history_identity()==account and self.manual_api_state()=="enabled"

@@ -560,8 +560,10 @@ def handler(app):
                     if path == "/api/manual-order/orders":
                         service=target.manual_service()
                         result=service.monitor()
-                        fields=("id","symbol","side","quantity","filled","filled_verified","price","type","currency","status","observed")
-                        return self.output(200,{"orders":[{**{k:r[k] for k in fields if k in r},
+                        from .tws import order_session_window
+                        stamp=result["monitor"].get("checked_at")
+                        fields=("id","symbol","side","quantity","filled","filled_verified","price","type","currency","status","observed","session","tif","cancel_pending")
+                        return self.output(200,{"orders":[{**{k:r[k] for k in fields if k in r}, **order_session_window(r,stamp if stamp is not None else time.time()),
                                                        "cancellable":bool(r.get("active") and str(r.get("id","")).isdigit() and int(r["id"])>0 and not r.get("cancel_pending") and r.get("observed") is not False and re.fullmatch(r"rad-manual-[a-f0-9]{32}",str(r.get("ref",""))))}
                                                       for r in result["orders"]],
                                                 "monitor":result["monitor"],"paper":result["paper"]})

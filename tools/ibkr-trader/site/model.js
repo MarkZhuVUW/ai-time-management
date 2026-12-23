@@ -655,3 +655,22 @@ const fmt = new Intl.NumberFormat('en-NZ',{maximumFractionDigits:4});
 export function formatTradeAmount(raw,ccy=''){
   return raw!=null&&String(raw).trim()!==''&&Number.isFinite(Number(raw))?(ccy?ccy+' ':'')+fmt.format(Number(raw)):'—';
 }
+
+// IBKR iPhone order-status colors + the verified/current session window.
+export function manualOrderDisplay(row){
+  const session=({REGULAR:'Regular',EXTENDED:'Regular + extended',ALL_DAY:'24-hour'})[row.session]||'Session unverified';
+  const window=({open:'Session open',closed:'Outside trading hours',ended:'Order closed',unknown:'Session unverified'})[row.session_eligibility]||'Session unverified';
+  const market=row.market_session?window+' · '+row.market_session:window;
+  let tone='unknown';
+  if(row.observed===true){
+    const status=row.status;
+    if(status==='Filled')tone='filled';
+    else if(['Cancelled','Canceled','ApiCancelled','Rejected'].includes(status))tone='cancelled';
+    else if(status==='PendingCancel'||row.cancel_pending===true)tone='cancel-pending';
+    else if(['PendingSubmit','ApiPending'].includes(status))tone='pending';
+    else if(status==='PreSubmitted')tone='held';
+    else if(status==='Inactive')tone='inactive';
+    else if(status==='Submitted')tone=row.session_eligibility==='open'?'working':row.session_eligibility==='closed'?'inactive':'unknown';
+  }
+  return {session,market,tone,status:row.status||'Unverified'};
+}

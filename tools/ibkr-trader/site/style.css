@@ -269,7 +269,24 @@ button,select,input{min-height:44px}
 .manual-ticket button.primary{min-height:44px;width:100%}
 .manual-order-row{display:flex;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid var(--line,#35443a);overflow-wrap:anywhere}
 .manual-order-row:last-child{border-bottom:0}
-@media(max-width:340px){.manual-options{grid-template-columns:1fr}}
+/* Native modal traps focus and works with mobile keyboard and Escape. */
+.manual-ticket{width:min(500px,calc(100vw - 24px));max-height:calc(100dvh - 24px);margin:auto;border:1px solid var(--line);border-radius:18px;overflow:auto;overscroll-behavior:contain}
+.manual-ticket [hidden]{display:none!important}
+.trade-dialog-heading{align-items:center;margin-bottom:12px}.trade-dialog-heading h2,.order-list-heading h2{margin:0}
+.trade-dialog-heading .footnote,.order-list-heading .footnote{margin:4px 0 0}
+.order-list-heading{align-items:flex-start;gap:8px;flex-wrap:wrap}.order-list-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.order-list-actions button,.manual-order-row>button.secondary{min-height:44px;padding-inline:12px;margin:0}
+.manual-order-row{align-items:center;gap:8px}.manual-order-info{text-align:left;display:grid;gap:6px;flex:1;min-width:0;background:none;border:0;color:var(--ink);padding:6px 0;min-height:44px}
+.manual-order-info:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:5px}
+.manual-order-top{display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap}.manual-order-meta{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+.order-status{display:inline-flex;gap:5px;align-items:center;border:1px solid currentColor;border-radius:10px;font-size:11px;padding:4px 7px;line-height:1.2;white-space:normal}
+.order-status::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor;flex:none}
+.order-status.working,.manual-order-meta.working{color:#83df98}
+.order-status.pending{color:#9adcfb}.order-status.held{color:#94a8e5}
+.order-status.inactive{color:#d6b5f5}.order-status.cancel-pending{color:#f4aed0}
+.order-status.cancelled{color:#f08d88}.order-status.filled{color:#b8cce5}.order-status.unknown{color:var(--muted)}
+#trade-order-notice:empty{display:none}
+@media(max-width:340px){.manual-options{grid-template-columns:1fr}.order-list-actions{width:100%}.order-list-actions button{flex:1}}
 .trade-history-controls{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.7rem;margin:1rem 0}
 .trade-history-controls label{display:flex;flex-direction:column;gap:.3rem;min-width:0}
 .trade-history-controls input,.trade-history-controls select{display:block;width:100%;max-width:100%;min-width:0;box-sizing:border-box;min-inline-size:0;max-inline-size:100%}

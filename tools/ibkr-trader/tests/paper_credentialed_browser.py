@@ -510,6 +510,8 @@ def run_browser(origin, owner, credentials, runtime, targets, manual=False):
             page.locator('[data-page="trade"]').click()
             expect(page.locator('[data-view="trade"]')).to_be_visible()
             expect(page.locator("#trade-submit")).to_be_disabled()
+            page.locator("#trade-new").click()
+            expect(page.locator("#trade-dialog")).to_be_visible()
             # An actual WhatIf asks the authenticated broker for its commission
             # and margin estimate, without transmitting an order.
             for session in ("REGULAR","EXTENDED","ALL_DAY"):

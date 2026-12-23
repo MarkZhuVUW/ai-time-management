@@ -12,7 +12,7 @@ from .eventlog import event
 from .history_import import atomic_json
 from .manual_trade import normalize, assess
 from .risk import Rejected, positive
-from .live_api_approval import claim_live_api_approval, CONFIRMATION
+from .live_api_approval import claim_live_api_approval, pending_live_api_approval, CONFIRMATION
 
 # Reviewed diagnostic inputs only; not trading recommendations.
 CASES = (
@@ -76,29 +76,46 @@ class LiveDryRun:
         if bound.paper is not False or bound.history_identity()!=self.identity:
             raise Rejected("Live identity changed")
 
+    def apply_permission(self,bound):
+        """Consume a separate exact-account owner grant before dashboard reads.
+
+        A current verified identity, not a saved account alone or a dashboard
+        timeout, is required. Failed/uncertain native actions are not retried.
+        """
+        if bound.paper is not False or self.approval is None:return None
+        identity=bound.history_identity()
+        if not isinstance(identity,str) or re.fullmatch(r"U[0-9]+",identity) is None:
+            pinned=getattr(bound,"account",None)
+            if not pending_live_api_approval(self.approval,self.revision,pinned,self.clock()):
+                return None
+            try:
+                identity=bound.live_permission_identity(CONFIRMATION,connect=True)
+            except Exception:
+                return None  # ordinary bounded read-only connection/backoff; grant stays
+            if identity!=pinned:return None
+        if not claim_live_api_approval(self.approval,self.revision,identity,self.clock()):
+            return None
+        self._report("permission","started","owner_grant_claimed")
+        try:
+            if (bound.live_permission_identity(CONFIRMATION)!=identity or bound.paper is not False
+                    or bound.configure_live_manual_api(CONFIRMATION) is not True
+                    or bound.live_permission_identity(CONFIRMATION)!=identity or bound.paper is not False
+                    or bound.live_permission_state(CONFIRMATION)!="enabled"):
+                self._finish("permission","blocked","live_native_enable_failed");return False
+        except Exception as exc:
+            self._finish("permission","blocked",category(exc));return False
+        self.finished=False;self.attempted=False;self.force_retry=True
+        self.identity=None;self.info=None;self.rows=[]
+        self._report("permission","verified","manual_api_enabled")
+        return True
+
     def run(self, bound, dashboard):
-        if bound.paper is not False:
-            return
+        if bound.paper is not False:return
         identity=bound.history_identity()
         if (not valid_account_id(identity) or paper_account_id(identity)
                 or dashboard.get("authenticated") is not True):
             return
-        if self.approval is not None and claim_live_api_approval(
-                self.approval,self.revision,identity,self.clock()):
-            # This is an independent, explicit one-time native settings
-            # authorization; never inferred from login or from WhatIf.
-            self._report("permission","started","owner_grant_claimed")
-            try:
-                if (bound.history_identity()!=identity or bound.paper is not False
-                        or bound.configure_live_manual_api(CONFIRMATION) is not True
-                        or bound.history_identity()!=identity or bound.paper is not False
-                        or bound.manual_api_state()!="enabled"):
-                    self._finish("permission","blocked","live_native_enable_failed");return
-            except Exception as exc:
-                self._finish("permission","blocked",category(exc));return
-            self.finished=False;self.attempted=False;self.force_retry=True
-            self.identity=None;self.info=None;self.rows=[]
-            self._report("permission","verified","manual_api_enabled")
+        if self.apply_permission(bound) is False:return
         if self.finished:return
         if not self.attempted:
             if self.state.exists() and not self.force_retry:

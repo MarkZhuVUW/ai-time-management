@@ -111,22 +111,42 @@ class BoundBroker:
             state=getattr(self.broker,"manual_api_state",None)
             return state() if callable(state) else "unverified"
 
-    def configure_live_manual_api(self, confirmation):
-        # Never invoked by an ordinary WhatIf request. Owner consent must
-        # be supplied through the separate private operational path.
+    def live_permission_identity(self, confirmation, *, connect=False):
+        """Verify the pinned Live SDK for a private owner permission grant.
+
+        Never clears normal reauth or read-recovery guards. No replay of
+        login credentials and no Gateway restart.
+        """
         with self.lock:
-            if (confirmation!="ENABLE LIVE MANUAL API" or not self._strategy_session_ready()
-                    or self.mode!="LIVE" or not re.fullmatch(r"U[0-9]+",self.account)
-                    or self.login_paper is True):
-                return False
-            broker=self._strategy_broker()
-            if getattr(broker,"manual_enabled",False) is not True or broker.paper is not False:
-                return False
-            broker.ready()
-            if broker.history_identity()!=self.account:return False
+            if (confirmation!="ENABLE LIVE MANUAL API" or not self.account
+                    or not re.fullmatch(r"U[0-9]+",self.account)
+                    or not self.submitted or not self.verified_session or self.reauth_required
+                    or self.login_paper is True or self.broker.account!=self.account
+                    or getattr(self.broker,"manual_enabled",False) is not True
+                    or self.broker.paper is not False):
+                return None
+            if self.lost_since is not None and not self.resident:return None
+            current=self.broker.history_identity()
+            if current==self.account:return current
+            if current is not None or not connect or not self.resident:return None
+            self.broker.ready()
+            return self.account if self.broker.history_identity()==self.account else None
+
+    def live_permission_state(self, confirmation):
+        with self.lock:
+            if self.live_permission_identity(confirmation)!=self.account or not self.account:
+                return "unverified"
+            return self.broker.manual_api_state()
+
+    def configure_live_manual_api(self, confirmation):
+        with self.lock:
+            identity=self.live_permission_identity(confirmation)
+            if identity is None:return False
+            broker=self.broker
             configure=getattr(self.bridge,"configure_live_manual_api",None)
             return bool(callable(configure) and broker.configure_live_manual_api(configure,confirmation)
-                        and broker.history_identity()==self.account)
+                        and self.live_permission_identity(confirmation)==identity
+                        and self.live_permission_state(confirmation)=="enabled")
 
     def recent_trade_history(self):
         with self.lock:
@@ -796,6 +816,12 @@ class ResidentPool(TenantPool):
                         self.background_read_at=now+(5 if getattr(self.live_dry_run,"ongoing",False) else 30)
                         try:
                             bound=lease.target.engine.broker
+                            if self.live_dry_run is not None and not lease.releasing and lease.refs==0:
+                                # Native permission does not depend on position/cash downloads.
+                                # Keep all existing verified identity and lease revocation guards.
+                                with bound.lock:
+                                    if self.live_dry_run.apply_permission(bound) is False:
+                                        continue
                             dashboard=bound.snapshot()
                             if self.live_dry_run is not None and not lease.releasing and lease.refs==0:
                                 # Session identity cannot change mid-probe.

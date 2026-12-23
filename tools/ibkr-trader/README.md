@@ -153,3 +153,14 @@ distinct from the client-specific API order ID. A changed API order ID after
 reconnect is reconciled only with the verified Host ID and original reference
 and recorded order fields. The Host ID is never emitted in the dashboard or
 logs and cannot be used as a cancellation ID.
+
+### Orders and current trading window
+The Trade tab opens a native modal for a fresh ticket; selecting an existing
+order displays its broker-confirmed details without an order-write control.
+Session labels are inferred only from a verified US-stock route and IBKR's
+outside-RTH/overnight flags, with the existing US exchange calendar. A green
+working badge requires an observed Submitted order in its eligible window;
+it is not proof of quote availability or a fill. Pending, held, cancellation,
+and closed statuses follow [IBKR mobile's color semantics](https://www.ibkrguides.com/iphone/status-colors.htm).
+Unverified or stale observations never turn green. No new order is generated
+until the owner opens a fresh ticket, passes WhatIf, and personally confirms.

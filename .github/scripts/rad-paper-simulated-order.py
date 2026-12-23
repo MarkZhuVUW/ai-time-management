@@ -352,6 +352,9 @@ def run_browser(origin, owner, credentials, runtime, targets, scope):
         report("test_session",session=session)
 
         def preview_ticket(ticker,side,price,kind="LMT",tif="DAY"):
+            if not page.locator("#trade-dialog").is_visible():
+                page.locator("#trade-new").click()
+            expect(page.locator("#trade-dialog")).to_be_visible()
             page.locator("#trade-symbol").fill(ticker)
             page.locator("#trade-side").select_option(side)
             page.locator("#trade-quantity").fill("1")
@@ -478,6 +481,7 @@ def run_browser(origin, owner, credentials, runtime, targets, scope):
             with page.expect_response(lambda x:x.url.endswith("/api/manual-order/submit"),timeout=90000) as response:
                 page.locator("#trade-submit").click()
             check(response.value.ok,"Paper submission was not confirmed; never replay")
+            expect(page.locator("#trade-dialog")).not_to_be_visible(timeout=30000)
             refs=scope.refs-old
             check(len(refs)==1,"Expected one new scoped simulated order")
             report("submission_acknowledged",side=side,kind=kind,session=session)

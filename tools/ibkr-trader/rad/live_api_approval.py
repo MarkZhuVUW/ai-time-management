@@ -8,7 +8,7 @@ from pathlib import Path
 CONFIRMATION = "ENABLE LIVE MANUAL API"
 MAX_AGE = 1800
 
-def claim_live_api_approval(path, revision, account, now):
+def _inspect_live_api_approval(path, revision, account, now, *, consume):
     """No new network endpoint, no broker action and no credential storage.
 
     Only the existing service account can consume the root/operator-created
@@ -38,9 +38,17 @@ def claim_live_api_approval(path, revision, account, now):
         if (current.st_dev,current.st_ino)!=(st.st_dev,st.st_ino):
             return False
         # Consume before native action. An uncertain result is never retried.
-        path.unlink()
+        if consume:path.unlink()
         return True
     except (OSError,ValueError,TypeError,UnicodeError):
         return False
     finally:
         os.close(fd)
+
+
+def pending_live_api_approval(path, revision, account, now):
+    """Read the exact grant without consuming. Allows only a local identity handshake."""
+    return _inspect_live_api_approval(path,revision,account,now,consume=False)
+
+def claim_live_api_approval(path, revision, account, now):
+    return _inspect_live_api_approval(path,revision,account,now,consume=True)
