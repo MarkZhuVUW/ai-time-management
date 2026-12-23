@@ -290,6 +290,18 @@ export function benchmarkSummary(curve,indexOnly=false,provisionalDate=null) {
   return {start:first.date,end:last.date,benchmark:indexOnly?last.value:last.benchmark,portfolio:indexOnly?null:last.value,
     ...(!indexOnly&&last.twrSource?{portfolioSource:last.twrSource}:{}),...(first.restarted?{restarted:true}:{})};
 }
+// The portfolio headline follows its own latest plotted value, while the
+// benchmark and confirmed comparison retain their actual common closing dates.
+export function benchmarkHeadline(curve,matched) {
+  const latest=curve.at(-1);
+  if(latest&&Number.isFinite(latest.value)&&(!matched||latest.date>matched.end)){
+    return {portfolio:latest.value,date:latest.date,provisional:latest.provisional===true,
+      source:latest.twrSource||"estimated",extendsMatched:true};
+  }
+  if(!matched||matched.portfolio==null)return null;
+  return {portfolio:matched.portfolio,date:matched.end,source:matched.portfolioSource||"estimated",
+    provisional:false,extendsMatched:false};
+}
 export function nearest(points, fraction) {
   if (!points.length) return null;
   return points[Math.round(Math.max(0,Math.min(1,finite(fraction)))*(points.length-1))];

@@ -38,7 +38,7 @@ function renderTradeHistory(history,connected){
   pager.hidden=list.length>=filtered.length;
 }
 
-import {strategyFigures,releaseChange,accountValuation,positionSessions,benchmarkNames,finite,range,gain,twr,twrCurve,comparison,benchmarkNzd,indexCurve,benchmarkSummary,liveHistory,nearest,path,displayPositions,netLiqPercent,positionValue,dailyPnlFigure,shouldApplySnapshot,positionCostReturn,calendarPeriods,calendarMonth,calendarSelection,topMover,rankLatestPnl,rankOpenPositions,reconcilePnl,rankAccountPnl} from './model.js';
+import {strategyFigures,releaseChange,accountValuation,positionSessions,benchmarkNames,finite,range,gain,twr,twrCurve,comparison,benchmarkNzd,indexCurve,benchmarkSummary,benchmarkHeadline,liveHistory,nearest,path,displayPositions,netLiqPercent,positionValue,dailyPnlFigure,shouldApplySnapshot,positionCostReturn,calendarPeriods,calendarMonth,calendarSelection,topMover,rankLatestPnl,rankOpenPositions,reconcilePnl,rankAccountPnl} from './model.js';
 const $=id=>document.getElementById(id);
 // Persist only explicitly chosen UI preferences, never credentials, account data,
 // broker identity, session tokens, or automatically inferred account history.
@@ -922,9 +922,13 @@ function renderChart(keepSelection=false) {
   $('benchmark-summary').hidden=!benchmark;
   $('benchmark-summary-name').textContent=benchmark?benchmarkNames[selected]:'Benchmark';
   $('benchmark-return').textContent=signedPercent(comparisonReturn?.benchmark);
-  $('matched-portfolio-return').textContent=signedPercent(comparisonReturn?.portfolio);
+  const headline=!indexOnly?benchmarkHeadline(shared,comparisonReturn):null;
+  $('matched-portfolio-return').textContent=signedPercent(headline?.portfolio);
+  $('benchmark-portfolio-name').textContent=headline?.provisional?'Portfolio · live TWR (est.)':'Portfolio · TWR';
   $('matched-portfolio-metric').hidden=indexOnly;
-  $('benchmark-summary-period').textContent=comparisonReturn
+  $('benchmark-summary-period').textContent=headline?.extendsMatched
+    ?`Portfolio through ${headline.date}${headline.provisional?' · Intraday estimate (cash flows pending)':''} · NZD TWR. ${comparisonReturn?`Matched ${comparisonReturn.start} — ${comparisonReturn.end}: Portfolio ${signedPercent(comparisonReturn.portfolio)} · ${twrSourceLabel(comparisonReturn.portfolioSource)}; benchmark ${signedPercent(comparisonReturn.benchmark)}.`:'No matched benchmark data.'}`
+    :comparisonReturn
     ?`${comparisonReturn.start} — ${comparisonReturn.end} · ${indexOnly?'Index only · no portfolio history':'Matched dates · NZD time-weighted return (TWR) · '+twrSourceLabel(comparisonReturn.portfolioSource)}${comparisonReturn.restarted?' · Restarted after invalid capital':''}`
     :(levels.length?'Insufficient matched data':'NZD benchmark data unavailable');
   $('portfolio-label').textContent='Portfolio · TWR';

@@ -111,7 +111,8 @@ def run():
                 server=ThreadingHTTPServer(("127.0.0.1",0),handler(app))
                 app.origin=f"http://127.0.0.1:{server.server_port}"
                 thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
-                browser=getattr(p,name).launch(headless=True)
+                executable=os.environ.get("RAD_CHROMIUM_PATH") if name=="chromium" else None
+                browser=getattr(p,name).launch(headless=True,**({"executable_path":executable} if executable else {}))
                 context=browser.new_context(viewport={"width":402,"height":874},is_mobile=True,has_touch=True)
                 guest=browser.new_context()
                 page=context.new_page()
@@ -238,7 +239,15 @@ def run():
                     page.locator("#benchmark").select_option("nasdaq100")
                     expect(page.locator("#benchmark-path")).to_have_attribute("d",re.compile("^M.*L"))
                     expect(page.locator("#benchmark-return")).to_have_text("+10.00%")
-                    expect(page.locator("#matched-portfolio-return")).to_have_text("+10.00%")
+                    expect(page.locator("#matched-portfolio-return")).to_have_text("+30.00%")
+                    expect(page.locator("#benchmark-portfolio-name")).to_contain_text("live TWR")
+                    expect(page.locator("#benchmark-summary-period")).to_contain_text("Intraday estimate")
+                    expect(page.locator("#benchmark-summary-period")).to_contain_text("Portfolio +10.00%")
+                    broker.nav="190"
+                    expect(page.locator("#matched-portfolio-return")).to_have_text("−5.00%",timeout=15000)
+                    expect(page.locator("#benchmark-return")).to_have_text("+10.00%")
+                    broker.nav="260"
+                    expect(page.locator("#matched-portfolio-return")).to_have_text("+30.00%",timeout=15000)
                     expect(page.locator("#matched-portfolio-metric")).to_be_visible()
                     expect(page.locator("#benchmark-summary-name")).to_have_text("Nasdaq 100")
                     expect(page.locator("#benchmark-summary-period")).to_contain_text("2026-01-01 — 2026-01-03")

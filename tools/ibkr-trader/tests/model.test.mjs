@@ -1,5 +1,5 @@
 import {test} from 'node:test';import assert from 'node:assert/strict';
-import {releaseChange,finite,range,gain,portfolioCurve,comparison,benchmarkNzd,benchmarkSummary,indexCurve,nearest,path,benchmarkNames,liveHistory,sortPositions,netLiqPercent,accountDailyPnl,positionCostReturn,calendarPeriods,calendarTotal,calendarMonth} from '../site/model.js';
+import {releaseChange,finite,range,gain,portfolioCurve,comparison,benchmarkNzd,benchmarkSummary,benchmarkHeadline,indexCurve,nearest,path,benchmarkNames,liveHistory,sortPositions,netLiqPercent,accountDailyPnl,positionCostReturn,calendarPeriods,calendarTotal,calendarMonth} from '../site/model.js';
 const p=[{date:'2025-12-31',value:'10000',deposits:'0'},{date:'2026-01-15',value:'12500',deposits:'2000'},{date:'2026-03-01',value:'13000',deposits:'2000'}];
 test('cash adjusted deposits withdrawals and nonpositive denominator',()=>{
  assert.equal(gain(p).amount,1000);assert.equal(gain(p).percent,1000/12000*100);
@@ -255,6 +255,22 @@ test('benchmark TWR prefers exact broker period, keeps confirmed dates and never
   assert.equal(benchmarkSummary(comparison(points,levels,[{...actual[0],start:'2025-12-31'}])).portfolioSource,'estimated');
 });
 
+test('portfolio headline follows live NAV without advancing the matched benchmark',()=>{
+  const rows=[{date:'2026-01-01',value:100,deposits:100},{date:'2026-01-02',value:120,deposits:100}];
+  const levels=[{date:'2026-01-01',value:100},{date:'2026-01-02',value:110}];
+  const official=[{start:'2026-01-01',date:'2026-01-02',percent:'15'}];
+  for(const nav of [132,108]){
+    const live=liveHistory(rows,nav,'2026-01-03','2026-01-02');
+    const curve=comparison(live,levels,official),matched=benchmarkSummary(curve);
+    const headline=benchmarkHeadline(curve,matched);
+    assert.ok(Math.abs(headline.portfolio-(1.15*nav/120-1)*100)<1e-9);
+    assert.equal(headline.date,'2026-01-03');assert.equal(headline.provisional,true);
+    assert.equal(matched.end,'2026-01-02');assert.ok(Math.abs(matched.portfolio-15)<1e-9);
+    assert.ok(Math.abs(matched.benchmark-10)<1e-9);
+  }
+  const confirmed=comparison(rows,levels,official);
+  assert.equal(benchmarkHeadline(confirmed,benchmarkSummary(confirmed)).extendsMatched,false);
+});
 test('index curve rebases to the first level and rejects unusable bases',()=>{
  assert.deepEqual(indexCurve([{date:'2026-01-01',value:200},{date:'2026-02-01',value:250},{date:'2026-03-01',value:150}]),
   [{date:'2026-01-01',value:0},{date:'2026-02-01',value:25},{date:'2026-03-01',value:-25}]);
