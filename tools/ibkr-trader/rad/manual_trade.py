@@ -111,16 +111,17 @@ def assess(order, contract, snapshot, fee, quote, now):
     # IBKR WhatIf may quote fees in the account base currency while a stock
     # settles in USD. Keep the original quoted currency; verify both
     # ledgers and never silently assume a currency conversion or borrowing.
-    missing=[currency for currency in dict.fromkeys((ccy,fee_ccy)) if currency not in ledger]
+    missing=[currency for currency in dict.fromkeys((ccy,fee_ccy))
+             if currency not in ledger or ledger[currency].get("settled_source")=="unverified"]
     if missing:
         estimate,_=_fee_reserve(fee,Decimal(0))
-        return {"allowed":False,"blockers":[f"No verified {currency} settlement cash; fund the currency first" for currency in missing],
+        return {"allowed":False,"blockers":[f"IBKR has not provided verified {currency} settled cash; refresh before submitting" for currency in missing],
                 "currency":ccy,"fee_currency":fee_ccy,"estimated_price":str(price),"price_source":price_source,"notional":str(ceil_cent(notional)),
                 "estimated_fee":str(estimate),"fee_source":fee.get("fee_source","broker_estimate"),"fee_reserve":None,"cash_available":None,
                 "cash_after_estimate":None,"available_shares":None,"projected_leverage":None,
                 "settled_cash_source":None,"fee_cash_source":None,
                 "margin_impact":fee.get("margin_impact"),"margin_currency":fee.get("margin_currency"),
-                "would_use_leverage":True}
+                "would_use_leverage":True,"leverage_evidence":"unverified"}
     fx = positive(ledger[ccy]["fx_nzd"])
     fee_fx=positive(ledger[fee_ccy]["fx_nzd"])
     estimate,reserve=_fee_reserve(fee,notional*fx/fee_fx)

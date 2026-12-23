@@ -1473,7 +1473,7 @@ function renderManualPreview(data){
     ['Estimated amount'+(data.price_source==='delayed'?' · delayed quote':''),fmtVal(data.notional)],[data.fee_source==='broker_upper_bound'?'IBKR estimated commission · upper bound':'IBKR estimated commission',fmtVal(data.estimated_fee,data.fee_currency)],
     ['Cash fee reserve',fmtVal(data.fee_reserve,data.fee_currency)],[(data.paper&&data.settled_cash_source==='paper_cash_balance')?'Available simulated Paper cash':'Available settlement cash',fmtVal(data.cash_available)],
     ['Estimated cash after',fmtVal(data.cash_after_estimate)],['Estimated leverage',data.projected_leverage==null?'—':Number(data.projected_leverage).toFixed(3)+'×'],
-    ['Would use leverage',data.would_use_leverage?'Yes':'No'],
+    ['Would use leverage',data.leverage_evidence==='unverified'?'Cannot verify':data.would_use_leverage?'Yes':'No'],
     ['Available long shares',data.available_shares??'—'],
     ['IBKR initial margin change',data.margin_impact==null?'Not returned':(data.margin_currency?data.margin_currency+' ':'')+data.margin_impact],
   ])list.append(node('dt',label),node('dd',String(value)));

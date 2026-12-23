@@ -2,7 +2,7 @@
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
-from rad.tws import Session, TWSReader, failure, settled_currency_cash, manual_currency_cash
+from rad.tws import Session, TWSReader, failure, settled_currency_cash, manual_currency_cash, settlement_from_account_stream
 from rad.tenant import BoundBroker
 from rad.risk import Rejected
 from rad.manual_trade import normalize
@@ -270,6 +270,71 @@ class ManualBrokerTests(unittest.TestCase):
         self.assertEqual(snapshot["cash"]["USD"]["settled"],"0")
         self.assertEqual(snapshot["cash"]["USD"]["settled_source"],"unverified")
         self.assertEqual(client.placed,[])
+
+    def test_mixed_prefix_dated_settlement_is_native_not_base_aggregate(self):
+        now=1797981800
+        stream={("SettledCashByDate","USD"):"20261222:100;20261224:130",
+                ("SettledCash","USD"):"9000",
+                ("$LEDGER-CashBalance","USD"):"150"}
+        ledger={("CashBalance","USD"):"150"}
+        self.assertEqual(settlement_from_account_stream(stream,ledger,True,"USD",now),100)
+        ledger[("SettledCash","USD")]="80"
+        self.assertEqual(settlement_from_account_stream(stream,ledger,True,"USD",now),80)
+        stream[("SettledCashByDate","USD")]="invalid"
+        self.assertIsNone(settlement_from_account_stream(stream,ledger,True,"USD",now))
+        stream.pop(("SettledCashByDate","USD"))
+        ledger.pop(("SettledCash","USD"))
+        self.assertIsNone(settlement_from_account_stream(stream,ledger,True,"USD",now))
+        stream[("SettledCashByDate-S","USD")]="20261222:60"
+        stream[("SettledCashByDate-C","USD")]="20261222:99999"
+        self.assertEqual(settlement_from_account_stream(stream,ledger,True,"USD",now),60)
+
+    def test_live_native_summary_fallback_and_identity(self):
+        reader,session,client=make_reader("U123",manual_enabled=True)
+        session.values.pop(("SettledCash","USD"))
+        session.values[("GrossPositionValue","NZD")]="200"
+        client.account_values=session.values.copy()
+        session.positions_downloaded_at=reader.clock()
+        def incomplete(req,account,model,ledger):
+            session.accountUpdateMulti(req,account,"","CashBalance","4000","USD")
+            session.accountUpdateMultiEnd(req)
+        client.reqAccountUpdatesMulti=Mock(side_effect=incomplete)
+        client.cancelAccountUpdatesMulti=Mock()
+        def summary(req,group,tags):
+            self.assertEqual((group,tags),("All","$LEDGER:ALL"))
+            session.accountSummary(req,"U999","SettledCash","999999","USD")
+            session.accountSummary(req,"U123","SettledCash","900000","BASE")
+            session.accountSummary(req,"U123","$LEDGER-SettledCash","2300","USD")
+            session.accountSummaryEnd(req)
+        client.reqAccountSummary=Mock(side_effect=summary)
+        client.cancelAccountSummary=Mock()
+        result=reader.manual_snapshot()["cash"]["USD"]
+        self.assertEqual(result["settled"],"2300")
+        self.assertEqual(result["settled_source"],"broker_account_currency_ledger")
+        client.cancelAccountSummary.assert_called_once()
+        def conflict(req,group,tags):
+            session.accountSummary(req,"U123","SettledCash","100","USD")
+            session.accountSummary(req,"U123","$LEDGER-SettledCash","200","USD")
+            session.accountSummaryEnd(req)
+        client.reqAccountSummary.side_effect=conflict
+        self.assertEqual(reader.manual_snapshot()["cash"]["USD"]["settled_source"],"unverified")
+        def only_base(req,group,tags):
+            session.accountSummary(req,"U123","SettledCash","9999","BASE")
+            session.accountSummary(req,"U999","SettledCash","9999","USD")
+            session.accountSummaryEnd(req)
+        client.reqAccountSummary.side_effect=only_base
+        self.assertEqual(reader.manual_snapshot()["cash"]["USD"]["settled_source"],"unverified")
+        self.assertFalse(client.placed)
+
+    def test_account_ready_false_rejects_cash_snapshot(self):
+        reader,session,client=make_reader("U123",manual_enabled=True)
+        session.values[("accountReady","")]="false"
+        session.values[("GrossPositionValue","NZD")]="200"
+        client.account_values=session.values.copy()
+        session.positions_downloaded_at=reader.clock()
+        with self.assertRaises(Rejected) as err:reader.manual_snapshot()
+        self.assertEqual(err.exception.code,"account_download_timeout")
+        self.assertFalse(client.placed)
 
     def test_manual_snapshot_requires_complete_gross_and_settlement_data(self):
         reader,session,client=make_reader(manual_enabled=True)

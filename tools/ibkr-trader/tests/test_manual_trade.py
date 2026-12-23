@@ -155,6 +155,15 @@ class ManualTradeTests(unittest.TestCase):
         self.assertEqual(p["estimated_fee"],"1");self.assertIsNone(p["projected_leverage"])
         self.assertIsNone(p["cash_available"])
 
+    def test_unverified_explicit_settlement_is_not_zero_or_confirmed_leverage(self):
+        self.snapshot["cash"]["USD"].update(settled="0",settled_source="unverified")
+        for side in ("BUY","SELL"):
+            p=self.service.preview(raw(side=side))
+            self.assertFalse(p["allowed"])
+            self.assertEqual(p["leverage_evidence"],"unverified")
+            self.assertIsNone(p["cash_available"])
+            self.assertIsNone(p["token"])
+
     def test_preview_rejects_unverified_account_currency_fees_and_quote(self):
         self.snapshot["authenticated"]=False
         with self.assertRaises(Rejected):self.service.preview(raw())

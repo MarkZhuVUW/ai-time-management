@@ -290,8 +290,9 @@ def settled_currency_cash(ledger,currency,now):
     if legacy is not None:
         try:estimates.append(number(legacy))
         except Rejected:return None
-    dated=ledger.get(("SettledCashByDate",currency))
-    if dated is not None:
+    for dated_tag in ("SettledCashByDate","SettledCashByDate-S"):
+        dated=ledger.get((dated_tag,currency))
+        if dated is None:continue
         try:
             if not isinstance(dated,str) or len(dated)>4000:raise ValueError()
             today=datetime.fromtimestamp(now,NY).date()
@@ -311,6 +312,25 @@ def settled_currency_cash(ledger,currency,now):
     return min(estimates) if estimates else None
 
 
+def settlement_from_account_stream(values,ledger,prefixed,currency,now):
+    """Dated native settlement can arrive unprefixed alongside prefixed cash.
+
+    Per IBKR docs, SettledCashByDate is currency-specific; an unprefixed
+    legacy SettledCash may instead be the account aggregate and is excluded
+    when the currency ledger is prefixed.
+    """
+    selected=settled_currency_cash(ledger,currency,now)
+    dated_tags=("SettledCashByDate","SettledCashByDate-S")
+    if not prefixed:return selected
+    native={ (tag,currency):values[(tag,currency)] for tag in dated_tags if (tag,currency) in values }
+    if not native:return selected
+    unprefixed=settled_currency_cash(native,currency,now)
+    if unprefixed is None:return None
+    if any((tag,currency) in ledger for tag in ("SettledCash",*dated_tags)):
+        return min(selected,unprefixed) if selected is not None else None
+    return unprefixed
+
+
 def manual_currency_cash(ledger,currency,value,now,paper):
     """Paper's simulator may omit all settlement tags; it never clears trades.
     Use actual *native Paper cash only*, explicitly labelled. Live always
@@ -319,7 +339,7 @@ def manual_currency_cash(ledger,currency,value,now,paper):
     """
     settled=settled_currency_cash(ledger,currency,now)
     if settled is not None:return settled,"broker_settled"
-    missing=all((tag,currency) not in ledger for tag in ("SettledCash","SettledCashByDate"))
+    missing=all((tag,currency) not in ledger for tag in ("SettledCash","SettledCashByDate","SettledCashByDate-S"))
     if paper is True and missing:return number(value),"paper_cash_balance"
     return number(0),"unverified"
 
@@ -500,6 +520,14 @@ class Session:
                     requests[req_id]["event"].set()
 
     def accountSummary(self, req_id, account, tag, value, currency):
+        with self.mutex:
+            request=self.currency_ledger_requests.get(req_id)
+            if request is not None and request.get("source")=="summary":
+                # $LEDGER:ALL returns native currencies, not a combined
+                # account-level SettledCash tag. Ignore other accounts.
+                if account==request["account"]:
+                    self._record_currency_ledger(request,tag,value,currency)
+                return
         if req_id == self.summary_id and account == self.selected:
             with self.mutex:
                 self.summary[(tag, currency)] = value
@@ -510,6 +538,11 @@ class Session:
                     self.nav_time = self.last_account_update
 
     def accountSummaryEnd(self, req_id):
+        with self.mutex:
+            request=self.currency_ledger_requests.get(req_id)
+            if request is not None and request.get("source")=="summary":
+                request["event"].set()
+                return
         if req_id == self.summary_id:
             self.summary_end.set()
             event('account_summary_end',summary_count=len(self.summary))
@@ -517,24 +550,32 @@ class Session:
     def accountUpdateMulti(self,req_id,account,model,key,value,currency):
         with self.mutex:
             request=self.currency_ledger_requests.get(req_id)
-            if request is None:return
+            if request is None or request.get("source")=="summary":return
             if account!=request["account"] or model:
                 request["error"]="identity_mismatch"
                 request["event"].set()
                 return
-            if re.fullmatch(r"[A-Z]{3}",currency or "") and currency!="BASE":
-                key=key.removeprefix("$LEDGER-")
-                if key in {"CashBalance","TotalCashBalance","SettledCash","SettledCashByDate","ExchangeRate"}:
-                    pair=(key,currency)
-                    if pair in request["rows"] and request["rows"][pair]!=value:
-                        request["error"]="conflicting_ledger"
-                        request["event"].set()
-                    else:request["rows"][pair]=value
+            self._record_currency_ledger(request,key,value,currency)
+
+    @staticmethod
+    def _record_currency_ledger(request,key,value,currency):
+        if key.lower()=="accountready" and str(value).strip().lower()=="false":
+            request["error"]="account_resetting"
+            request["event"].set()
+            return
+        if re.fullmatch(r"[A-Z]{3}",currency or "") and currency!="BASE":
+            key=key.removeprefix("$LEDGER-")
+            if key in {"CashBalance","TotalCashBalance","SettledCash","SettledCashByDate","SettledCashByDate-S","ExchangeRate"}:
+                pair=(key,currency)
+                if pair in request["rows"] and request["rows"][pair]!=value:
+                    request["error"]="conflicting_ledger"
+                    request["event"].set()
+                else:request["rows"][pair]=value
 
     def accountUpdateMultiEnd(self,req_id):
         with self.mutex:
             request=self.currency_ledger_requests.get(req_id)
-            if request is not None:request["event"].set()
+            if request is not None and request.get("source")!="summary":request["event"].set()
 
     def updateAccountValue(self, key, value, currency, account):
         if account == self.selected:
@@ -2086,33 +2127,46 @@ class TWSReader:
             self._require_manual()
             return self._cash_order_snapshot(force_orders=True)
 
-    def _verified_live_currency_ledger(self):
-        """Read the selected Live account's per-currency ledger; no writes.
+    def _verified_live_currency_ledger(self,source="multi"):
+        """Read selected account native-currency ledger; never infer settled cash.
 
-        Some Gateway account-window streams omit settled cash. Never assume
-        ordinary cash equals settled cash; accept only independently verified
-        native-currency settlement from the documented account-specific API.
+        The documented $LEDGER:ALL AccountSummary is a separate fallback
+        when the native AccountUpdatesMulti stream omits settlement tags.
         """
         self._require_manual()
         if self.paper or self.history_identity()!=self.account:
             raise Rejected("Live currency ledger identity not verified")
         session=self.session
-        if not callable(getattr(session.client,"reqAccountUpdatesMulti",None)):
-            return {}
+        if source=="summary":
+            fetch=getattr(session.client,"reqAccountSummary",None)
+            cancel=getattr(session.client,"cancelAccountSummary",None)
+        else:
+            fetch=getattr(session.client,"reqAccountUpdatesMulti",None)
+            cancel=getattr(session.client,"cancelAccountUpdatesMulti",None)
+        if not callable(fetch) or not callable(cancel):return {}
         req_id=session.quote_sequence;session.quote_sequence+=1
-        request={"account":self.account,"rows":{},"error":None,"event":threading.Event()}
+        request={"account":self.account,"rows":{},"error":None,"event":threading.Event(),"source":source}
         with session.mutex:session.currency_ledger_requests[req_id]=request
         try:
-            session.client.reqAccountUpdatesMulti(req_id,self.account,"",True)
-            self._wait_event(request["event"])
-            if request["error"] or self.history_identity()!=self.account:
+            if source=="summary":fetch(req_id,"All","$LEDGER:ALL")
+            else:fetch(req_id,self.account,"",True)
+            self._wait_event(request["event"],timeout=4)
+            if request["error"] or self.session is not session or self.history_identity()!=self.account:
                 raise failure("manual_currency_ledger_unverified","Live currency ledger could not be verified")
-            return dict(request["rows"])
-        except Rejected:
-            event("manual_preview_check",stage="live_currency_ledger",outcome="unavailable")
+            rows=dict(request["rows"])
+            # Report presence/validity only, never currencies or amounts.
+            tags={tag for tag,_ in rows}
+            has_settled=any(settled_currency_cash(rows,ccy,self.clock()) is not None for _,ccy in rows)
+            event("manual_preview_check",stage="live_currency_ledger",outcome=source+"_"+
+                  ("verified_settlement" if has_settled else
+                   "unusable_settlement" if tags&{"SettledCash","SettledCashByDate","SettledCashByDate-S"} else
+                   "balance_only" if tags&{"CashBalance","TotalCashBalance"} else "empty"))
+            return rows
+        except (Rejected,OSError):
+            event("manual_preview_check",stage="live_currency_ledger",outcome=source+"_unavailable")
             return {}
         finally:
-            try:session.client.cancelAccountUpdatesMulti(req_id)
+            try:cancel(req_id)
             except Exception:pass
             with session.mutex:session.currency_ledger_requests.pop(req_id,None)
 
@@ -2141,6 +2195,9 @@ class TWSReader:
             if downloaded is None or not 0 <= self.clock() - downloaded <= 15 or not self.session.connected():
                 raise failure("account_download_timeout", "账户现金/持仓无法刷新核实，策略订单已阻止")
             summary, values, positions, nav_time, account_time = self.session.fetch(self.account)
+            if any(str(value).strip().lower()=="false" for (tag,_),value in values.items()
+                   if tag.lower()=="accountready"):
+                raise failure("account_download_timeout","IBKR account data is resetting; refresh before trading")
             prefixed = any(tag.startswith("$LEDGER-") for tag, _ in values)
             ledger = {(tag.removeprefix("$LEDGER-"), ccy): value
                       for (tag, ccy), value in values.items()
@@ -2153,36 +2210,49 @@ class TWSReader:
                     if not re.fullmatch(r"[A-Z]{3}", ccy):
                         continue
                     fx = "1" if ccy == "NZD" else ledger.get(("ExchangeRate", ccy))
-                    if force_orders:
-                        settled,source=manual_currency_cash(ledger,ccy,value,self.clock(),
-                            self.paper is True and self.port==self.paper_port and paper_account_id(self.account))
-                    else:
-                        settled=settled_currency_cash(ledger,ccy,self.clock())
-                        source="broker_settled" if settled is not None else "unverified"
+                    settled=settlement_from_account_stream(values,ledger,prefixed,ccy,self.clock())
+                    source="broker_settled" if settled is not None else "unverified"
+                    if (force_orders and settled is None and self.paper is True
+                            and self.port==self.paper_port and paper_account_id(self.account)
+                            and not (prefixed and any((tag,ccy) in values for tag in ("SettledCashByDate","SettledCashByDate-S")))):
+                        settled,source=manual_currency_cash(ledger,ccy,value,self.clock(),True)
                     cash[ccy] = {
                         "balance": str(number(value)),
                         "settled": str(settled) if settled is not None else "0",
                         "settled_source":source,
                         "fx_nzd": str(positive(fx)) if fx is not None else None,
                     }
+            if force_orders and not self.paper:
+                event("manual_preview_check",stage="settlement_stream",outcome=
+                    ("prefixed" if prefixed else "unprefixed")+"_"+(
+                    "verified" if cash and all(row.get("settled_source")=="broker_settled" for row in cash.values())
+                    else "partial" if any(row.get("settled_source")=="broker_settled" for row in cash.values())
+                    else "unverified"))
             if force_orders and not self.paper and ("USD" not in cash or
                     any(row.get("settled_source")=="unverified" for row in cash.values())):
-                extra=self._verified_live_currency_ledger()
-                for ccy in {ccy for _,ccy in extra}:
-                    verified=settled_currency_cash(extra,ccy,self.clock())
-                    balance=extra.get(("CashBalance",ccy),extra.get(("TotalCashBalance",ccy)))
-                    if verified is None or balance is None:continue
-                    old=cash.get(ccy,{})
-                    value=number(balance)
-                    if "balance" in old:value=min(value,number(old["balance"]))
-                    if old.get("settled_source")=="broker_settled":
-                        verified=min(verified,number(old["settled"]))
-                    fx="1" if ccy=="NZD" else extra.get(("ExchangeRate",ccy),old.get("fx_nzd"))
-                    if fx is not None and old.get("fx_nzd") is not None:
-                        fx=max(positive(fx),positive(old["fx_nzd"]))
-                    cash[ccy]={"balance":str(value),"settled":str(verified),
-                               "settled_source":"broker_account_currency_ledger",
-                               "fx_nzd":str(positive(fx)) if fx is not None else None}
+                for source in ("multi","summary"):
+                    if source=="summary" and "USD" in cash and all(
+                            row.get("settled_source")!="unverified" for row in cash.values()):
+                        break
+                    extra=self._verified_live_currency_ledger(source)
+                    for ccy in {ccy for _,ccy in extra}:
+                        verified=settled_currency_cash(extra,ccy,self.clock())
+                        old=cash.get(ccy,{})
+                        # A separately verified native balance from this
+                        # complete snapshot may accompany a settlement-only
+                        # response. Never substitute the balance for settlement.
+                        balance=extra.get(("CashBalance",ccy),extra.get(("TotalCashBalance",ccy),old.get("balance")))
+                        if verified is None or balance is None:continue
+                        value=number(balance)
+                        if "balance" in old:value=min(value,number(old["balance"]))
+                        if old.get("settled_source") in {"broker_settled","broker_account_currency_ledger"}:
+                            verified=min(verified,number(old["settled"]))
+                        fx="1" if ccy=="NZD" else extra.get(("ExchangeRate",ccy),old.get("fx_nzd"))
+                        if fx is not None and old.get("fx_nzd") is not None:
+                            fx=max(positive(fx),positive(old["fx_nzd"]))
+                        cash[ccy]={"balance":str(value),"settled":str(verified),
+                                   "settled_source":"broker_account_currency_ledger",
+                                   "fx_nzd":str(positive(fx)) if fx is not None else None}
             if not cash:
                 raise failure("account_download_timeout", "账户现金数据未完整返回，交易已阻止")
             orders = self.orders(force=True) if force_orders else self.orders()
