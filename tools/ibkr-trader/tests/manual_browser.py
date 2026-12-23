@@ -86,6 +86,29 @@ def switch_theme(page, theme):
     expect(page.locator("#theme-toggle")).to_have_attribute("aria-pressed",str(theme=="wuxia").lower())
     assert page.evaluate("JSON.parse(localStorage.getItem('rad-trader-ui-v1')).theme")==theme
 
+def check_chart_series(page):
+    # Colors, line patterns and return values must identify the same series.
+    # CSS-pixel stroke widths stay readable even in the narrow phone SVG.
+    styles=page.evaluate("""() => {
+      const series=(path, value, swatch) => {
+        const line=getComputedStyle(document.querySelector(path));
+        const legend=[...document.querySelectorAll('.performance-card '+swatch)]
+          .map(el=>{const css=getComputedStyle(el);return [css.borderTopColor,css.borderTopStyle]});
+        return {stroke:line.stroke,width:parseFloat(line.strokeWidth),
+          dash:line.strokeDasharray,vector:line.vectorEffect,
+          value:getComputedStyle(document.querySelector(value)).color,legend};
+      };
+      return {portfolio:series('#portfolio-path','#matched-portfolio-return','.dot.green'),
+        benchmark:series('#benchmark-path','#benchmark-return','.dot.blue')};
+    }""")
+    a,b=styles["portfolio"],styles["benchmark"]
+    assert a["stroke"] != b["stroke"]
+    for series, pattern in ((a,"solid"),(b,"dashed")):
+        assert series["stroke"]==series["value"],series
+        assert series["legend"]==[[series["stroke"],pattern]]*2,series
+        assert series["width"]>=2 and series["vector"]=="non-scaling-stroke",series
+    assert a["dash"]=="none" and b["dash"]!="none",styles
+
 def run():
     with tempfile.TemporaryDirectory() as tmp,sync_playwright() as p:
         root=Path(tmp)
@@ -132,12 +155,18 @@ def run():
                 expect(page.locator('[data-page="strategies"]')).to_have_count(0)
                 expect(page.locator(".position-average-cost")).to_contain_text("USD 80")
                 expect(page.locator(".position-effective-cost")).to_contain_text("USD 80.3")
+                page.locator("#benchmark").select_option("sp500")
+                expect(page.locator("#benchmark-path")).to_have_attribute("d",__import__("re").compile("M"))
+                expect(page.locator("#benchmark-summary")).to_be_visible()
                 check_theme_viewport(page)
+                check_chart_series(page)
                 theme_capture(page,name,"overview-wuxia")
+                theme_capture(page,name,"performance-wuxia",page.locator(".performance-card"))
                 assert page.locator("#wuxia-page-title").inner_text()=="江湖账"
                 expect(page.locator('[data-page="overview"] .wuxia-icon')).to_be_visible()
                 page.set_viewport_size({"width":1280,"height":900})
                 assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
+                check_chart_series(page)
                 theme_capture(page,name,"desktop-wuxia")
                 page.set_viewport_size({"width":402,"height":874})
                 portfolio=page.locator("#portfolio-path")
@@ -146,6 +175,7 @@ def run():
                 switch_theme(page,"fallout")
                 assert values()==before and portfolio.get_attribute("d")==curve
                 assert portfolio.evaluate("(el)=>getComputedStyle(el).stroke")!=ink
+                check_chart_series(page)
                 theme_capture(page,name,"overview-fallout")
                 expect(page.locator("#wuxia-page-title")).not_to_be_visible()
                 expect(page.locator('[data-page="overview"] .wuxia-icon')).not_to_be_visible()
