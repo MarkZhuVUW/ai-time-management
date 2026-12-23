@@ -15,7 +15,7 @@ from ssh_transport import private_target, proxy_options
 from gateway_bridge_host import validate_agent
 
 REMOTE = r'''
-import base64, fcntl, hashlib, importlib.util, json, os, pathlib, tempfile, zipfile
+import ast, base64, fcntl, hashlib, importlib.util, json, os, pathlib, stat, tempfile, zipfile
 data=json.load(__import__("sys").stdin)
 phase="helper"
 try:
@@ -44,8 +44,31 @@ try:
          phase="execution_guard"
          config=json.loads(module.CONFIG.read_text())
          if any(config.get(k,False) is not False for k in (
-                 "strategy_execution_enabled","live_strategy_execution_enabled","live_enabled")):
-             raise ValueError("Execution-enabled strategy Gateway cannot be interrupted")
+                 "live_strategy_execution_enabled","live_enabled")):
+             raise ValueError("Execution-enabled Live Gateway cannot be interrupted")
+         paper=config.get("strategy_execution_enabled",False)
+         if type(paper) is not bool:
+             raise ValueError("Invalid Paper strategy flag")
+         if paper:
+             # The owner retired automated strategies while preserving manual
+             # Paper trading. Only normalize the obsolete Paper strategy flag
+             # after verifying the deployed reviewed source already disables it.
+             phase="retired_paper_flag"
+             server=module.CURRENT.parent/"rad/server.py"
+             if hashlib.sha256(server.read_bytes()).hexdigest()!=data["server_digest"]:
+                 raise ValueError("Deployed source differs")
+             parsed=ast.parse(server.read_text())
+             retire=next(node for node in parsed.body if isinstance(node,ast.FunctionDef)
+                         and node.name=="production_read_only_config")
+             expected=ast.parse('def production_read_only_config(config):\n return {**config, "strategy_execution_enabled": False, "live_strategy_execution_enabled": False}').body[0]
+             if isinstance(retire.body[0],ast.Expr) and isinstance(retire.body[0].value,ast.Constant):
+                 retire.body.pop(0)
+             if ast.dump(retire)!=ast.dump(expected):
+                 raise ValueError("Automated strategy retirement cannot be proved")
+             main=next(node for node in parsed.body if isinstance(node,ast.FunctionDef) and node.name=="main")
+             if not any(isinstance(n,ast.Call) and isinstance(n.func,ast.Name)
+                        and n.func.id=="production_read_only_config" for n in ast.walk(main)):
+                 raise ValueError("Production retirement not in startup path")
          # The successful CI staged this reviewed JAR and its prior backup.
          # Validate the backup before accepting it as a rollback candidate.
          phase="rollback_candidate"
@@ -63,6 +86,24 @@ try:
          if data.get("diagnose_only") is True:
              print("NATIVE_PRECHECK=ready")
              raise SystemExit(0)
+         if paper:
+             phase="normalize_retired_paper_flag"
+             st=module.CONFIG.stat()
+             if not stat.S_ISREG(st.st_mode) or st.st_mode&0o007:
+                 raise ValueError("Unexpected config file permissions")
+             config["strategy_execution_enabled"]=False
+             fd,name=tempfile.mkstemp(prefix=".rad-config-",dir=module.CONFIG.parent)
+             try:
+                 with os.fdopen(fd,"w") as stream:
+                     os.fchmod(stream.fileno(),stat.S_IMODE(st.st_mode))
+                     os.fchown(stream.fileno(),st.st_uid,st.st_gid)
+                     json.dump(config,stream)
+                     stream.flush();os.fsync(stream.fileno())
+                 os.replace(name,module.CONFIG)
+             finally:
+                 pathlib.Path(name).unlink(missing_ok=True)
+             if json.loads(module.CONFIG.read_text()).get("strategy_execution_enabled") is not False:
+                 raise ValueError("Retired flag normalization failed")
          phase="restart"
          try:
              module.restart()
@@ -82,6 +123,7 @@ def main():
     validate_agent(agent,revision)
     payload=json.dumps({"revision":revision,"digest":hashlib.sha256(agent).hexdigest(),
                         "diagnose_only":os.environ.get("DIAGNOSE_ONLY")=="true",
+                        "server_digest":hashlib.sha256(Path("tools/ibkr-trader/rad/server.py").read_bytes()).hexdigest(),
                         "helper":base64.b64encode(Path("tools/ibkr-trader/deploy/gateway_bridge_host.py").read_bytes()).decode("ascii")}).encode()
     host,jump=private_target(os.environ["RAD_DEPLOY_HOST"],os.environ.get("RAD_DEPLOY_JUMP_HOST"))
     with tempfile.TemporaryDirectory() as folder:
@@ -98,7 +140,7 @@ def main():
         receipt=result.stdout.strip()
         known={b"NATIVE_PRECHECK="+p for p in (
             b"ready", b"helper", b"host_lock", b"installed_files", b"release",
-            b"staged_artifact", b"java_options", b"execution_guard", b"rollback_candidate", b"restart")}
+            b"staged_artifact", b"java_options", b"execution_guard", b"retired_paper_flag", b"rollback_candidate", b"normalize_retired_paper_flag", b"restart")}
         if receipt in known:
             print(receipt.decode("ascii"))
             if result.returncode or os.environ.get("DIAGNOSE_ONLY")!="true" or receipt!=b"NATIVE_PRECHECK=ready":
