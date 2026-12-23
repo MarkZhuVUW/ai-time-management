@@ -275,5 +275,49 @@ class ManualTradeTests(unittest.TestCase):
         with self.assertRaises(Rejected):self.service.submit(p["token"],"SUBMIT PAPER ORDER")
         self.broker.manual_submit.assert_not_called()
 
+
+    def _existing_edit(self):
+        self.broker.manual_submit.return_value={"order_id":"123","status":"Submitted","perm_id":"456"}
+        issued=self.service.preview(raw())
+        self.service.submit(issued["token"],"SUBMIT PAPER ORDER")
+        row={"id":"123","ref":"rad-manual-"+issued["token"],"perm_id":"456","conid":"101","symbol":"TEST",
+             "currency":"USD","side":"BUY","type":"LMT","session":"ALL_DAY","tif":"DAY","status":"Submitted",
+             "quantity":"10","price":"20","filled":"0","filled_verified":True,"modifiable":True,"observed":True,"active":True}
+        self.snapshot["orders"]=[row];self.snapshot["open_orders"]=[row]
+        self.broker.manual_orders_snapshot.return_value=self.snapshot
+        return issued["token"],row
+
+    def test_amend_excludes_only_original_pending_reservation_and_cannot_replay(self):
+        key,row=self._existing_edit()
+        p=self.service.preview_amend({"order_id":"123","quantity":"15","price":"20"})
+        self.assertTrue(p["allowed"])
+        self.assertTrue(p["amend"])
+        self.broker.manual_amend.assert_not_called()
+        self.broker.manual_amend.return_value={"order_id":"123","status":"Edit acknowledged"}
+        self.service.amend(p["token"],"AMEND PAPER ORDER")
+        self.broker.manual_amend.assert_called_once()
+        self.broker.manual_submit.assert_called_once()
+        self.assertTrue(self.journal.data["requests"][key]["amend_pending"])
+        self.assertEqual(self.service.monitor()["monitor"]["unresolved"],1)
+        with self.assertRaises(Rejected):self.service.amend(p["token"],"AMEND PAPER ORDER")
+        row["quantity"]="15"
+        self.service.monitor()
+        self.assertFalse(self.journal.data["requests"][key]["amend_pending"])
+        self.assertEqual(self.journal.data["requests"][key]["quantity"],"15")
+
+    def test_amend_refuses_partially_filled_foreign_or_changed_order_and_new_submit_endpoint(self):
+        key,row=self._existing_edit()
+        for field,val in (("filled","1"),("modifiable",False),("observed",False),("perm_id",None)):
+            prior=row[field];row[field]=val
+            with self.assertRaises(Rejected):self.service.preview_amend({"order_id":"123","quantity":"1","price":"19"})
+            row[field]=prior
+        p=self.service.preview_amend({"order_id":"123","quantity":"1","price":"19"})
+        with self.assertRaises(Rejected):self.service.submit(p["token"],"SUBMIT PAPER ORDER")
+        p=self.service.preview_amend({"order_id":"123","quantity":"1","price":"19"})
+        row["price"]="21"
+        with self.assertRaises(Rejected):self.service.amend(p["token"],"AMEND PAPER ORDER")
+        self.broker.manual_amend.assert_not_called()
+        self.broker.manual_submit.assert_called_once()
+
 if __name__ == "__main__":
     unittest.main()

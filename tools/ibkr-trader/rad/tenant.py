@@ -196,6 +196,9 @@ class BoundBroker:
         # Serialize final account/session verification with explicit logout.
         with self.lock:
             return self._strategy_broker().manual_submit(order,contract,reference)
+    def manual_amend(self,original,order,contract):
+        with self.lock:
+            return self._strategy_broker().manual_amend(original,order,contract)
     def manual_cancel(self,order_id,reference,perm_id=None):
         with self.lock:
             broker=self._strategy_broker()

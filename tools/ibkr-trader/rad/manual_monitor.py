@@ -40,13 +40,24 @@ def _match(record, rows):
             return None,"identity_mismatch"
     try:
         qty=number(row.get("quantity"))
+        status=row.get("status")
+        if record.get("amend_pending"):
+            price=number(row.get("price"))
+            target=qty==number(record.get("amend_quantity")) and price==number(record.get("amend_price"))
+            original=qty==number(record.get("quantity")) and price==number(record.get("amend_prior_price"))
+            if target or (original and status in TERMINAL):
+                record={**record,"quantity":str(qty),"amend_pending":False}
+                for field in ("amend_quantity","amend_price","amend_prior_price"):record.pop(field,None)
+            elif original:
+                return None,"amend_pending"
+            else:
+                return None,"amend_mismatch"
         if qty<=0 or (record.get("quantity") is not None and qty!=number(record["quantity"])):
             return None,"quantity_mismatch"
         filled=number(row.get("filled")) if row.get("filled_verified") is not False else None
         previous=number(record.get("filled","0"))
         if filled is not None and not previous<=filled<=qty:
             return None,"fill_mismatch"
-        status=row.get("status")
         if status not in ACKNOWLEDGED:return None,"status_unconfirmed"
         if status=="Filled":
             # Explicit Filled is authoritative even when completion was

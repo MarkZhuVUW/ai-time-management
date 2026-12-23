@@ -366,7 +366,7 @@ class App:
 
 def handler(app):
     class Handler(BaseHTTPRequestHandler):
-        ROUTES = {'/api/owner/unlock':'owner_unlock','/api/start':'tenant_start','/api/login':'website_login','/api/session':'website_session','/api/gateway-login':'broker_login','/api/gateway-login/reset':'broker_reauth','/api/gateway-login/status':'broker_status','/api/gateway-login/ready':'broker_ready','/api/dashboard':'dashboard','/api/diagnostics':'diagnostics','/api/events':'events','/api/logout':'logout','/api/disconnect':'broker_disconnect','/api/history':'history','/api/history/sync':'history_sync','/api/manual-order/contract':'manual_contract','/api/manual-order/preview':'manual_preview','/api/manual-order/submit':'manual_submit','/api/manual-order/orders':'manual_orders','/api/manual-order/cancel':'manual_cancel'}
+        ROUTES = {'/api/owner/unlock':'owner_unlock','/api/start':'tenant_start','/api/login':'website_login','/api/session':'website_session','/api/gateway-login':'broker_login','/api/gateway-login/reset':'broker_reauth','/api/gateway-login/status':'broker_status','/api/gateway-login/ready':'broker_ready','/api/dashboard':'dashboard','/api/diagnostics':'diagnostics','/api/events':'events','/api/logout':'logout','/api/disconnect':'broker_disconnect','/api/history':'history','/api/history/sync':'history_sync','/api/manual-order/contract':'manual_contract','/api/manual-order/preview':'manual_preview','/api/manual-order/submit':'manual_submit','/api/manual-order/amend-preview':'manual_amend_preview','/api/manual-order/amend':'manual_amend','/api/manual-order/orders':'manual_orders','/api/manual-order/cancel':'manual_cancel'}
 
         def setup(self):
             # Bound idle/partial request reads; broker operations have their
@@ -562,9 +562,9 @@ def handler(app):
                         result=service.monitor()
                         from .tws import order_session_window
                         stamp=result["monitor"].get("checked_at")
-                        fields=("id","symbol","side","quantity","filled","filled_verified","price","type","currency","status","observed","session","tif","cancel_pending")
+                        fields=("id","symbol","side","quantity","filled","filled_verified","price","type","currency","status","observed","session","tif","cancel_pending","amend_pending","editable")
                         return self.output(200,{"orders":[{**{k:r[k] for k in fields if k in r}, **order_session_window(r,stamp if stamp is not None else time.time()),
-                                                       "cancellable":bool(r.get("active") and str(r.get("id","")).isdigit() and int(r["id"])>0 and not r.get("cancel_pending") and r.get("observed") is not False and re.fullmatch(r"rad-manual-[a-f0-9]{32}",str(r.get("ref",""))))}
+                                                       "cancellable":bool(r.get("active") and str(r.get("id","")).isdigit() and int(r["id"])>0 and not r.get("cancel_pending") and not r.get("amend_pending") and r.get("observed") is not False and re.fullmatch(r"rad-manual-[a-f0-9]{32}",str(r.get("ref",""))))}
                                                       for r in result["orders"]],
                                                 "monitor":result["monitor"],"paper":result["paper"]})
                     if path == "/api/strategies":
@@ -732,6 +732,11 @@ def handler(app):
                         return self.output(200,result)
                     if self.path == "/api/manual-order/preview":
                         return self.output(200,target.manual_service().preview(body))
+                    if self.path == "/api/manual-order/amend-preview":
+                        return self.output(200,target.manual_service().preview_amend(body))
+                    if self.path == "/api/manual-order/amend":
+                        if set(body)!={"token","confirmation"}:return self.output(400,{"error":"Invalid edit confirmation"})
+                        return self.output(200,target.manual_service().amend(body["token"],body["confirmation"]))
                     if self.path == "/api/manual-order/cancel":
                         if set(body)!={"order_id","confirmation"}:return self.output(400,{"error":"Invalid cancellation"})
                         return self.output(200,target.manual_service().cancel(body["order_id"],body["confirmation"]))

@@ -25,6 +25,11 @@ HANDSHAKE_BUDGET_SECONDS = 30
 HANDSHAKE_RETRY_SECONDS = 1
 ATTENDED_UPSTREAM_RETRY_SECONDS = 2
 ATTENDED_RECOVERY_GRACE_SECONDS = 3
+US_ORDER_LISTINGS = frozenset({"NASDAQ","ISLAND","NYSE","ARCA","AMEX","NYSEAMERICAN","BATS","IEX"})
+ORDER_LISTING_CACHE_TTL = 3600
+ORDER_LISTING_FAILURE_TTL = 30
+ORDER_LISTING_MAX_LOOKUPS = 4
+ORDER_LISTING_TIME_BUDGET = 2.0
 
 # IBKR's Dec 6 2026 schedule: SMART extended hours; EARLY ATS bridge.
 def us_market_session(now):
@@ -94,7 +99,7 @@ def broker_order_session(contract, order):
     """Return a known US stock/ETF order session only from broker routing flags."""
     primary=getattr(contract,"primaryExchange",None)
     exchange=getattr(contract,"exchange",None)
-    us={"NASDAQ","ISLAND","NYSE","ARCA","AMEX","NYSEAMERICAN","BATS","IEX"}
+    us=US_ORDER_LISTINGS
     manual=bool(re.fullmatch(r"rad-manual-[a-f0-9]{32}",str(getattr(order,"orderRef",""))))
     if (getattr(contract,"secType",None)!="STK" or getattr(contract,"currency",None)!="USD"
             or not (primary in us or exchange in us or (manual and exchange=="SMART"))):
@@ -413,6 +418,7 @@ class Session:
         self.order_window_error = None
         self.manual_api_evidence = "unverified"
         self.contract_requests = {}
+        self.order_listing_cache = {}
         self.manual_previews = {}
         self.currency_ledger_requests = {}
         self.preview_order_ids = set()
@@ -732,6 +738,15 @@ class Session:
             if not incoming_ref and perm_id and row.get("perm_id")==perm_id and incoming_account==row.get("account"):
                 incoming_ref=row.get("ref","")
             if perm_id:row["perm_id"]=perm_id
+            order_object=contract_object=None
+            if (getattr(order,"clientId",None)==73
+                    and getattr(order,"orderType","")=="LMT"
+                    and re.fullmatch(r"rad-manual-[a-f0-9]{32}",incoming_ref)):
+                try:
+                    order_object,contract_object=copy.deepcopy(order),copy.deepcopy(contract)
+                except Exception:
+                    # A non-copyable SDK callback must not break order monitoring.
+                    order_object=contract_object=None
             row.update({
                 "id": str(int(order_id)),
                 "ref": incoming_ref,
@@ -744,11 +759,30 @@ class Session:
                 "type": getattr(order, "orderType", "") or "",
                 "price": str(getattr(order, "lmtPrice", "") or "") if getattr(order, "orderType", "") == "LMT" else "",
                 "status": getattr(state, "status", "") or row.get("status", ""),
+                "client_id": getattr(order,"clientId",None) if type(getattr(order,"clientId",None)) is int else None,
+                "order_object":order_object,
+                "contract_object":contract_object,
                 "session": broker_order_session(contract,order),
+                # Retain only the broker's own route/permission flags. An
+                # external order callback can omit primaryExchange entirely.
+                # Listing metadata may be enriched for display independently.
+                "_session_contract": {
+                    "secType":getattr(contract,"secType",None),
+                    "currency":getattr(contract,"currency",None),
+                    "primaryExchange":getattr(contract,"primaryExchange",None),
+                    "exchange":getattr(contract,"exchange",None),
+                },
+                "_session_order": {
+                    "outsideRth":getattr(order,"outsideRth",None),
+                    "includeEarly":getattr(order,"includeEarly",False),
+                    "includeOvernight":getattr(order,"includeOvernight",False),
+                    "orderRef":incoming_ref,
+                },
                 "tif": getattr(order,"tif",None) if getattr(order,"tif",None) in {"DAY","GTC","GTD","IOC","FOK","OPG","AUC","DTC"} else None,
             })
             if self.order_window_pending:
                 row["observed_generation"]=self.order_window_generation
+                row["_session_generation"]=self.order_window_generation
             # Completed orders can include filledQuantity while status-only
             # callbacks arrive separately. Missing quantity remains unknown;
             # reserve as zero filled for pre-trade cash checks, but never
@@ -860,7 +894,11 @@ class Session:
         with self.mutex:
             request = self.contract_requests.get(req_id)
             if request is not None:
-                request["rows"].append(getattr(details, "contract", details))
+                max_rows=request.get("max_rows")
+                if max_rows is not None and len(request["rows"])>=max_rows:
+                    request["overflow"]=True
+                else:
+                    request["rows"].append(getattr(details, "contract", details))
 
     def contractDetailsEnd(self, req_id):
         with self.mutex:
@@ -1774,7 +1812,97 @@ class TWSReader:
 
     _TERMINAL_ORDER_STATES = {"Filled", "Cancelled", "Canceled", "Inactive", "ApiCancelled"}
 
-    def orders(self, force=False):
+    def _order_listing(self, session, conid, symbol, budget):
+        """Read-only exact conId reference lookup, never a market-data request.
+
+        Session-scoped cache; an expired or ambiguous contract is never used.
+        Limit the aggregate broker delay and number of requests per order window.
+        """
+        now=self.clock()
+        key=(conid,symbol)
+        cached=session.order_listing_cache.get(key)
+        if cached is not None:
+            stamp,primary=cached
+            ttl=ORDER_LISTING_CACHE_TTL if primary else ORDER_LISTING_FAILURE_TTL
+            if 0<=now-stamp<ttl:return primary
+            session.order_listing_cache.pop(key,None)
+        remaining=budget["deadline"]-time.monotonic()
+        if budget["lookups"]>=ORDER_LISTING_MAX_LOOKUPS or remaining<=0:return None
+        if session is not self.session or self.history_identity()!=self.account:return None
+        if not callable(getattr(session.client,"reqContractDetails",None)):return None
+        budget["lookups"]+=1
+        contract=self._sdk_object("ibapi.contract","Contract")
+        contract.conId=int(conid)
+        contract.symbol=symbol
+        contract.secType,contract.currency,contract.exchange="STK","USD","SMART"
+        with session.mutex:
+            req_id=session.quote_sequence;session.quote_sequence+=1
+            request={"event":threading.Event(),"rows":[],"error":None,"max_rows":2,"overflow":False}
+            session.contract_requests[req_id]=request
+        primary=None
+        try:
+            session.client.reqContractDetails(req_id,contract)
+            remaining=budget["deadline"]-time.monotonic()
+            if remaining>0:
+                self._wait_event(request["event"],timeout=remaining)
+                with session.mutex:
+                    rows=list(request["rows"])
+                    complete=not request["error"] and not request["overflow"]
+                if complete and rows and session is self.session and self.history_identity()==self.account:
+                    # Even exact-ID requests must receive exact, internally
+                    # consistent contract identity and verified US listing.
+                    listings=set()
+                    for row in rows:
+                        if (type(getattr(row,"conId",None)) is not int
+                                or str(row.conId)!=conid or getattr(row,"secType",None)!="STK"
+                                or getattr(row,"currency",None)!="USD"
+                                or symbol not in (getattr(row,"symbol",None),getattr(row,"localSymbol",None))
+                                or getattr(row,"primaryExchange",None) not in US_ORDER_LISTINGS):
+                            listings.clear()
+                            break
+                        listings.add(row.primaryExchange)
+                    if len(listings)==1:primary=next(iter(listings))
+        except Exception:
+            # Metadata enrichment must not block order reconciliation/display.
+            # No account or instrument payload is logged.
+            event("manual_preview_check",stage="order_listing",outcome="unavailable")
+        finally:
+            with session.mutex:session.contract_requests.pop(req_id,None)
+        if session is self.session and self.history_identity()==self.account:
+            cache=session.order_listing_cache
+            if len(cache)>=128 and key not in cache:cache.pop(next(iter(cache)))
+            cache[key]=(self.clock(),primary)
+            return primary
+        return None
+
+    def _display_order_session(self, row, session, budget):
+        if row.get("session") is not None:return row["session"]
+        from types import SimpleNamespace
+        evidence=row.get("_session_contract") or {}
+        flags=row.get("_session_order") or {}
+        if not evidence or not flags:return None
+        # Enrich only active/current external SMART or unspecified-route
+        # stock callbacks. The lookup cannot change order route or flags.
+        if (evidence.get("secType")!="STK" or evidence.get("currency")!="USD"
+                or evidence.get("primaryExchange") not in (None,"")
+                or evidence.get("exchange") not in (None,"","SMART",*US_ORDER_LISTINGS)
+                or type(flags.get("outsideRth")) is not bool
+                or type(flags.get("includeEarly")) is not bool
+                or type(flags.get("includeOvernight")) is not bool):
+            return None
+        if (flags["includeEarly"] or flags["includeOvernight"]) and (
+                not flags["outsideRth"] or evidence.get("exchange")!="SMART"):
+            # Never manufacture the SMART route required by an all-day
+            # order from a metadata request's requested/callback exchange.
+            return None
+        conid,symbol=row.get("conid",""),row.get("symbol","")
+        if not re.fullmatch(r"[1-9][0-9]{0,14}",conid) or not re.fullmatch(r"[A-Z][A-Z0-9.-]{0,14}",symbol):
+            return None
+        primary=self._order_listing(session,conid,symbol,budget)
+        if primary is None:return None
+        return broker_order_session(SimpleNamespace(**{**evidence,"primaryExchange":primary}),SimpleNamespace(**flags))
+
+    def orders(self, force=False, *, enrich_session=False):
         with self.lock:
             self._require_order_access()
             cached_at, cached = self._orders_cache
@@ -1807,6 +1935,7 @@ class TWSReader:
             output = []
             with session.mutex:
                 rows = [dict(row) for row in session.order_state.values()]
+            listing_budget={"deadline":time.monotonic()+ORDER_LISTING_TIME_BUDGET,"lookups":0}
             for row in rows:
                 if force and not row.get("account") and row.get("status") not in self._TERMINAL_ORDER_STATES and row.get("status"):
                     raise Rejected("Broker order account identity is unknown")
@@ -1816,16 +1945,33 @@ class TWSReader:
                     continue
                 if not row.get("id", "").isdigit() or not row.get("status"):
                     continue
+                observed=row.get("observed_generation")==generation and not row.get("identity_conflict")
+                active=row["status"] not in self._TERMINAL_ORDER_STATES
+                display_session=row.get("session")
+                if enrich_session and active:
+                    # A status-only callback can prove an order still exists
+                    # but cannot prove that its previous route flags are fresh.
+                    if not observed or row.get("_session_generation")!=generation:
+                        display_session=None
+                    elif display_session is None and row.get("account")==self.account:
+                        try:
+                            display_session=self._display_order_session(row,session,listing_budget)
+                        except Exception as exc:
+                            event("sdk_error",stage="order_listing",error_type=type(exc).__name__)
                 output.append({
                     "id": row["id"], "status": row["status"],"perm_id":row.get("perm_id"),
-                    "active": row["status"] not in self._TERMINAL_ORDER_STATES,
+                    "active": active,
                     "symbol": row.get("symbol", ""), "side": row.get("side", ""),
                     "quantity": row.get("quantity", ""), "filled": row.get("filled", "0"),
                     "filled_verified":row.get("filled_verified",False),
-                    "observed": row.get("observed_generation")==generation and not row.get("identity_conflict"),
+                    "observed": observed,
                     "price": row.get("price", ""), "ref": row.get("ref", ""),
                     "type": row.get("type", ""), "currency": row.get("currency", ""),
-                    "session": row.get("session"), "tif": row.get("tif"),
+                    "session": display_session, "tif": row.get("tif"),
+                    "modifiable": bool(observed and row.get("_session_generation")==generation
+                        and row.get("client_id")==getattr(session.client,"clientId",None)==73
+                        and row.get("order_object") is not None and row.get("contract_object") is not None
+                        and row.get("account")==self.account),
                     "conid": row.get("conid", ""),
                 })
             if self.history_identity()==self.account and session is self.session:
@@ -1931,7 +2077,7 @@ class TWSReader:
         with self.lock:
             identity=self.history_identity()
             if not identity:raise Rejected("Verify the IBKR account first")
-            rows=self.orders(force=True)
+            rows=self.orders(force=True,enrich_session=True)
             if self.history_identity()!=identity:raise Rejected("Broker order account identity changed")
             return {"authenticated":True,"timestamp":str(self.clock()),"orders":rows}
 
@@ -2322,6 +2468,53 @@ class TWSReader:
                     break
                 time.sleep(.05)
             raise Rejected("Broker acknowledgement uncertain")
+
+    def manual_amend(self,original,order,info):
+        from .manual_trade import same_edit_order,normalize
+        with self.lock:
+            self._require_manual()
+            if normalize(order)!=order or any(order.get(k)!=original.get(k) for k in ("symbol","side","type","session","tif")):
+                raise Rejected("Edit may change only price and quantity")
+            self._validate_manual_contract(info)
+            if str(info["conid"])!=str(original.get("conid")):
+                raise Rejected("Original order contract changed")
+            rows=[r for r in self.orders(force=True) if same_edit_order(r,original)]
+            if len(rows)!=1:raise Rejected("Original order changed; refresh and preview again")
+            session=self.session;oid=int(original["id"])
+            with session.mutex:
+                key=session._order_key(oid,verified_perm_id(original["perm_id"]))
+                cached=session.order_state.get(key)
+                if not cached or cached.get("ref")!=original["ref"]:
+                    raise Rejected("Broker order ownership unverified")
+                ticket=copy.deepcopy(cached.get("order_object"))
+                contract=copy.deepcopy(cached.get("contract_object"))
+                if (ticket is None or contract is None or getattr(ticket,"clientId",None)!=73
+                        or getattr(ticket,"account",None)!=self.account
+                        or getattr(ticket,"orderRef",None)!=original["ref"]
+                        or getattr(ticket,"whatIf",None) is not False
+                        or getattr(ticket,"orderType",None)!="LMT"
+                        or str(getattr(contract,"conId",None))!=str(info["conid"])
+                        or number(getattr(ticket,"totalQuantity",None))!=number(original["quantity"])
+                        or number(getattr(ticket,"lmtPrice",None))!=number(original["price"])):
+                    raise Rejected("Original broker ticket is unverified")
+                ticket.totalQuantity=order["quantity"]
+                ticket.lmtPrice=float(positive(order["price"]))
+                ticket.transmit=True
+            self._orders_cache=(0.0,None)
+            session.client.placeOrder(oid,contract,ticket)
+            until=time.monotonic()+10
+            while time.monotonic()<until:
+                with session.mutex:
+                    row=dict(session.order_state.get(key,{}))
+                if (row.get("ref")==original["ref"] and row.get("perm_id")==original["perm_id"]
+                        and row.get("status") in {"Submitted","PreSubmitted","Filled"}):
+                    try:
+                        if number(row["quantity"])==number(order["quantity"]) and number(row["price"])==number(order["price"]):
+                            return {"order_id":original["id"],"status":"Edit acknowledged by broker"}
+                    except (Rejected,KeyError):pass
+                if row.get("status") in self._TERMINAL_ORDER_STATES or not session.connected():break
+                time.sleep(.05)
+            raise Rejected("Broker edit acknowledgement uncertain")
 
     def manual_cancel(self,order_id,reference,perm_id=None):
         with self.lock:

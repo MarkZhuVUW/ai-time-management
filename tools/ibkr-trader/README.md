@@ -103,6 +103,10 @@ remain subject to IBKR eligibility and permission. Commission is the broker
 estimate, not an invented fixed amount; the cash reserve is displayed
 separately. Unknown order acknowledgements are durably fenced rather than
 replayed. Orders and cancellations require the owner to click and confirm.
+An unfilled RadTrader limit order may be edited in place after a fresh
+preview and owner confirmation; unknown edit acknowledgements remain fenced.
+External orders are displayed but not automatically bound to this API client.
+Session eligibility uses broker contract metadata and original routing flags.
 The deployment gate requires actual isolated Paper acceptance for the
 exact revision, distinct from synthetic submit/cancel regression tests.
 

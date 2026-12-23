@@ -295,7 +295,7 @@ let actionNotice=null;
 function notify(message){
   actionNotice=null;
   const open=document.querySelector('dialog[open]');
-  if(open&&message){let status=open.querySelector('[data-dialog-status]');if(!status){status=node('p','','footnote');status.dataset.dialogStatus='';status.setAttribute('role','alert');open.append(status);}status.textContent=message;}
+  if(open){let status=open.querySelector('[data-dialog-status]');if(message){if(!status){status=node('p','','footnote');status.dataset.dialogStatus='';status.setAttribute('role','alert');open.append(status);}status.textContent=message;}else if(status)status.remove();}
   const el=$('notice');if(el.textContent===message&&el.hidden===!message)return;el.textContent=message;el.hidden=!message;if(message)reveal(el);}
 // Dashboard polls must not erase the outcome of an explicit user action.
 function notifyActionError(error){notify(error.message);actionNotice=error.message;}
@@ -336,7 +336,7 @@ function clearPrivate(){
 }
 async function api(url,body,timeout=30000){
   const strategyWrite=typeof url==='string'&&(/^\/api\/strategy-control$/.test(url)||/^\/api\/strategies(?:\/[A-Za-z0-9_-]+(?:\/(?:archive|capital-events|lifecycle|orders|fills|audit))?)?$/.test(url));
-  const manualWrite=manualTradingAvailable&&['/api/manual-order/contract','/api/manual-order/preview','/api/manual-order/submit','/api/manual-order/cancel'].includes(url);
+  const manualWrite=manualTradingAvailable&&['/api/manual-order/contract','/api/manual-order/preview','/api/manual-order/submit','/api/manual-order/amend-preview','/api/manual-order/amend','/api/manual-order/cancel'].includes(url);
   if(body!==undefined&&!strategyWrite&&!manualWrite&&!['/api/start','/api/login','/api/owner/unlock','/api/logout','/api/disconnect','/api/gateway-login','/api/gateway-login/reset','/api/history/sync'].includes(url))throw new Error('此版本仅供查看');
   const session=csrf,read=body===undefined;
   if(read&&pageLeaving)throw new Error('页面已离开');
@@ -568,7 +568,7 @@ async function refresh(withHistory=true){
           // Reload at a safe read-only boundary, never replay a login or a write.
           pageLeaving=true;cancelReads();location.reload();return;
         }
-        resetRecovery();renderAccount(data);if(actionNotice===null)notify('');
+        resetRecovery();renderAccount(data);if(actionNotice===null)notify('');else{const previous=actionNotice;notify(previous);actionNotice=previous;}
       }
     }catch(error){if(current())dashboardUnavailable(error);}
     if(!current()||recoveryStopped)return;
@@ -1382,12 +1382,12 @@ function selectPage(page){
   }
 }
 // Manual order interaction is user-initiated only. No timer submits orders.
-let manualPreview=null,manualTradeBusy=false,manualEpoch=0,manualListEpoch=0,manualOrdersLoading=false;
+let manualPreview=null,manualTradeBusy=false,manualEpoch=0,manualListEpoch=0,manualOrdersLoading=false,manualSelectedOrder=null,manualEditOrder=null;
 function invalidateManualPreview(){
   manualEpoch++;manualPreview=null;$('trade-submit').disabled=true;$('trade-preview-panel').hidden=true;
 }
 function clearManualTrade(){
-  manualListEpoch++;closeManualTicket();$('trade-message').textContent='';$('trade-order-notice').textContent='';$('trade-detail-values').replaceChildren();$('trade-order-detail').hidden=true;$('trade-form').hidden=false;$('trade-dialog-mode').textContent='';
+  manualListEpoch++;manualSelectedOrder=manualEditOrder=null;closeManualTicket();$('trade-message').textContent='';$('trade-order-notice').textContent='';$('trade-detail-values').replaceChildren();$('trade-order-detail').hidden=true;$('trade-form').hidden=false;$('trade-dialog-mode').textContent='';
   $('trade-orders-list').textContent='No orders loaded';$('trade-monitor').textContent='Order status not verified';
   $('trade-form').reset();updateTradeInputs();
 }
@@ -1398,6 +1398,9 @@ function closeManualTicket(){
 function openManualTicket(row=null){
   if(manualTradeBusy||!manualTradingAvailable||!csrf)return;
   invalidateManualPreview();
+  manualSelectedOrder=row;manualEditOrder=null;
+  for(const id of ['trade-symbol','trade-side','trade-type','trade-session','trade-tif'])$(id).disabled=false;
+  $('trade-preview').textContent='Preview (no order)';
   $('trade-dialog-title').textContent=row?'Order details':'New order';
   $('trade-dialog-mode').textContent=account?.authenticated?(account.paper?'PAPER · simulated':'LIVE · real money'):'Verify IBKR account';
   $('trade-message').textContent='';
@@ -1408,12 +1411,41 @@ function openManualTicket(row=null){
     const price=row.type==='MKT'?'Market':row.price?[row.currency,row.price].filter(Boolean).join(' '):'—';
     for(const [key,value] of [['Ticker',row.symbol],['Side',row.side],['Shares',row.quantity],['Filled',row.filled_verified!==true?'Unverified':row.filled],['Order type',row.type],['Price',price],['Session',display.session],['Duration',row.tif==='GTC'?'Good Till Cancelled':row.tif==='DAY'?'Day':row.tif],['Market window',display.market],['Broker status',display.status]])
       details.append(node('dt',key),node('dd',String(value??'—')));
+    $('trade-edit').hidden=row.editable!==true;
+    $('trade-detail-cancel').hidden=row.cancellable!==true;
+    $('trade-detail-note').textContent=row.editable?'Edit quantity or limit price; changes require a fresh preview and confirmation.':
+      row.cancellable?'This order can be cancelled but is not currently editable.':
+      row.session_eligibility==='ended'?'This order is closed.':'Edit/cancel unavailable for this order. Manage it in the originating IBKR client.';
   }else{
     $('trade-form').reset();updateTradeInputs();
   }
   if(!$('trade-dialog').open)$('trade-dialog').showModal();
 }
 $('trade-new').addEventListener('click',()=>openManualTicket());
+$('trade-edit').addEventListener('click',event=>{
+  const row=manualSelectedOrder;if(!event.isTrusted||!row?.editable||manualTradeBusy)return;
+  manualEditOrder=row;invalidateManualPreview();
+  $('trade-dialog-title').textContent='Edit order';$('trade-order-detail').hidden=true;$('trade-form').hidden=false;
+  $('trade-symbol').value=row.symbol;$('trade-side').value=row.side;$('trade-quantity').value=row.quantity;
+  $('trade-type').value=row.type;$('trade-price').value=row.price;$('trade-session').value=row.session;$('trade-tif').value=row.tif;
+  updateTradeInputs();for(const id of ['trade-symbol','trade-side','trade-type','trade-session','trade-tif'])$(id).disabled=true;
+  $('trade-preview').textContent='Preview changes';$('trade-dialog-title').setAttribute('tabindex','-1');$('trade-dialog-title').focus({preventScroll:true});
+});
+$('trade-detail-cancel').addEventListener('click',event=>{
+  if(event.isTrusted&&manualSelectedOrder?.cancellable)void cancelManualOrder(manualSelectedOrder,Boolean(account?.paper));
+});
+async function cancelManualOrder(row,paper){
+  if(!confirm('Cancel '+(paper?'Paper':'Live')+' order '+row.symbol+'?'))return;
+  const requestSession=csrf,requestEpoch=manualListEpoch;
+  await action(async()=>{try{
+    const result=await api('/api/manual-order/cancel',{order_id:row.id,confirmation:paper?'CANCEL PAPER ORDER':'CANCEL LIVE ORDER'},60000);
+    if(requestSession===csrf&&requestEpoch===manualListEpoch){
+      $('trade-order-notice').textContent=result.status;
+      if($('trade-dialog').open)closeManualTicket();await loadManualOrders();
+    }
+  }catch(error){if(requestSession===csrf&&requestEpoch===manualListEpoch){$('trade-order-notice').textContent=error.message;$('trade-message').textContent=error.message;}}});
+}
+
 $('trade-close').addEventListener('click',()=>closeManualTicket());
 $('trade-dialog').addEventListener('cancel',()=>invalidateManualPreview());
 $('trade-dialog').addEventListener('close',()=>invalidateManualPreview());
@@ -1450,7 +1482,7 @@ function renderManualPreview(data){
   if(data.paper&&(data.settled_cash_source==='paper_cash_balance'||data.fee_cash_source==='paper_cash_balance'))$('trade-preview-blockers').textContent+=' · Paper simulator: IBKR did not provide settlement fields; uses its verified native cash only. Live requires actual settled cash.';
   if(data.price_source==='delayed')$('trade-preview-blockers').textContent+=' · Delayed broker quote: actual market fill price can differ.';
   $('trade-submit').disabled=!data.allowed||data.would_use_leverage!==false||!data.token;
-  $('trade-submit').textContent='Submit '+(data.paper?'Paper':'Live')+' order';
+  $('trade-submit').textContent=(data.amend?'Confirm changes · ':'Submit ')+(data.paper?'Paper':'Live')+(data.amend?'':' order');
 }
 async function loadManualOrders(){
   if(!manualTradingAvailable||!csrf||manualOrdersLoading)return;
@@ -1463,7 +1495,7 @@ async function loadManualOrders(){
     if(session!==csrf||epoch!==manualListEpoch||(account&&typeof data.paper==='boolean'&&Boolean(account.paper)!==data.paper))return;
     const list=$('trade-orders-list');list.replaceChildren();
     const monitor=data.monitor;
-    const labels={not_observed:'Order not yet observed by IBKR; do not resubmit',duplicate_reference:'Duplicate broker references; check IBKR',identity_mismatch:'Order identity mismatch; check IBKR',quantity_mismatch:'Order quantity mismatch; check IBKR',fill_mismatch:'Fill count mismatch; check IBKR',status_unconfirmed:'Order acknowledgement not confirmed',cancel_pending:'Cancellation awaiting broker confirmation',terminal_fill_unverified:'Order closed; final fill count unavailable',terminal_conflict:'Terminal order status conflict; check IBKR',fill_unverified:'Fill count not verified',monitor_limit:'Too many unresolved orders; check IBKR',broker_unavailable:'IBKR order status unavailable; do not repeat ambiguous actions'};
+    const labels={not_observed:'Order not yet observed by IBKR; do not resubmit',duplicate_reference:'Duplicate broker references; check IBKR',identity_mismatch:'Order identity mismatch; check IBKR',quantity_mismatch:'Order quantity mismatch; check IBKR',fill_mismatch:'Fill count mismatch; check IBKR',status_unconfirmed:'Order acknowledgement not confirmed',cancel_pending:'Cancellation awaiting broker confirmation',amend_pending:'Edit awaiting broker confirmation',amend_mismatch:'Order edit differs from expected; check IBKR',terminal_fill_unverified:'Order closed; final fill count unavailable',terminal_conflict:'Terminal order status conflict; check IBKR',fill_unverified:'Fill count not verified',monitor_limit:'Too many unresolved orders; check IBKR',broker_unavailable:'IBKR order status unavailable; do not repeat ambiguous actions'};
     const status=monitor?.state==='verified'?'Order status checked':monitor?.state==='attention'?'Attention required': 'Order status unavailable';
     const stamp=monitor?.checked_at?new Date(Number(monitor.checked_at)*1000).toLocaleTimeString():'';
     $('trade-monitor').textContent=[status,stamp,...(monitor?.alerts||[]).map(a=>(labels[a.code]||'Check IBKR order status')+' ('+a.count+')')].filter(Boolean).join(' · ');
@@ -1482,9 +1514,7 @@ async function loadManualOrders(){
       if(row.cancellable){
         const cancel=node('button','Cancel','secondary');cancel.type='button';
         cancel.addEventListener('click',event=>{
-          if(!event.isTrusted||!confirm('Cancel '+(data.paper?'Paper':'Live')+' order '+row.symbol+'?'))return;
-          const requestSession=csrf,requestEpoch=manualListEpoch;
-          action(async()=>{try{const result=await api('/api/manual-order/cancel',{order_id:row.id,confirmation:data.paper?'CANCEL PAPER ORDER':'CANCEL LIVE ORDER'},60000);if(requestSession===csrf&&requestEpoch===manualListEpoch){$('trade-order-notice').textContent=result.status;await loadManualOrders();}}catch(error){if(requestSession===csrf&&requestEpoch===manualListEpoch)$('trade-order-notice').textContent=error.message;}});
+          if(event.isTrusted)void cancelManualOrder(row,data.paper);
         });el.append(cancel);
       }
       list.append(el);
@@ -1499,7 +1529,8 @@ $('trade-form').addEventListener('submit',event=>{
     manualTradeBusy=true;invalidateManualPreview();const epoch=manualEpoch, session=csrf;
     $('trade-preview').disabled=true;$('trade-message').textContent='Requesting IBKR preview…';
     try{
-      const result=await api('/api/manual-order/preview',manualTicket(),60000);
+      const result=manualEditOrder?await api('/api/manual-order/amend-preview',{order_id:manualEditOrder.id,quantity:$('trade-quantity').value,price:$('trade-price').value},60000):
+        await api('/api/manual-order/preview',manualTicket(),60000);
       if(epoch!==manualEpoch||session!==csrf)return;
       manualPreview=result;renderManualPreview(result);$('trade-message').textContent='';
     }catch(error){if(epoch===manualEpoch)$('trade-message').textContent=error.message;}
@@ -1511,11 +1542,12 @@ $('trade-submit').addEventListener('click',event=>{
   const preview=manualPreview;
   const order=preview.order;
   const desc=order.side+' '+order.quantity+' '+order.symbol+' '+(order.type==='LMT'?'limit USD '+order.price:'at market')+' · '+order.session;
-  if(!confirm((preview.paper?'PAPER SIMULATION':'LIVE — REAL MONEY')+'\n'+desc+'\n'+(preview.fee_source==='broker_upper_bound'?'Commission upper bound ':'Estimated commission ')+preview.fee_currency+' '+preview.estimated_fee+'\nSubmit this order?'))return;
+  if(!confirm((preview.paper?'PAPER SIMULATION':'LIVE — REAL MONEY')+'\n'+desc+'\n'+(preview.fee_source==='broker_upper_bound'?'Commission upper bound ':'Estimated commission ')+preview.fee_currency+' '+preview.estimated_fee+(preview.amend?'\nModify this existing order? Original may fill before the edit is confirmed.':'\nSubmit this order?')))return;
   action(async()=>{
     manualTradeBusy=true;const token=preview.token,requestSession=csrf,requestEpoch=manualListEpoch;invalidateManualPreview();$('trade-message').textContent='Submitting once…';
     try{
-      const result=await api('/api/manual-order/submit',{token,confirmation:preview.paper?'SUBMIT PAPER ORDER':'SUBMIT LIVE ORDER'},60000);
+      const result=preview.amend?await api('/api/manual-order/amend',{token,confirmation:preview.paper?'AMEND PAPER ORDER':'AMEND LIVE ORDER'},60000):
+        await api('/api/manual-order/submit',{token,confirmation:preview.paper?'SUBMIT PAPER ORDER':'SUBMIT LIVE ORDER'},60000);
       if(requestSession!==csrf||requestEpoch!==manualListEpoch)return;
       $('trade-message').textContent='Broker status: '+result.status;$('trade-order-notice').textContent='Broker status: '+result.status;closeManualTicket();await loadManualOrders();
     }catch(error){if(requestSession===csrf&&requestEpoch===manualListEpoch){$('trade-message').textContent=error.message;$('trade-order-notice').textContent=error.message;}}

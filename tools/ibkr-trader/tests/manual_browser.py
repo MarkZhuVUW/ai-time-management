@@ -32,12 +32,18 @@ class PaperFixture(FakeBroker):
         return {"commission":"1","maximum":"2","currency":"USD","margin_impact":"20","margin_currency":"NZD"}
     def manual_quote(self,contract):return self.quote(contract["conid"])
     def manual_snapshot(self):return {**self.snapshot(),"gross_nzd":"2000","cash_account":False}
+    def manual_orders_snapshot(self):return self.snapshot()
     def manual_submit(self,order,contract,ref):
         self.submit_calls+=1
         self.rows=[{"id":"123","ref":ref,"symbol":order["symbol"],"side":order["side"],"quantity":str(order["quantity"]),
-                    "filled":"0","type":order["type"],"currency":"USD","conid":contract["conid"],"price":order["price"],"status":"Submitted","active":True,"session":order["session"],"tif":order["tif"],"observed":True,"filled_verified":True}]
-        return {"order_id":"123","status":"Submitted"}
-    def manual_cancel(self,oid,ref):
+                    "filled":"0","type":order["type"],"currency":"USD","conid":contract["conid"],"price":order["price"],"status":"Submitted","active":True,"session":order["session"],"tif":order["tif"],"observed":True,"filled_verified":True,"modifiable":True,"perm_id":"456"}]
+        return {"order_id":"123","status":"Submitted","perm_id":"456"}
+    def manual_amend(self,original,order,contract):
+        assert self.rows[0]["id"]==original["id"] and self.rows[0]["ref"]==original["ref"]
+        self.rows[0].update(quantity=str(order["quantity"]),price=order["price"])
+        self.amend_calls=getattr(self,"amend_calls",0)+1
+        return {"order_id":"123","status":"Edit acknowledged by broker"}
+    def manual_cancel(self,oid,ref,perm_id=None):
         assert self.rows[0]["id"]==oid and self.rows[0]["ref"]==ref
         self.rows[0].update(active=False,status="Cancelled")
         return {"status":"Cancel requested; broker confirmation pending"}
@@ -88,6 +94,8 @@ def run():
                         "trade-history-symbol","trade-history-side","trade-history-currency",
                         "trade-history-sort","trade-history-from","trade-history-to")]
                     assert grid and all(box is not None for box in boxes)
+                    font_sizes=page.locator(".trade-history-controls input, .trade-history-controls select").evaluate_all("(els)=>els.map(e=>parseFloat(getComputedStyle(e).fontSize))")
+                    assert all(size>=16 for size in font_sizes)
                     for a in boxes:
                         assert a["x"]>=grid["x"]-1 and a["x"]+a["width"]<=grid["x"]+grid["width"]+1
                     for i,a in enumerate(boxes):
@@ -122,6 +130,8 @@ def run():
                     box=page.locator("#trade-dialog").bounding_box()
                     assert box and box["x"]>=0 and box["x"]+box["width"]<=width+1
                     assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+                    sizes=page.locator("#trade-form input, #trade-form select").evaluate_all("(els)=>els.map(e=>parseFloat(getComputedStyle(e).fontSize))")
+                    assert all(size>=16 for size in sizes), "Mobile Safari input zoom protection"
                 page.set_viewport_size({"width":402,"height":874})
                 page.locator("#trade-symbol").fill("TEST")
                 page.locator("#trade-price").fill("9999")
@@ -166,15 +176,32 @@ def run():
                 expect(page.locator("#trade-detail-values")).to_contain_text("24-hour")
                 expect(page.locator("#trade-form")).not_to_be_visible()
                 expect(page.locator("#trade-submit")).to_be_disabled()
-                page.locator("#trade-close").click()
+                expect(page.locator("#trade-edit")).to_be_visible()
+                expect(page.locator("#trade-detail-cancel")).to_be_visible()
+                page.locator("#trade-edit").click()
+                expect(page.locator("#trade-symbol")).to_be_disabled()
+                expect(page.locator("#trade-side")).to_be_disabled()
+                expect(page.locator("#trade-session")).to_be_disabled()
+                page.locator("#trade-quantity").fill("2")
+                page.locator("#trade-price").fill("19")
+                page.locator("#trade-preview").click()
+                expect(page.locator("#trade-submit")).to_be_enabled()
+                assert broker.submit_calls==1 and not getattr(broker,"amend_calls",0)
+                page.once("dialog",lambda dialog:dialog.accept())
+                page.locator("#trade-submit").click()
+                expect(page.locator("#trade-order-notice")).to_contain_text("Edit acknowledged")
                 expect(page.locator("#trade-dialog")).not_to_be_visible()
+                expect(page.locator("#trade-orders-list")).to_contain_text("BUY 2")
+                assert broker.submit_calls==1 and broker.amend_calls==1
                 page.locator("#trade-new").click()
                 expect(page.locator("#trade-symbol")).to_have_value("")
                 expect(page.locator("#trade-submit")).to_be_disabled()
                 page.locator("#trade-close").click()
                 assert broker.submit_calls==1
+                page.locator(".manual-order-info").click()
+                expect(page.locator("#trade-detail-cancel")).to_be_visible()
                 page.once("dialog",lambda dialog:dialog.accept())
-                page.locator("#trade-orders-list").get_by_role("button",name="Cancel").click()
+                page.locator("#trade-detail-cancel").click()
                 expect(page.locator("#trade-orders-list")).to_contain_text("Cancelled")
                 assert broker.submit_calls==1
                 assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")

@@ -41,6 +41,30 @@ def _fresh(stamp, now):
         raise Rejected("Broker data expired; preview again")
 
 
+def editable_order(row):
+    """Only a broker-owned, freshly observed, entirely unfilled limit order."""
+    try:
+        return (row.get("modifiable") is True and row.get("observed") is True
+                and row.get("active") is True and row.get("status") in {"Submitted","PreSubmitted"}
+                and row.get("type")=="LMT" and row.get("session") in {"REGULAR","EXTENDED","ALL_DAY"}
+                and row.get("tif") in {"DAY","GTC"} and row.get("currency")=="USD"
+                and row.get("side") in {"BUY","SELL"} and verified_perm_id(row.get("perm_id")) is not None
+                and re.fullmatch(r"[1-9][0-9]{0,19}",str(row.get("id",""))) is not None
+                and re.fullmatch(r"rad-manual-[a-f0-9]{32}",str(row.get("ref",""))) is not None
+                and row.get("filled_verified") is True and number(row.get("filled"))==0
+                and positive(row.get("quantity"))==number(row["quantity"]).to_integral_value()
+                and positive(row.get("price"))>0)
+    except (Rejected,KeyError,TypeError):return False
+
+
+def same_edit_order(row, original):
+    try:
+        return (editable_order(row) and all(str(row.get(k))==str(original.get(k))
+                 for k in ("id","ref","perm_id","conid","symbol","currency","side","type","session","tif"))
+                and all(number(row.get(k))==number(original.get(k)) for k in ("quantity","price")))
+    except Rejected:return False
+
+
 def _cash(row):
     return min(number(row["balance"]), number(row["settled"]))
 
@@ -253,7 +277,12 @@ class ManualTrade:
                 snapshot=lookup() if callable(lookup) else self.broker.manual_snapshot()
                 summary=self._reconcile(snapshot)
                 pending={record["ref"] for record in self.journal.data["requests"].values() if record.get("cancel_pending") and record.get("ref")}
-                orders=[{**row,"cancel_pending":row.get("ref") in pending} for row in snapshot["orders"]]
+                edit_pending={record["ref"] for record in self.journal.data["requests"].values() if record.get("amend_pending") and record.get("ref")}
+                refs={record.get("ref") for record in self.journal.data["requests"].values() if not record.get("terminal")}
+                orders=[{**row,"cancel_pending":row.get("ref") in pending,
+                         "amend_pending":row.get("ref") in edit_pending,
+                         "editable":editable_order(row) and row.get("ref") in refs and row.get("ref") not in pending|edit_pending}
+                        for row in snapshot["orders"]]
                 return {"orders":orders,"monitor":summary,"paper":self.broker.paper}
             except Exception:
                 self._record_monitor_state("unavailable")
@@ -279,7 +308,7 @@ class ManualTrade:
                 self._record_monitor_state("unavailable")
         finally:self.lock.release()
 
-    def _checks(self, order):
+    def _checks(self, order, original=None):
         stage = "contract"
         try:
             contract = self.broker.manual_contract(order["symbol"])
@@ -290,7 +319,13 @@ class ManualTrade:
             stage = "snapshot"
             snapshot = self.broker.manual_snapshot()
             stage = "risk"
-            result = assess(order, contract, snapshot, fee, quote, self.clock())
+            risk_snapshot=snapshot
+            if original is not None:
+                rows=[r for r in snapshot.get("open_orders",[]) if same_edit_order(r,original)]
+                if len(rows)!=1 or str(contract["conid"])!=str(original["conid"]):
+                    raise Rejected("Original order changed; refresh and preview again")
+                risk_snapshot={**snapshot,"open_orders":[r for r in snapshot["open_orders"] if r is not rows[0]]}
+            result = assess(order, contract, risk_snapshot, fee, quote, self.clock())
             # Defense in depth: a leveraged or indeterminate preview can
             # never mint a submit token, even if a risk result is inconsistent.
             if result.get("would_use_leverage") is not False:
@@ -330,6 +365,63 @@ class ManualTrade:
             return {**result, "order": order, "contract": contract, "token": token,
                     "paper": self.broker.paper}
 
+    def preview_amend(self, raw):
+        with self.lock:
+            if not isinstance(raw,dict) or set(raw)!={"order_id","quantity","price"}:
+                raise Rejected("Invalid edit fields")
+            snapshot=self.broker.manual_orders_snapshot()
+            self._reconcile(snapshot)
+            rows=[r for r in snapshot["orders"] if str(r.get("id"))==raw["order_id"] and editable_order(r)]
+            if len(rows)!=1:raise Rejected("This order is not editable in RadTrader")
+            original={k:rows[0][k] for k in ("id","ref","perm_id","conid","symbol","currency","side","type","session","tif","quantity","price")}
+            record=self.journal.data["requests"].get(original["ref"].removeprefix("rad-manual-"))
+            if not record or record.get("cancel_pending") or record.get("amend_pending") or record.get("terminal"):
+                raise Rejected("Order identity or previous action is not verified")
+            order=normalize({**{k:original[k] for k in ("symbol","side","type","session","tif")},
+                             "quantity":raw["quantity"],"price":raw["price"]})
+            if number(order["quantity"])==number(original["quantity"]) and number(order["price"])==number(original["price"]):
+                raise Rejected("Change quantity or limit price")
+            result,contract=self._checks(order,original)
+            self.previews={k:v for k,v in self.previews.items() if v["expires"]>=self.clock()}
+            if len(self.previews)>=20:self.previews.pop(next(iter(self.previews)))
+            token=secrets.token_hex(16) if result["allowed"] else None
+            if token:self.previews[token]={"order":order,"contract":contract,"result":result,"amend":original,
+                                         "expires":self.clock()+30,"paper":self.broker.paper}
+            return {**result,"order":order,"token":token,"paper":self.broker.paper,"amend":True}
+
+    def amend(self,token,confirmation):
+        with self.lock:
+            if not isinstance(token,str) or not re.fullmatch(r"[0-9a-f]{32}",token):
+                raise Rejected("Invalid edit preview")
+            preview=self.previews.pop(token,None)
+            if not preview or "amend" not in preview or preview["expires"]<self.clock() or preview["paper"]!=self.broker.paper:
+                raise Rejected("Edit preview expired or account changed")
+            if confirmation!=("AMEND PAPER ORDER" if self.broker.paper else "AMEND LIVE ORDER"):
+                raise Rejected("Confirm the exact account mode")
+            original=preview["amend"];key=original["ref"].removeprefix("rad-manual-")
+            record=self.journal.data["requests"].get(key)
+            if not record or record.get("terminal") or record.get("amend_pending") or record.get("cancel_pending"):
+                raise Rejected("Current order or an earlier action is unresolved")
+            result,contract=self._checks(preview["order"],original)
+            if (not result["allowed"] or contract!=preview["contract"] or result["fee_currency"]!=preview["result"]["fee_currency"]
+                    or number(result["fee_reserve"])>number(preview["result"]["fee_reserve"]) or preview["expires"]<self.clock()):
+                raise Rejected("Broker or cash state changed; preview again")
+            # Persist before transport. The monitor must confirm the exact
+            # amended quantity and price; no automatic replays after ambiguity.
+            record=self.journal.data["requests"][key]
+            self.journal.put(key,{**record,"amend_pending":True,
+                "amend_quantity":str(preview["order"]["quantity"]),"amend_price":str(preview["order"]["price"]),
+                "amend_prior_price":str(original["price"]),"reconciled":False})
+            try:
+                response=self.broker.manual_amend(original,preview["order"],contract)
+                if not isinstance(response,dict) or response.get("order_id")!=original["id"]:
+                    raise Rejected("Unconfirmed edit")
+            except Exception:
+                event("manual_order_monitor",stage="amend",outcome="unknown")
+                raise Rejected("Edit result unknown. Check IBKR Orders; do not repeat.") from None
+            event("manual_order_monitor",stage="amend",outcome="acknowledged")
+            return {"status":response.get("status","Edit submitted; awaiting broker confirmation")}
+
     def cancel(self, order_id, confirmation):
         with self.lock:
             if confirmation != ("CANCEL PAPER ORDER" if self.broker.paper else "CANCEL LIVE ORDER"):
@@ -344,8 +436,8 @@ class ManualTrade:
             requests=self.journal.data["requests"]
             key=row["ref"].removeprefix("rad-manual-")
             record=requests.get(key,{"state":"accepted","ref":row["ref"],"time":self.clock(),"order_id":order_id,"status":row.get("status","Submitted")})
-            if record.get("cancel_pending"):
-                raise Rejected("Cancellation is already pending; check IBKR Orders")
+            if record.get("cancel_pending") or record.get("amend_pending"):
+                raise Rejected("An order action is already pending; check IBKR Orders")
             if record.get("perm_id") and verified_perm_id(row.get("perm_id"))!=record["perm_id"]:
                 raise Rejected("Broker order identity changed; check IBKR Orders")
             if record.get("order_id") and record["order_id"]!=order_id and not (
@@ -374,7 +466,7 @@ class ManualTrade:
                 previous = self.journal.data["requests"][token]
                 return {k:previous[k] for k in ("state","order_id","status") if k in previous}
             preview = self.previews.pop(token, None)
-            if not preview or preview["expires"] < self.clock() or preview["paper"] != self.broker.paper:
+            if not preview or "amend" in preview or preview["expires"] < self.clock() or preview["paper"] != self.broker.paper:
                 raise Rejected("Preview expired or account changed")
             if confirmation != ("SUBMIT PAPER ORDER" if preview["paper"] else "SUBMIT LIVE ORDER"):
                 raise Rejected("Confirm the exact order and account mode")
