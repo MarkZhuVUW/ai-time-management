@@ -33,6 +33,10 @@ class FakeJob:
     def status(self, account):
         return {"status": "configured", "account": account}
 
+    def capability(self,account):
+        self.calls.append(("capability",account))
+        return "margin" if account=="U123" else "unverified"
+
     def retry(self, account):
         self.calls.append(("retry", account))
 
@@ -79,6 +83,16 @@ class AccountFlexTests(unittest.TestCase):
         registry.disable(ACCOUNT)
         self.assertEqual(registry.jobs, {})
         self.assertEqual(registry.status(ACCOUNT), {"status": "not_configured"})
+
+    def test_margin_capability_registry_exact_live_account(self):
+        registry=self.registry()
+        registry.configure("U123","synthetic-token-1","123")
+        registry.configure("DU123","synthetic-token-2","123")
+        self.assertEqual(registry.margin_capability("U123"),"margin")
+        self.assertEqual(registry.margin_capability("U999"),"unverified")
+        self.assertEqual(registry.margin_capability("DU123"),"unverified")
+        registry.disable("U123")
+        self.assertEqual(registry.margin_capability("U123"),"unverified")
 
     def test_invalid_account_and_token_are_rejected(self):
         registry = self.registry()

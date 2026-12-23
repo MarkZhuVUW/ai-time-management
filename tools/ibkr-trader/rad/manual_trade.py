@@ -171,6 +171,9 @@ def assess(order, contract, snapshot, fee, quote, now):
     if price_source not in {"real_time","delayed","limit"}:raise Rejected("Broker quote source is not verified")
     notional=qty*price
     known_margin=snapshot.get("margin_account") is True and snapshot.get("cash_account") is not True
+    live_capability_hint=(snapshot.get("paper") is False and snapshot.get("cash_account") is not True and not known_margin)
+    capability_required=("Borrowing requires a verified margin account. Enable Account Information → Account Capabilities and Customer Type in your Activity Flex query, then sync."
+                         if live_capability_hint else "Borrowing requires a verified margin account")
     margin=_margin_matrix(fee)
     base={"currency":ccy,"fee_currency":fee_ccy,"estimated_price":str(price),"price_source":price_source,
           "notional":str(ceil_cent(notional)),"estimated_fee":str(_fee_reserve(fee,Decimal(0))[0]),
@@ -193,7 +196,9 @@ def assess(order, contract, snapshot, fee, quote, now):
         if not settled_verified(row) and not (known_margin and row.get("balance_source")=="broker_native_balance"):
             missing.append(currency)
     if missing:
-        return {**base,"allowed":False,"blockers":[f"IBKR has not provided verified {currency} cash evidence; refresh before submitting" for currency in missing]}
+        reasons=[f"IBKR has not provided verified {currency} cash evidence; refresh before submitting" for currency in missing]
+        if live_capability_hint:reasons.append(capability_required)
+        return {**base,"allowed":False,"blockers":reasons}
     # Margin uses verified trade-date balances; unknown settlement is not
     # substituted with zero. A cash/unknown account retains the strict policy.
     def eligible_cash(row):
@@ -291,7 +296,7 @@ def assess(order, contract, snapshot, fee, quote, now):
             if available<ceil_cent(debit):blockers.append("Insufficient settled cash; this order would use borrowed funds")
             if leverage is not None and leverage>1:blockers.append("Projected leverage exceeds 1.00×")
         if known_margin:blockers.append("IBKR margin, credit or maintenance cushion is unverified or insufficient")
-        else:blockers.append("Borrowing requires a verified margin account")
+        else:blockers.append(capability_required)
     if leverage is None:blockers.append("Projected leverage or FX is unverified")
     if order["side"]=="BUY" and order["type"]=="MKT":
         if snapshot.get("cash_account") is not True and not (known_margin and margin_verified and price_source=="real_time"):

@@ -9,7 +9,7 @@ from paper_credentialed_browser import main
 from rad.manual_trade import ManualTrade
 from rad.tws import Session, TWSReader, _preview_margin_details
 from rad.account_identity import paper_account_id
-from rad.risk import number, Rejected
+from rad.risk import number, positive, ceil_cent, Rejected
 
 ORIGINAL_PREVIEW = ManualTrade.preview
 ORIGINAL_OPEN_ORDER = Session.openOrder
@@ -90,7 +90,10 @@ def snapshot(self):
             with session.mutex:
                 types={str(v).strip().upper() for (tag,_),v in session.values.items() if tag=="TradingType-S"}
                 present=bool(types);conflict=len(types)>1
-    print(json.dumps({"paper_native_capability":category,"trading_type_present":present,"trading_type_conflict":conflict}),flush=True)
+    source=result.get("margin_capability_source")
+    if source not in {"native_account_type","paper_simulator_policy","unverified"}:source="unverified"
+    print(json.dumps({"paper_native_capability":category,"capability_source":source,
+                      "trading_type_present":present,"trading_type_conflict":conflict}),flush=True)
     return result
 
 
@@ -117,9 +120,20 @@ def preview(self, raw):
         raise RuntimeError("Diagnostic account is not Paper")
     summarize(result, "baseline_" + result["order"]["session"].lower())
     if raw["session"] == "REGULAR":
-        # Stable-price, lower-notional alternative; WhatIf is non-executing.
+        # Lower-notional alternative; WhatIf cannot execute. A fresh broker
+        # ask avoids stale-price warnings when the regular market is open.
+        # This uses the same free/non-regulatory quote path as the ticket;
+        # never enables market data subscriptions or pays for snapshots.
+        price="100";price_source="static_fallback"
         try:
-            small = ORIGINAL_PREVIEW(self, {**raw, "symbol": "SGOV", "price": "100"})
+            contract=self.broker.manual_contract("SGOV")
+            quote=self.broker.manual_quote(contract)
+            price=str(ceil_cent(positive(quote["ask"])))
+            price_source=enum(quote.get("quote_source"),{"real_time","delayed"})
+        except (Rejected,KeyError,TypeError,ValueError):pass
+        print(json.dumps({"paper_small_limit_price_source":price_source}),flush=True)
+        try:
+            small = ORIGINAL_PREVIEW(self, {**raw, "symbol": "SGOV", "price": price})
             summarize(small, "small_regular_limit")
         except Exception as exc:
             print(json.dumps({"paper_order_diagnostic": "small_regular_limit",

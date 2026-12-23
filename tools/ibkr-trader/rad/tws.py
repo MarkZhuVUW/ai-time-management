@@ -1328,6 +1328,7 @@ class TWSReader:
         self.paper_execution_enabled = paper_execution_enabled
         self.live_execution_enabled = live_execution_enabled
         self.manual_enabled = manual_enabled
+        self.margin_capability_provider = None
         self._manual_contracts = {}
         self.max_order = str(positive(max_order_nzd))
         self._strategy_contracts = {}
@@ -2220,7 +2221,33 @@ class TWSReader:
             # account capability. Missing or conflicting values remain unknown.
             types={str(v).strip().upper() for (tag,_),v in values.items() if tag=="TradingType-S"}
             margin_types={"MARGIN","REG T MARGIN","REG-T MARGIN","REGTMARGIN","PORTFOLIO MARGIN","PORTFOLIOMARGIN"}
-            native_margin=force_orders and len(types)==1 and next(iter(types)) in margin_types
+            native_capability=len(types)==1 and next(iter(types)) in margin_types
+            # Official IBKR FAQ: Paper/free-trial accounts are Margin and
+            # cannot be downgraded. This is evidence ONLY for the current
+            # authenticated Paper socket/account, not for a linked Live
+            # account. Explicit cash or conflicting type tags prevail.
+            # https://www.interactivebrokers.com/support/faq/articles/configure-account-type-31754181
+            paper_capability=(force_orders and self.paper is True and self.port==self.paper_port
+                              and self.login_paper is not False and paper_account_id(self.account)
+                              and self.history_identity()==self.account and len(types)<=1
+                              and not any("CASH" in value for value in types))
+            # Live fallback comes only from the account-bound current official
+            # Flex download, never from Paper's policy or archived/uploaded XML.
+            flex_category="unverified"
+            if (force_orders and not native_capability and not self.paper and self.port==self.live_port
+                    and self.login_paper is not True and isinstance(self.account,str)
+                    and re.fullmatch(r"U[0-9]+",self.account) is not None
+                    and self.history_identity()==self.account and len(types)<=1
+                    and not any("CASH" in value for value in types)
+                    and callable(self.margin_capability_provider)):
+                try:flex_category=self.margin_capability_provider(self.account)
+                except Exception:
+                    event("manual_preview_check",stage="live_margin_capability",outcome="unverified")
+            flex_margin=flex_category=="margin"
+            native_margin=force_orders and (native_capability or paper_capability or flex_margin)
+            margin_capability_source=("native_account_type" if native_capability else
+                                      "paper_simulator_policy" if paper_capability else
+                                      "fresh_flex_account_info" if flex_margin else "unverified")
             prefixed = any(tag.startswith("$LEDGER-") for tag, _ in values)
             ledger = {(tag.removeprefix("$LEDGER-"), ccy): value
                       for (tag, ccy), value in values.items()
@@ -2310,8 +2337,10 @@ class TWSReader:
                     gross=number(0)
                 result["nav_nzd"] = str(nav) if nav is not None else None
                 result["gross_nzd"] = str(gross) if gross is not None else None
-                result["cash_account"] = types == {"CASH"}
+                result["cash_account"] = types == {"CASH"} or flex_category=="cash"
                 result["margin_account"] = native_margin
+                result["margin_capability_source"] = margin_capability_source
+                result["paper"]=self.paper
             return result
 
     @staticmethod

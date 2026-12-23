@@ -111,6 +111,18 @@ class ManualTradeTests(unittest.TestCase):
                 if reason=="negative_cushion":self.assertIsNotNone(p["margin"])
         self.broker.manual_submit.assert_not_called()
 
+    def test_live_unknown_capability_explains_exact_flex_fields_without_borrowing(self):
+        self.snapshot.update(paper=False,margin_account=False,cash_account=False)
+        self.broker.paper=False
+        self.snapshot["cash"]["USD"].update(balance="100",settled="100")
+        for missing in (False,True):
+            if missing:self.snapshot["cash"]["USD"]["settled_source"]="unverified"
+            result=self.service.preview(raw())
+            self.assertFalse(result["allowed"])
+            self.assertIsNone(result["token"])
+            self.assertTrue(any("Account Capabilities and Customer Type" in s for s in result["blockers"]))
+        self.broker.manual_submit.assert_not_called()
+
     def test_margin_worse_borrowing_on_recheck_requires_new_preview(self):
         self.margin_evidence();self.snapshot["cash"]["USD"].update(balance="100",settled="100")
         p=self.service.preview(raw());self.assertTrue(p["allowed"])

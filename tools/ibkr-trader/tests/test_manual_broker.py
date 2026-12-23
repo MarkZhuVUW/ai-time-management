@@ -390,12 +390,75 @@ class ManualBrokerTests(unittest.TestCase):
         self.assertFalse(data["margin_account"])
         self.assertEqual(data["cash"]["USD"]["balance_source"],"broker_native_balance")
         self.assertEqual(len(data["orders"]),2)
-        for value,expected in (("MARGIN",True),("PORTFOLIO MARGIN",True),("INDIVIDUAL",False),("UNKNOWN",False)):
+        for value,expected in (("MARGIN",True),("PORTFOLIO MARGIN",True),("INDIVIDUAL",True),("UNKNOWN",True),("CASH ACCOUNT",False)):
             session.values[("TradingType-S","")]=value
             client.account_values=session.values.copy()
             data=reader.manual_snapshot()
             self.assertFalse(data["cash_account"])
             self.assertIs(data["margin_account"],expected)
+
+    def test_paper_margin_capability_fallback_is_scoped_to_verified_paper_socket(self):
+        for account in ("DU123","DUR456","U123"):
+            reader,session,client=make_reader(account,manual_enabled=True)
+            session.values[("GrossPositionValue","NZD")]="200"
+            session.values[("TradingType-S","")]="UNKNOWN"
+            session.positions_downloaded_at=reader.clock()
+            client.account_values=session.values.copy()
+            data=reader.manual_snapshot()
+            expected=account!="U123"
+            self.assertEqual(data["margin_account"],expected)
+            self.assertEqual(data["margin_capability_source"],"paper_simulator_policy" if expected else "unverified")
+            self.assertFalse(client.placed)
+        reader,session,client=make_reader("DU123",manual_enabled=True)
+        session.values[("GrossPositionValue","NZD")]="200"
+        session.positions_downloaded_at=reader.clock()
+        for values in ([("", "CASH")],[("", "UNKNOWN"),("NZD","MARGIN")],[("","CASH ONLY")]):
+            session.values={key:v for key,v in session.values.items() if key[0]!="TradingType-S"}
+            session.values.update({("TradingType-S",ccy):v for ccy,v in values})
+            client.account_values=session.values.copy()
+            data=reader.manual_snapshot()
+            self.assertFalse(data["margin_account"])
+            self.assertEqual(data["margin_capability_source"],"unverified")
+        # A wrong-port Paper session must not inherit simulator capability.
+        session.values.pop(("TradingType-S",""))
+        client.account_values=session.values.copy()
+        reader.port=reader.live_port
+        self.assertFalse(reader.manual_snapshot()["margin_account"])
+        # Wrong selected mode is rejected before any new access.
+        reader.port=reader.paper_port;reader.login_paper=False
+        with self.assertRaises(Rejected):reader.manual_snapshot()
+        self.assertFalse(client.placed)
+
+    def test_live_margin_fallback_requires_current_exact_flex_capability_and_no_native_cash_conflict(self):
+        reader,session,client=make_reader("U123",manual_enabled=True)
+        session.values[("GrossPositionValue","NZD")]="200"
+        session.values[("TradingType-S","")]="UNKNOWN"
+        session.positions_downloaded_at=reader.clock()
+        client.account_values=session.values.copy()
+        reader.margin_capability_provider=Mock(return_value="margin")
+        data=reader.manual_snapshot()
+        self.assertTrue(data["margin_account"])
+        self.assertEqual(data["margin_capability_source"],"fresh_flex_account_info")
+        reader.margin_capability_provider.assert_called_once_with("U123")
+        reader.margin_capability_provider.reset_mock()
+        session.values[("TradingType-S","")]="CASH"
+        client.account_values=session.values.copy()
+        data=reader.manual_snapshot()
+        self.assertFalse(data["margin_account"]);self.assertTrue(data["cash_account"])
+        reader.margin_capability_provider.assert_not_called()
+        session.values[("TradingType-S","")]="UNKNOWN"
+        client.account_values=session.values.copy()
+        reader.margin_capability_provider.return_value="unverified"
+        self.assertFalse(reader.manual_snapshot()["margin_account"])
+        # Different Live socket/mode or account callback can never borrow.
+        reader.margin_capability_provider.reset_mock()
+        reader.port=reader.paper_port
+        self.assertFalse(reader.manual_snapshot()["margin_account"])
+        reader.margin_capability_provider.assert_not_called()
+        reader.port=reader.live_port
+        session.accounts=["U999"]
+        with self.assertRaises(Rejected):reader.manual_snapshot()
+        self.assertFalse(client.placed)
 
     def test_manual_cancel_checks_matching_fresh_broker_reference(self):
         reader,session,client=make_reader(manual_enabled=True)

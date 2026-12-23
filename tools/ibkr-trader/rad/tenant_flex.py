@@ -41,6 +41,11 @@ class AccountFlex:
         with self.lock:
             job=self.jobs.get(account)
             return job.status(account) if job else {"status":"not_configured"}
+    def margin_capability(self,account):
+        # Exact private configuration only, no fallback across account IDs.
+        with self.lock:
+            job=self.jobs.get(account)
+            return job.capability(account) if job else "unverified"
     def configure(self,account,token,query):
         FlexSync.validate(account,token,query)
         with self.lock:

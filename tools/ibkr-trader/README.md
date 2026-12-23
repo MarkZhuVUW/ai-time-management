@@ -106,7 +106,15 @@ settled cash or an exact interest calculation. Margin-funded Market buys
 require a real-time quote; the fill price and margin requirements can change.
 Limit buys cap the trade price but not commissions or margin interest.
 The recheck refuses newly increased currency borrowing. Interest and forced
-liquidation are risks of margin financing. See [IBKR WhatIf credit check](https://www.interactivebrokers.com/docs/tws-api/doc/orders/whatif)
+liquidation are risks of margin financing. For verified Paper accounts only,
+IBKR's fixed Paper margin-account policy confirms capability when the native
+account type is unknown. Live never inherits Paper capability: if the native
+type is unavailable, include **Account Information → Account Capabilities
+and Customer Type** in the Activity Flex query. The next successful current
+official Flex download can establish capability for the exact Live account
+for up to 24 hours, until the next expected business-day report; archived
+or manually supplied reports never grant permission. Missing or conflicting
+account capability blocks borrowing. See [IBKR WhatIf credit check](https://www.interactivebrokers.com/docs/tws-api/doc/orders/whatif)
 and [IBKR margin accounting](https://www.interactivebrokers.com/support/faq/content/margin-work-interactive-brokers-account-696231716). [Extended-session limit orders](https://www.interactivebrokers.com/support/faq/content/did-market-stop-order-u-35803691)
 and [24-hour EARLY/legacy overnight routing](https://www.interactivebrokers.com/docs/tws-api/doc/orders/place-order)
 remain subject to IBKR eligibility and permission. Commission is the broker

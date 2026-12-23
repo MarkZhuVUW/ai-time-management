@@ -975,6 +975,9 @@ def main():
         benchmarks=app.benchmark_cache
         account_flex=flex_sync
         def make_target(bound):
+            # The fresh official Flex category can only establish a margin
+            # account for the exact current authenticated Live identity.
+            bound.broker.margin_capability_provider=account_flex.margin_capability
             target=App(SimpleNamespace(broker=bound,lock=threading.RLock()),secrets.token_urlsafe(32),
                        config["origin"],gateway_login=bound,history_store=history_store,
                        benchmark_cache=benchmarks,flex_sync=account_flex,manual_factory=manual_factory)

@@ -26,6 +26,39 @@ def expected_report_date(now):
     while day.weekday()>=5:day-=timedelta(days=1)
     return day.isoformat()
 
+def observed_margin_capability(xml, account, now):
+    """Current official Flex Activity account capability, not an archive.
+
+    Called only for an already validated fresh download in run_once().
+    Account Capabilities and Customer Type are separate documented fields:
+    https://www.ibkrguides.com/reportingreference/reportguide/account%20information%20activity%20flex.htm
+    """
+    if not isinstance(account,str) or not re.fullmatch(r"U[0-9]+",account):return None
+    target=expected_report_date(now)
+    try:root=parse_response(xml)
+    except FlexFailure:return None
+    if root.tag!="FlexQueryResponse" or root.get("type") not in (None,"AF"):return None
+    # The parser already validates every statement account; check again for
+    # capability evidence and ignore no conflicting or duplicate latest rows.
+    statements=root.findall("./FlexStatements/FlexStatement")
+    if not statements or any(st.get("accountId")!=account for st in statements):return None
+    categories=[]
+    for statement in statements:
+        try:report_day=date.fromisoformat(statement.get("toDate","")).isoformat()
+        except ValueError:return None
+        if report_day!=target:continue
+        infos=statement.findall("AccountInformation")
+        if len(infos)!=1:return None
+        info=infos[0]
+        if (info.get("accountId")!=account or info.get("currency")!="NZD" or info.get("dateClosed")
+                or str(info.get("customerType","")).strip().upper() not in {"INDIVIDUAL","JOINT"}):return None
+        capability=str(info.get("accountCapabilities","")).strip().upper()
+        if capability=="CASH":categories.append("cash")
+        elif capability in {"MARGIN","PORTFOLIO MARGIN"}:categories.append("margin")
+        else:return None
+    if not categories or len(set(categories))!=1:return None
+    return {"category":categories[0],"report_date":target,"observed_at":now}
+
 def recent_retry_delay(data,now):
     target=expected_report_date(now)
     latest=data.get("confirmed_through") or ""
@@ -226,6 +259,20 @@ class FlexSync:
                     "ranking_status":self.config.get("ranking_status","pending"),
                     "ranking_missing_dates":self.config.get("ranking_missing_dates"),
                     "ranking_error":self.config.get("ranking_error")}
+    def capability(self,account):
+        """Return fresh verified category only; never the Flex token/report."""
+        with self.lock:
+            cfg=self.config
+            if (not isinstance(account,str) or re.fullmatch(r"U[0-9]+",account) is None
+                    or cfg.get("account")!=account or cfg.get("status")!="ready"):return "unverified"
+            evidence=cfg.get("margin_capability")
+            if not isinstance(evidence,dict):return "unverified"
+            now=self.clock()
+            stamp=evidence.get("observed_at")
+            if type(stamp) not in (int,float) or stamp!=cfg.get("last_success") or not 0<=now-stamp<=86400:return "unverified"
+            if evidence.get("report_date")!=expected_report_date(now):return "unverified"
+            category=evidence.get("category")
+            return category if category in {"cash","margin"} else "unverified"
     def retry(self,account):
         with self.lock:
             if self.config.get("account")!=account:raise Rejected("请先启用自动同步")
@@ -359,7 +406,11 @@ class FlexSync:
                 if gen!=self.generation:return False
                 data=self.store.write(cfg["account"],xml)
                 now=self.clock()
-                changes={"next_due":now+recent_retry_delay(data,now),"last_success":now,"status":"ready","error_code":None}
+                # Persist only the category proven by this successful official
+                # download; a missing/old/different field invalidates prior
+                # capability evidence. Archive replay never creates evidence.
+                changes={"next_due":now+recent_retry_delay(data,now),"last_success":now,"status":"ready","error_code":None,
+                         "margin_capability":observed_margin_capability(xml,cfg["account"],now)}
                 if catching_up and data["confirmed_through"]<target.isoformat():
                     changes["next_due"]=now+(RANKING_BATCH_INTERVAL if data["confirmed_through"]>anchor.isoformat() else RECENT_RETRY_INTERVAL)
                     changes["status"]="configured"

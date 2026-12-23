@@ -4,12 +4,69 @@ import threading
 import unittest
 from pathlib import Path
 from unittest.mock import Mock,patch
-from rad.flex_sync import FlexSync,FlexFailure,retrieve,parse_response,NoRedirect,ranking_missing,ranking_repair_missing,ranking_window,expected_report_date,recent_retry_delay,nav_gap_window
+from rad.flex_sync import FlexSync,FlexFailure,retrieve,parse_response,NoRedirect,ranking_missing,ranking_repair_missing,ranking_window,expected_report_date,recent_retry_delay,nav_gap_window,observed_margin_capability
 from rad.history_import import PrivateHistory,merge_history,parse_flex
 from rad.risk import Rejected
 from test_sources import XML
 
 class SyncTests(unittest.TestCase):
+    def test_authoritative_capability_requires_current_exact_account_and_customer(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        now=datetime(2026,1,2,19,tzinfo=ZoneInfo("America/New_York")).timestamp()
+        xml=XML.replace("20260103","20260102").replace('dateOpened="20260101"','dateOpened="20260101" accountCapabilities="Margin" customerType="Individual"')
+        self.assertEqual(observed_margin_capability(xml,"U123",now),{"category":"margin","report_date":"2026-01-02","observed_at":now})
+        self.assertEqual(observed_margin_capability(xml.replace('accountCapabilities="Margin"','accountCapabilities="Portfolio Margin"'),"U123",now)["category"],"margin")
+        self.assertEqual(observed_margin_capability(xml.replace('accountCapabilities="Margin"','accountCapabilities="Cash"'),"U123",now)["category"],"cash")
+        for bad in (xml.replace('customerType="Individual"','customerType="IRA"'),
+                    xml.replace('customerType="Individual"',''),xml.replace('accountCapabilities="Margin"',''),
+                    xml.replace('accountCapabilities="Margin"','accountCapabilities="Unknown"'),
+                    xml.replace('accountCapabilities="Margin"','accountCapabilities="Margin" dateClosed="20260102"'),
+                    xml.replace('toDate="20260102"','toDate="20260101"'),
+                    xml.replace('AccountInformation accountId="U123"','AccountInformation accountId="U999"')):
+            self.assertIsNone(observed_margin_capability(bad,"U123",now))
+        self.assertIsNone(observed_margin_capability(xml,"DU123",now))
+        self.assertIsNone(observed_margin_capability(xml,"U999",now))
+
+    def test_capability_only_fresh_successful_flex_not_archive_or_stale(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        now=[datetime(2026,1,2,19,tzinfo=ZoneInfo("America/New_York")).timestamp()]
+        xml=XML.replace("20260103","20260102").replace('dateOpened="20260101"','dateOpened="20260101" accountCapabilities="Margin" customerType="Individual"')
+        with tempfile.TemporaryDirectory() as tmp:
+            store=PrivateHistory(Path(tmp)/"history")
+            # A local archive, even correct-looking XML, does not establish permission.
+            store.write("U123",xml)
+            fetch=Mock(return_value=xml)
+            sync=FlexSync(Path(tmp)/"config",store,fetch,lambda:now[0])
+            sync.configure("U123","synthetic123","12")
+            self.assertEqual(sync.capability("U123"),"unverified")
+            with patch.object(sync,"backfill"):
+                self.assertTrue(sync.run_once())
+            self.assertEqual(sync.capability("U123"),"margin")
+            self.assertEqual(sync.capability("U999"),"unverified")
+            self.assertEqual(sync.capability("DU123"),"unverified")
+            self.assertNotIn("accountCapabilities",sync.path.read_text())
+            self.assertNotIn("customerType",sync.path.read_text())
+            now[0]+=86401
+            self.assertEqual(sync.capability("U123"),"unverified")
+            now[0]-=86401
+            sync.save({**sync.config,"next_due":0})
+            # A fresh download for another account must fail identity validation
+            # and invalidate the previously approved account evidence.
+            fetch.return_value=xml.replace('U123','U999')
+            with patch.object(sync,"backfill"):
+                self.assertFalse(sync.run_once())
+            self.assertEqual(sync.capability("U123"),"unverified")
+            sync.save({**sync.config,"next_due":0})
+            fetch.return_value=xml.replace('accountCapabilities="Margin"','')
+            with patch.object(sync,"backfill"):
+                self.assertTrue(sync.run_once())
+            self.assertEqual(sync.capability("U123"),"unverified")
+            self.assertIsNone(sync.config["margin_capability"])
+            sync.disable("U123")
+            self.assertEqual(sync.capability("U123"),"unverified")
+
     def test_success_before_evening_does_not_defer_todays_report_for_six_hours(self):
         from datetime import datetime
         from zoneinfo import ZoneInfo
