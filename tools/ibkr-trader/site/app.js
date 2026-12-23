@@ -59,7 +59,7 @@ const $=id=>document.getElementById(id);
 // Persist only explicitly chosen UI preferences, never credentials, account data,
 // broker identity, session tokens, or automatically inferred account history.
 const preferenceKey='rad-trader-ui-v1';
-const choices={range:['30','90','YTD','365','ALL'],benchmark:['',...Object.keys(benchmarkNames)],page:['overview','calendar','ranking','trade','trade-history','strategies'],calendarView:['month','year','all'],calendarMetric:['both','amount','return'],rankingPeriod:['OPEN','ALL','YTD','MTD'],rankingMode:['gains','losses']};
+const choices={range:['30','90','YTD','365','ALL'],benchmark:['',...Object.keys(benchmarkNames)],page:['overview','calendar','ranking','trade','trade-history','strategies'],calendarView:['month','year','all'],calendarMetric:['both','amount','return'],rankingPeriod:['OPEN','ALL','YTD','MTD'],rankingMode:['gains','losses'],theme:['fallout','wuxia']};
 function validPreference(key,value){
   if(typeof value!=='string')return false;
   if(Object.hasOwn(choices,key))return choices[key].includes(value);
@@ -72,6 +72,24 @@ function remember(key,value){
   preferences[key]=value;
   try{localStorage.setItem(preferenceKey,JSON.stringify(preferences));}catch{}
 }
+// Theme is exclusively a UI preference. Applying it changes only the root
+// palette and button state; the current data, chart path, tab and dialog
+// lifecycle remain untouched. No broker request is needed for a theme switch.
+function applyTheme(theme){
+  const wuxia=theme==='wuxia',button=$('theme-toggle');
+  document.documentElement.dataset.theme=wuxia?'wuxia':'fallout';
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content',wuxia?'#101819':'#0c1510');
+  button.setAttribute('aria-pressed',String(wuxia));
+  button.title=wuxia?'切换至辐射风格':'切换至燕云风格';
+  button.querySelector('.theme-glyph').hidden=wuxia;
+  button.querySelector('.theme-radiation').toggleAttribute('hidden',!wuxia);
+  $('theme-label').textContent=wuxia?'辐射':'燕云';
+}
+applyTheme(preferences.theme||'fallout');
+$('theme-toggle').addEventListener('click',()=>{
+  const theme=preferences.theme==='wuxia'?'fallout':'wuxia';
+  remember('theme',theme);applyTheme(theme);
+});
 function debugEvent(route,status,code,id){console.info('[Rad Trader]',{route,status,code,requestId:id});}
 const fmt=new Intl.NumberFormat('en-NZ',{minimumFractionDigits:2,maximumFractionDigits:2});
 const quoteFmt=new Intl.NumberFormat('en-NZ',{maximumFractionDigits:3});
@@ -938,7 +956,7 @@ $('gateway-dialog').addEventListener('close',()=>{
 });
 $('refresh').addEventListener('click',()=>action(async()=>{
   const btn=$('refresh');btn.setAttribute('aria-busy','true');
-  motion(btn,[{transform:'rotate(0deg)'},{transform:'rotate(360deg)'}],{duration:460});
+  motion(btn,[{opacity:.55},{opacity:1}],{duration:260});
   try{await refresh();}finally{btn.removeAttribute('aria-busy');}
 }));
 $('diagnose').addEventListener('click',()=>action(async()=>{

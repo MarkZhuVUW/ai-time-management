@@ -2,6 +2,15 @@ import RFB from './core/rfb.js';
 import {initLogging} from './core/util/logging.js';
 import {sendText, sendAction} from './input-model.js';
 
+// Apply only the appearance choice shared by the parent dashboard. Never
+// persist credentials or theme-specific changes to the native display.
+function gatewayTheme(){
+  let theme="fallout";
+  try{if(JSON.parse(localStorage.getItem("rad-trader-ui-v1")||"{}")?.theme==="wuxia")theme="wuxia";}catch{}
+  document.documentElement.dataset.theme=theme;
+}
+gatewayTheme();
+window.addEventListener("storage",event=>{if(event.key==="rad-trader-ui-v1"||event.key===null)gatewayTheme();});
 // noVNC's verbose key diagnostics must not record credential characters.
 initLogging('warn');
 const $ = selector => document.querySelector(selector);

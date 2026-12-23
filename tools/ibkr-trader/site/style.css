@@ -377,3 +377,138 @@ button,select,input{min-height:44px}
 #trade-preview-blockers[data-state=blocked]{color:var(--danger);font-weight:600}
 #trade-submit[data-financing=margin]:not(:disabled){background:#e8be79;color:#222016}
 @media(max-width:350px){.trade-debt-details{grid-template-columns:repeat(2,minmax(0,1fr))}.trade-review-heading{flex-wrap:wrap}}
+
+/* Theme picker occupies the original refresh control's place and does not
+   introduce another header control. The refresh action survives in the footer. */
+.ink-landscape,.ink-brand{display:none}
+.theme-toggle{display:inline-flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;width:48px;min-width:48px;height:44px;padding:4px 5px;font-weight:700;line-height:1;border-radius:10px}
+.theme-glyph{font-family:Georgia,"Songti SC","STSong",serif;font-size:18px;line-height:1}
+#theme-label{font-size:10px;letter-spacing:.4px;line-height:1.1}
+footer{align-items:center;gap:8px;flex-wrap:wrap;padding-top:12px}
+.footer-refresh{font-size:11px;color:var(--muted);background:transparent;border:0;padding:8px 4px;text-decoration:underline;text-underline-offset:3px;min-height:44px;letter-spacing:0}
+.footer-refresh[aria-busy=true]{color:var(--accent)}
+
+/* 山河 · ink and parchment
+   Original atmospheric vectors; all interactive controls retain their original
+   size and behavior. Ivory type, brass ornament, jade gain and cinnabar loss
+   remain distinct, including numbers and chart labels. */
+:root[data-theme="wuxia"]{
+  --bg:#101819;--card:#1c2525;--surface-raised:#26302e;--surface-inset:#141d1e;
+  --ink:#f3e7ca;--muted:#b8ad96;--line:#4d4c43;--accent:#e5c488;--blue:#d7ac68;
+  --danger:#f39c93;--jade:#83cfab;--gain-surface:#24463a;--loss-surface:#503031;
+  --radius:10px;--wuxia-title:"Songti SC","STSong","Noto Serif CJK SC",Georgia,serif;
+}
+:root[data-theme="wuxia"] body{background:radial-gradient(ellipse at 80% 0,#5c574131,transparent 58%),radial-gradient(ellipse at 8% 55%,#3659541c,transparent 53%),var(--bg);isolation:isolate}
+:root[data-theme="wuxia"] .ink-landscape{display:block;position:fixed;top:0;right:0;width:min(100vw,1250px);height:min(47vh,480px);z-index:-1;opacity:.75;pointer-events:none}
+:root[data-theme="wuxia"] .brand-logo>rect,:root[data-theme="wuxia"] .brand-logo>circle,:root[data-theme="wuxia"] .header-logo>rect,:root[data-theme="wuxia"] .header-logo>circle,:root[data-theme="wuxia"] .radiation-rotor{display:none;animation:none}
+:root[data-theme="wuxia"] .ink-brand{display:inline}
+:root[data-theme="wuxia"] aside{background:#192322f5;border-color:#665a40;box-shadow:0 0 35px #060b0b44}
+:root[data-theme="wuxia"] .brand{color:var(--ink);font-family:var(--wuxia-title);font-weight:700;letter-spacing:-.3px}
+:root[data-theme="wuxia"] .brand small{color:var(--accent);letter-spacing:1.4px}
+:root[data-theme="wuxia"] .sidebar-note i{background:var(--jade)}
+:root[data-theme="wuxia"] .header-brand h1,:root[data-theme="wuxia"] h2,:root[data-theme="wuxia"] .gateway-auth h3,:root[data-theme="wuxia"] .trade-review-heading h3{font-family:var(--wuxia-title);letter-spacing:0;font-weight:700}
+:root[data-theme="wuxia"] .header-brand .eyebrow{color:var(--accent)}
+:root[data-theme="wuxia"] nav button{border-radius:6px;position:relative}
+@media(hover:hover){:root[data-theme="wuxia"] nav button:not([aria-current="page"]):hover{background:#30352e}}
+@media(hover:none){:root[data-theme="wuxia"] nav button:not([aria-current="page"]):hover{background:transparent}}
+:root[data-theme="wuxia"] nav button[aria-current="page"]{color:var(--accent);background:linear-gradient(120deg,#45402d,#282f2b);border-color:#8c7449;box-shadow:inset 3px 0 #b79962}
+:root[data-theme="wuxia"] nav button[aria-current="page"] span{color:#f4d8a3}
+:root[data-theme="wuxia"] .badge,:root[data-theme="wuxia"] .icon-button{background:#28302c;border-color:var(--line);color:var(--muted)}
+:root[data-theme="wuxia"] .badge.connected{background:#274038;color:var(--jade)}
+:root[data-theme="wuxia"] .badge.connected::before{background:var(--jade)}
+:root[data-theme="wuxia"] .theme-toggle{color:var(--accent);border-color:#8c7449;background:linear-gradient(140deg,#484331,#29312c);border-radius:7px}
+:root[data-theme="wuxia"] .card{position:relative;border-color:var(--line);background-color:var(--card);border-radius:var(--radius);box-shadow:0 8px 24px #070c0c44}
+:root[data-theme="wuxia"] .card::before{content:"";position:absolute;inset:5px;pointer-events:none;border-radius:4px;background:linear-gradient(90deg,#b69b6a,transparent 18px) left top/18px 1px no-repeat,linear-gradient(#b69b6a,transparent 18px) left top/1px 18px no-repeat,linear-gradient(270deg,#b69b6a,transparent 18px) right bottom/18px 1px no-repeat,linear-gradient(0deg,#b69b6a,transparent 18px) right bottom/1px 18px no-repeat;opacity:.58}
+:root[data-theme="wuxia"] .positions-card::before{display:none}
+:root[data-theme="wuxia"] .nav-card{background:radial-gradient(ellipse at 85% 0,#7863462e,transparent 56%),linear-gradient(135deg,#263735,#1a2729 70%);border-color:#89754c}
+:root[data-theme="wuxia"] .nav-card .value-line strong,:root[data-theme="wuxia"] .cash-card h2{color:var(--ink)}
+:root[data-theme="wuxia"] .currency{color:var(--accent)}
+:root[data-theme="wuxia"] .currency-tag{border-color:#816e4a;color:var(--accent)}
+:root[data-theme="wuxia"] .cash-card{background:linear-gradient(150deg,#26302d,#1b2627)}
+:root[data-theme="wuxia"] .nav-card-heading .eyebrow,:root[data-theme="wuxia"] .cash-card>.eyebrow{color:var(--accent)}
+:root[data-theme="wuxia"] .card-bottom{color:var(--muted)}
+:root[data-theme="wuxia"] .insight,:root[data-theme="wuxia"] .gateway-help{background:linear-gradient(135deg,#2b3530,#1e2927);border-color:#776344}
+:root[data-theme="wuxia"] input,:root[data-theme="wuxia"] select,:root[data-theme="wuxia"] .instrument-panel{background:var(--surface-inset);border-color:#656050;color:var(--ink)}
+:root[data-theme="wuxia"] input::placeholder{color:#a09884}
+:root[data-theme="wuxia"] .primary{background:linear-gradient(120deg,#f1d59d,#d2ab64);color:#20251f;border:1px solid #d9be85;border-radius:7px}
+:root[data-theme="wuxia"] .secondary,:root[data-theme="wuxia"] .gateway-launch{background:#2c3733;border-color:#625e4d;color:var(--ink);border-radius:7px}
+:root[data-theme="wuxia"] .danger{background:#422925;border-color:#a45d52;color:var(--danger)}
+:root[data-theme="wuxia"] :is(button,a,input,select,summary):focus-visible{outline:2px solid #f5d59b;outline-offset:3px}
+:root[data-theme="wuxia"] .periods .selected,:root[data-theme="wuxia"] .pnl-switch button[aria-pressed=true]{background:#49412d;color:var(--accent)}
+:root[data-theme="wuxia"] .pnl-cell[aria-pressed=true]{box-shadow:inset 0 0 0 1px var(--accent);background:#403b2c}
+:root[data-theme="wuxia"] .grid path{stroke:#504b3e}
+:root[data-theme="wuxia"] #crosshair{stroke:#ceb58b}
+:root[data-theme="wuxia"] .portfolio-line{stroke:var(--jade)}
+:root[data-theme="wuxia"] .benchmark-line{stroke:var(--blue);stroke-dasharray:6 4}
+:root[data-theme="wuxia"] .dot.green{background:var(--jade)}
+:root[data-theme="wuxia"] .dot.blue{background:var(--blue)}
+:root[data-theme="wuxia"] .positive,:root[data-theme="wuxia"] .profit-return.positive{color:var(--jade)}
+:root[data-theme="wuxia"] .negative,:root[data-theme="wuxia"] .profit-return.negative{color:var(--danger)}
+:root[data-theme="wuxia"] .profit-return{background:var(--gain-surface)}
+:root[data-theme="wuxia"] .profit-return.negative{background:var(--loss-surface)}
+:root[data-theme="wuxia"] .pnl-cell.pnl-positive{background:#203e35;color:var(--jade)}
+:root[data-theme="wuxia"] .pnl-cell.pnl-negative{background:#452b2e;color:var(--danger)}
+:root[data-theme="wuxia"] .ranking-track{background:#363c34}
+:root[data-theme="wuxia"] .positions-card{background:#172122;border-color:#4c4c43}
+:root[data-theme="wuxia"] #holdings .position{border-color:var(--line)}
+:root[data-theme="wuxia"] #holdings .position small,:root[data-theme="wuxia"] #holdings .positions-head{color:var(--muted)}
+:root[data-theme="wuxia"] #holdings .position-weight{color:var(--ink)}
+:root[data-theme="wuxia"] #holdings .position-change{background:#303b38;color:var(--muted)}
+:root[data-theme="wuxia"] #holdings .position-change[data-direction=up]{background:#2d6450;color:#fff9e9}
+:root[data-theme="wuxia"] #holdings .position-change[data-direction=down]{background:#8b403b;color:#fff9e9}
+:root[data-theme="wuxia"] #holdings .position-extended-change[data-direction=up]{color:var(--jade)}
+:root[data-theme="wuxia"] #holdings .position-extended-change[data-direction=down]{color:var(--danger)}
+:root[data-theme="wuxia"] .trade-side.buy,:root[data-theme="wuxia"] .order-status.working,:root[data-theme="wuxia"] .manual-order-meta.working,:root[data-theme="wuxia"] .trade-preview-status[data-state=ready]{color:var(--jade)}
+:root[data-theme="wuxia"] .trade-side.sell,:root[data-theme="wuxia"] .order-status.cancelled{color:var(--danger)}
+:root[data-theme="wuxia"] .order-status.pending{color:#a7c6cb}
+:root[data-theme="wuxia"] .order-status.held{color:#b2b9da}
+:root[data-theme="wuxia"] .order-status.inactive{color:#cdbccf}
+:root[data-theme="wuxia"] .order-status.cancel-pending{color:#e8b78d}
+:root[data-theme="wuxia"] .order-status.filled{color:#c5d4d0}
+:root[data-theme="wuxia"] .trade-risk-warning,:root[data-theme="wuxia"] .trade-finance[data-financing=margin] .trade-debt-amount{color:#f0cb83}
+:root[data-theme="wuxia"] .trade-finance[data-financing=margin]{border-color:#c3a46d}
+:root[data-theme="wuxia"] #trade-submit[data-financing=margin]:not(:disabled){background:#efc782;color:#252317;border-color:#e8c47f}
+:root[data-theme="wuxia"] #notice{background:#392f20;color:#f0d4a0;border-color:#8d6e44}
+:root[data-theme="wuxia"] dialog{background:linear-gradient(150deg,#26312f,#1b2627);border-color:#87714c;border-radius:10px;box-shadow:0 20px 70px #0008}
+:root[data-theme="wuxia"] dialog::backdrop{background:#070e10b8;backdrop-filter:blur(3px)}
+:root[data-theme="wuxia"] .gateway-dialog-heading,:root[data-theme="wuxia"] .gateway-dialog-footer{background:#25312f}
+:root[data-theme="wuxia"] #gateway-frame{background:var(--bg)}
+:root[data-theme="wuxia"] .login-card{border-color:#91784e;background:linear-gradient(125deg,#2d3831,#182526)}
+:root[data-theme="wuxia"] .login-card>.eyebrow{color:var(--accent)}
+:root[data-theme="wuxia"] .login-card .primary{position:relative}
+:root[data-theme="wuxia"] .paper-switch{background:#55564a}
+:root[data-theme="wuxia"] .paper-toggle input:checked+.paper-switch{background:#38745b}
+:root[data-theme="wuxia"] .strategy-safety{border-color:#ab854c}
+:root[data-theme="wuxia"] .quote-grid>div,:root[data-theme="wuxia"] .order-rules>div{background:var(--surface-raised)}
+:root[data-theme="wuxia"] .order-estimate{background:#2c392f;border-color:#746b4f}
+:root[data-theme="wuxia"] .sides label{background:var(--surface-inset)}
+:root[data-theme="wuxia"] .sides label:has(input:checked){background:var(--gain-surface);color:var(--jade);border-color:var(--jade)}
+:root[data-theme="wuxia"] .sides label:has(input[value=SELL]:checked){background:var(--loss-surface);color:var(--danger);border-color:var(--danger)}
+:root[data-theme="wuxia"] footer{color:var(--muted);border-color:#68583d}
+:root[data-theme="wuxia"] .auto-refresh-status{color:var(--jade)}
+@media(max-width:650px){
+  :root[data-theme="wuxia"] aside{border-top:1px solid #8d754c;border-right:0}
+  :root[data-theme="wuxia"] nav button[aria-current="page"]{box-shadow:inset 0 2px #b79962}
+  :root[data-theme="wuxia"] .ink-landscape{height:36vh;opacity:.63}
+}
+@media(prefers-reduced-motion:no-preference){
+  :root[data-theme="wuxia"] .ink-landscape{animation:ink-reveal .65s ease-out both}
+  :root[data-theme="wuxia"] .ink-far-ridge{animation:ink-breathe 9s ease-in-out 2;transform-origin:80% 35%}
+  :root[data-theme="wuxia"] .ink-wind{stroke-dasharray:450;animation:ink-wind-reveal 2.8s ease-out both}
+  :root[data-theme="wuxia"] .ink-seal{animation:ink-imprint .45s .16s ease-out both;transform-box:fill-box;transform-origin:center}
+  :root[data-theme="wuxia"] .theme-toggle{animation:ink-button .28s ease-out both}
+  :root[data-theme="wuxia"] nav button[aria-current="page"] span{animation:ink-nav .4s ease-out both}
+  :root[data-theme="wuxia"] .card::before{animation:ink-border .6s ease-out both}
+  :root[data-theme="wuxia"] .manual-ticket :is(button,input,select){animation:none;transition:none}
+  :root[data-theme="wuxia"] .manual-ticket button:active:not(:disabled){transform:none}
+  @keyframes ink-reveal{from{opacity:0}to{opacity:.75}}
+  @keyframes ink-breathe{0%,100%{transform:translateX(0);opacity:.20}50%{transform:translateX(-9px);opacity:.27}}
+  @keyframes ink-wind-reveal{from{stroke-dashoffset:450;opacity:0}to{stroke-dashoffset:0;opacity:.40}}
+  @keyframes ink-imprint{from{transform:scale(1.25);opacity:.15}to{transform:none;opacity:1}}
+  @keyframes ink-button{from{opacity:.5}to{opacity:1}}
+  @keyframes ink-nav{from{opacity:.35;transform:translateY(3px)}to{opacity:1;transform:none}}
+  @keyframes ink-border{from{opacity:0}to{opacity:.58}}
+}
+@media(prefers-reduced-motion:reduce){
+  :root[data-theme="wuxia"] :is(.ink-landscape,.ink-far-ridge,.ink-wind,.ink-seal,.theme-toggle,nav button span,.card::before){animation:none!important;transition:none!important}
+}

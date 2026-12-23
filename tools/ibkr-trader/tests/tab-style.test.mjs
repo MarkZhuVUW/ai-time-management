@@ -17,7 +17,7 @@ test('final tab rules: uniform inactive background, one highlighted active tab',
   assert.match(tail, /nav button\{background:transparent;color:var\(--muted\);border:1px solid transparent\}/);
   assert.match(tail, /nav button\[aria-current="page"\]\{background:#263d2b;color:var\(--accent\);border-color:#36543e\}/);
   // No PnL coloring in the authoritative tab block.
-  assert.doesNotMatch(tail, /pnl-positive|pnl-negative/);
+  assert.doesNotMatch(tail.split("}").filter(rule=>rule.includes("nav button")).join("}"), /pnl-positive|pnl-negative/);
 });
 
 test('sticky touch hover cannot recolor an inactive tab', () => {
@@ -31,4 +31,9 @@ test('selectPage sets aria-current exclusively and strips PnL classes from tabs'
   assert.match(body, /classList\.remove\('pnl-positive','pnl-negative'\)/);
   assert.match(body, /setAttribute\('aria-current','page'\)/);
   assert.match(body, /removeAttribute\('aria-current'\)/);
+});
+
+test('Wuxia navigation uses focus and selected state, not returns, and touch hover remains inert', () => {
+  assert.match(css, /wuxia"\] nav button\[aria-current="page"\]\{color:var\(--accent\)/);
+  assert.match(css, /@media\(hover:none\)\{:root\[data-theme="wuxia"\] nav button:not\(\[aria-current="page"\]\):hover\{background:transparent\}\}/);
 });

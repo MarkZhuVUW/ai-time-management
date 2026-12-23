@@ -64,6 +64,28 @@ class PaperFixture(FakeBroker):
         self.rows[0].update(active=False,status="Cancelled")
         return {"status":"Cancel requested; broker confirmation pending"}
 
+def theme_capture(page, name, label, locator=None):
+    destination=os.environ.get("RAD_THEME_SCREENSHOTS")
+    if not destination:return
+    path=Path(destination)/f"{name}-{label}.png"
+    path.parent.mkdir(parents=True,exist_ok=True)
+    (locator or page).screenshot(path=str(path),animations="disabled")
+
+def check_theme_viewport(page):
+    for width in (320,375,402,430):
+        page.set_viewport_size({"width":width,"height":874})
+        button=page.locator("#theme-toggle").bounding_box()
+        assert button and button["width"]>=44 and button["height"]>=44
+        assert button["x"]>=0 and button["x"]+button["width"]<=width+1
+        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
+    page.set_viewport_size({"width":402,"height":874})
+
+def switch_theme(page, theme):
+    page.locator("#theme-toggle").click()
+    expect(page.locator("html")).to_have_attribute("data-theme",theme)
+    expect(page.locator("#theme-toggle")).to_have_attribute("aria-pressed",str(theme=="wuxia").lower())
+    assert page.evaluate("JSON.parse(localStorage.getItem('rad-trader-ui-v1')).theme")==theme
+
 def run():
     with tempfile.TemporaryDirectory() as tmp,sync_playwright() as p:
         root=Path(tmp)
@@ -89,6 +111,20 @@ def run():
                 page=context.new_page();errors=[]
                 page.on("pageerror",lambda _:errors.append(True))
                 page.goto(app.origin)
+                expect(page.locator("html")).to_have_attribute("data-theme","fallout")
+                theme_capture(page,name,"login-fallout")
+                check_theme_viewport(page)
+                page.locator("#theme-toggle").focus()
+                page.locator("#theme-toggle").press("Enter")
+                expect(page.locator("html")).to_have_attribute("data-theme","wuxia")
+                expect(page.locator("#theme-toggle")).to_have_attribute("aria-pressed","true")
+                theme_capture(page,name,"login-wuxia")
+                check_theme_viewport(page)
+                page.reload()
+                expect(page.locator("html")).to_have_attribute("data-theme","wuxia")
+                page.emulate_media(reduced_motion="reduce")
+                assert page.locator(".ink-landscape").evaluate("(el)=>getComputedStyle(el).animationName")== "none"
+                page.emulate_media(reduced_motion="no-preference")
                 page.locator("#password").fill("fixture")
                 page.locator("#entry-button").click()
                 expect(page.locator("#workspace")).to_be_visible()
@@ -96,6 +132,27 @@ def run():
                 expect(page.locator('[data-page="strategies"]')).to_have_count(0)
                 expect(page.locator(".position-average-cost")).to_contain_text("USD 80")
                 expect(page.locator(".position-effective-cost")).to_contain_text("USD 80.3")
+                check_theme_viewport(page)
+                theme_capture(page,name,"overview-wuxia")
+                portfolio=page.locator("#portfolio-path")
+                values=lambda: [page.locator("#"+key).inner_text() for key in ("nav","cash","profit")]
+                before=values();curve=portfolio.get_attribute("d");ink=portfolio.evaluate("(el)=>getComputedStyle(el).stroke")
+                switch_theme(page,"fallout")
+                assert values()==before and portfolio.get_attribute("d")==curve
+                assert portfolio.evaluate("(el)=>getComputedStyle(el).stroke")!=ink
+                theme_capture(page,name,"overview-fallout")
+                switch_theme(page,"wuxia")
+                assert values()==before and portfolio.get_attribute("d")==curve
+                for view in ("calendar","ranking","trade","trade-history"):
+                    page.locator(f'[data-page="{view}"]').click()
+                    expect(page.locator(f'[data-view="{view}"]')).to_be_visible()
+                    check_theme_viewport(page)
+                    switch_theme(page,"fallout")
+                    expect(page.locator(f'[data-page="{view}"]')).to_have_attribute("aria-current","page")
+                    switch_theme(page,"wuxia")
+                    expect(page.locator(f'[data-view="{view}"]')).to_be_visible()
+                    theme_capture(page,name,view+"-wuxia")
+                assert broker.submit_calls==0
                 page.locator('[data-page="trade-history"]').click()
                 expect(page.locator("#trade-history-status")).to_contain_text("Execution coverage from inception")
                 # iOS WebKit date widgets have intrinsic minimum sizes. Ensure
@@ -208,6 +265,7 @@ def run():
                     assert page.locator("#trade-dialog").evaluate("(el)=>el.scrollWidth<=el.clientWidth+1")
                     assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
                 page.set_viewport_size({"width":402,"height":874})
+                theme_capture(page,name,"margin-preview-wuxia",page.locator("#trade-preview-panel"))
                 if os.environ.get("RAD_MANUAL_SCREENSHOT"):
                     page.locator("#trade-preview-panel").screenshot(path=os.environ["RAD_MANUAL_SCREENSHOT"])
                 def dismiss_margin(dialog):
@@ -275,6 +333,7 @@ def run():
                     assert all(r["lines"]<=2 and r["labelWidth"]>=80 and r["valueWidth"]>=100 and not r["overlap"] and r["bounded"] for r in geometry["rows"]),geometry
                     assert page.locator("#trade-dialog").evaluate("(el)=>el.scrollWidth<=el.clientWidth+1")
                 page.set_viewport_size({"width":402,"height":874})
+                theme_capture(page,name,"order-details-wuxia",page.locator("#trade-dialog"))
                 expect(page.locator("#trade-form")).not_to_be_visible()
                 expect(page.locator("#trade-submit")).to_be_disabled()
                 expect(page.locator("#trade-edit")).to_be_visible()
