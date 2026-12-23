@@ -70,7 +70,7 @@ jobs:
           use-cache: false
       - name: Activate the exact previously tested native bridge
         env:
-          RAD_GATEWAY_DEFER_RESTART: 'false'
+          PYTHONPATH: tools/ibkr-trader/deploy
           RAD_GATEWAY_AGENT_JAR: ${{ runner.temp }}/rad-agent/gateway-agent.jar
           RELEASE_SHA: ${{ inputs.release }}
           RAD_DEPLOY_HOST: ${{ secrets.RAD_DEPLOY_HOST }}
@@ -78,7 +78,7 @@ jobs:
           RAD_DEPLOY_SSH_KEY: ${{ secrets.RAD_DEPLOY_SSH_KEY }}
           RAD_DEPLOY_KNOWN_HOSTS: ${{ secrets.RAD_DEPLOY_KNOWN_HOSTS }}
           RAD_OCI_ADMIN_SSH_KEY: ${{ secrets.RAD_OCI_ADMIN_SSH_KEY }}
-        run: bash .github/scripts/private-run.sh python tools/ibkr-trader/deploy/refresh_gateway_bridge.py
+        run: bash .github/scripts/private-run.sh python .github/scripts/rad-activate-staged-bridge.py
       - name: Stage one-time account-bound permission authorization (no order calls)
         env:
           RAD_DEPLOY_HOST: ${{ secrets.RAD_DEPLOY_HOST }}
