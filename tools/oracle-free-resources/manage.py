@@ -167,6 +167,16 @@ class Portfolio:
                 route_table_id=self.source_subnet.route_table_id, freeform_tags=TAGS)).data
             subnet = oci.wait_until(self.network, self.network.get_subnet(subnet.id),
                                     "lifecycle_state", "AVAILABLE", max_wait_seconds=120).data
+        if subnet:
+            # Inventory must not endorse an existing subnet after security drift.
+            # Verify the actual settings, not just its historic ownership tags.
+            if subnet.prohibit_public_ip_on_vnic is not True:
+                raise RuntimeError("Private subnet public-IP prohibition not confirmed")
+            if not isinstance(subnet.security_list_ids, list):
+                raise RuntimeError("Private subnet security lists not verified")
+            for sid in subnet.security_list_ids:
+                if self.network.get_security_list(sid).data.ingress_security_rules != []:
+                    raise RuntimeError("Private subnet ingress isolation not confirmed")
         return subnet
 
     def autonomous(self):
@@ -229,6 +239,9 @@ class Portfolio:
                 compartment_id=self.root, name="shared-free-private-backups", public_access_type="NoPublicAccess",
                 storage_tier="Standard", versioning="Disabled", freeform_tags=TAGS)).data
         if bucket:
+            # A matching name alone does not prove ownership.
+            if owned([bucket], "shared-free-private-backups") is None:
+                raise RuntimeError("Object bucket ownership not confirmed")
             if bucket.public_access_type != "NoPublicAccess":
                 raise RuntimeError("Existing bucket is unexpectedly public")
             record("object_storage", "ready", public=False, objects_uploaded_by_this_run=0,
@@ -256,6 +269,8 @@ class Portfolio:
             key = management.create_key(oci.key_management.models.CreateKeyDetails(
                 compartment_id=self.root, display_name="shared-free-software-key", protection_mode="SOFTWARE",
                 key_shape=oci.key_management.models.KeyShape(algorithm="AES", length=32), freeform_tags=TAGS)).data
+        if key and key.protection_mode != "SOFTWARE":
+            raise RuntimeError("Vault key software protection mode not confirmed")
         record("vault", vault.lifecycle_state, type=vault.vault_type,
                software_key_state=key.lifecycle_state if key else "not_created")
 

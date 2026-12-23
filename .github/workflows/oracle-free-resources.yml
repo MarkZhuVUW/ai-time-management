@@ -6,6 +6,11 @@ on:
       - '.github/workflows/oracle-free-resources.yml'
       - 'tools/oracle-free-resources/manage.py'
       - 'tools/oracle-free-resources/tests/**'
+  pull_request:
+    paths:
+      - '.github/workflows/oracle-free-resources.yml'
+      - 'tools/oracle-free-resources/manage.py'
+      - 'tools/oracle-free-resources/tests/**'
   workflow_dispatch:
     inputs:
       action:
@@ -19,7 +24,23 @@ concurrency:
   group: oracle-always-free-portfolio
   cancel-in-progress: false
 jobs:
+  guard-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install 'oci==2.193.0' 'coverage==7.10.7'
+      - name: Test free-tier, ownership and network guards without cloud credentials
+        run: |
+          python -m coverage run --branch --source=tools/oracle-free-resources -m unittest discover -s tools/oracle-free-resources/tests -v
+          python -m coverage report --omit='*/tests/*'
   shared-free-resources:
+    needs: guard-tests
     if: >-
       github.repository_id == '1493607562' && vars.PRODUCTION_MIGRATED == 'true' && (github.ref == 'refs/heads/master' && github.event_name == 'workflow_dispatch')
     environment: oracle-operator

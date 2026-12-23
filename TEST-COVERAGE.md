@@ -51,3 +51,32 @@ node --experimental-test-coverage --test-coverage-include='tools/ferry-dashboard
 The Java and Ferry fixtures use artificial inputs and perform no real orders, purchases or notification delivery.
 
 Acceptance for review commit a46b0ef: Insider CI 51148154812 passed (same JaCoCo counts as local); Ferry CI 51148154647 passed all 39 Node tests, Linux stage/release guards and Chromium/mobile WebKit journeys including live feed; frontend deployment correctly skipped for test-only changes. Publication privacy CI 51148154693 passed. Dependabot verified CVE-2026-71290 alert fixed by the dependency upgrade.
+
+## 2026-12-24 review
+
+Source baseline: master `48f2eb3` (clean committed tree, no open pull requests at review time). The local Linux verification includes this review's guard and report test changes. Coverage below refers only to the identified first-party modules; Python Coverage.py branch-inclusive scores are weighted line/branch scores, not function coverage. Python function coverage and uninstrumented browser/deploy code are still unmeasured.
+
+| Project | Measured evidence | Next gap / verification boundary |
+|---|---|---|
+| Oracle free-resource guards | 9 → 20 synthetic SDK/CLI tests passed. Lines **110/318 (34.59%) → 237/330 (71.82%)**; branches **34/126 (26.98%) → 93/140 (66.43%)**; combined **32.43% → 70.21%**. Reproduced and corrected three false-positive inventory states: unowned same-name bucket, existing subnet with unsafe/unverified settings, and non-software/unverified vault key. Empty inventory traverses all service families and both fixture compartments; paid/public shapes, region, terminal failure, access rejection, output status and no-mutation behavior tested. Added always-run credential-free guard CI for changes and PRs, required before manual inventory. | Apply-only creation response/retry/waiter and remaining error branches; no live OCI call, credential access, resource creation, or real network setting change in this review. |
+| Shared audit/report | 68 → **70** tests, actual synthetic event/routine input → CSV/JSON/PNG/XLSX/Markdown report integration. Independently reconciled setup cost and all three baseline states in exported artifacts; no prospective frequency or aggregate savings invented. Lines **826/1102 (74.95%) → 978/1102 (88.75%)**; branches **312/442 (70.59%) → 353/442 (79.86%)**; combined **73.70% → 86.20%**. Opportunities combined 39% → 95%, routines 42% → 94%. Publication audit 7 local tests passed. | Invalid/empty source handling, CLI paths, archive races, remaining branches and shared CI scripts; retain private-data isolation. |
+| VPN | Linux with pinned OCI SDK: **114/114** tests passed. Control Python statements **1433/1561 (91.80%)**, branches **464/634 (73.19%)**, combined **86.42%**. Prior Windows-only failures did not recur. | HTTP server startup/failure branches, kernel/browser/gateway integration and native device; control metrics do not include deploy scripts/JS or verify actual host. |
+| Ferry | 39 tests passed; loaded modules **99.63/88.24/98.67%** (line/branch/function), stable. | Remaining realtime/GTFS branches and whole browser/service-worker coverage. Last linked live feed Chromium/WebKit run 51148154647. |
+| Wealth calculator | Pinned terser/zopfli staging succeeded; 190 Node model/integration/offline tests passed; loaded modules **84.43/89.21/84.04%** (line/branch/function), Akahu service **43** Python tests passed. | Browser/chart branch coverage still incomplete; no real private transactions accessed. |
+| RadTrader | Latest chart identity regression: 97 model/input JS tests, **99.86/95.19/98.53%**; local Chromium authenticated synthetic workflow both themes and browser regression passed. Exact baseline CI 51405084926 including Chromium/WebKit and Oracle read-only production acceptance, isolated real Paper run 51405084909, privacy 51405084854 succeeded. Prior real Paper financing preview passed; external-hours credit fields remain explicitly unverified and earlier isolated sale was not submitted. | Browser JS coverage, additional broker-reported real Paper scenarios; no real securities order by test automation. |
+| Portfolio | Six approved public template assets incl. two-page PDF staged; static and Chromium 1440/768/390/320 plus theme persistence, navigation, no-JS passed. | WebKit/actual published protected content and UI coverage not remeasured locally. |
+| Insider cronjob | Last verified CI 51148154812 JaCoCo baseline retained: 349/639 lines (54.62%), 211/542 branches (38.93%), 34/64 methods (53.13%), 1,922/3,640 instruction coverage. | Maven unavailable locally today; no invented new metrics. Next focus malformed/duplicate feed and isolated notification contract. |
+| Airport SaaS | No independent executable implementation. | No numerical percentage applicable. |
+
+Reproduce the new coverage checks using isolated dependencies (no production credentials or service calls):
+```sh
+python -m pip install 'oci==2.193.0' 'coverage==7.10.7' -r requirements-report.txt
+python -m coverage run --branch --source=tools/oracle-free-resources -m unittest discover -s tools/oracle-free-resources/tests -v
+python -m coverage report --omit='*/tests/*'
+python -m coverage run --branch --source=audit -m unittest discover -s tests -v
+python -m coverage report
+PYTHONPATH=tools/vpn python -m coverage run --branch --source=control -m unittest discover -s tools/vpn/tests -v
+python -m coverage report
+```
+
+Daily review remains incomplete against the 100% target. Continue with uncovered branch/contract scenarios, not duplicated arithmetic or synthetic success claims for external services.

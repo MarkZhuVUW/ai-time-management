@@ -1,4 +1,6 @@
 import importlib.util
+import json
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -124,3 +126,211 @@ class GuardTests(unittest.TestCase):
             with self.assertRaises(module.oci.exceptions.ServiceError):
                 portfolio.heatwave(mysql)
         client.add_heat_wave_cluster.assert_not_called()
+
+
+class InventoryContractTests(unittest.TestCase):
+    """Exercise actual reconciliation paths with fictional OCI SDK responses only."""
+
+    def setUp(self):
+        self.portfolio = object.__new__(module.Portfolio)
+        self.portfolio.config = {}
+        self.portfolio.apply = False
+        self.portfolio.root = "fixture-root"
+        self.portfolio.compartments = ["fixture-root", "fixture-child"]
+        self.portfolio.vcn = SimpleNamespace(id="fixture-vcn")
+        self.portfolio.source_subnet = SimpleNamespace(security_list_ids=["fixture-list"])
+        self.portfolio.subnet = None
+        self.addCleanup(module.RESULTS.clear)
+        self.addCleanup(module.PENDING.clear)
+        self.addCleanup(module.PASSWORDS.clear)
+        module.RESULTS.clear()
+        module.PENDING.clear()
+        module.PASSWORDS.clear()
+
+    def resource(self, display_name, **fields):
+        return SimpleNamespace(display_name=display_name, freeform_tags=dict(module.TAGS),
+                               lifecycle_state="ACTIVE", id="fixture-resource", **fields)
+
+    def test_complete_empty_inventory_never_calls_mutations_or_credentials(self):
+        from contextlib import ExitStack
+        clients = [Mock() for _ in range(7)]
+        sdk_clients = [
+            (module.oci.database, "DatabaseClient"),
+            (module.oci.mysql, "DbSystemClient"),
+            (module.oci.object_storage, "ObjectStorageClient"),
+            (module.oci.key_management, "KmsVaultClient"),
+            (module.oci.load_balancer, "LoadBalancerClient"),
+            (module.oci.network_load_balancer, "NetworkLoadBalancerClient"),
+            (module.oci.apm_control_plane, "ApmDomainClient"),
+        ]
+        block = Mock()
+        clients[2].get_namespace.return_value.data = "fixture-namespace"
+        with ExitStack() as stack:
+            for (parent, name), client in zip(sdk_clients, clients):
+                stack.enter_context(patch.object(parent, name, return_value=client))
+            stack.enter_context(patch.object(module.oci.core, "BlockstorageClient", return_value=block))
+            listed = stack.enter_context(patch.object(module, "listed", return_value=[]))
+            password = stack.enter_context(patch.object(module, "password", side_effect=AssertionError("no credentials")))
+            for name in ("autonomous", "mysql", "object_storage", "vault", "load_balancers", "apm", "backup"):
+                getattr(self.portfolio, name)()
+            self.portfolio.finish()
+        self.assertEqual([r["service"] for r in module.RESULTS],
+                         ["autonomous", "mysql", "object_storage", "vault", "load_balancer",
+                          "network_load_balancer", "apm", "boot_backup"])
+        self.assertTrue(all(r["outcome"] == "inventory" for r in module.RESULTS))
+        self.assertEqual(listed.call_count, 18)  # Both compartments, including both backup types.
+        password.assert_not_called()
+        for client in [*clients, block]:
+            self.assertFalse(any(call[0].startswith(("create_", "update_", "delete_", "add_"))
+                                 for call in client.method_calls))
+
+    def test_all_counts_resources_across_compartments_and_not_deleted(self):
+        client = Mock()
+        first = SimpleNamespace(lifecycle_state="STOPPED")
+        second = SimpleNamespace(lifecycle_state="ACTIVE")
+        dead = SimpleNamespace(lifecycle_state="DELETED")
+        with patch.object(module, "listed", side_effect=[[first, dead], [second]]) as listed:
+            self.assertEqual(self.portfolio.all(client.list_db_systems, shape_name="fixture"), [first, second])
+        self.assertEqual([c.args[1] for c in listed.call_args_list], self.portfolio.compartments)
+        self.assertTrue(all(c.kwargs == {"shape_name": "fixture"} for c in listed.call_args_list))
+
+    def test_home_region_must_be_verified_before_any_network_client(self):
+        with patch.object(module.oci.identity, "IdentityClient") as identity, \
+                patch.object(module.oci.core, "VirtualNetworkClient") as network, \
+                patch.object(module, "listed", return_value=[
+                    SimpleNamespace(is_home_region=True, region_name="fixture-home")
+                ]):
+            with self.assertRaisesRegex(RuntimeError, "home region"):
+                module.Portfolio({"tenancy": "fixture-root", "region": "fixture-other"}, False)
+        identity.assert_called_once()
+        network.assert_not_called()
+
+    def test_private_subnet_rejects_public_and_ingress_drift(self):
+        network = Mock()
+        self.portfolio.network = network
+        for public_flag, ingress in ((False, []), (None, []), (True, ["fixture-rule"])):
+            subnet = self.resource("shared-free-private", prohibit_public_ip_on_vnic=public_flag,
+                                   security_list_ids=["fixture-list"])
+            network.get_security_list.return_value.data.ingress_security_rules = ingress
+            with self.subTest(public_flag=public_flag, ingress=ingress), \
+                    patch.object(module, "listed", return_value=[subnet]):
+                with self.assertRaises(RuntimeError):
+                    self.portfolio.private_subnet()
+        network.create_subnet.assert_not_called()
+
+    def test_private_subnet_accepts_verified_existing_or_missing_inventory(self):
+        network = Mock()
+        self.portfolio.network = network
+        network.get_security_list.return_value.data.ingress_security_rules = []
+        subnet = self.resource("shared-free-private", prohibit_public_ip_on_vnic=True,
+                               security_list_ids=["fixture-list"])
+        with patch.object(module, "listed", return_value=[subnet]):
+            self.assertIs(self.portfolio.private_subnet(), subnet)
+        with patch.object(module, "listed", return_value=[]):
+            self.assertIsNone(self.portfolio.private_subnet())
+        network.create_subnet.assert_not_called()
+
+    def test_bucket_name_collision_and_public_drift_never_pass_as_ready(self):
+        client = Mock()
+        client.get_namespace.return_value.data = "fixture-namespace"
+        entry = SimpleNamespace(name="shared-free-private-backups")
+        for tags, public in (({}, "NoPublicAccess"), (module.TAGS, "ObjectRead")):
+            client.get_bucket.return_value.data = SimpleNamespace(
+                name=entry.name, freeform_tags=tags, public_access_type=public)
+            with self.subTest(tags=tags, public=public), \
+                    patch.object(module.oci.object_storage, "ObjectStorageClient", return_value=client), \
+                    patch.object(module, "listed", side_effect=[[entry], []]):
+                with self.assertRaises(RuntimeError):
+                    self.portfolio.object_storage()
+        self.assertEqual(module.RESULTS, [])
+        client.create_bucket.assert_not_called()
+
+    def test_private_owned_bucket_ready_no_upload(self):
+        client = Mock()
+        client.get_namespace.return_value.data = "fixture-namespace"
+        entry = SimpleNamespace(name="shared-free-private-backups")
+        client.get_bucket.return_value.data = SimpleNamespace(
+            name=entry.name, freeform_tags=module.TAGS, public_access_type="NoPublicAccess")
+        with patch.object(module.oci.object_storage, "ObjectStorageClient", return_value=client), \
+                patch.object(module, "listed", side_effect=[[entry], []]):
+            self.portfolio.object_storage()
+        self.assertEqual(module.RESULTS[-1]["outcome"], "ready")
+        self.assertEqual(module.RESULTS[-1]["objects_uploaded_by_this_run"], 0)
+        client.put_object.assert_not_called()
+
+    def test_vault_existing_key_must_be_verified_software(self):
+        vault = self.resource("shared-free-vault", vault_type="DEFAULT",
+                              management_endpoint="https://fixture.invalid")
+        client, management = Mock(), Mock()
+        for mode in ("HSM", None, "SOFTWARE"):
+            key = self.resource("shared-free-software-key", protection_mode=mode)
+            with self.subTest(mode=mode), \
+                    patch.object(module.oci.key_management, "KmsVaultClient", return_value=client), \
+                    patch.object(module.oci.key_management, "KmsManagementClient", return_value=management), \
+                    patch.object(module, "listed", side_effect=[[vault], [], [key]]):
+                if mode == "SOFTWARE":
+                    self.portfolio.vault()
+                    self.assertEqual(module.RESULTS[-1]["software_key_state"], "ACTIVE")
+                else:
+                    with self.assertRaises(RuntimeError):
+                        self.portfolio.vault()
+        client.create_vault.assert_not_called()
+        management.create_key.assert_not_called()
+
+    def test_owned_paid_or_public_services_rejected_without_mutations(self):
+        cases = [
+            (module.oci.database, "DatabaseClient", "autonomous", self.resource("shared-free-atp", is_free_tier=False)),
+            (module.oci.mysql, "DbSystemClient", "mysql", self.resource("shared-mysql-free", shape_name="fixture-paid")),
+            (module.oci.key_management, "KmsVaultClient", "vault", self.resource("shared-free-vault", vault_type="VIRTUAL_PRIVATE")),
+            (module.oci.load_balancer, "LoadBalancerClient", "load_balancers", self.resource("shared-lb-free", is_private=False)),
+            (module.oci.apm_control_plane, "ApmDomainClient", "apm", self.resource("shared-observability-free", is_free_tier=False)),
+        ]
+        for parent, sdk, method, resource in cases:
+            client = Mock()
+            with self.subTest(method=method), patch.object(parent, sdk, return_value=client), \
+                    patch.object(module, "listed", side_effect=[[resource], []]):
+                with self.assertRaises(RuntimeError):
+                    getattr(self.portfolio, method)()
+            self.assertFalse(any(c[0].startswith(("create_", "update_", "delete_", "add_"))
+                                 for c in client.method_calls))
+
+    def test_finish_reports_terminal_failures_and_rejected_reads(self):
+        failed = Mock(return_value=SimpleNamespace(data=SimpleNamespace(lifecycle_state="FAILED")))
+        rejected = Mock(side_effect=module.oci.exceptions.ServiceError(403, "Forbidden", {}, "fixture"))
+        module.PENDING.extend([("bad-state", failed, "fixture-1", {"AVAILABLE"}),
+                               ("rejected-read", rejected, "fixture-2", {"ACTIVE"})])
+        self.portfolio.finish()
+        self.assertEqual([r["outcome"] for r in module.RESULTS], ["failed", "verification_rejected"])
+        self.assertEqual(module.PENDING, [])
+        failed.assert_called_once_with("fixture-1")
+        rejected.assert_called_once_with("fixture-2")
+
+    def test_inventory_cli_reports_failure_without_applying_or_exposing_secret(self):
+        instance = Mock()
+        instance.mysql.side_effect = RuntimeError("Fixture free shape rejected")
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            summary = root / "summary.md"
+            config = "[DEFAULT]\nuser=fixture\ntenancy=fixture\nregion=fixture\nfingerprint=fixture\n"
+            env = {"RAD_OCI_CONFIG": config, "RAD_OCI_API_KEY": "synthetic-key-not-a-credential",
+                   "GITHUB_STEP_SUMMARY": str(summary)}
+            original = Path.cwd()
+            try:
+                module.os.chdir(root)
+                with patch.dict(module.os.environ, env, clear=True), \
+                        patch.object(module.sys, "argv", ["manage.py", "inventory"]), \
+                        patch.object(module.oci.config, "validate_config") as validate, \
+                        patch.object(module, "Portfolio", return_value=instance) as ctor:
+                    self.assertEqual(module.main(), 1)
+                validate.assert_called_once()
+                self.assertIs(ctor.call_args.args[1], False)
+                self.assertEqual([r["outcome"] for r in module.RESULTS if r["service"] == "mysql"],
+                                 ["setup_blocked"])
+                status = json.loads((root / "oracle-free-status.json").read_text())
+                self.assertEqual(status, module.RESULTS)
+                self.assertIn("| mysql | setup_blocked |", summary.read_text())
+                for path in (root / "oracle-free-status.json", summary):
+                    self.assertNotIn(env["RAD_OCI_API_KEY"], path.read_text())
+                instance.finish.assert_called_once()
+            finally:
+                module.os.chdir(original)
