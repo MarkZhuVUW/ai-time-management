@@ -151,7 +151,9 @@ class GatewayLogin:
                 return result
             self.attempts = [value for value in self.attempts if now-value < 300]
             if len(self.attempts) >= 3: return response("rate_limited")
+            readiness_started = time.monotonic()
             ready = self.status()
+            event("bridge_submit",stage="native_preflight",state=ready["state"],duration_ms=int((time.monotonic()-readiness_started)*1000))
             # A busy native form also reports awaiting_confirmation. A STATUS
             # reply cannot acknowledge a LOGIN we never sent.
             if not ready["can_submit"]: return {**ready,"submitted":False}
@@ -159,6 +161,7 @@ class GatewayLogin:
             # Record uncertainty BEFORE transmission. Never retry a lost reply.
             self.results[attempt] = (now, bind, response("uncertain"))
             event("bridge_submit",stage="forward_to_gateway")
+            submitted_at=time.monotonic()
             try:
                 # LOGIN_PAPER keeps the live wire format byte-identical for
                 # an older bridge jar: it rejects the unknown command
@@ -166,13 +169,13 @@ class GatewayLogin:
                 # starts working once the updated bridge is installed.
                 command = "LOGIN_PAPER" if paper else "LOGIN"
                 result = self.exchange(command, attempt, body["username"], body["password"])
-                # These native responses are returned before doClick, so a
-                # ready form can keep the transient draft rather than erase it.
+                # Explicit pre-submit rejection preserves the transient draft.
+                # A successful native reply is returned after doClick.
                 if result["state"] in {"window_starting","unsupported_layout","invalid_request","rate_limited"}:
                     result={**result,"submitted":False}
-                event("bridge_submit",state=result["state"])
+                event("bridge_submit",stage="native_reply",state=result["state"],duration_ms=int((time.monotonic()-submitted_at)*1000))
             except (OSError,ValueError,UnicodeError) as exc:
-                event("bridge_error",stage="submit",error_type=type(exc).__name__)
+                event("bridge_error",stage="submit",error_type=type(exc).__name__,duration_ms=int((time.monotonic()-submitted_at)*1000))
                 result=response("uncertain")
             self.results[attempt] = (now, bind, result)
             return result

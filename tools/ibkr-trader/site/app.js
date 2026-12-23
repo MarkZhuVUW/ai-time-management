@@ -144,6 +144,17 @@ let strategyLoading=false,strategyLoaded=false,strategyLoadError='',strategyUpda
 let valuation=accountValuation(null);
 let loadedRelease=null,releaseUpdatePending=false;
 let refreshRunning=false,lastHistoryRead=0,holdingsSignature='',indexOnly=false,lastChartNav='',historyRunning=false,manualHistoryPending=false;
+// These are memory-only continuations of a single explicit owner login.
+// They cannot survive navigation or be armed by a passive session refresh.
+let initialAccountSession='',initialAccountStarted=0,initialPermissionSession='';
+function beginInitialAccountLoad(session,message){
+  if(!session||session!==csrf||account)return;
+  initialAccountSession=session;initialAccountStarted=Date.now();
+  $('account-mode').textContent=message;$('connection').textContent='正在加载';
+  $('workspace').dataset.loading='true';
+  $('holdings').replaceChildren(node('p','正在读取 IBKR 资产','empty'));
+}
+function clearInitialAccountLoad(){initialAccountSession='';initialAccountStarted=0;initialPermissionSession='';}
 let dashboardSeq=0,appliedDashboardSeq=0;const lastIbkrPositionValues=new Map();
 const activeReads=new Set();let pageLeaving=false;
 function cancelReads(){for(const controller of activeReads)controller.abort();activeReads.clear();}
@@ -313,7 +324,7 @@ function gatewayButtons(connected,checking=false){
 function clearAccount(message='账户未连接',checking=false){
   valuation=accountValuation(null);$('valuation-stamp').textContent='';$('account-mode').removeAttribute('title');
   account=null;recentTradeEpoch++;recentTradeReport=null;recentTradeLoading=false;recentTradeError='';renderTradeHistory(null,false);lastIbkrPositionValues.clear();$('holding-count').hidden=true;if(!document.querySelector('[data-view="ranking"]').hidden)renderRanking();previousValues.clear();holdingsSignature='';lastChartNav='';for(const id of ['nav','cash','leverage'])$(id).textContent='—';
-  $('auto-refresh-status').hidden=true;$('account-mode').textContent=message;$('connection').textContent='未连接';$('connection').classList.remove('connected');
+  $('auto-refresh-status').hidden=true;$('account-mode').textContent=message;$('connection').textContent=checking?'正在加载':'未连接';$('connection').classList.remove('connected');
   $('holdings').replaceChildren(node('p',message,'empty'));renderDailyPnl();
   $('gateway-help').hidden=brokerOnly;
   gatewayButtons(false,checking);
@@ -326,7 +337,7 @@ function clearPrivate(){
   for(const id of ['symbol','side','currency','from','to'])$('trade-history-'+id).value='';$('trade-history-more').dataset.page='1';
   selectPage('overview');$('pnl-detail').hidden=true;document.querySelector('[data-page="calendar"]').hidden=true;document.querySelector('[data-page="ranking"]').hidden=true;document.querySelector('[data-page="trade-history"]').hidden=true;rankingMode=preferences.rankingMode||'gains';$('ranking-period').value=preferences.rankingPeriod||'ALL';calendarDate=preferences.calendarDate||'';calendarSelected=preferences.calendarSelected||'';
   setStrategyNavHidden(true);strategyEpoch++;strategyRequest=false;strategyReloadPending=false;strategyRows=[];strategyControl={global_halt:true};strategyExecutionEnabled=false;strategyRecovering=false;strategyMode=null;strategyLoading=false;strategyLoaded=false;strategyLoadError='';strategyUpdatedAt=null;strategyOffline=false;renderStrategies();
-  resetRecovery();csrf='';clearTimeout(poll);cancelReads();manualHistoryPending=false;clearAccount();lastHistoryRead=0;history={portfolio:[],benchmarks:[]};renderChart();renderRanking();
+  resetRecovery();clearInitialAccountLoad();csrf='';clearTimeout(poll);cancelReads();manualHistoryPending=false;clearAccount();lastHistoryRead=0;history={portfolio:[],benchmarks:[]};renderChart();renderRanking();
   $('flex-token').value='';$('flex-query').value='';$('flex-status').textContent='';$('history-source').textContent='';$('diagnostics-output').textContent='尚未检查';
   for(const dialog of document.querySelectorAll('dialog[open]'))dialog.close();
   for(const form of document.querySelectorAll('#strategy-form,#strategy-capital-form'))form.reset();
@@ -391,7 +402,7 @@ function renderAccount(data){
   }
   accountPaper=Boolean(data.paper);
   account=data;
-  if(!wasConnected&&!document.querySelector('[data-view="trade-history"]').hidden){renderTradeHistory(history,true);void refreshRecentTrades();}
+  if(!wasConnected&&!document.querySelector('[data-view="trade-history"]').hidden)renderTradeHistory(history,true);
   valuation=accountValuation(data);
   const {nav:displayedNav,date,time,estimated}=valuation;
   if(!wasConnected)reveal($('connection'));
@@ -517,7 +528,7 @@ function resetRecovery(){
 }
 function showInterrupted(){
   if(!csrf||account||$('gateway-dialog').open||document.hidden||!navigator.onLine)return;
-  recoveryStopped=true;clearTimeout(poll);
+  recoveryStopped=true;clearTimeout(poll);clearInitialAccountLoad();
   clearAccount('IBKR 连接已中断');
   $('gateway-open').textContent='重新登录 IBKR';
   notifyConnection('连接未能恢复，自动检查已暂停。请刷新检查，或重新登录 IBKR。');
@@ -526,33 +537,55 @@ function dashboardUnavailable(error){
   const recovering=transientBrokerErrors.has(error.code);
   if(brokerOnly)$('gateway-open').textContent='重新登录 IBKR';
   if(recovering&&residentMode){
-    recoverySince??=Date.now();
+    const initial=initialAccountSession===csrf&&!account;
+    recoverySince??=initial?initialAccountStarted:Date.now();
     const remaining=60000-(Date.now()-recoverySince);
     clearTimeout(recoveryTimer);
     if(remaining<=0){showInterrupted();return;}
     recoveryTimer=setTimeout(showInterrupted,remaining);
-    clearAccount('正在检查 IBKR 连接');
-    notifyConnection('IBKR 连接中断，最多自动检查 60 秒。若刚在其他设备登录，可直接选择「重新登录 IBKR」。');
+    clearAccount(initial?'正在读取 IBKR 资产':'正在检查 IBKR 连接');
+    if(initial){
+      $('connection').textContent='正在加载';
+      notifyConnection('正在核实 IBKR 连接并读取资产，最多自动检查 60 秒。');
+    }else notifyConnection('IBKR 连接中断，最多自动检查 60 秒。若刚在其他设备登录，可直接选择「重新登录 IBKR」。');
     return;
   }
-  resetRecovery();
+  resetRecovery();clearInitialAccountLoad();
   clearAccount(recovering?'正在恢复 IBKR 连接':'IBKR 已断开连接');
   if(['reauth_required','broker_login_required'].includes(error.code)){
     notifyConnection('IBKR 会话已失效，请重新登录。');
     recoveryStopped=residentMode;
   }else notifyConnection(recovering?'IBKR 连接暂不可用，正在自动恢复。':brokerOnly?'IBKR 已断开连接，请重新登录。':error.message);
 }
+function loadVisibleAccountExtras(){
+  if(!account?.authenticated||manualPermissionBusy||document.hidden)return;
+  if(!document.querySelector('[data-view="trade"]').hidden)void loadManualOrders();
+  if(!document.querySelector('[data-view="trade-history"]').hidden&&!recentTradeReport&&!recentTradeLoading)void refreshRecentTrades();
+}
 async function defaultLivePermission(session){
-  if(!residentMode||!manualTradingAvailable||!session||session!==csrf||pageLeaving||manualPermissionBusy)return;
-  manualPermissionBusy=true;updateManualPermission();
+  if(!residentMode||!manualTradingAvailable||!session||session!==csrf||pageLeaving||document.hidden||manualPermissionBusy||!account?.authenticated||account.paper!==false)return;
+  // Gateway settings verification is serialized with all broker account reads.
+  // Keep the first complete authenticated dashboard visible, but indicate that
+  // its live refresh is paused and order access is not yet verified.
+  manualPermissionBusy=true;clearTimeout(poll);updateManualPermission();
+  $('connection').textContent='已连接 · 正在核实交易权限';
+  $('connection').title='Account values from the last verified read; trade permission and live refresh are being checked.';
+  $('auto-refresh-status').hidden=true;
+  $('trade-order-notice').textContent='Verifying Live API permission…';
   try{
     const result=await api('/api/manual-order/enable',{confirmation:'ENABLE LIVE MANUAL API',default:true},90000);
     if(session===csrf&&account?.paper===false&&result.manual_api_state==='enabled'){
-      account.manual_api_state='enabled';updateManualPermission();
+      account.manual_api_state='enabled';$('trade-order-notice').textContent='Live API verified. No order placed.';
     }
   }catch(error){
     if(session===csrf)$('trade-order-notice').textContent=error.message;
-  }finally{manualPermissionBusy=false;if(session===csrf){updateManualPermission();void refresh();}}
+  }finally{
+    manualPermissionBusy=false;
+    if(session===csrf){
+      updateManualPermission();
+      void refresh().then(()=>{if(session===csrf)loadVisibleAccountExtras();});
+    }
+  }
 }
 function resumeWorkspace(session,opening=false){
   if(!brokerOnly)return refresh();
@@ -562,18 +595,19 @@ function resumeWorkspace(session,opening=false){
   }
   gatewayButtons(false,true);
   const ownerSession=csrf;
-  return refresh().then(async()=>{
+  if(residentMode&&!account)beginInitialAccountLoad(ownerSession,'正在恢复 IBKR 连接并读取资产');
+  return refresh(true,opening&&session.default_live_permission_pending===true?ownerSession:null).then(()=>{
     if(ownerSession!==csrf)return;
-    if(opening&&session.default_live_permission_pending===true&&account?.authenticated&&account.paper===false)await defaultLivePermission(ownerSession);
-    if(opening&&!account&&csrf&&!document.hidden)$('gateway-open').click();
+    if(opening&&!account&&csrf&&!document.hidden&&initialAccountSession!==csrf)$('gateway-open').click();
   });
 }
-async function refresh(withHistory=true){
-  if(pageLeaving||!csrf||$('gateway-dialog').open||strategyReconciliation)return;
+async function refresh(withHistory=true,defaultPermissionSession=null){
+  if(pageLeaving||!csrf||$('gateway-dialog').open||strategyReconciliation||manualPermissionBusy)return;
+  if(defaultPermissionSession===csrf&&initialAccountSession===csrf)initialPermissionSession=csrf;
   if(withHistory)manualHistoryPending=true;
   if(refreshRunning)return;
   clearTimeout(poll);const session=csrf,generation=brokerGeneration,reconciliation=strategyReconciliationEpoch;
-  refreshRunning=true;
+  refreshRunning=true;const hadAccount=Boolean(account);
   $('workspace').dataset.loading=String(!account);
   const started=performance.now();
   try{
@@ -591,8 +625,17 @@ async function refresh(withHistory=true){
       }
     }catch(error){if(current())dashboardUnavailable(error);}
     if(!current()||recoveryStopped)return;
+    if(account?.authenticated&&initialAccountSession===session){
+      // Only the still-open explicit owner flow can carry this one-shot
+      // grant through a transient first-download failure; never a passive
+      // reload, stale session, a later reconnect, or hidden-tab polling.
+      const restore=initialPermissionSession===session&&Date.now()-initialAccountStarted<=60000&&account.paper===false;
+      clearInitialAccountLoad();
+      if(restore){void defaultLivePermission(session);if(manualPermissionBusy)return;}
+    }
+    if(!hadAccount&&account?.authenticated)loadVisibleAccountExtras();
     const interval=history.benchmark_status==='loading'||['configured','syncing'].includes(history.flex_sync?.status)?10000:60000;
-    if(csrf&&csrf===session&&!historyRunning&&(manualHistoryPending||Date.now()-lastHistoryRead>interval)){
+    if(csrf&&csrf===session&&(!initialAccountSession||account?.authenticated)&&!historyRunning&&(manualHistoryPending||Date.now()-lastHistoryRead>interval)){
       manualHistoryPending=false;historyRunning=true;renderRanking();
       // History network requests must not delay the one-second quote loop.
       void (async()=>{
@@ -603,7 +646,7 @@ async function refresh(withHistory=true){
     }
   }finally{
     refreshRunning=false;$('workspace').dataset.loading='false';
-    if(!recoveryStopped&&!pageLeaving&&csrf&&!document.hidden&&!$('gateway-dialog').open&&!strategyReconciliation)poll=setTimeout(()=>refresh(false),account?Math.max(0,1000-(performance.now()-started)):3000);
+    if(!recoveryStopped&&!pageLeaving&&csrf&&!document.hidden&&!$('gateway-dialog').open&&!strategyReconciliation&&!manualPermissionBusy)poll=setTimeout(()=>refresh(false),account?Math.max(0,1000-(performance.now()-started)):3000);
   }
 }
 async function action(fn){
@@ -668,7 +711,7 @@ $('login-form').addEventListener('submit',event=>{event.preventDefault();action(
 document.querySelectorAll('[data-gateway-open]').forEach(button=>button.addEventListener('click',()=>{
   if(!csrf){notify('请先登录 Rad Trader');return;}
   if($('gateway-dialog').open||(brokerOnly&&account?.authenticated===true))return;
-  clearTimeout(poll);clearTimeout(recoveryTimer);clearBrokerLogin();
+  clearTimeout(poll);clearTimeout(recoveryTimer);clearInitialAccountLoad();clearBrokerLogin();
   $('gateway-dialog').showModal();brokerTick();pollBrokerLogin();
 }));
 function rejectMismatchedAccount(){
@@ -686,9 +729,7 @@ async function checkBrokerSnapshot(generation,session){
     const data=await api(fast?'/api/gateway-login/ready':'/api/dashboard',undefined,30000);
     if(!active())return;
     if(fast&&data.identity_verified===true){
-      $('account-mode').textContent='IBKR 已验证 · 正在读取资产';
-      $('connection').textContent='正在加载';
-      $('workspace').dataset.loading='true';
+      beginInitialAccountLoad(session,'IBKR 已验证 · 正在读取资产');
       gatewayButtons(false,true);
       // Identity is verified already. Send a separate CSRF-protected request;
       // server accepts it only for a recent explicitly selected Live login.
@@ -696,10 +737,11 @@ async function checkBrokerSnapshot(generation,session){
     }else if(!fast&&data.authenticated===true){
       renderAccount(data);
     }else return;
+    // The dialog-close handler clears its broker generation before starting
+    // the first dashboard. Keep the explicit owner's grant only in memory
+    // for that initial asset load, instead of racing the native SDK settings.
+    if(restoreDefaultLive&&initialAccountSession===session)initialPermissionSession=session;
     nextBrokerGeneration();resetRecovery();$('gateway-dialog').close();notify('');
-    // Native permission verification may take longer than the MFA timer.
-    // Do not hold the login dialog open or replay the login while verifying.
-    if(restoreDefaultLive)void defaultLivePermission(session);
   }catch(error){
     if(!active())return;
     if(error.code==='reauth_required')pauseBrokerRecovery();
@@ -1009,7 +1051,10 @@ document.addEventListener('visibilitychange',()=>{
     clearTimeout(recoveryTimer);clearBrokerFields();clearAccount('正在检查连接',true);
   }else if(csrf){
     if($('gateway-dialog').open)resumeBrokerDialog();
-    else{refresh();if(!document.querySelector('[data-view="strategies"]').hidden)void loadStrategies();}
+    else{
+      if(residentMode&&!account&&!recoveryStopped&&initialAccountSession!==csrf)beginInitialAccountLoad(csrf,'正在恢复 IBKR 连接并读取资产');
+      refresh();if(!document.querySelector('[data-view="strategies"]').hidden)void loadStrategies();
+    }
   }
 });
 
@@ -1441,6 +1486,8 @@ function updateManualPermission(){
   const button=$('trade-enable-live');
   button.hidden=!(residentMode&&manualTradingAvailable&&account?.authenticated&&account.paper===false&&account.manual_api_state==='read_only');
   button.disabled=manualPermissionBusy;
+  $('trade-new').disabled=manualPermissionBusy;
+  $('trade-refresh').disabled=manualPermissionBusy;
 }
 let manualPreview=null,manualTradeBusy=false,manualEpoch=0,manualListEpoch=0,manualOrdersLoading=false,manualSelectedOrder=null,manualEditOrder=null;
 function invalidateManualPreview(){
@@ -1457,7 +1504,7 @@ function closeManualTicket(){
   if($('trade-dialog').open)$('trade-dialog').close();
 }
 function openManualTicket(row=null){
-  if(manualTradeBusy||!manualTradingAvailable||!csrf)return;
+  if(manualTradeBusy||manualPermissionBusy||!manualTradingAvailable||!csrf)return;
   invalidateManualPreview();
   manualSelectedOrder=row;manualEditOrder=null;
   for(const id of ['trade-symbol','trade-side','trade-type','trade-session','trade-tif'])$(id).disabled=false;
@@ -1546,7 +1593,7 @@ function renderManualPreview(data){
   $('trade-submit').textContent=(data.amend?'Confirm changes · ':'Submit ')+(data.paper?'Paper':'Live')+(data.amend?'':' order');
 }
 async function loadManualOrders(){
-  if(!manualTradingAvailable||!csrf||manualOrdersLoading||manualPermissionBusy)return;
+  if(!manualTradingAvailable||!csrf||!account?.authenticated||manualOrdersLoading||manualPermissionBusy)return;
   manualOrdersLoading=true;
   const permission=account?.manual_api_state;
   updateManualPermission();

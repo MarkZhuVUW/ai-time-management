@@ -288,12 +288,27 @@ jobs:
           if re.fullmatch(r"[a-f0-9]{40}",active) is None:raise ValueError("Invalid deployed revision")
           # Read only a bounded log interval and project fixed event categories.
           journal=subprocess.run(["journalctl","-u","rad-trader.service","--since","5 minutes ago","--no-pager","-o","cat","-n","350"],capture_output=True,text=True,timeout=8)
-          clues=[]
+          clues=[];login_timings=[]
           for line in journal.stdout.splitlines():
               if not line.startswith("RAD_EVENT "):continue
               try:ev=json.loads(line[10:])
               except ValueError:continue
-              if ev.get("event") not in {"tenant_slot","sdk_error","sdk_wait","sdk_timeout","account_read_failed","resident_identity","resident_reauth","manual_live_dryrun","manual_preview_check"}:continue
+              name=ev.get("event")
+              # The encrypted receipt contains only fixed categories, numeric
+              # durations and stage times (no account, credentials, or request
+              # payload). Distinguish native submit from the entire interval
+              # awaiting MFA/user approval and SDK identity callbacks.
+              timing=(name in {"bridge_submit","bridge_error","resident_identity","resident_reauth","sdk_wait","sdk_timeout","manual_live_permission"} or
+                      name=="http_response" and ev.get("route") in {"tenant_start","broker_login","broker_ready","broker_reauth","dashboard","manual_enable"})
+              if timing and type(ev.get("duration_ms")) is int and 0<=ev["duration_ms"]<=300000:
+                  sample={k:v for k,v in ev.items() if k in {"event","stage","outcome","code","state","route","status","duration_ms"} and (type(v) is int or isinstance(v,str) and re.fullmatch(r"[a-z0-9_]{1,64}",v))}
+                  if type(ev.get("time")) in (int,float):sample["time"]=int(ev["time"])
+                  if sample.get("route")=="dashboard" and sample["duration_ms"]<250 and sample.get("status")==200:
+                      # Avoid crowding out actual slow-stage events with the
+                      # steady one-second quote loop.
+                      pass
+                  else:login_timings.append(sample)
+              if name not in {"tenant_slot","sdk_error","sdk_wait","sdk_timeout","account_read_failed","resident_identity","resident_reauth","manual_live_dryrun","manual_preview_check","bridge_submit","manual_live_permission"}:continue
               safe={k:v for k,v in ev.items() if k in {"event","stage","outcome","code","connected"} and (type(v) in (int,bool) or isinstance(v,str) and re.fullmatch(r"[a-z0-9_]{1,64}",v))}
               if safe not in clues:clues.append(safe)
           rad=pwd.getpwnam("rad-trader")
@@ -315,7 +330,7 @@ jobs:
               if re.fullmatch(r"(?:DU|DUR)[0-9]+",account):mode="paper_session"
               elif re.fullmatch(r"U[0-9]+",account):mode="live_session"
           receipt=read("live-dry-run.json")
-          result={"release":active,"resident_mode":mode,"status":"not_observed","redacted_events":clues[-20:]}
+          result={"release":active,"resident_mode":mode,"status":"not_observed","redacted_events":clues[-20:],"login_timings":login_timings[-40:]}
           if receipt.get("revision")==active:
               for k in ("stage","outcome","code"):
                   v=receipt.get(k)

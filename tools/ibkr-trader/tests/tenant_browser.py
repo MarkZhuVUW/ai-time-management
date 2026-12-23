@@ -423,11 +423,15 @@ def run_resident():
                     lease=next(iter(app.tenant_pool.leases.values()));bound=lease.target.engine.broker
                     rb=runtime[0];rb.paper=False;rb.account="U123";rb.manual_enabled=True
                     permission=["read_only"];enable_calls=[]
+                    permission_wait=threading.Event();permission_wait.set()
+                    permission_entered=threading.Event()
                     rb.manual_api_state=lambda:permission[0]
                     bound.bridge.configure_live_manual_api=lambda identity:identity=="U123"
                     def configure_live(configure,confirmation):
                         assert confirmation=="ENABLE LIVE MANUAL API" and configure("U123")
-                        enable_calls.append(True);permission[0]="enabled";return True
+                        enable_calls.append(True);permission_entered.set()
+                        if not permission_wait.wait(12):raise AssertionError("test permission gate not released")
+                        permission[0]="enabled";return True
                     rb.configure_live_manual_api=configure_live
                     def monitor():
                         enabled=permission[0]=="enabled"
@@ -503,6 +507,7 @@ def run_resident():
                     fresh=app.tenant_pool.warmed
                     rb=runtime[0];rb.paper=False;rb.account="U123";rb.manual_enabled=True
                     permission[:]=["read_only"];enable_calls.clear()
+                    permission_wait.clear();permission_entered.clear()
                     rb.manual_api_state=lambda:permission[0]
                     fresh.engine.broker.bridge.configure_live_manual_api=lambda identity:identity=="U123"
                     rb.configure_live_manual_api=configure_live
@@ -513,12 +518,46 @@ def run_resident():
                     if page.locator("#ibkr-paper").is_checked():page.locator(".paper-toggle").click()
                     page.locator("#ibkr-username").fill("alice")
                     page.locator("#ibkr-password").fill("synthetic-password")
-                    with page.expect_request(lambda req:req.method=="POST" and req.url.endswith("/api/manual-order/enable")) as default_request:
-                        page.locator("#ibkr-connect").click()
-                    assert default_request.value.post_data_json=={"confirmation":"ENABLE LIVE MANUAL API","default":True}
-                    expect(page.locator("#gateway-dialog")).to_be_hidden(timeout=20000)
-                    page.locator('[data-page="trade"]').click()
+                    dashboard_reads=[]
+                    def record_dashboard(request):
+                        if request.url.endswith("/api/dashboard"):dashboard_reads.append(request.url)
+                    page.on("request",record_dashboard)
+                    # Synthetic first account-download timeout after verified
+                    # identity. A transient initial load must stay in loading
+                    # state and not open another native login or show stale NAV.
+                    rejected_dashboard=[]
+                    def first_dashboard_timeout(route):
+                        if not rejected_dashboard:
+                            rejected_dashboard.append(True)
+                            route.fulfill(status=409,json={"code":"account_download_timeout","error":"synthetic first account download timeout"})
+                        else:route.continue_()
+                    page.route("**/api/dashboard",first_dashboard_timeout)
+                    try:
+                        with page.expect_request(lambda req:req.method=="POST" and req.url.endswith("/api/manual-order/enable")) as default_request:
+                            page.locator("#ibkr-connect").click()
+                            expect(page.locator("#connection")).to_have_text("正在加载",timeout=2000)
+                            expect(page.locator("#nav")).to_have_text("—")
+                            expect(page.locator("#gateway-dialog")).to_be_hidden(timeout=2000)
+                        assert default_request.value.post_data_json=={"confirmation":"ENABLE LIVE MANUAL API","default":True}
+                        expect(page.locator("#gateway-dialog")).to_be_hidden(timeout=20000)
+                        # Deliberately hold the native lock longer than the
+                        # ordinary quote timeout. Initial assets must already
+                        # be visible; no competing read may blank the account.
+                        assert permission_entered.wait(3)
+                        expect(page.locator("#nav")).to_have_text("1,111.00",timeout=2000)
+                        expect(page.locator("#connection")).to_have_text("已连接 · 正在核实交易权限")
+                        assert len(dashboard_reads)==2
+                        page.locator('[data-page="trade"]').click()
+                        expect(page.locator("#trade-new")).to_be_disabled()
+                        page.wait_for_timeout(4500)
+                        expect(page.locator("#nav")).to_have_text("1,111.00")
+                        assert len(dashboard_reads)==2 and permission[0]=="read_only"
+                    finally:
+                        permission_wait.set()
+                        page.unroute("**/api/dashboard",first_dashboard_timeout)
+                        page.remove_listener("request",record_dashboard)
                     expect(page.locator("#trade-orders-list")).to_contain_text("TEST",timeout=20000)
+                    expect(page.locator("#trade-new")).to_be_enabled()
                     assert enable_calls==[True] and rb.submit_calls==0
                     session=context.request.get(app.origin+"/api/session").json()
                     assert context.request.post(app.origin+"/api/disconnect",data={},headers={"Origin":app.origin,"X-CSRF-Token":session["csrf"]}).status==200

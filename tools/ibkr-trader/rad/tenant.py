@@ -173,6 +173,7 @@ class BoundBroker:
             self.default_live_until=None
             state=self.manual_api_state()
             if state=="unverified":
+                probe_started=self.clock()
                 try:
                     self.broker.orders(force=True)
                 except Rejected as exc:
@@ -180,6 +181,8 @@ class BoundBroker:
                         raise TenantError("manual_permission_unverified","IBKR order access could not be verified") from None
                 except Exception:
                     raise TenantError("manual_permission_unverified","IBKR order access could not be verified") from None
+                finally:
+                    event("manual_live_permission",stage="order_read_probe",duration_ms=int((self.clock()-probe_started)*1000))
                 state=self.manual_api_state()
             if state=="enabled" and self.history_identity()==identity:
                 return {"manual_api_state":"enabled"}
@@ -200,14 +203,15 @@ class BoundBroker:
                 raise TenantError("manual_permission_unverified","Native API permission has not been verified; do not repeat an uncertain change")
             self.attended_live_enable_attempted=True
             event("manual_live_permission",stage="attended",outcome="requested")
+            permission_started=self.clock()
             try:
                 if self.configure_live_manual_api(confirmation) and self.history_identity()==identity:
-                    event("manual_live_permission",stage="attended",outcome="verified")
+                    event("manual_live_permission",stage="attended",outcome="verified",duration_ms=int((self.clock()-permission_started)*1000))
                     return {"manual_api_state":"enabled"}
             except Exception as exc:
-                event("manual_live_permission",stage="attended",outcome="unverified",error_type=type(exc).__name__)
+                event("manual_live_permission",stage="attended",outcome="unverified",error_type=type(exc).__name__,duration_ms=int((self.clock()-permission_started)*1000))
             else:
-                event("manual_live_permission",stage="attended",outcome="unverified")
+                event("manual_live_permission",stage="attended",outcome="unverified",duration_ms=int((self.clock()-permission_started)*1000))
             raise TenantError("manual_permission_unverified","Gateway permission change could not be verified. Recheck IBKR; this session will not repeat an uncertain change")
 
     def recent_trade_history(self):
@@ -354,11 +358,14 @@ class BoundBroker:
                 # in this same call so the credentials the owner just
                 # entered are submitted once, not consumed by a bounce
                 # back to a session check that clears the form.
+                probe_started=self.clock()
                 try:
                     self.snapshot()
                 except Rejected as exc:
+                    event("resident_reauth",stage="existing_session_probe",outcome="failed",code=getattr(exc,"code","broker_rejected"),duration_ms=int((self.clock()-probe_started)*1000))
                     if getattr(exc,"code",None)=="broker_identity_changed":raise
                 else:
+                    event("resident_reauth",stage="existing_session_probe",outcome="verified",duration_ms=int((self.clock()-probe_started)*1000))
                     return self._session_check()
             started=self.clock()
             try:
@@ -460,8 +467,13 @@ class BoundBroker:
                     self.lost_since=self.clock()
                 event("resident_identity",outcome="pending",code=getattr(exc,"code","broker_rejected"),duration_ms=int((self.clock()-started)*1000))
                 raise
+            attempt_started=self.attempt_started
             self._verified(identity)
             event("resident_identity",outcome="verified",duration_ms=int((self.clock()-started)*1000))
+            if attempt_started is not None:
+                # This includes broker/MFA delivery, user approval and SDK
+                # handshakes; it does not claim to measure Push alone.
+                event("resident_identity",stage="login_to_identity",outcome="verified",duration_ms=int((self.clock()-attempt_started)*1000))
             result={"identity_verified":True}
             if self.default_live_permission_pending() and self.mode=="LIVE":
                 result["default_live_permission_pending"]=True

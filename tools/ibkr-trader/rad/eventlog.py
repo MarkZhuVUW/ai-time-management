@@ -18,7 +18,7 @@ EVENTS = frozenset("""http_response http_exception bridge_status bridge_submit b
 sdk_connect sdk_connected sdk_error sdk_closed sdk_wait sdk_timeout sdk_thread_failed strategy_runner
 account_authorized account_summary_end account_download_end account_subscription
 account_snapshot account_read_failed account_selection_failed nav_missing cash_missing
-client_event benchmark_fetch history_import flex_sync manual_preview_check manual_live_dryrun manual_order_monitor tenant_slot captcha_verify auth_stage resident_reauth resident_identity reset_rpc memory_sample""".split())
+client_event benchmark_fetch history_import flex_sync manual_preview_check manual_live_dryrun manual_live_permission manual_order_monitor tenant_slot captcha_verify auth_stage resident_reauth resident_identity reset_rpc memory_sample""".split())
 FIELDS = frozenset("""status duration_ms code stage state route request_id error_type revision
 account_count summary_count cash_count position_count handshake managed summary_done
 download_done connected outcome method event client_id live_count delayed_count last_count quote_callbacks value_changed market_data_down pnl_count attempt rss_kib peak_rss_kib process_swap_kib available_kib total_kib swap_free_kib swap_total_kib threads""".split())
