@@ -45,6 +45,29 @@ def new_auth_window(app):
         for attempts in app.public_attempts.values():attempts.clear()
         app.attempts.clear()
 
+def wait_warmed(pool, request=None, origin=None):
+    """Wait for the actual clean warmed slot after an HTTP disconnect.
+
+    Disconnect responds once the lease is revoked; its final request ref and
+    native cleanup can drain afterwards. The production worker retries warm;
+    these fixtures have no worker, so drive the same operation until ready.
+    """
+    deadline=time.monotonic()+8
+    while time.monotonic()<deadline:
+        pool.warm()
+        with pool.lock:
+            target=pool.warmed
+            if (target is not None and not pool.leases and pool.parked is None
+                    and not pool.slots[0].occupied and not pool.warming):
+                assert not target.engine.broker.submitted
+                assert target.engine.broker.account is None
+                break
+        time.sleep(.02)
+    else:
+        raise AssertionError("clean resident Gateway did not become warm after lease cleanup")
+    if request is not None:assert request.get(origin+"/health").json()["gateway_ready"] is True
+    return target
+
 def run():
     with tempfile.TemporaryDirectory() as tmp,sync_playwright() as p:
         root=Path(tmp);history=PrivateHistory(root/"history")
@@ -272,7 +295,7 @@ def run_resident():
                 new_auth_window(app)
                 app.owner_key=None
                 app.tenant_pool=pool()
-                app.tenant_pool.warm()  # BEFORE any page or login request
+                wait_warmed(app.tenant_pool)  # BEFORE any page or login request
                 warmed=counts["prepare"]
                 browser=getattr(p,name).launch(headless=True)
                 context=browser.new_context()
@@ -483,9 +506,8 @@ def run_resident():
                     assert guest.request.get(app.origin+"/api/dashboard",headers={"Cookie":"rad_session="+revoked_cookie}).status==401
                     assert not state.exists()
                     assert context.request.get(app.origin+"/api/dashboard").status==401
-                    app.tenant_pool.warm()
+                    wait_warmed(app.tenant_pool,guest.request,app.origin)
                     assert counts["prepare"]==warmed+3
-                    assert guest.request.get(app.origin+"/health").json()["gateway_ready"] is True
                     page.locator("#entry-button").click()
                     expect(page.locator("#ibkr-connect")).to_be_enabled(timeout=20000)
                     page.locator(".paper-toggle").click()
@@ -503,8 +525,7 @@ def run_resident():
                     # Fresh Live MFA: verify the actual browser login entrypoint
                     # automatically sends one scoped POST after identity verification.
                     new_auth_window(app)
-                    app.tenant_pool.warm()
-                    fresh=app.tenant_pool.warmed
+                    fresh=wait_warmed(app.tenant_pool,guest.request,app.origin)
                     rb=runtime[0];rb.paper=False;rb.account="U123";rb.manual_enabled=True
                     permission[:]=["read_only"];enable_calls.clear()
                     permission_wait.clear();permission_entered.clear()
@@ -700,7 +721,7 @@ def run_captcha():
             for name in os.environ.get("RAD_TEST_BROWSERS","chromium,webkit").split(","):
                 new_auth_window(app)
                 browser=getattr(p,name).launch(headless=True);context=browser.new_context(viewport={"width":402,"height":874})
-                app.tenant_pool.warm()
+                wait_warmed(app.tenant_pool)
                 page=context.new_page();attempts=[];errors=[]
                 redeemed.clear()
                 page.on("pageerror",lambda error:errors.append(str(error)))
