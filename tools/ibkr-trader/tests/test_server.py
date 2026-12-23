@@ -701,6 +701,33 @@ class HTTPTests(unittest.TestCase):
         broker.configure_live_manual_api.assert_called_once()
         broker.manual_submit.assert_not_called()
 
+    def test_default_live_api_owner_login_http_entrypoint(self):
+        from rad.tenant import ResidentPool,Slot
+        from test_tenant import fixture
+        target,broker,bridge=fixture();bound=target.engine.broker
+        target.gateway_login=bound;target.manual_factory=Mock()
+        pool=ResidentPool([Slot("primary",lambda:target,Mock())],Path(self.tmp.name)/"resident.json")
+        self.app.tenant_pool=pool;self.app.owner_key=b'x'*32;pool.warm()
+        path='/api/manual-order/enable';body={"default":True,"confirmation":"ENABLE LIVE MANUAL API"}
+        _,h,_=self.request('/api/owner/unlock',{'password':PASSWORD})
+        device=h['Set-Cookie'].split(';')[0];self.cookie=device
+        _,h,data=self.request('/api/start',{})
+        self.cookie=device+'; '+h['Set-Cookie'].split(';')[0];self.csrf=data['csrf']
+        broker.account="U123";broker.authenticate.return_value="U123";broker.manual_enabled=True
+        broker.manual_api_state.return_value="read_only"
+        def enable(*args):broker.manual_api_state.return_value="enabled";return True
+        broker.configure_live_manual_api.side_effect=enable
+        self.assertEqual(self.request(path,body)[0],409)
+        self.assertEqual(self.request('/api/gateway-login',{"paper":False})[0],202)
+        self.assertTrue(self.request('/api/gateway-login/ready')[2]["default_live_permission_pending"])
+        broker.configure_live_manual_api.assert_not_called()
+        self.assertEqual(self.request(path,body,headers={'X-CSRF-Token':'bad'})[0],403)
+        self.assertEqual(self.request(path,body)[2],{"manual_api_state":"enabled"})
+        self.assertEqual(self.request(path,body)[0],409)
+        broker.configure_live_manual_api.assert_called_once()
+        broker.manual_submit.assert_not_called()
+        broker.manual_cancel.assert_not_called()
+
     def test_resident_fast_identity_http_gate(self):
         from rad.tenant import ResidentPool,Slot
         from test_tenant import fixture

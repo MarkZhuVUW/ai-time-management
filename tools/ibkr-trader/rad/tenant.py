@@ -47,6 +47,7 @@ class BoundBroker:
         self.login_paper=None
         self.recovery_attempts={}
         self.attended_live_enable_attempted=False
+        self.default_live_until=None
         self.lock=threading.RLock()
     @property
     def paper(self):
@@ -150,6 +151,42 @@ class BoundBroker:
                         and self.live_permission_identity(confirmation)==identity
                         and self.live_permission_state(confirmation)=="enabled")
 
+    def default_live_permission_pending(self):
+        return bool(self.default_live_until is not None and self.clock()<=self.default_live_until)
+
+    def arm_default_live_permission(self):
+        # Called only after an explicit, reauthenticated owner website reclaim.
+        if (self.resident and self.submitted and self.verified_session and not self.reauth_required
+                and self.mode=="LIVE"):
+            self.default_live_until=self.clock()+180
+
+    def enable_default_live_manual_api(self,confirmation):
+        """One attempt after explicit owner login/reclaim; never from a GET or background poll."""
+        with self.lock:
+            identity=self.live_permission_identity(confirmation)
+            if (not self.resident or not identity or not self._strategy_session_ready()
+                    or identity!=self.history_identity() or self.default_live_until is None
+                    or self.clock()>self.default_live_until):
+                raise TenantError("manual_permission_unverified","No verified recent owner Live login")
+            # Consume even if broker evidence is incomplete; do not retry an
+            # uncertain command or alter a new/ambiguous account.
+            self.default_live_until=None
+            state=self.manual_api_state()
+            if state=="unverified":
+                try:
+                    self.broker.orders(force=True)
+                except Rejected as exc:
+                    if getattr(exc,"code",None)!="gateway_api_read_only":
+                        raise TenantError("manual_permission_unverified","IBKR order access could not be verified") from None
+                except Exception:
+                    raise TenantError("manual_permission_unverified","IBKR order access could not be verified") from None
+                state=self.manual_api_state()
+            if state=="enabled" and self.history_identity()==identity:
+                return {"manual_api_state":"enabled"}
+            if state!="read_only" or self.history_identity()!=identity:
+                raise TenantError("manual_permission_unverified","IBKR order access could not be verified")
+            return self.enable_attended_live_manual_api(confirmation)
+
     def enable_attended_live_manual_api(self,confirmation):
         """Owner-confirmed repair for this exact verified native session only."""
         with self.lock:
@@ -239,6 +276,7 @@ class BoundBroker:
                 age=int(self.clock()-self.attempt_started)
                 info.update(broker_paper=self.login_paper,retry_in=max(0,self.retry_after-age),expires_in=max(0,self.approval_timeout-age),
                             uncertain=self.attempt_uncertain)
+            if self.default_live_permission_pending():info["default_live_permission_pending"]=True
             return info
     def _form_ready(self,native):
         self.submitted=self.verified_session=self.reauth_required=False
@@ -247,6 +285,7 @@ class BoundBroker:
         self.attempt_error=None
         self.attempt_returned=False
         self.attended_live_enable_attempted=False
+        self.default_live_until=None
         return {**native,"relogin_ready":True}
     def _session_check(self):
         return {**response("awaiting_confirmation"),"check_session":True,"broker_pending":False}
@@ -374,6 +413,10 @@ class BoundBroker:
                 return result
             if result.get("state") in {"awaiting_confirmation","uncertain"}:
                 self.submitted=True
+                # Actual owner-selected confirmed Live submission, not an
+                # ambiguous response, an implicit mode, or a restored lease.
+                if self.resident and body.get("paper") is False and result.get("state")=="awaiting_confirmation":
+                    self.default_live_until=self.clock()+180
                 self.lost_since=self.blocked_since=None
                 if self.resident:
                     self.attempt_started=self.clock()
@@ -419,7 +462,10 @@ class BoundBroker:
                 raise
             self._verified(identity)
             event("resident_identity",outcome="verified",duration_ms=int((self.clock()-started)*1000))
-            return {"identity_verified":True}
+            result={"identity_verified":True}
+            if self.default_live_permission_pending() and self.mode=="LIVE":
+                result["default_live_permission_pending"]=True
+            return result
 
     def snapshot(self):
         with self.lock:
@@ -761,6 +807,7 @@ class ResidentPool(TenantPool):
                 atomic_json(self.state,{"key":self.key(token),"csrf":csrf,"account":lease.target.engine.broker.account,"expires":self.wall()+self.cookie_age})
                 lease.csrf=csrf;lease.touched=now;lease.started=now
                 self.leases[self.key(token)]=lease;self.parked=None;self.last_saved=self.wall()
+                lease.target.engine.broker.arm_default_live_permission()
                 event("tenant_slot",outcome="parked_reclaimed")
                 return token,csrf
             if self.leases:
@@ -778,6 +825,7 @@ class ResidentPool(TenantPool):
                 lease.csrf=csrf;lease.touched=now;lease.started=now
                 self.leases.pop(old_key);self.leases[self.key(token)]=lease
                 if account:self.last_saved=self.wall()
+                lease.target.engine.broker.arm_default_live_permission()
                 event("tenant_slot",outcome="owner_reclaimed")
                 return token,csrf
             if self.restoring or self.warmed is None:raise TenantError("tenant_starting","IBKR Gateway 正在启动，请稍后重试")
@@ -817,6 +865,7 @@ class ResidentPool(TenantPool):
             key=self.key(token);lease=self.leases.get(key)
             if lease is None:raise PermissionError()
             bound=lease.target.engine.broker
+            bound.default_live_until=None
             if not (bound.account and bound.submitted and bound.verified_session):
                 # Pending or unverified login is never parked.
                 closing=self._detach_lease(key)

@@ -422,10 +422,18 @@ def run_resident():
                     page.locator('[data-page="trade"]').click()
                     expect(page.locator("#trade-enable-live")).to_be_visible()
                     assert not enable_calls
-                    page.once("dialog",lambda dialog:dialog.dismiss())
-                    page.locator("#trade-enable-live").click();assert not enable_calls
-                    page.once("dialog",lambda dialog:dialog.accept())
-                    page.locator("#trade-enable-live").click()
+                    # A reload is read-only. An explicitly reauthenticated
+                    # owner reclaim arms exactly one automatic permission restore.
+                    current=context.request.get(app.origin+"/api/session").json()
+                    locked=context.request.post(app.origin+"/api/logout",data={},headers={"Origin":app.origin,"X-CSRF-Token":current["csrf"]})
+                    assert locked.status==200 and locked.json()["broker_retained"] is True
+                    page.reload()
+                    page.locator("#entry-button").click()
+                    expect(page.locator("#password")).to_be_visible()
+                    page.locator("#password").fill("legacy-pass")
+                    page.locator("#entry-button").click()
+                    expect(page.locator("#nav")).to_have_text("1,111.00",timeout=20000)
+                    page.locator('[data-page="trade"]').click()
                     expect(page.locator("#trade-orders-list")).to_contain_text("TEST",timeout=20000)
                     expect(page.locator("#trade-enable-live")).to_be_hidden()
                     assert enable_calls==[True] and rb.submit_calls==0
@@ -472,6 +480,32 @@ def run_resident():
                     session=context.request.get(app.origin+"/api/session").json()
                     assert context.request.post(app.origin+"/api/disconnect",data={},headers={"Origin":app.origin,"X-CSRF-Token":session["csrf"]}).status==200
                     assert not state.exists()
+                    # Fresh Live MFA: verify the actual browser login entrypoint
+                    # automatically sends one scoped POST after identity verification.
+                    app.tenant_pool.warm()
+                    fresh=app.tenant_pool.warmed
+                    rb=runtime[0];rb.paper=False;rb.account="U123";rb.manual_enabled=True
+                    permission[:]=["read_only"];enable_calls.clear()
+                    rb.manual_api_state=lambda:permission[0]
+                    fresh.engine.broker.bridge.configure_live_manual_api=lambda identity:identity=="U123"
+                    rb.configure_live_manual_api=configure_live
+                    app.manual_factory=fresh.manual_factory=factory
+                    page.reload()
+                    page.locator("#entry-button").click()
+                    expect(page.locator("#ibkr-connect")).to_be_enabled(timeout=20000)
+                    if page.locator("#ibkr-paper").is_checked():page.locator(".paper-toggle").click()
+                    page.locator("#ibkr-username").fill("alice")
+                    page.locator("#ibkr-password").fill("synthetic-password")
+                    with page.expect_request(lambda req:req.method=="POST" and req.url.endswith("/api/manual-order/enable")) as default_request:
+                        page.locator("#ibkr-connect").click()
+                    assert default_request.value.post_data_json=={"confirmation":"ENABLE LIVE MANUAL API","default":True}
+                    expect(page.locator("#gateway-dialog")).to_be_hidden(timeout=20000)
+                    page.locator('[data-page="trade"]').click()
+                    expect(page.locator("#trade-orders-list")).to_contain_text("TEST",timeout=20000)
+                    assert enable_calls==[True] and rb.submit_calls==0
+                    session=context.request.get(app.origin+"/api/session").json()
+                    assert context.request.post(app.origin+"/api/disconnect",data={},headers={"Origin":app.origin,"X-CSRF-Token":session["csrf"]}).status==200
+                    app.manual_factory=None
                     print(f"{name}: resident startup before login, one-day inactivity, cookie restore after backend restart, guest denial and rewarm PASS")
                 finally:context.close();guest.close();browser.close()
         finally:server.shutdown();server.server_close();thread.join()

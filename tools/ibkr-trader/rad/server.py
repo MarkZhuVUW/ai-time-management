@@ -736,6 +736,10 @@ def handler(app):
                                 or not app.owner_key or not app.owner_device(self.device_token())
                                 or target.manual_factory is None):
                             return self.output(403,{"error":"Verified owner device required"})
+                        if body=={"confirmation":"ENABLE LIVE MANUAL API","default":True} and body.get("default") is True:
+                            if lease.csrf!=session["csrf"]:
+                                return self.output(403,{"error":"Owner lease changed"})
+                            return self.output(200,target.engine.broker.enable_default_live_manual_api(body["confirmation"]))
                         if body!={"confirmation":"ENABLE LIVE MANUAL API"}:
                             return self.output(400,{"error":"Explicit Live trading confirmation required"})
                         return self.output(200,target.engine.broker.enable_attended_live_manual_api(body["confirmation"]))

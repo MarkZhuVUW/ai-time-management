@@ -542,6 +542,18 @@ function dashboardUnavailable(error){
     recoveryStopped=residentMode;
   }else notifyConnection(recovering?'IBKR 连接暂不可用，正在自动恢复。':brokerOnly?'IBKR 已断开连接，请重新登录。':error.message);
 }
+async function defaultLivePermission(session){
+  if(!residentMode||!manualTradingAvailable||!session||session!==csrf||pageLeaving||manualPermissionBusy)return;
+  manualPermissionBusy=true;updateManualPermission();
+  try{
+    const result=await api('/api/manual-order/enable',{confirmation:'ENABLE LIVE MANUAL API',default:true},90000);
+    if(session===csrf&&account?.paper===false&&result.manual_api_state==='enabled'){
+      account.manual_api_state='enabled';updateManualPermission();
+    }
+  }catch(error){
+    if(session===csrf)$('trade-order-notice').textContent=error.message;
+  }finally{manualPermissionBusy=false;if(session===csrf){updateManualPermission();void refresh();}}
+}
 function resumeWorkspace(session,opening=false){
   if(!brokerOnly)return refresh();
   if(residentMode&&session.recovery_seconds!=null)recoverySince=Date.now()-session.recovery_seconds*1000;
@@ -549,7 +561,12 @@ function resumeWorkspace(session,opening=false){
     gatewayButtons(false);$('gateway-open').click();return;
   }
   gatewayButtons(false,true);
-  return refresh().then(()=>{if(opening&&!account&&csrf&&!document.hidden)$('gateway-open').click();});
+  const ownerSession=csrf;
+  return refresh().then(async()=>{
+    if(ownerSession!==csrf)return;
+    if(opening&&session.default_live_permission_pending===true&&account?.authenticated&&account.paper===false)await defaultLivePermission(ownerSession);
+    if(opening&&!account&&csrf&&!document.hidden)$('gateway-open').click();
+  });
 }
 async function refresh(withHistory=true){
   if(pageLeaving||!csrf||$('gateway-dialog').open||strategyReconciliation)return;
@@ -664,6 +681,7 @@ async function checkBrokerSnapshot(generation,session){
   if(!active()||brokerSnapshotRunning===generation)return;
   clearTimeout(brokerIdentityPoll);brokerSnapshotRunning=generation;
   const fast=residentMode&&brokerPhase==='approval';
+  let restoreDefaultLive=false;
   try{
     const data=await api(fast?'/api/gateway-login/ready':'/api/dashboard',undefined,30000);
     if(!active())return;
@@ -672,10 +690,16 @@ async function checkBrokerSnapshot(generation,session){
       $('connection').textContent='正在加载';
       $('workspace').dataset.loading='true';
       gatewayButtons(false,true);
+      // Identity is verified already. Send a separate CSRF-protected request;
+      // server accepts it only for a recent explicitly selected Live login.
+      restoreDefaultLive=data.default_live_permission_pending===true;
     }else if(!fast&&data.authenticated===true){
       renderAccount(data);
     }else return;
     nextBrokerGeneration();resetRecovery();$('gateway-dialog').close();notify('');
+    // Native permission verification may take longer than the MFA timer.
+    // Do not hold the login dialog open or replay the login while verifying.
+    if(restoreDefaultLive)void defaultLivePermission(session);
   }catch(error){
     if(!active())return;
     if(error.code==='reauth_required')pauseBrokerRecovery();

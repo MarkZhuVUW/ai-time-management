@@ -103,6 +103,52 @@ class TenantTests(unittest.TestCase):
         self.assertEqual(b.manual_api_state(),"unverified")
         self.assertFalse(b.configure_live_manual_api(consent))
 
+    def test_default_live_permission_requires_confirmed_owner_login_and_fresh_evidence(self):
+        target,broker,bridge=fixture();b=target.engine.broker
+        consent="ENABLE LIVE MANUAL API"
+        b.resident=True
+        broker.account="U123";broker.manual_enabled=True;broker.authenticate.return_value="U123"
+        broker.manual_api_state.return_value="unverified"
+        def readonly(**kwargs):
+            from rad.tws import failure
+            broker.manual_api_state.return_value="read_only"
+            raise failure("gateway_api_read_only","read only")
+        broker.orders.side_effect=readonly
+        def enable(*args):broker.manual_api_state.return_value="enabled";return True
+        broker.configure_live_manual_api.side_effect=enable
+        with self.assertRaises(Rejected):b.enable_default_live_manual_api(consent)
+        b.login({"paper":False})
+        self.assertTrue(b.verify_login()["default_live_permission_pending"])
+        broker.configure_live_manual_api.assert_not_called() # GET identity verification only
+        self.assertEqual(b.enable_default_live_manual_api(consent),{"manual_api_state":"enabled"})
+        broker.orders.assert_called_once_with(force=True)
+        broker.configure_live_manual_api.assert_called_once()
+        with self.assertRaises(Rejected):b.enable_default_live_manual_api(consent)
+        broker.configure_live_manual_api.assert_called_once()
+        broker.manual_submit.assert_not_called()
+        broker.manual_cancel.assert_not_called()
+
+    def test_default_live_does_not_arm_from_uncertain_paper_or_implicit_login(self):
+        for data,state in [({"paper":False},"uncertain"),({"paper":True},"awaiting_confirmation"),({},"awaiting_confirmation")]:
+            target,broker,bridge=fixture();b=target.engine.broker;b.resident=True
+            bridge.login.return_value=response(state)
+            b.login(data)
+            self.assertFalse(b.default_live_permission_pending())
+            broker.configure_live_manual_api.assert_not_called()
+
+    def test_default_live_reclaim_and_missing_evidence_fail_closed(self):
+        target,broker,bridge=fixture();b=target.engine.broker
+        b.account=broker.account="U123";b.resident=b.submitted=b.verified_session=True
+        broker.manual_enabled=True;broker.manual_api_state.return_value="unverified"
+        b.arm_default_live_permission()
+        broker.orders.side_effect=Rejected("uncertain")
+        with self.assertRaises(Rejected):b.enable_default_live_manual_api("ENABLE LIVE MANUAL API")
+        self.assertFalse(b.default_live_permission_pending())
+        broker.configure_live_manual_api.assert_not_called()
+        b.arm_default_live_permission();b.reauth_required=True
+        with self.assertRaises(Rejected):b.enable_default_live_manual_api("ENABLE LIVE MANUAL API")
+        broker.configure_live_manual_api.assert_not_called()
+
     def test_attended_live_enable_once_on_verified_current_account(self):
         target,broker,bridge=fixture();b=target.engine.broker
         consent="ENABLE LIVE MANUAL API"

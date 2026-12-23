@@ -180,3 +180,14 @@ it is not proof of quote availability or a fill. Pending, held, cancellation,
 and closed statuses follow [IBKR mobile's color semantics](https://www.ibkrguides.com/iphone/status-colors.htm).
 Unverified or stale observations never turn green. No new order is generated
 until the owner opens a fresh ticket, passes WhatIf, and personally confirms.
+
+
+On an explicitly selected successful owner Live broker login (or a website
+reclaim after fresh owner reauthentication), the native Live manual permission
+is restored by default once after the exact pinned account has been verified.
+The separate CSRF- and trusted-device-protected POST first checks fresh IBKR
+order-read evidence, only opens native API settings when Read-Only is detected,
+and verifies order reads again. A browser refresh, background polling, an
+uncertain login, Paper, an expired grant, and logout never change permissions.
+Unverified or failed native changes are not replayed. Order preview, cash and
+leverage checks and explicit final owner confirmation remain mandatory.
