@@ -272,10 +272,12 @@ button,select,input{min-height:44px}
 @media(max-width:340px){.manual-options{grid-template-columns:1fr}}
 .trade-history-controls{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.7rem;margin:1rem 0}
 .trade-history-controls label{display:flex;flex-direction:column;gap:.3rem;min-width:0}
-.trade-history-controls input,.trade-history-controls select{width:100%;min-width:0}
+.trade-history-controls input,.trade-history-controls select{display:block;width:100%;max-width:100%;min-width:0;box-sizing:border-box;min-inline-size:0;max-inline-size:100%}
+.trade-history-date input[type=date]{min-height:48px;-webkit-appearance:none;appearance:none;text-align:left}
+.trade-history-date input[type=date]::-webkit-date-and-time-value{min-height:1.25em;text-align:left}
 .trade-history-row{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.55rem;padding:.85rem 0;border-bottom:1px solid rgba(140,160,155,.25)}
 .trade-history-row div{display:flex;flex-direction:column;gap:.15rem;min-width:0}
 .trade-history-row small{opacity:.75;font-size:.75rem}
 .trade-history-row strong{font-size:.9rem;overflow-wrap:anywhere}
 .position-average-cost,.position-effective-cost{display:block;overflow-wrap:anywhere;font-size:.72rem}
-@media(max-width:600px){.trade-history-controls{grid-template-columns:repeat(2,minmax(0,1fr))}.trade-history-row{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:600px){.trade-history-controls{grid-template-columns:repeat(2,minmax(0,1fr))}.trade-history-date{grid-column:1/-1}.trade-history-row{grid-template-columns:repeat(2,minmax(0,1fr))}}

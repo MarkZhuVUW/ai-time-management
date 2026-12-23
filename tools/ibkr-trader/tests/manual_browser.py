@@ -69,6 +69,28 @@ def run():
                 expect(page.locator(".position-effective-cost")).to_contain_text("USD 80.3")
                 page.locator('[data-page="trade-history"]').click()
                 expect(page.locator("#trade-history-status")).to_contain_text("Execution coverage from inception")
+                # iOS WebKit date widgets have intrinsic minimum sizes. Ensure
+                # actual bounding boxes remain contained and do not overlap,
+                # including filled native dates at narrow/mobile viewports.
+                for width in (320,375,402,430):
+                    page.set_viewport_size({"width":width,"height":874})
+                    page.locator("#trade-history-from").fill("2026-01-01")
+                    page.locator("#trade-history-to").fill("2026-01-03")
+                    grid=page.locator(".trade-history-controls").bounding_box()
+                    boxes=[page.locator("#"+key).bounding_box() for key in (
+                        "trade-history-symbol","trade-history-side","trade-history-currency",
+                        "trade-history-sort","trade-history-from","trade-history-to")]
+                    assert grid and all(box is not None for box in boxes)
+                    for a in boxes:
+                        assert a["x"]>=grid["x"]-1 and a["x"]+a["width"]<=grid["x"]+grid["width"]+1
+                    for i,a in enumerate(boxes):
+                        for b in boxes[i+1:]:
+                            overlap=(min(a["x"]+a["width"],b["x"]+b["width"])-max(a["x"],b["x"])>1 and
+                                     min(a["y"]+a["height"],b["y"]+b["height"])-max(a["y"],b["y"])>1)
+                            assert not overlap
+                page.locator("#trade-history-from").fill("")
+                page.locator("#trade-history-to").fill("")
+                page.set_viewport_size({"width":402,"height":874})
                 executions=page.locator(".trade-history-row")
                 expect(executions).to_have_count(3)
                 expect(executions.first).to_contain_text("2026-01-03")

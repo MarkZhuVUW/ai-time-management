@@ -135,14 +135,18 @@ settlement entirely. Live only accepts independently broker-verified
 settlement. No real-time data subscription is purchased; a delayed market
 quote is labelled indicative, and margin-account Market buys remain blocked.
 
-The production resident performs one read-only Live release dry-run when an
-already authenticated owner Live lease is idle. It verifies dashboard,
-holdings, recent history, contract identity, IBKR WhatIf fees, settlement and
-risk. It never logs in, generates a submit token, transmits a real order,
-changes Gateway permissions, or restarts the broker. A private redacted
-receipt records the verified/blocked stage; the existing encrypted diagnostic
-workflow can read that receipt. No current Live session or missing broker
-evidence means not verified, never a simulated pass.
+The production resident performs a bounded read-only Live release dry-run when
+an already authenticated owner Live lease is idle. It verifies dashboard,
+holdings and recent history, then previews fixed SGOV BUY limits (90, 95 and
+99 USD; one share in regular, extended and all-day sessions, GTC in regular
+and extended; and 5, 10, 25 and 50 share risk boundary cases). These are test
+fixtures, not investment recommendations. One case runs at a time, using the
+shared IBKR WhatIf and risk code. It never logs in, generates a submit token,
+transmits a real order, changes Gateway permissions, or restarts the broker.
+The private receipt records the verified/blocked case and actual quoted
+commission, with no account identifiers, cash amounts or positions; the
+existing encrypted diagnostic workflow can read that receipt. No current Live
+session or missing broker evidence means not verified, never a simulated pass.
 
 Order reconciliation retains the private IBKR Host identifier (permId),
 distinct from the client-specific API order ID. A changed API order ID after

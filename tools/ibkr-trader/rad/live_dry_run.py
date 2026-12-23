@@ -1,17 +1,35 @@
-"""One non-executing release probe on an already authenticated owner Live lease.
+"""Non-executing SGOV release acceptance on an authenticated owner Live lease.
 
-No new login, order token, journal mutation, submission, cancellation or broker
-settings change. The only order-shaped API operation is the shared WhatIf
-preview (TWSReader explicitly asserts its whatIf flag before dispatch).
+One fixed bounded WhatIf case per call; no new login, submit token, journal
+mutation, real order, cancellation, or native API settings change. The
+underlying TWSReader asserts the SDK whatIf flag before the broker request.
 """
+import json
 import re
-from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 from .account_identity import valid_account_id, paper_account_id
 from .eventlog import event
 from .history_import import atomic_json
 from .manual_trade import normalize, assess
-from .risk import Rejected, positive, number
+from .risk import Rejected, positive
+
+# Reviewed diagnostic inputs only; not trading recommendations.
+CASES = tuple(
+    (session, "DAY", 1, price)
+    for session in ("REGULAR", "EXTENDED", "ALL_DAY")
+    for price in ("90", "95", "99")
+) + (("REGULAR", "GTC", 1, "95"), ("EXTENDED", "GTC", 1, "95")) + tuple(
+    ("REGULAR", "DAY", quantity, "95") for quantity in (5, 10, 25, 50)
+)
+SOURCES = {"broker_settled", "broker_account_currency_ledger"}
+FATAL = {"gateway_api_read_only", "broker_login_required", "broker_identity_changed",
+         "manual_preview_identity", "broker_disconnected", "account_not_authorized",
+         "reauth_required", "handshake_timeout", "broker_session_recovering",
+         "broker_upstream_unavailable", "broker_account_unverified"}
+
+def category(exc):
+    code=getattr(exc,"code","unavailable")
+    return code if isinstance(code,str) and re.fullmatch(r"[a-z0-9_]{1,64}",code) else "unavailable"
 
 class LiveDryRun:
     def __init__(self, revision, state, clock):
@@ -19,87 +37,108 @@ class LiveDryRun:
             raise ValueError("Invalid release identity")
         self.revision, self.state, self.clock = revision, Path(state), clock
         self.attempted=False
+        self.finished=False
+        self.identity=None
+        self.info=None
+        self.rows=[]
+
+    @property
+    def ongoing(self):
+        return self.attempted and not self.finished
 
     def _report(self, stage, outcome, code):
-        # Fixed categories only: never emit account, contract, cash, fee, price,
-        # execution identifiers, credentials, or response payloads.
+        # Only enum-like categories go to logs. The private receipt contains
+        # fixed test inputs, commission estimates and Boolean risk results,
+        # never account IDs, current cash or holdings.
         event("manual_live_dryrun",revision=self.revision,stage=stage,
               outcome=outcome,code=code)
         atomic_json(self.state,{"revision":self.revision,"stage":stage,
-                                "outcome":outcome,"code":code})
+                                "outcome":outcome,"code":code,
+                                "case_count":len(CASES),"cases":self.rows})
+
+    def _finish(self, stage, outcome, code):
+        self.finished=True
+        self._report(stage,outcome,code)
+
+    def _same_identity(self,bound):
+        if bound.paper is not False or bound.history_identity()!=self.identity:
+            raise Rejected("Live identity changed")
 
     def run(self, bound, dashboard):
-        if self.attempted or bound.paper is not False:
+        if self.finished or bound.paper is not False:
             return
         identity=bound.history_identity()
         if (not valid_account_id(identity) or paper_account_id(identity)
                 or dashboard.get("authenticated") is not True):
             return
-        if self.state.exists():
-            import json
-            if self.state.is_symlink() or self.state.stat().st_mode & 0o077:
-                raise RuntimeError("Unsafe dry-run receipt")
-            if json.loads(self.state.read_text()).get("revision")==self.revision:
-                self.attempted=True
-                return
-        # A verified live resident and authenticated data are required before
-        # recording an attempt. Do not initiate login or alter Gateway settings.
-        self.attempted=True
-        stage="dashboard"
-        self._report(stage,"started","authenticated_live")
-        def same_identity():
-            if bound.paper is not False or bound.history_identity()!=identity:
-                raise Rejected("Live identity changed")
+        if not self.attempted:
+            if self.state.exists():
+                if self.state.is_symlink() or self.state.stat().st_mode & 0o077:
+                    raise RuntimeError("Unsafe dry-run receipt")
+                if json.loads(self.state.read_text()).get("revision")==self.revision:
+                    # Do not blindly replay a prior in-progress acceptance.
+                    self.attempted=True
+                    self.finished=True
+                    return
+            self.attempted=True
+            self.identity=identity
+            stage="dashboard"
+            self._report(stage,"started","authenticated_live")
+            try:
+                self._same_identity(bound)
+                positive(dashboard["nav_nzd"])
+                if not isinstance(dashboard["cash"],dict) or not dashboard["cash"]:
+                    raise Rejected("Live cash unavailable")
+                if not isinstance(dashboard["holdings"],list):
+                    raise Rejected("Live holdings unavailable")
+                stage="history"
+                history=bound.recent_trade_history()
+                self._same_identity(bound)
+                if history.get("status")!="ready" or not isinstance(history.get("rows"),list):
+                    raise Rejected("Live recent execution history unavailable")
+                stage="contract"
+                info=bound.manual_contract("SGOV")
+                if (info.get("symbol")!="SGOV" or info.get("currency")!="USD"
+                        or not str(info.get("conid","")).isdigit()):
+                    raise Rejected("SGOV contract was not verified")
+                self.info=info
+            except Exception as exc:
+                self._finish(stage,"blocked",category(exc));return
         try:
-            same_identity()
-            positive(dashboard["nav_nzd"])
-            if not isinstance(dashboard["cash"],dict) or not dashboard["cash"]:
-                raise Rejected("Live cash unavailable")
-            holdings=dashboard["holdings"]
-            if not isinstance(holdings,list):
-                raise Rejected("Live holdings unavailable")
-            stage="history"
-            history=bound.recent_trade_history()
-            same_identity()
-            if history.get("status")!="ready" or not isinstance(history.get("rows"),list):
-                raise Rejected("Live recent execution history unavailable")
-            stage="contract"
-            order=None
-            for held in holdings:
-                if (held.get("currency")!="USD" or not held.get("market_price")
-                        or not re.fullmatch(r"[A-Z][A-Z0-9.-]{0,14}",str(held.get("symbol","")))):
-                    continue
-                try:
-                    if number(held["quantity"])<1:continue
-                    price=positive(held["market_price"]).quantize(Decimal(".01"),rounding=ROUND_HALF_UP)
-                    if price<Decimal(".01"):continue
-                    order=normalize({"symbol":held["symbol"],"side":"SELL","quantity":1,
-                                     "type":"LMT","price":str(price),"session":"REGULAR","tif":"DAY"})
-                except (Rejected,KeyError):continue
-                info=bound.manual_contract(order["symbol"])
-                if str(info["conid"])!=str(held["conid"]) or info.get("currency")!="USD":
-                    order=None;continue
-                break
-            if order is None:
-                self._report(stage,"blocked","no_verified_long_us_stock");return
-            same_identity()
-            stage="whatif"
-            fee=bound.manual_whatif(order,info)  # never submit an order
-            same_identity()
+            self._same_identity(bound)
+        except Rejected:
+            self._finish("identity","blocked","live_identity_changed");return
+        session,tif,quantity,price=CASES[len(self.rows)]
+        row={"session":session,"tif":tif,"quantity":quantity,"limit_usd":price}
+        order=normalize({"symbol":"SGOV","side":"BUY","quantity":quantity,
+                         "type":"LMT","price":price,"session":session,"tif":tif})
+        stage="whatif"
+        try:
+            fee=bound.manual_whatif(order,self.info)  # explicitly non-executing
+            self._same_identity(bound)
             stage="settlement"
             snapshot=bound.manual_snapshot()
-            same_identity()
+            self._same_identity(bound)
             stage="risk"
-            result=assess(order,info,snapshot,fee,None,self.clock())
-            # A blocked risk decision with verified broker cash is also valid
-            # behavior. Incomplete settlement or fee evidence is not a pass.
-            sources={"broker_settled","broker_account_currency_ledger"}
-            if (result.get("settled_cash_source") not in sources
-                    or result.get("fee_cash_source") not in sources):
-                self._report(stage,"blocked","native_settlement_unverified");return
-            self._report(stage,"verified","preview_allowed" if result["allowed"] else "risk_correctly_blocked")
+            result=assess(order,self.info,snapshot,fee,None,self.clock())
+            if (result.get("settled_cash_source") not in SOURCES
+                    or result.get("fee_cash_source") not in SOURCES):
+                row.update(status="blocked",code="native_settlement_unverified")
+            else:
+                row.update(status="verified",code="preview_allowed" if result["allowed"] else "risk_correctly_blocked",
+                           fee=result["estimated_fee"],fee_currency=result["fee_currency"],
+                           allowed=result["allowed"],would_use_leverage=result["would_use_leverage"])
         except Exception as exc:
-            code=getattr(exc,"code","unavailable")
-            if not isinstance(code,str) or not re.fullmatch(r"[a-z0-9_]{1,64}",code):
-                code="unavailable"
-            self._report(stage,"blocked",code)
+            code=category(exc)
+            row.update(status="blocked",code=code)
+            self.rows.append(row)
+            if code in FATAL:
+                self._finish(stage,"blocked",code);return
+        else:
+            self.rows.append(row)
+        if len(self.rows)==len(CASES):
+            verified=all(r["status"]=="verified" for r in self.rows)
+            self._finish("matrix","verified" if verified else "blocked",
+                         "all_cases_verified" if verified else "some_cases_unverified")
+        else:
+            self._report("matrix","in_progress","case_completed")

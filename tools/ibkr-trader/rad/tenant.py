@@ -766,7 +766,10 @@ class ResidentPool(TenantPool):
                     if callable(monitor):monitor()
                     now=self.clock()
                     if lease.target.engine.broker.account and now-lease.touched>30 and now>=self.background_read_at:
-                        self.background_read_at=now+30
+                        # During a bounded non-executing release matrix, probe
+                        # one case at a time and allow other resident work
+                        # between cases. Normal background polling stays 30s.
+                        self.background_read_at=now+(5 if getattr(self.live_dry_run,"ongoing",False) else 30)
                         try:
                             bound=lease.target.engine.broker
                             dashboard=bound.snapshot()
