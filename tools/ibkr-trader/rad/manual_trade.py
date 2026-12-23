@@ -7,7 +7,7 @@ from decimal import Decimal
 
 from .risk import Rejected, number, positive, ceil_cent
 from .eventlog import event
-from .manual_monitor import ACKNOWLEDGED, reconcile, unresolved, requires_monitor, verified_perm_id
+from .manual_monitor import ACKNOWLEDGED, reconcile, unresolved, requires_monitor, verified_perm_id, display_submission_times
 
 
 def normalize(raw):
@@ -397,10 +397,11 @@ class ManualTrade:
                 pending={record["ref"] for record in self.journal.data["requests"].values() if record.get("cancel_pending") and record.get("ref")}
                 edit_pending={record["ref"] for record in self.journal.data["requests"].values() if record.get("amend_pending") and record.get("ref")}
                 refs={record.get("ref") for record in self.journal.data["requests"].values() if not record.get("terminal")}
-                orders=[{**row,"cancel_pending":row.get("ref") in pending,
+                submission_times=display_submission_times(self.journal.data["requests"],snapshot["orders"])
+                orders=[{**row,**submission,"cancel_pending":row.get("ref") in pending,
                          "amend_pending":row.get("ref") in edit_pending,
                          "editable":editable_order(row) and row.get("ref") in refs and row.get("ref") not in pending|edit_pending}
-                        for row in snapshot["orders"]]
+                        for row,submission in zip(snapshot["orders"],submission_times)]
                 return {"orders":orders,"monitor":summary,"paper":self.broker.paper}
             except Exception:
                 self._record_monitor_state("unavailable")

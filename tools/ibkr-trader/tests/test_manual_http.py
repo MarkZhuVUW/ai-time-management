@@ -48,7 +48,7 @@ class ManualHTTPTests(unittest.TestCase):
                       "symbol":"TEST","side":"BUY","quantity":"1","filled":"0",
                       "filled_verified":True,"status":"Submitted","active":True,
                       "observed":True,"session":"ALL_DAY","tif":"DAY","type":"LMT",
-                      "currency":"USD","price":"20","conid":"100"}]
+                      "currency":"USD","price":"20","conid":"100","submitted_at":1234567890}]
         status,_,data=self.request('/api/manual-order/orders')
         self.assertEqual(status,200)
         row=data["orders"][0]
@@ -57,6 +57,8 @@ class ManualHTTPTests(unittest.TestCase):
         self.assertIn(row["market_session"],{"Regular","Pre-market","After-hours","Overnight","Early","Closed"})
         self.assertNotIn("ref",row);self.assertNotIn("account",row)
         self.assertNotIn("conid",row)
+        self.assertEqual(row["submitted_at"],1234567890)
+        self.assertEqual(row["submitted_time_source"],"broker")
         self.b.rows[0]["observed"]=False
         row=self.request('/api/manual-order/orders')[2]["orders"][0]
         self.assertEqual(row["session_eligibility"],"unknown")

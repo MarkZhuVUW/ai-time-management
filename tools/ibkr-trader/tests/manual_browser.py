@@ -125,6 +125,21 @@ def run():
                 executions=page.locator(".trade-history-row")
                 expect(executions).to_have_count(3)
                 expect(executions.first).to_contain_text("2026-01-03")
+                expect(executions.first.locator("summary")).to_contain_text("BUY")
+                expect(executions.first.locator("summary")).to_contain_text("5 shares × USD 90")
+                expect(executions.locator(".trade-history-details").first).not_to_be_visible()
+                executions.first.locator("summary").press("Enter")
+                expect(executions.first.locator(".trade-history-details")).to_be_visible()
+                expect(executions.first.locator(".trade-history-details")).to_contain_text("Commission")
+                expect(executions.first.locator(".trade-history-details")).to_contain_text("Proceeds")
+                expect(executions.first.locator(".trade-history-details")).to_contain_text("Confirmed Flex")
+                executions.first.locator("summary").press("Space")
+                expect(executions.first.locator(".trade-history-details")).not_to_be_visible()
+                for width in (320,375,402,430):
+                    page.set_viewport_size({"width":width,"height":874})
+                    assert page.locator(".trade-history-summary").first.evaluate("(el)=>el.scrollWidth<=el.clientWidth+1")
+                    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+                page.set_viewport_size({"width":402,"height":874})
                 page.locator("#trade-history-sort").select_option("date-asc")
                 expect(executions.first).to_contain_text("2026-01-01")
                 page.locator("#trade-history-side").select_option("SELL")
@@ -237,6 +252,7 @@ def run():
                 expect(page.locator("#trade-dialog")).not_to_be_visible()
                 expect(page.locator("#trade-orders-list")).to_contain_text("Submitted")
                 expect(page.locator("#trade-orders-list")).to_contain_text("24-hour")
+                expect(page.locator(".manual-order-time")).to_contain_text("Sent by RadTrader")
                 page.locator(".manual-order-info").click()
                 expect(page.locator("#trade-dialog")).to_be_visible()
                 expect(page.locator("#trade-dialog-title")).to_have_text("Order details")
@@ -270,7 +286,26 @@ def run():
                 expect(page.locator("#trade-detail-cancel")).to_be_visible()
                 page.once("dialog",lambda dialog:dialog.accept())
                 page.locator("#trade-detail-cancel").click()
-                expect(page.locator("#trade-orders-list")).to_contain_text("Cancelled")
+                expect(page.locator("#trade-orders-list")).to_have_text("No recent non-cancelled orders")
+                assert broker.rows[0]["status"]=="Cancelled", "Visual filter must not delete broker/journal history"
+                assert broker.submit_calls==1
+                # Existing external orders may have broker submitTime or no
+                # timestamp at all; never synthesize times from order IDs.
+                fixture_order={"side":"BUY","quantity":"1","filled":"0","filled_verified":True,"currency":"USD",
+                               "conid":"100","price":"20","type":"LMT","observed":True,"session":"REGULAR","tif":"DAY","active":True}
+                for i,(symbol,status,stamp) in enumerate([("UNKNOWN1","Submitted",None),("OLD","Submitted",100),
+                                                        ("API_CANCEL","ApiCancelled",500),("NEW","PreSubmitted",300),
+                                                        ("PENDING","PendingCancel",200),("UNKNOWN2","Submitted",None)]):
+                    row={**fixture_order,"id":str(1000+i),"symbol":symbol,"status":status,"ref":"","active":status!="ApiCancelled"}
+                    if stamp is not None:row["submitted_at"]=stamp
+                    broker.rows.append(row)
+                page.locator("#trade-refresh").click()
+                expect(page.locator(".manual-order-row")).to_have_count(5)
+                names=page.locator(".manual-order-top strong").all_text_contents()
+                assert [v.split(" · ")[0] for v in names]==["NEW","PENDING","OLD","UNKNOWN1","UNKNOWN2"]
+                expect(page.locator(".manual-order-time").first).to_contain_text("Submitted ")
+                expect(page.locator(".manual-order-time").last).to_have_text("Submission time unavailable")
+                expect(page.locator("#trade-orders-list")).not_to_contain_text("API_CANCEL")
                 assert broker.submit_calls==1
                 assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
                 assert not errors

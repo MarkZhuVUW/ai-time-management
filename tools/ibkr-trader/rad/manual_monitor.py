@@ -79,6 +79,52 @@ def _match(record, rows):
     except (Rejected,TypeError,ValueError):
         return None,"quantity_mismatch"
 
+def _timestamp(value):
+    try:
+        if isinstance(value,bool):return None
+        stamp=float(value)
+        return stamp if 0<stamp<253402300799 else None
+    except (TypeError,ValueError,OverflowError):return None
+
+
+def display_submission_times(records,rows):
+    """Source original submission time without inventing times for external orders.
+
+    A journal's time is the original dispatch request only if the original
+    submit signature exists. A cancel-created legacy journal row also has
+    a time, but that is not a submission and must never be used.
+    """
+    refs={}
+    for row in rows:
+        ref=row.get("ref")
+        if ref:refs[ref]=refs.get(ref,0)+1
+    by_ref={}
+    for record in records.values():
+        ref=record.get("ref")
+        if ref:by_ref.setdefault(ref,[]).append(record)
+    unknown={"submitted_at":None,"submitted_time_source":None}
+    for row in rows:
+        stamp=_timestamp(row.get("submitted_at"))
+        if stamp is not None:
+            yield {"submitted_at":stamp,"submitted_time_source":"broker"}
+            continue
+        ref=row.get("ref")
+        candidates=by_ref.get(ref,[])
+        if row.get("observed") is not True or not re.fullmatch(r"rad-manual-[a-f0-9]{32}",str(ref or "")) or refs.get(ref)!=1 or len(candidates)!=1:
+            yield unknown;continue
+        record=candidates[0]
+        # These fields are persisted only by original manual submit, not
+        # cancel recovery. Never infer a timestamp from an order ID.
+        if not all(record.get(k) is not None for k in ("conid","currency","side","quantity")) or any(str(record[k])!=str(row.get(k)) for k in ("conid","currency","side")):
+            yield unknown;continue
+        perm=verified_perm_id(record.get("perm_id"))
+        broker_perm=verified_perm_id(row.get("perm_id"))
+        if perm and perm!=broker_perm or not perm and (not record.get("order_id") or str(record["order_id"])!=str(row.get("id"))):
+            yield unknown;continue
+        stamp=_timestamp(record.get("time"))
+        yield {"submitted_at":stamp,"submitted_time_source":"rad_request"} if stamp is not None else unknown
+
+
 def reconcile(records, rows):
     """Return only changed journal rows plus an aggregate privacy-safe status."""
     if not isinstance(rows,list) or any(not isinstance(row,dict) for row in rows):

@@ -1,4 +1,4 @@
-import {filterTrades,effectivePositionCost,formatTradeAmount,manualOrderDisplay} from './model.js';
+import {filterTrades,effectivePositionCost,formatTradeAmount,manualOrderDisplay,visibleManualOrders,manualOrderTimeLabel} from './model.js';
 function renderTradeHistory(history,connected){
   const root=document.getElementById('trade-history-results');
   if(!root)return;
@@ -20,6 +20,9 @@ function renderTradeHistory(history,connected){
   filter('trade-history-recent-refresh').disabled=!connected||recentTradeLoading;
   filter('trade-history-coverage').textContent=(data?.coverage||[]).map(c=>c.start+' → '+c.end).join(' · ');
   filter('trade-history-count').textContent=rows.length?filtered.length+' / '+rows.length+' executions':'';
+  // Preserve expanded executions on account-history refresh, without persisting
+  // private financial figures or execution identifiers in browser storage.
+  const expanded=new Set([...root.querySelectorAll('details.trade-history-row[open]')].map(el=>el.tradeRowKey));
   root.replaceChildren();
   const pager=filter('trade-history-more');pager.hidden=true;
   if(!filtered.length){const p=document.createElement('p');p.className='empty';p.textContent=rows.length?'No matching executions.':'No confirmed executions available.';root.append(p);return;}
@@ -27,13 +30,26 @@ function renderTradeHistory(history,connected){
   const pageSize=100;
   const page=Math.max(1,Number(pager.dataset.page)||1);
   const list=filtered.slice(0,page*pageSize);
+  const occurrences=new Map();
   for(const row of list){
-    const article=document.createElement('div');article.className='trade-history-row';
-    const add=(label,value,css='')=>{const cell=document.createElement('div'),name=document.createElement('small'),amount=document.createElement('strong');name.textContent=label;amount.textContent=value;if(css)amount.className=css;cell.append(name,amount);article.append(cell);};
-    add('Symbol',row.symbol);add('Side',row.side,row.side==='BUY'?'pnl-positive':'pnl-negative');
-    add('Date',row.date+(row.time?' '+row.time:''));add('Qty',formatTradeAmount(row.quantity));add('Price',formatTradeAmount(row.price,row.currency));
-    add('Commission',formatTradeAmount(row.commission,row.commission_currency||''));add('Proceeds',formatTradeAmount(row.proceeds,row.currency));add('Net cash',formatTradeAmount(row.net_cash,row.currency));add('Source',row.source);
-    root.append(article);
+    const article=document.createElement('details');article.className='trade-history-row';
+    const key=JSON.stringify([row.symbol,row.side,row.date,row.time,row.quantity,row.price,row.currency,row.commission,row.commission_currency,row.proceeds,row.net_cash,row.source]);
+    const occurrence=(occurrences.get(key)||0)+1;occurrences.set(key,occurrence);
+    article.tradeRowKey=key+'#'+occurrence;article.open=expanded.has(article.tradeRowKey);
+    const make=(tag,value,css='')=>{const el=document.createElement(tag);el.textContent=value;if(css)el.className=css;return el;};
+    const summary=make('summary','','trade-history-summary');
+    const main=make('span','','trade-history-main');
+    const identity=make('span','','trade-history-identity');
+    identity.append(make('strong',row.symbol),make('span',row.side,'trade-side '+(row.side==='BUY'?'buy':'sell')));
+    main.append(identity,make('small',formatTradeAmount(row.quantity)+' shares × '+formatTradeAmount(row.price,row.currency),'trade-history-price'));
+    const value=make('span','','trade-history-value');
+    value.append(make('strong','Net '+formatTradeAmount(row.net_cash,row.currency)),make('small',row.date));
+    summary.append(main,value);article.append(summary);
+    const details=make('dl','','trade-history-details');
+    for(const [label,amount] of [['Date / time',row.date+(row.time?' '+row.time:'' )],['Commission',formatTradeAmount(row.commission,row.commission_currency||'')],['Proceeds',formatTradeAmount(row.proceeds,row.currency)],['Net cash',formatTradeAmount(row.net_cash,row.currency)],['Source',row.source]]){
+      details.append(make('dt',label),make('dd',amount));
+    }
+    article.append(details);root.append(article);
   }
   pager.hidden=list.length>=filtered.length;
 }
@@ -1517,7 +1533,7 @@ function openManualTicket(row=null){
   if(row){
     const display=manualOrderDisplay(row),details=$('trade-detail-values');details.replaceChildren();
     const price=row.type==='MKT'?'Market':row.price?[row.currency,row.price].filter(Boolean).join(' '):'—';
-    for(const [key,value] of [['Ticker',row.symbol],['Side',row.side],['Shares',row.quantity],['Filled',row.filled_verified!==true?'Unverified':row.filled],['Order type',row.type],['Price',price],['Session',display.session],['Duration',row.tif==='GTC'?'Good Till Cancelled':row.tif==='DAY'?'Day':row.tif],['Market window',display.market],['Broker status',display.status]])
+    for(const [key,value] of [['Ticker',row.symbol],['Side',row.side],['Shares',row.quantity],['Filled',row.filled_verified!==true?'Unverified':row.filled],['Order type',row.type],['Price',price],['Session',display.session],['Duration',row.tif==='GTC'?'Good Till Cancelled':row.tif==='DAY'?'Day':row.tif],['Market window',display.market],['Submission time',manualOrderTimeLabel(row)],['Broker status',display.status]])
       details.append(node('dt',key),node('dd',String(value??'—')));
     $('trade-edit').hidden=row.editable!==true;
     $('trade-detail-cancel').hidden=row.cancellable!==true;
@@ -1694,15 +1710,16 @@ async function loadManualOrders(){
     const status=monitor?.state==='verified'?'Order status checked':monitor?.state==='attention'?'Attention required': 'Order status unavailable';
     const stamp=monitor?.checked_at?new Date(Number(monitor.checked_at)*1000).toLocaleTimeString():'';
     $('trade-monitor').textContent=[status,stamp,...(monitor?.alerts||[]).map(a=>(labels[a.code]||'Check IBKR order status')+' ('+a.count+')')].filter(Boolean).join(' · ');
-    if(!data.orders.length){list.textContent=monitor?.state==='unavailable'?(account?.paper===false&&account.manual_api_state==='read_only'?'Gateway API is read-only. Enable Live trading to recover order access.':'No verified order data'):'No recent orders';return;}
-    for(const row of data.orders){
+    const visible=visibleManualOrders(data.orders);
+    if(!visible.length){list.textContent=monitor?.state==='unavailable'?(account?.paper===false&&account.manual_api_state==='read_only'?'Gateway API is read-only. Enable Live trading to recover order access.':'No verified order data'):'No recent non-cancelled orders';return;}
+    for(const row of visible){
       const el=node('div','','manual-order-row');
       const display=manualOrderDisplay(row);
       const info=node('button','','manual-order-info');info.type='button';
       info.setAttribute('aria-label','Order details '+String(row.symbol||'')+' '+String(row.side||''));
       const top=node('span','','manual-order-top'),identity=node('strong',String(row.symbol||'—')+' · '+String(row.side||'—')+' '+String(row.quantity||'—')),status=node('span',display.status,'order-status '+display.tone);
       top.append(identity,status);
-      info.append(top,node('span',[row.type==='MKT'?'Market':row.price?[row.currency,row.price].filter(Boolean).join(' '):'—',display.session,row.tif==='GTC'?'GTC':row.tif].filter(Boolean).join(' · '),'manual-order-meta'),
+      info.append(top,node('span',manualOrderTimeLabel(row),'manual-order-meta manual-order-time'),node('span',[row.type==='MKT'?'Market':row.price?[row.currency,row.price].filter(Boolean).join(' '):'—',display.session,row.tif==='GTC'?'GTC':row.tif].filter(Boolean).join(' · '),'manual-order-meta'),
         node('span',display.market+(row.observed===false?' · Last observed':row.filled_verified!==true?' · Fill unverified':' · Filled '+String(row.filled??'—')+'/'+String(row.quantity??'—')),'manual-order-meta '+(display.tone==='working'?'working':'')));
       info.addEventListener('click',()=>openManualTicket(row));
       el.append(info);

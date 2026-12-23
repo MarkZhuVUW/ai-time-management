@@ -686,3 +686,24 @@ export function manualOrderDisplay(row){
   }
   return {session,market,tone,status:row.status||'Unverified'};
 }
+
+
+// A cancel request is not a cancellation. Keep all other states, including
+// failed, filled and inactive orders, in chronological display order.
+function manualOrderStamp(row){
+  if(!['broker','rad_request'].includes(row.submitted_time_source)||!['number','string'].includes(typeof row.submitted_at))return null;
+  const stamp=Number(row.submitted_at);
+  return Number.isFinite(stamp)&&stamp>0&&stamp<253402300799?stamp:null;
+}
+export function visibleManualOrders(rows){
+  return rows.filter(row=>!['cancelled','canceled','apicancelled','apicanceled'].includes(String(row.status??'').replace(/[ _-]/g,'').toLowerCase()))
+    .map((row,index)=>({row,index,stamp:manualOrderStamp(row)}))
+    .sort((a,b)=>a.stamp===null?(b.stamp===null?a.index-b.index:1):b.stamp===null?-1:b.stamp-a.stamp||a.index-b.index)
+    .map(item=>item.row);
+}
+const orderTimeFormat=new Intl.DateTimeFormat('en-NZ',{timeZone:'Pacific/Auckland',day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'});
+export function manualOrderTimeLabel(row){
+  const stamp=manualOrderStamp(row);
+  if(stamp===null)return 'Submission time unavailable';
+  return (row.submitted_time_source==='broker'?'Submitted ':'Sent by RadTrader ')+orderTimeFormat.format(new Date(stamp*1000))+' NZ time';
+}

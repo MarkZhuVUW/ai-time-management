@@ -21,6 +21,27 @@ from .eventlog import event
 from .manual_monitor import verified_perm_id
 from .us_calendar import NY, US_EARLY_CLOSE, US_HOLIDAYS, previous_trading_day, regular_end, trading_day
 
+def broker_submission_time(value):
+    """Only broker submitTime, not a completion, modify or observation time.
+
+    IBKR 10.53 adds submitTime. Older SDKs do not expose it. Accept an
+    explicit timezone or the documented TWS UTC YYYYMMDD-HH:mm:ss form.
+    """
+    if not isinstance(value,str) or len(value)>80:return None
+    value=value.strip()
+    try:
+        if re.fullmatch(r"\d{8}-\d{2}:\d{2}:\d{2}",value):
+            date=datetime.strptime(value,"%Y%m%d-%H:%M:%S").replace(tzinfo=timezone.utc)
+        elif re.fullmatch(r"\d{8} +\d{2}:\d{2}:\d{2} (?:UTC|GMT)",value):
+            date=datetime.strptime(value.rsplit(" ",1)[0],"%Y%m%d %H:%M:%S").replace(tzinfo=timezone.utc)
+        elif re.fullmatch(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:?\d{2})",value):
+            date=datetime.fromisoformat(value.replace("Z","+00:00"))
+        else:return None
+        stamp=date.timestamp()
+        return stamp if stamp>0 else None
+    except (ValueError,OverflowError,OSError):return None
+
+
 RECOVERY_GRACE_SECONDS = 60
 HANDSHAKE_BUDGET_SECONDS = 30
 HANDSHAKE_RETRY_SECONDS = 1
@@ -839,6 +860,13 @@ class Session:
                 },
                 "tif": getattr(order,"tif",None) if getattr(order,"tif",None) in {"DAY","GTC","GTD","IOC","FOK","OPG","AUC","DTC"} else None,
             })
+            # Submission time is immutable. Missing older-SDK callbacks do
+            # not erase an observed value; contradictory values are unknown.
+            submit_time=broker_submission_time(getattr(state,"submitTime",None))
+            if submit_time is not None and not row.get("_submission_time_conflict"):
+                if row.get("submitted_at") not in (None,submit_time):
+                    row.pop("submitted_at",None);row["_submission_time_conflict"]=True
+                else:row["submitted_at"]=submit_time
             if self.order_window_pending:
                 row["observed_generation"]=self.order_window_generation
                 row["_session_generation"]=self.order_window_generation
@@ -2028,6 +2056,7 @@ class TWSReader:
                     "price": row.get("price", ""), "ref": row.get("ref", ""),
                     "type": row.get("type", ""), "currency": row.get("currency", ""),
                     "session": display_session, "tif": row.get("tif"),
+                    "submitted_at":row.get("submitted_at") if not row.get("identity_conflict") else None,
                     "modifiable": bool(observed and row.get("_session_generation")==generation
                         and row.get("client_id")==getattr(session.client,"clientId",None)==73
                         and row.get("order_object") is not None and row.get("contract_object") is not None
