@@ -323,7 +323,8 @@ def run_resident():
                     # A previously authenticated connection can disappear
                     # without any change to market prices or browser cookie.
                     runtime[0].offline=True
-                    expect(page.locator("#connection")).to_have_text("正在检查",timeout=5000)
+                    # This legacy ungated fixture is not the owner-resident UI.
+                    expect(page.locator("#connection")).to_have_text("未连接",timeout=5000)
                     expect(page.locator("#notice")).to_contain_text("重新登录")
                     expect(page.locator("#gateway-open")).to_be_visible()
                     expect(page.locator("#nav")).to_have_text("—")
@@ -642,6 +643,19 @@ def run_displaced():
                     expect(page.locator("#ibkr-connect")).to_be_enabled()
                     submit(page,"#ibkr-connect")
                     expect(page.locator("#nav")).to_have_text("1,111.00")
+                    # Owner-gated production UI: an untyped resident snapshot
+                    # rejection is unresolved, not proof of logout. The fake
+                    # broker's offline read raises the generic Rejected.
+                    runtimes[-1].offline=True
+                    expect(page.locator("#connection")).to_have_text("正在检查",timeout=5000)
+                    expect(page.locator("#notice")).to_contain_text("60 秒")
+                    expect(page.locator("#gateway-open")).to_be_visible()
+                    expect(page.locator("#nav")).to_have_text("—")
+                    runtimes[-1].offline=False
+                    expect(page.locator("#nav")).to_have_text("1,111.00",timeout=8000)
+                    expect(page.locator("#notice")).to_be_hidden()
+                    expect(page.locator("#gateway-dialog")).to_be_hidden()
+                    assert len(runtimes)==len(submissions)==1
                     # The stale SDK still has a matching identity, but no account read.
                     runtimes[-1].displaced=True
                     expect(page.locator("#notice")).to_contain_text("60 秒")
