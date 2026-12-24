@@ -87,6 +87,8 @@ def main():
                 assert history_response.status==200
                 history=history_response.json()
                 stage="flex_form"
+                expect(page.locator("#flex-form")).to_be_hidden()
+                page.locator(".connection-tools > summary").click()
                 expect(page.locator("#flex-form")).to_be_visible(timeout=30000)
                 expect(page.locator("#flex-token")).to_have_attribute("type","password")
                 expect(page.locator("#flex-token")).to_have_value("")

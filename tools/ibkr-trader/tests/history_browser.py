@@ -64,7 +64,8 @@ def login(page,origin):
     page.locator("#password").fill("test-pass")
     page.locator("#entry-button").click()
     expect(page.locator("#connection")).to_have_text("只读已连接")
-    expect(page.locator("#flex-form")).to_be_visible()
+    expect(page.locator(".connection-tools")).to_be_visible()
+    expect(page.locator("#flex-form")).to_be_hidden()
 
 def run():
     import sys,traceback
@@ -123,25 +124,34 @@ def run():
                         assert guest.request.get(app.origin+"/api/"+route).status==401
                     assert guest.request.post(app.origin+"/api/history/sync",data={"token":"synthetic-token-123","query":"1234"},headers={"Origin":app.origin}).status==401
                     login(page,app.origin)
-                    # Keep everyday holdings above settings, in both DOM/tab
-                    # order and rendered order, on both available themes.
+                    # Keep holdings above a collapsed settings section in both
+                    # themes. Open it through the real disclosure control and
+                    # verify the existing Flex configuration workflow remains.
+                    settings=page.locator(".connection-tools")
+                    summary=settings.locator(":scope > summary")
                     for theme in ("fallout","wuxia"):
                         expect(page.locator("html")).to_have_attribute("data-theme",theme)
+                        expect(page.locator("#flex-form")).to_be_hidden()
+                        expect(page.locator(".insight")).to_have_count(0)
                         assert page.evaluate("""() => {
                             const view=document.querySelector('[data-view="overview"]');
+                            const settings=view.querySelector('.connection-tools');
                             const positions=view.querySelector('.positions-card');
-                            const flex=view.querySelector('#flex-form');
                             const performance=view.querySelector('.overview-performance');
-                            const source=performance.querySelector('.inline-details:last-child');
-                            return view.lastElementChild===flex &&
-                                !!(positions.compareDocumentPosition(flex)&Node.DOCUMENT_POSITION_FOLLOWING) &&
+                            return view.lastElementChild===settings &&
+                                settings.contains(view.querySelector('#flex-form')) &&
                                 positions.getBoundingClientRect().top>=performance.getBoundingClientRect().bottom &&
-                                flex.getBoundingClientRect().top>=positions.getBoundingClientRect().bottom &&
-                                !performance.contains(flex) && !!source;
+                                settings.getBoundingClientRect().top>=positions.getBoundingClientRect().bottom;
                         }""")
-                        expect(page.locator('#holdings')).to_be_visible()
-                        expect(page.locator('#flex-form')).to_be_visible()
-                        page.locator('#theme-toggle').click()
+                        summary.click()
+                        expect(page.locator("#holdings")).to_be_visible()
+                        expect(page.locator("#flex-form")).to_be_visible()
+                        expect(page.locator("#flex-query")).to_be_editable()
+                        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+                        summary.click()
+                        expect(page.locator("#flex-form")).to_be_hidden()
+                        page.locator("#theme-toggle").click()
+                    summary.click()
                     expect(page.locator("#profit")).to_have_text("—")
                     page.locator("#benchmark").select_option("sp500")
                     expect(page.locator("#benchmark-path")).to_have_attribute("d",re.compile("^M"))
@@ -215,6 +225,9 @@ def run():
                     expect(page.locator("#flex-status")).to_contain_text("自动同步正常")
                     expect(page.locator("#trades")).to_have_count(0)
                     page.reload()
+                    expect(page.locator("#flex-form")).to_be_hidden()
+                    summary.click()
+                    expect(page.locator("#flex-form")).to_be_visible()
                     expect(page.locator("#flex-status")).to_contain_text("设置已保存")
                     expect(page.locator("#flex-query")).to_have_value("1234")
                     expect(page.locator("#flex-token")).to_have_value("")
@@ -307,6 +320,9 @@ def run():
                     wait_worker(sync,"failed")
                     assert calls==["SendRequest","GetStatement"]*2
                     page.reload()
+                    expect(page.locator("#flex-form")).to_be_hidden()
+                    summary.click()
+                    expect(page.locator("#flex-form")).to_be_visible()
                     expect(page.locator("#flex-status")).to_contain_text("flex_1012",timeout=15000)
                     expect(page.locator("#profit")).to_have_text("NZ$ 60.00")
                     # A successful retry clears the error; disabling removes credentials only.
@@ -314,6 +330,9 @@ def run():
                     wait_worker(sync,"ready")
                     assert calls==["SendRequest","GetStatement"]*3
                     page.reload()
+                    expect(page.locator("#flex-form")).to_be_hidden()
+                    summary.click()
+                    expect(page.locator("#flex-form")).to_be_visible()
                     expect(page.locator("#flex-status")).to_contain_text("自动同步正常")
                     expect(page.locator("#trades")).to_have_count(0)
                     expect(page.locator("#profit")).to_have_text("NZ$ 35.00")
@@ -342,7 +361,7 @@ def run():
                     assert cached["benchmark"]=="nasdaq100" and cached["range"]=="ALL"
                     assert cached["theme"]=="fallout" # only the explicit, validated UI setting
                     assert set(cached)<= {"range","benchmark","page","calendarDate","calendarSelected","calendarView","calendarMetric","rankingPeriod","rankingMode","theme"}
-                    page.locator(".connection-tools summary").click()
+                    expect(page.locator(".connection-tools")).to_have_attribute("open","")
                     page.locator("#logout").click()
                     expect(page.locator("#login-card")).to_be_visible()
                     expect(page.locator("#profit")).to_have_text("—")

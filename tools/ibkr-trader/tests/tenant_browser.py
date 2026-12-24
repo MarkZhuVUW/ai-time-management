@@ -231,6 +231,9 @@ def run():
                     finally:
                         page.unroute("**/api/dashboard",live_quote)
                     expect(page.locator("#nav")).to_have_text("1,111.00")
+                    expect(pages[0].locator("#flex-form")).to_be_hidden()
+                    pages[0].locator(".connection-tools > summary").click()
+                    expect(pages[0].locator("#flex-form")).to_be_visible()
                     pages[0].locator("#flex-token").fill("synthetic-token")
                     pages[0].locator("#flex-query").fill("1234")
                     pages[0].locator("#flex-form button[type=submit]").click()
@@ -239,6 +242,9 @@ def run():
                     expect(pages[0].locator("#history-source")).to_contain_text("来源：")
                     pages[0].reload()
                     expect(pages[0].locator("#nav")).to_have_text("1,111.00")
+                    expect(pages[0].locator("#flex-form")).to_be_hidden()
+                    pages[0].locator(".connection-tools > summary").click()
+                    expect(pages[0].locator("#flex-form")).to_be_visible()
                     expect(pages[0].locator("#flex-query")).to_have_value("1234")
                     expect(pages[0].locator("#flex-token")).to_have_value("")
                     assert b.request.get(app.origin+"/api/history").json()["flex_sync"]["status"]=="not_configured"
@@ -249,7 +255,7 @@ def run():
                     pages[2].locator("#entry-button").click()
                     expect(pages[2].locator("#notice")).to_contain_text("正在使用")
                     assert c.request.get(app.origin+"/api/dashboard").status==401
-                    pages[0].locator(".connection-tools summary").click()
+                    expect(pages[0].locator(".connection-tools")).to_have_attribute("open","")
                     pages[0].locator("#logout").click()
                     expect(pages[0].locator("#entry-button")).to_be_visible()
                     assert a.request.get(app.origin+"/api/dashboard").status==401

@@ -700,7 +700,7 @@ def run():
                 assert broker.submit_calls==0
                 context.set_offline(True);expect(page.locator('#connection')).to_have_text('未连接')
                 context.set_offline(False);page.locator('#refresh').click();expect(page.locator('#connection')).to_contain_text('已连接')
-                page.locator('.connection-tools summary').click();page.locator('#logout').click();expect(page.locator('#login-card')).to_be_visible()
+                page.locator('.connection-tools > summary').click();page.locator('#logout').click();expect(page.locator('#login-card')).to_be_visible()
                 expect(page.locator('#nav')).to_have_text('—');expect(page.locator('#profit')).to_have_text('—')
                 expect(page.locator('#gateway-open')).to_be_hidden();expect(page.locator('#gateway-frame')).to_have_attribute('src','about:blank')
                 assert page.evaluate("Object.keys(localStorage).every(k=>k==='rad-trader-ui-v1')")
