@@ -108,12 +108,24 @@ def verify_expense_shell(get, version):
     # Check the entrypoints and every transitive module used by cashflow;
     # an HTML response alone cannot prove that the iOS page can initialize.
     for name in links | {f"./assets/{version}/{name}".encode() for name in
-                        ("expense-model.mjs", "fx.mjs", "parameters.mjs", "d3-charts.mjs",
+                        ("expense-model.mjs", "fx.mjs", "parameters.mjs", "plan.mjs", "d3-charts.mjs",
                          "chart-interaction.mjs", "model.mjs", "tax.mjs", "tax-data.mjs", "investment.mjs")}:
         status,mime,cache,data = get(name.decode()[1:])
         kind = "css" if name.endswith(b".css") else "javascript"
         if status != 200 or kind not in mime or "immutable" not in cache or not data:
             raise ValueError("Expense release dependency unavailable")
+
+
+def verify_plan_response(status, mime, cache, body):
+    """Read-only production gate. Never return or print personal plan values."""
+    if status != 200 or "json" not in mime or "no-store" not in cache or len(body)>64*1024:
+        raise ValueError("Private plan API unavailable")
+    value=json.loads(body)
+    if (set(value)!={"revision","settings","actuals"} or type(value["revision"]) is not int
+            or value["revision"]<0 or not isinstance(value["actuals"],dict)
+            or (value["revision"]==0)!=(value["settings"] is None)
+            or (value["settings"] is not None and not isinstance(value["settings"],dict))):
+        raise ValueError("Invalid private plan response")
 
 
 def existing_health(host, address="127.0.0.1"):
@@ -341,6 +353,15 @@ def deploy(data):
             with local.open("http://127.0.0.1:8098"+path,timeout=10) as response:
                 return response.status,response.headers.get("Content-Type",""),response.headers.get("Cache-Control",""),response.read(3_000_001)
         verify_expense_shell(local_get,version)
+        verify_plan_response(*local_get("/api/plan"))
+        # The capped database plus rollback journal needs at most a few MiB.
+        # Reject publication if the existing filesystem cannot safely hold it.
+        volume=os.statvfs("/var/lib/wealth-akahu")
+        if volume.f_bavail*volume.f_frsize < 16*1024*1024:
+            raise ValueError("Insufficient existing disk headroom for plan")
+        memory=run("systemctl","show",SERVICE,"--property=MemoryCurrent","--value").strip()
+        if not memory.isdigit() or int(memory)>152*1024*1024:
+            raise ValueError("Insufficient existing service memory headroom")
         if old_link:
             previous=(BASE / old_link).resolve()
             if previous.parent != releases or not re.fullmatch(r"[0-9a-f]{12}",previous.name):
@@ -379,6 +400,8 @@ def deploy(data):
         status,mime,_,body=tls_get(host,f"/wealth-calculator/api/expenses?year={year}",address="127.0.0.1")
         if status!=403:
             raise ValueError("Expected denial outside ARM tunnel")
+        if tls_get(host,"/wealth-calculator/api/plan",address="127.0.0.1")[0]!=403:
+            raise ValueError("Private plan exposed outside ARM tunnel")
         try:
             status,mime,_,body=tls_get(host,f"/wealth-calculator/api/expenses?year={year}",17443,"127.0.0.1")
         except (ConnectionRefusedError,TimeoutError):
@@ -386,6 +409,13 @@ def deploy(data):
         else:
             if status==200 and ("json" in mime or b'"transactionAccounts"' in body):
                 raise ValueError("Private expenses accessible through CI-only relay")
+        try:
+            status,mime,_,_=tls_get(host,"/wealth-calculator/api/plan",17443,"127.0.0.1")
+        except (ConnectionRefusedError,TimeoutError):
+            pass
+        else:
+            if status==200 and "json" in mime:
+                raise ValueError("Private plan accessible through CI-only relay")
         # Runner must next verify the actual private ARM TLS relay, and either
         # confirm or roll back the root-only pending state.
     except Exception:

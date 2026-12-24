@@ -98,3 +98,5 @@ Source baseline: master `9fe5d8a` (no open pull requests at review time). Local 
 | Airport SaaS | No independent executable implementation. | Coverage not applicable. |
 
 Reproduce the Ferry Node measurement: `node --experimental-test-coverage --test-coverage-include='tools/ferry-dashboard/site/*.mjs' --test tools/ferry-dashboard/*.test.mjs`. Python metrics use the exact commands from the Dec 24 review. All fixtures in the new tests are artificial; no personal data or paid resource creation. The overall target is still incomplete: 100% on loaded Ferry modules is not 100% across the project.
+
+Ferry review acceptance: commit `5476b17`, CI 51650510117 (Chromium/mobile WebKit fixture and real AT mirror), private frontend deployment and privacy 51650510098 all passed.

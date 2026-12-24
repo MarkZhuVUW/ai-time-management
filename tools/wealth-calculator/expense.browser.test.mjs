@@ -66,7 +66,7 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
   await p.locator("#startup").waitFor({state:"hidden"});
   const animation=p.locator(".pip-startup .pip-skip");
   if(await animation.isVisible())await animation.click();
-  assert.deepEqual(await p.locator("nav.page-tabs a").allTextContents(),["年度资产构成","现金流","财务自由","参数修改"]);
+  assert.deepEqual(await p.locator("nav.page-tabs a").allTextContents(),["财务自由","参数调整","现金流"]);
   // Simulation fixture intentionally starts with USD and real purchasing-power display.
   assert.equal(await p.locator("#real").isChecked(),true);
   assert.equal(await p.locator("#currency").inputValue(),"USD");
@@ -89,7 +89,7 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
   assert.equal(await p.evaluate(()=>sessionStorage.getItem("expense-test-fx-count")),"1");
   const firstRequestCount=requests;
   const expenseNode=await p.locator("#expenseReport").elementHandle();
-  await p.getByRole("link",{name:"年度资产构成"}).click();
+  await p.getByRole("link",{name:"财务自由"}).click();
   await p.locator("#annual").waitFor({state:"visible"});
   assert.equal(await p.locator("#expenseReport").isVisible(),false);
   await p.getByRole("link",{name:"现金流"}).click();
@@ -102,7 +102,7 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
   assert.equal(await p.evaluate(()=>document.documentElement.dataset.theme),themeBefore);
   const beforeThemeTotals=await p.locator(".flow-kpis strong").allTextContents();
   const beforeThemeRequests=requests;
-  for(let i=0;i<2&&(await p.locator("html").getAttribute("data-theme"))!=="wuxia";i++)await p.locator("#themeToggle").click();
+  assert.equal(await p.locator("#themeToggle,.pip-startup").count(),0);
   assert.equal(await p.locator("html").getAttribute("data-theme"),"wuxia");
   assert.equal(await p.evaluate(key=>JSON.parse(localStorage.getItem(key)).views.theme,settingsKey),"wuxia");
   assert.deepEqual(await p.locator(".flow-kpis strong").allTextContents(),beforeThemeTotals);
@@ -212,7 +212,7 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
   // The setting changed in the cash-flow control must reach both simulated pages.
   fail=false;
   await p.locator("#currency").selectOption("RMB");
-  await p.locator('nav a[href="./index.html"]').click();await p.locator("#startup").waitFor({state:"hidden"});
+  await p.locator('nav a[href="#fi"]').click();await p.locator("#startup").waitFor({state:"hidden"});
   if(await animation.isVisible())await animation.click();
   assert.equal(await p.locator("#currency").inputValue(),"RMB");
   assert.equal(await p.locator("#real").isChecked(),true);
@@ -222,16 +222,18 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
   await p.getByRole("link",{name:"财务自由"}).click();
   // The retirement HTML initially contains NZD until its async module graph
   // has populated the input fields and synchronized the canonical settings.
-  await p.locator("#fiFields [data-key]").first().waitFor({state:"attached"});
-  await p.waitForFunction(()=>document.getElementById("fiCurrency")?.value==="USD");
-  assert.equal(await p.locator("#fiCurrency").inputValue(),"USD");
+  await p.locator("#fields [data-key]").first().waitFor({state:"attached"});
+  await p.waitForFunction(()=>document.getElementById("currency")?.value==="USD");
+  assert.equal(await p.locator("#currency").inputValue(),"USD");
   assert.equal(await p.locator("html").getAttribute("data-theme"),"wuxia");
-  assert.equal(await p.locator("#fiReal").isChecked(),true);
-  await p.locator("#fiCurrency").selectOption("AUD");
+  assert.equal(await p.locator("#real").isChecked(),true);
+  await p.locator("#currency").selectOption("AUD");
   assert.equal(await p.evaluate(key=>JSON.parse(localStorage.getItem(key)).views.currency,settingsKey),"AUD");
   await p.getByRole("link",{name:"现金流"}).click();
+  // The previous forced refresh failed; retry explicitly, not on switching tabs.
+  await p.locator("#expenseRefresh").click();
   await p.locator("#expenseReport").waitFor({state:"visible"});
-  assert.equal(await p.locator("#fiCurrency").inputValue(),"AUD");
+  assert.equal(await p.locator("#currency").inputValue(),"AUD");
   await p.locator("#expenseAll").click();
   assert.match(await p.locator("#expenseAnnual").innerText(),/AUD\s+36\.00/);
   assert.match(await p.locator("#cardSpendTotal").innerText(),/36\.00/);
@@ -244,31 +246,31 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
   const otherAnimation=otherPage.locator(".pip-startup .pip-skip");
   if(await otherAnimation.isVisible())await otherAnimation.click();
   await otherPage.locator("#currency").selectOption("RMB");
-  await p.waitForFunction(()=>document.getElementById("fiCurrency").value==="RMB");
+  await p.waitForFunction(()=>document.getElementById("currency").value==="RMB");
   assert.match(await p.locator("#expenseAnnual").innerText(),/CNY\s+180\.00/);
   await otherPage.close();
   assert.equal(await p.evaluate(key=>JSON.parse(localStorage.getItem(key)).views.currency,settingsKey),"RMB");
   // Check history traversal before reload: browser reload history behavior
   // must not obscure which document is being restored.
   await p.goBack();
-  await p.waitForURL(url=>url.pathname.endsWith("/retirement.html")&&url.hash!=="#cash");
-  await p.waitForFunction(()=>document.getElementById("fiCurrency")?.value==="RMB");
-  assert.equal(await p.locator("#fiCurrency").inputValue(),"RMB");
+  await p.waitForURL(url=>url.hash==="#fi");
+  await p.waitForFunction(()=>document.getElementById("currency")?.value==="RMB");
+  assert.equal(await p.locator("#currency").inputValue(),"RMB");
   // Same-document history preserves the cashflow panel while its host currency changes.
-  await p.locator("#fiCurrency").selectOption("USD");
+  await p.locator("#currency").selectOption("USD");
   assert.equal(await p.evaluate(key=>JSON.parse(localStorage.getItem(key)).views.currency,settingsKey),"USD");
   const beforeReturn=requests;
   await p.goForward();
-  await p.waitForURL(url=>url.pathname.endsWith("/retirement.html")&&url.hash==="#cash");
+  await p.waitForURL(url=>url.hash==="#cash");
   await p.locator("#expenseReport").waitFor({state:"visible"});
-  await p.waitForFunction(()=>document.getElementById("fiCurrency")?.value==="USD");
-  assert.equal(await p.locator("#fiCurrency").inputValue(),"USD");
+  await p.waitForFunction(()=>document.getElementById("currency")?.value==="USD");
+  assert.equal(await p.locator("#currency").inputValue(),"USD");
   assert.equal(requests,beforeReturn,"same-document history must not re-fetch bank data");
   await p.locator("#expenseAll").click();
   assert.match(await p.locator("#expenseAnnual").innerText(),/USD\s+22\.50/);
   await p.reload();
   await p.locator("#expenseReport").waitFor({state:"visible"});
-  assert.equal(await p.locator("#fiCurrency").inputValue(),"USD");
+  assert.equal(await p.locator("#currency").inputValue(),"USD");
   await p.locator("#expenseAll").click();
   assert.match(await p.locator("#expenseAnnual").innerText(),/USD\s+22\.50/);
   assert.equal(await p.evaluate(()=>sessionStorage.getItem("expense-test-fx-count")),"1");

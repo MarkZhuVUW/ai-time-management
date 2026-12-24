@@ -91,6 +91,7 @@ try:
     except (ValueError,OSError,TimeoutError):
         pass
     verify_expense_shell(lambda path:tls_get(host,"/wealth-calculator"+path),version)
+    verify_plan_response(*tls_get(host,"/wealth-calculator/api/plan"))
     print(json.dumps({"historical":historical,
         "mortgage_reference_seen":any(row.get("matchedMortgageReferences",0)>0 for row in reports),
         "drawdown_excluded":any(row.get("excludedLoanDrawdowns",0)>0 for row in reports),
@@ -128,7 +129,7 @@ except Exception:
             if confirmed:raise ValueError("Private acceptance confirmation failed")
             # Even per-user match/exclusion booleans are private. Keep them
             # inside the protected probe, not the public workflow log.
-            print("Private cash-flow API and page acceptance passed.")
+            print("Private cash-flow API, persistent plan API and page acceptance passed.")
         except Exception:
             reverted=run(edge,remote_script({"phase":"rollback"}),60)
             raise SystemExit(37 if reverted else 36) from None

@@ -7,9 +7,10 @@ const PREFIX = "wealth-offline:" + self.registration.scope + ":";
 const CACHE = PREFIX + VERSION;
 const urlFor = path => new URL(path, self.registration.scope).href;
 const pageCachePath=page=>"assets/"+VERSION+"/"+page;
-const pages = new Map(["index.html","retirement.html"].map(p=>[new URL(p,self.registration.scope).pathname,p]));
+const pages = new Map(["index.html"].map(p=>[new URL(p,self.registration.scope).pathname,p]));
 pages.set(new URL(self.registration.scope).pathname,"index.html");
 pages.set(new URL("overview.html",self.registration.scope).pathname,"index.html");
+pages.set(new URL("retirement.html",self.registration.scope).pathname,"index.html");
 const assetUrls=new Set(FILES.filter(x=>x.startsWith("assets/")).map(urlFor));
 self.addEventListener("install",event=>{
  event.waitUntil((async()=>{
@@ -42,7 +43,7 @@ self.addEventListener("message",event=>{
  if(!port)return;
  if(event.data==="wealth-offline-version")event.waitUntil((async()=>{
   let ready=false;
-  try{const cache=await caches.open(CACHE);ready=(await cache.keys()).length===FILES.length&&!!await cache.match(urlFor(pageCachePath("index.html")))&&!!await cache.match(urlFor(pageCachePath("retirement.html")));}catch{}
+  try{const cache=await caches.open(CACHE);ready=(await cache.keys()).length===FILES.length&&!!await cache.match(urlFor(pageCachePath("index.html")));}catch{}
   try{port.postMessage({version:VERSION,ready});}catch{}finally{port.close();}
  })());
  if(event.data==="wealth-online-release")event.waitUntil((async()=>{

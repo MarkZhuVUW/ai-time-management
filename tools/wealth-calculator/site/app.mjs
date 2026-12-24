@@ -1,11 +1,11 @@
 import {connectFx} from "./fx.mjs";
-import {analyze,drawSensitivity} from "./sensitivity.mjs";
-import { snapshot, taxPolicy } from "./tax.mjs";
-import { routeDefs, simulate, auGross, growth, compareAuckland } from "./model.mjs";
+import {connectPlan,roadmapPoints,validActuals} from "./plan.mjs";
+import { snapshot } from "./tax.mjs";
+import { routeDefs, simulateRetirement, auGross, growth } from "./model.mjs";
 import {
   defaults,
   fieldChoices,
-  groups,
+  groups, retirementFields,
   importSettings,
   loadSettings,
   storeSettings,
@@ -14,11 +14,9 @@ import {
 } from "./parameters.mjs";
 import {
   bindYearSlider,
-  updateContent,
   setYearSlider,
-  currencyFactor, moneyScale, waterfall,
+  currencyFactor, moneyScale,
   monthlyCsv,
-  renderCash,
   renderChart,
   renderAssetAnalytics,
   renderOverview,
@@ -30,10 +28,11 @@ const elements = Object.fromEntries(
     element,
   ]),
 );
+let hadLocal=false;try{hadLocal=!!localStorage.getItem(storageKey)}catch{}
 let { parameters, baseline, views, baselineViews } = loadSettings();
+let plan=null,editYear=null,roadmapKey=null;
 let results = [], calculated=null, lastSimulationKey=null;
 const inputs = new Map();
-let inflationOrigin;
 const numericInput = input => input.matches('input[type="number"], input[data-signed]');
 
 const options = (choices) =>
@@ -47,9 +46,7 @@ function report(element, message) {
 }
 
 function showSaveStatus() {
-  elements.storageStatus.textContent = storeSettings({ parameters, baseline, views, baselineViews })
-    ? "参数及显示设置已保存到此浏览器"
-    : "浏览器无法保存参数，可导出 JSON 备份";
+  if(!storeSettings({parameters,baseline,views,baselineViews}))elements.storageStatus.textContent="本机缓存不可写，请导出备份";
   showBaseline();
 }
 
@@ -61,59 +58,26 @@ function showBaseline() {
 }
 
 function showView(){
-  const hash=location.hash.slice(1);
-  const active=hash==="cash"?"actual":hash==="parameters"||hash==="compare"?"compare":hash==="model-cash"?"cash":hash==="sensitivity"?"sensitivity":"annual";
-  const actual=active==="actual",host=elements.actualExpenses;
-  document.body.classList.toggle("show-actual-expenses",actual);host.hidden=!actual;
-  if(actual)import("./expenses.mjs").then(m=>m.openExpensePanel(host)).catch(error=>{host.textContent=error.message||"现金流暂不可用，联网后切换重试。";});
-  const yearSlot=active==="sensitivity"?elements.sensitivityYearSlot:elements.snapshotYearSlot;
-  if(elements.snapshotYearControl.parentElement!==yearSlot)yearSlot.append(elements.snapshotYearControl);
-  const inflation=inputs.get("inflation")?.closest("label");
-  if(inflation&&inflationOrigin){
-    if(active==="cash"&&inflation.parentElement!==elements.cashInflationSlot)elements.cashInflationSlot.prepend(inflation);
-    else if(active!=="cash"&&inflation.parentElement===elements.cashInflationSlot)inflationOrigin.after(inflation);
-  }
-  elements.cashInflationSlot.hidden=active!=="cash";
-  elements.cash.hidden=active!=="cash";
-  elements.cashYearControl.hidden=active!=="cash";
-  elements.snapshotYearControl.hidden=active!=="annual"&&active!=="sensitivity";
-  elements.annual.hidden=active!=="annual";
-  elements.sensitivity.hidden=active!=="sensitivity";
-  elements.parameters.hidden=active!=="compare";
-  document.querySelector(".fx-panel").hidden=active==="compare";
-  elements.modelNotes.hidden=active!=="compare";
-  elements.parameterLink.parentElement.hidden=active==="compare";
-  for(const link of document.querySelectorAll("nav [data-view]")){
-    if(link.dataset.view===active)link.setAttribute("aria-current","page");
-    else link.removeAttribute("aria-current");
-  }
-  if(active==="annual"&&results.length)renderChart(elements.summaryChart,results,calculated,renderOptions());
-  if(active==="cash"&&results.length)renderCash(elements,results,views.cashYear,calculated,views);
-  renderAB();renderSensitivity();
-}
-let sensitivityKey=null,sensitivityData=null;
-function renderSensitivity(){
- if(elements.sensitivity.hidden)return;
- if(!calculated){elements.sensitivityResults.textContent="请先填写模型参数。";return;}
- const follow=parameters.pensionReturn==null,key=JSON.stringify([calculated,follow]);
- if(key!==sensitivityKey){sensitivityData=analyze(calculated,follow);sensitivityKey=key;}
- drawSensitivity(elements.sensitivityResults,sensitivityData,calculated,views,Number(elements.snapshotYear.value));
-}
-function renderAB(){
- if(!calculated||elements.sensitivity.hidden)return;
- const at=Number(elements.snapshotYear.value),cur=views.currency,scale=moneyScale(calculated,cur,views.real);
- const money=v=>new Intl.NumberFormat("zh-CN",{maximumFractionDigits:1}).format(scale(v,at,10000))+" 万";
-  const ab=compareAuckland(results[0],results[1],at);
-  const signed=v=>(v>0?"+":"")+money(v);
-  const pairs=[["卖房净回款",ab.bridge.sale],["中国资产净差额",ab.bridge.china],["住房现金流差额（含租金及还贷）",ab.bridge.housing],["IBKR 累计投资税差额",ab.bridge.investmentTax],["其他净现金流差额",ab.bridge.otherCash],["股票投资增长差额",ab.bridge.growth],["期末房产净值差额",ab.bridge.equity],["退休金差额",ab.bridge.pension]];
-  updateContent(document.querySelector("#abComparison"), waterfall(pairs.map(([label,v])=>[label.replace("差额","").replace("（含租金及还贷）",""),scale(v,at,10000)]),"万 "+cur+(views.real?" · 今天购买力":""))+`<p class="ab-head">B 卖房租住 − A 持房：<strong>${signed(ab.total)} ${cur}</strong></p><div class="ab-grid">${pairs.map(([label,v])=>`<div><span>${label}</span><b class="${v<0?"ab-negative":v>0?"ab-positive":""}">${signed(v)}</b></div>`).join("")}</div><p class="muted">A 累计收到租金 ${money(ab.A.rentalIncome)}，还贷 ${money(ab.A.mortgage)}（其中利息 ${money(ab.A.interest)}），持房费用 ${money(ab.A.holding)}；B 累计自租 ${money(ab.B.rentPaid)}。A ${ab.A.cleared===null?"所选时点尚未还清房贷":`第 ${ab.A.cleared.toFixed(1)} 年还清房贷`}。租金固定涨1%/年、收租扣10%空置，自租全年付费；租金不缴税（模拟假设），不计入 FIF 应税收入基数。以上为${views.real?"今天购买力（累计金额按所选期末统一折现）":"名义金额"} ${cur}，差额逐项加总等于净资产差额。</p>`);
+ const hash=location.hash.slice(1);
+ const active=hash==="cash"?"actual":hash==="parameters"||hash==="compare"?"compare":"annual";
+ const actual=active==="actual",host=elements.actualExpenses;
+ document.body.classList.toggle("show-actual-expenses",actual);host.hidden=!actual;
+ if(actual)import("./expenses.mjs").then(m=>m.openExpensePanel(host)).catch(error=>{host.textContent=error.message||"现金流暂不可用，联网后切换重试。";});
+ elements.annual.hidden=elements.roadmap.hidden=active!=="annual";
+ elements.parameters.hidden=elements.modelNotes.hidden=active!=="compare";
+ document.querySelector(".fx-panel").hidden=active==="compare";
+ for(const link of document.querySelectorAll("nav [data-view]")){
+  if(link.dataset.view===active)link.setAttribute("aria-current","page");else link.removeAttribute("aria-current");
+ }
+ if(active==="annual"&&results.length){renderChart(elements.summaryChart,results,calculated,renderOptions());drawRoadmap();}
 }
 function renderOptions() {
   return {
     currency: elements.currency.value,
     real: elements.real.checked,
     metric: "total",
-    selectedRoute: views.detailRoute,
+    selectedRoute: parameters.fiRoute,
+    workYears:calculated?.fiWorkYears,
     snapshotYear: Number(elements.snapshotYear.value),
   };
 }
@@ -136,25 +100,25 @@ function updateAuSalaryPreview(parameters) {
 }
 function recalculate() {
   document.getElementById("auSalaryPreview").removeAttribute("data-salary-aud");
-  const readiness=calculationReadiness(parameters);
+  const readiness=calculationReadiness(parameters,{retirement:true});
   const effective=readiness.parameters;
   updateAuSalaryPreview(effective);
-  elements.inflationLabel.textContent="以今天购买力显示（"+effective.inflation+"% 通胀）";
+  elements.inflationLabel.textContent="以起始年底购买力显示（"+effective.inflation+"% 通胀）";
   for(const [key,input] of inputs){
     input.closest("label").hidden=readiness.inactive.includes(key);
     if(numericInput(input)&&parameters[key]==null&&Number.isFinite(effective[key])){
       input.placeholder=displayInputValue(key,effective[key],effective,views.baseCurrency);
     }else input.removeAttribute("placeholder");
   }
-  const { start, years } = parameters;
+  const start=effective.start,years=effective.fiWorkYears+effective.fiYears;
   const slider=document.getElementById("chinaSaleSlider");
-  const maxYear=Math.max(years??100,parameters.chinaSellYear??0);
+  const maxYear=Math.max(Math.min(years||100,100),parameters.chinaSellYear??0);
   slider.max=String(maxYear);slider.value=String(parameters.chinaSellYear??0);slider.disabled=!years;
   slider.style.setProperty("--range-fill",(100*Number(slider.value)/maxYear)+"%");
   document.getElementById("chinaSaleLabel").textContent=Number(slider.value)===0?"不卖 · 继续持有":`第 ${slider.value} 年末出售（${(start??0)+Number(slider.value)} 年）${Number(slider.value)>years?" · 超出主模拟期":""}`;
   document.getElementById("chinaSaleMax").textContent=`第 ${maxYear} 年`;
   elements.taxStatus.textContent = "按收入、资产与模拟月份自动采用 IRD / ATO / SRO 税表 · 最近核对 " + snapshot.checked + "（UTC） · 每周检查。";
-  views=normalizeViews(views,parameters);
+  views=normalizeViews({detailRoute:parameters.fiRoute},parameters,views);
   elements.currency.value=views.currency;
   elements.real.checked=views.real;
   elements.draftStatus.hidden=readiness.ready;
@@ -163,24 +127,28 @@ function recalculate() {
   elements.nextMissing.hidden=!next;
   elements.nextMissing.textContent=next?"填写"+inputs.get(next).closest("label").querySelector(".field-label").textContent:"";
   if(readiness.missing.some(key=>!inputs.has(key)))elements.draftStatus.textContent+=" 汇率尚未就绪，请联网重新打开或导入备份。";
-  setYearSlider(elements.snapshotYear, parameters, views.snapshotYear, readiness.ready);
-  setYearSlider(elements.cashYear, parameters, views.cashYear, readiness.ready);
-  for(const control of ["real","detailRoute","cashRoute","exportCsv"])elements[control].disabled=!readiness.ready;
+  const horizon=effective.fiWorkYears+effective.fiYears;
+  setYearSlider(elements.snapshotYear,{...parameters,years:horizon},views.snapshotYear,readiness.ready);
+  for(const control of ["real","detailRoute","exportCsv"])elements[control].disabled=!readiness.ready;
   if(!readiness.ready){
-    results=[];calculated=null;lastSimulationKey=null;sensitivityKey=null;sensitivityData=null;elements.sensitivityResults.replaceChildren();elements.abComparison.replaceChildren();renderSensitivity();
-    for(const key of ["kpis","summaryChart","summaryChartLegend","summaryUnit","taxComparison","cashVisuals","assetVisuals","detailRoute","cashRoute"])elements[key].replaceChildren();
+    results=[];calculated=null;lastSimulationKey=null;
+    for(const key of ["kpis","summaryChart","summaryChartLegend","summaryUnit","taxComparison","assetVisuals","detailRoute"])elements[key].replaceChildren();
     document.getElementById("nzAutoTaxHelp").textContent="";
-    const help="在「模型参数」中填写必填项后，这里会自动显示计算结果。";
-    elements.cashVisuals.textContent=help;
-    elements.horizon.textContent="所选年份资产快照";report(elements.modelStatus,"");return;
+    elements.horizon.textContent="所选年份资产快照";elements.fiPeriod.textContent="请先填写财务自由参数";elements.fiStatus.textContent="";drawRoadmap();report(elements.modelStatus,"");return;
   }
-  calculated=readiness.parameters;
+  calculated={...readiness.parameters,years:horizon};
   const simulationKey=JSON.stringify(calculated);
-  if(simulationKey!==lastSimulationKey){results=routeDefs.map(route=>simulate(calculated,route));lastSimulationKey=simulationKey;}
+  if(simulationKey!==lastSimulationKey){
+    results=routeDefs.map((route,i)=>{
+      const retired=simulateRetirement({...calculated,fiRoute:i});
+      return {...retired,...route,annual:retired.fullAnnual,months:retired.fullMonths};
+    });
+    lastSimulationKey=simulationKey;
+  }
   const nz=results[0].months[0];
   document.getElementById("nzAutoTaxHelp").textContent=`自动估算：首月 PIR ${nz.nzPir}% · IBKR ${nz.nzMethod}；后续按财年和资产变化更新。`;
-  const selectedRoute = String(views.detailRoute);
-  for(const select of [elements.detailRoute,elements.cashRoute]){
+  const selectedRoute = String(parameters.fiRoute);
+  for(const select of [elements.detailRoute]){
     select.innerHTML=options(results.map((route,index)=>[index,`${route.id} · ${route.name}`]));
     select.value=selectedRoute;
   }
@@ -194,9 +162,9 @@ function recalculate() {
   if(results.some(r=>r.purchaseFundingGap>0)) warnings.push("墨尔本全款购房资金不足：模拟不会卖股票补差额，仍按租房计算。");
   if (lowPayment) warnings.push("长期每期还款可能不足以覆盖利息。");
   report(elements.modelStatus, warnings.join(" "));
-  renderOverview(elements, results, calculated, renderOptions());renderAB();renderSensitivity();
-  renderCash(elements, results, Number(elements.cashYear.value), calculated,views);
-  renderAssetAnalytics(elements.assetVisuals,results[views.detailRoute],calculated,views);
+  renderOverview(elements, results, calculated, renderOptions());
+  renderAssetAnalytics(elements.assetVisuals,results[parameters.fiRoute],calculated,views);
+  drawRoadmap();drawRetirementStatus();
 }
 
 function syncInputs() {
@@ -229,7 +197,6 @@ function onParameterInput({ target }) {
       ? "请检查标红的输入。计算结果保留最后一次有效数值。"
       : "",
   );
-  if(key==="inflation")report(elements.cashInflationStatus,valid?"":"通胀率须为 −5% 至 20%；保留最后有效值。");
   if (!valid) return;
   recordMoneyEdit(parameters,key,value,target.value,views.baseCurrency,views.baseCurrency);
   if(monetaryInputs[key]){const hint=target.closest("label").querySelector(".money-input-help");if(hint){const draft=target.value;refreshMoneyInput(target,key,parameters,views.baseCurrency);target.value=draft;}}
@@ -242,7 +209,9 @@ async function importParameters({ target }) {
   if (!file) return;
   try {
     const imported = JSON.parse(await file.text());
+    if(Object.hasOwn(imported,"roadmapActuals")&&!validActuals(imported.roadmapActuals))throw Error("Invalid roadmap");
     ({ parameters, baseline, views, baselineViews } = importSettings(imported, {parameters,baseline,views,baselineViews}));
+    if(Object.hasOwn(imported,"roadmapActuals")){storeSettings({parameters,baseline,views,baselineViews});plan?.replaceActuals(imported.roadmapActuals);}
   } catch {
     report(elements.inputStatus, "导入失败。请选择含有效参数的 JSON 文件。");
     return;
@@ -265,13 +234,74 @@ function download(contents, filename, type) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+
+function drawRetirementStatus(){
+ if(!calculated||!results.length)return;
+ const r=results[parameters.fiRoute],cur=views.currency,y=calculated.years,money=moneyScale(calculated,cur,views.real);
+ const last=r.annual.at(-1),first=r.annual[r.workYears],fmt=new Intl.NumberFormat("zh-CN",{maximumFractionDigits:1});
+ elements.fiPeriod.textContent=`起始 ${calculated.start} 年底 · 工作 ${r.workYears} 年 · ${r.retirementStartYear} 年1月辞职 · 退休模拟至 ${calculated.start+y} 年底`;
+ const moneyText=(v,year)=>fmt.format(money(v,year,10000))+" 万 "+cur;
+ const short=r.firstRetirementShortfall;
+ elements.fiStatus.dataset.funded=String(short===null);
+ elements.fiStatus.textContent=`辞职时净资产 ${moneyText(first.total,r.workYears)} · 期末净资产 ${moneyText(last.total,y)} · ${short===null?"模拟期内未出现退休资金缺口":`首次资金缺口：辞职后第 ${Math.floor(short/12)+1} 年、第 ${short%12+1} 个月`}`;
+}
+function drawRoadmap(){
+ const r=results[parameters.fiRoute],actuals=plan?.actuals()??{},cur=views.currency;
+ const points=roadmapPoints(r,calculated?.start,actuals),factor=calculated?currencyFactor(calculated,cur):null;
+ const key=JSON.stringify([points,cur,factor,parameters.fiRoute]);
+ if(key===roadmapKey)return;roadmapKey=key;
+ const host=elements.roadmapList,top=host.scrollTop;
+ const label=new Intl.NumberFormat("zh-CN",{maximumFractionDigits:1});
+ const format=v=>label.format(v*factor/10000)+" 万 "+cur;
+ const exact=v=>new Intl.NumberFormat("zh-CN",{maximumFractionDigits:2,minimumFractionDigits:2}).format(v*factor)+" "+cur;
+ if(!points.length||!Number.isFinite(factor)||factor<=0){host.textContent="填写起始年份与财务自由参数后，将显示每年可记录的目标。";return;}
+ const nodes=points.map(point=>{
+  const button=document.createElement("button");
+  button.type="button";button.className="roadmap-point";button.dataset.year=point.year;button.dataset.status=point.status;
+  const year=document.createElement("strong");year.className="roadmap-year";year.textContent=point.year+" 年底";
+  const amounts=document.createElement("span");amounts.className="roadmap-amounts";
+  const target=document.createElement("span");target.textContent="目标 "+format(point.target);
+  const actual=document.createElement("b");actual.textContent=point.actual===null?"点击记录实际净资产":"实际 "+format(point.actual);
+  amounts.append(target,actual);
+  const state=document.createElement("span");state.className="roadmap-badge";
+  state.textContent=point.status==="unrecorded"?"待记录":point.status==="reached"?"已达标 · 超出 "+exact(point.difference):"未达标 · 差 "+exact(-point.difference);
+  button.append(year,amounts,state);return button;
+ });
+ host.replaceChildren(...nodes);host.scrollTop=top;
+}
+function setupRoadmap(){
+ const dialog=elements.roadmapEditor,amount=elements.roadmapAmount;
+ let editFactor=1;
+ elements.roadmapList.addEventListener("click",e=>{
+  const button=e.target.closest("button[data-year]");if(!button||!calculated)return;
+  editYear=Number(button.dataset.year);
+  const r=results[parameters.fiRoute],point=roadmapPoints(r,calculated.start,plan.actuals()).find(p=>p.year===editYear);
+  if(!point)return;
+  const cur=views.currency;editFactor=currencyFactor(calculated,cur);
+  if(!Number.isFinite(editFactor)||editFactor<=0)return;
+  elements.roadmapEditTitle.textContent=editYear+" 年底 · 实际净资产";
+  elements.roadmapEditTarget.textContent="该年目标："+new Intl.NumberFormat("zh-CN",{maximumFractionDigits:2}).format(point.target*editFactor)+" "+cur;
+  elements.roadmapAmountLabel.textContent="实际净资产（"+cur+"）";
+  amount.value=point.actual===null?"":String(Math.round(point.actual*editFactor*100)/100);
+  elements.roadmapEditError.hidden=true;dialog.showModal();amount.focus();
+ });
+ elements.roadmapCancel.addEventListener("click",()=>dialog.close());
+ elements.roadmapForm.addEventListener("submit",e=>{
+  e.preventDefault();const value=amount.valueAsNumber;
+  if(!Number.isFinite(value)||Math.abs(value/editFactor)>1e15){elements.roadmapEditError.textContent="请输入有效金额";elements.roadmapEditError.hidden=false;return;}
+  plan.record(editYear,Math.round(value/editFactor*100)/100);dialog.close();
+  elements.roadmapList.querySelector(`[data-year="${editYear}"]`)?.focus();
+ });
+}
+
 function init() {
-  elements.fields.innerHTML = groups
+  const formGroups=[["财务自由参数","工作年数从起始年底算起。退休支出按起始年底购买力输入；留空随所在国生活费。",retirementFields.filter(f=>f[0]!=="fiRoute")],...groups.map(([name,description,fields])=>[name,description,fields.filter(f=>f[0]!=="years")])];
+  elements.fields.innerHTML = formGroups
     .map(
       ([label, description, fields], index) => `
-    <details class="parameter-section" ${index === 0 ? "open" : ""}>
+    <details class="parameter-section" ${index <= 1 ? "open" : ""}>
       <summary><span class="parameter-number" aria-hidden="true">${String(index+1).padStart(2,"0")}</span><span>${label}</span></summary>
-      ${index===groups.length-1?`<details class="data-disclosure"><summary>查看自动假设与供款规则</summary><p class="muted">${description}</p></details>`:`<p class="muted parameter-description">${description}</p>`}
+      ${index===formGroups.length-1?`<details class="data-disclosure"><summary>查看自动假设与供款规则</summary><p class="muted">${description}</p></details>`:`<p class="muted parameter-description">${description}</p>`}
       <div class="fields">${fields
         .map(
           ([key, fieldLabel, , min, , max = 1e12]) => `
@@ -295,8 +325,6 @@ function init() {
   for (const input of elements.fields.querySelectorAll("[data-key]")) {
     inputs.set(input.dataset.key, input);
   }
-  inflationOrigin=document.createComment("inflation input home");
-  inputs.get("inflation").closest("label").before(inflationOrigin);
   const sourceLabels = {
     nzIncome: "NZ 所得税", acc: "ACC", esct: "ESCT", auIncome: "AU 所得税 / Medicare",
     auCuts: "已立法减税", mls: "Medicare 附加税", medLow: "低收入减免",
@@ -313,12 +341,12 @@ function init() {
   showView();
   window.addEventListener("hashchange",showView);
   window.addEventListener("pageshow",showView);
-  document.querySelector("nav [data-view=annual]").addEventListener("click",event=>{if(event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;event.preventDefault();location.hash="annual";showView();});
+  document.querySelector("nav [data-view=annual]").addEventListener("click",event=>{if(event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;event.preventDefault();location.hash="fi";showView();});
   elements.nextMissing.addEventListener("click",()=>{
-    const input=inputs.get(calculationReadiness(parameters).missing.find(key=>inputs.has(key)));
+    const input=inputs.get(calculationReadiness(parameters,{retirement:true}).missing.find(key=>inputs.has(key)));
     if(input){if(elements.parameters.hidden){location.hash="parameters";showView();}input.closest("details").open=true;input.focus();}
   });
-  for(const fields of [elements.fields,elements.cashInflationSlot]){
+  for(const fields of [elements.fields]){
     fields.addEventListener("input",onParameterInput);
     fields.addEventListener("focusout",e=>{const input=e.target,key=input.dataset.key;if(numericInput(input)&&inputs.has(key)&&input.getAttribute("aria-invalid")!=="true")input.value=displayInputValue(key,parameters[key],parameters,views.baseCurrency);});
   }
@@ -329,32 +357,28 @@ function init() {
       showSaveStatus();
       if(results.length){
         renderOverview(elements,results,calculated,renderOptions());
-        renderAB();renderSensitivity();
-        renderCash(elements,results,views.cashYear,calculated,views);
-        renderAssetAnalytics(elements.assetVisuals,results[views.detailRoute],calculated,views);
+        renderAssetAnalytics(elements.assetVisuals,results[parameters.fiRoute],calculated,views);
+  drawRoadmap();drawRetirementStatus();
       }
     });
   }
   bindYearSlider(elements.snapshotYear, year => {
-    views=normalizeViews({snapshotYear:year===parameters.years?null:year},parameters,views);
+    views=normalizeViews({snapshotYear:year===calculated.years?null:year},parameters,views);
     renderOverview(elements,results,calculated,renderOptions());
-    renderAB();renderSensitivity();
-    renderAssetAnalytics(elements.assetVisuals,results[views.detailRoute],calculated,views);
+    renderAssetAnalytics(elements.assetVisuals,results[parameters.fiRoute],calculated,views);
+  drawRoadmap();drawRetirementStatus();
   }, showSaveStatus);
-  bindYearSlider(elements.cashYear, year => {
-    views=normalizeViews({cashYear:year},parameters,views);
-    renderCash(elements,results,year,calculated,views);
-  }, showSaveStatus);
-  for(const select of [elements.detailRoute,elements.cashRoute])select.addEventListener("change",()=>{
-    views=normalizeViews({detailRoute:Number(select.value)},parameters,views);
-    elements.detailRoute.value=elements.cashRoute.value=String(views.detailRoute);
+  for(const select of [elements.detailRoute])select.addEventListener("change",()=>{
+    parameters.fiRoute=Number(select.value);
+    views=normalizeViews({detailRoute:parameters.fiRoute},parameters,views);
+    elements.detailRoute.value=String(parameters.fiRoute);
     showSaveStatus();if(results.length){
       renderOverview(elements,results,calculated,renderOptions());
-      renderAssetAnalytics(elements.assetVisuals,results[views.detailRoute],calculated,views);
-      renderCash(elements,results,views.cashYear,calculated,views);
+      renderAssetAnalytics(elements.assetVisuals,results[parameters.fiRoute],calculated,views);
+  drawRoadmap();drawRetirementStatus();
     }
   });
-  window.addEventListener("wealth-theme-change",e=>{views=normalizeViews({theme:e.detail},parameters,views);showSaveStatus();});
+
   const reload=()=>{({parameters,baseline,views,baselineViews}=loadSettings());syncInputs();showBaseline();recalculate();};
   window.addEventListener("pageshow",e=>{if(e.persisted)reload();});
   window.addEventListener("storage",e=>{if(e.key===storageKey||e.key===null)reload();});
@@ -364,7 +388,7 @@ function init() {
   );
   elements.saveParameters.addEventListener("click", () =>
     download(
-      JSON.stringify(serializeSettings({parameters,baseline,views,baselineViews}), null, 2),
+      JSON.stringify({...serializeSettings({parameters,baseline,views,baselineViews}),roadmapActuals:plan?.actuals()??{}}, null, 2),
       "wealth_settings.json",
       "application/json",
     ),
@@ -395,7 +419,16 @@ function init() {
   const chartObserver=new ResizeObserver(()=>{if(results.length)renderChart(elements.summaryChart,results,calculated,renderOptions());});
   chartObserver.observe(elements.summaryChart);
   elements.startup.hidden = true;
-  connectFx(reload);
+  plan=connectPlan({hadLocal,onChange:reload,status:(message,kind)=>{
+    for(const el of [elements.storageStatus,elements.planSyncStatus]){el.textContent=message;el.dataset.sync=kind;}
+    elements.useServerPlan.hidden=elements.overwritePlan.hidden=kind!=="conflict";
+  }});
+  elements.saveDatabase.addEventListener("click",()=>plan.save());
+  elements.useServerPlan.addEventListener("click",()=>{if(confirm("读取服务器版本并放弃尚未同步的本机修改？"))plan.useServer();});
+  elements.overwritePlan.addEventListener("click",()=>{if(confirm("以本机参数和年度记录覆盖服务器当前版本？"))plan.overwrite();});
+  setupRoadmap();
+  drawRoadmap();
+  plan.ready.finally(()=>connectFx(reload));
 }
 
 try {

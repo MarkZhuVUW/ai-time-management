@@ -1,5 +1,6 @@
 import {nzToday,summarizeExpenses,summarizeIncomeDetails,filterExpenseDetails,summarizeCashFlows,summarizeCardSpend,isSpendingCategory} from "./expense-model.mjs";
 import {connectFx} from "./fx.mjs";
+import {connectPlan} from "./plan.mjs";
 import {loadSettings,normalizeViews,storeSettings,storageKey} from "./parameters.mjs";
 import {arc,pie} from "./d3-charts.mjs";
 import {scrubPlot} from "./chart-interaction.mjs";
@@ -30,12 +31,6 @@ if(!embedded)$("expenseCurrency").addEventListener("change",e=>{
 window.addEventListener("storage",e=>{if(e.key===storageKey||e.key===null)reloadDisplay();});
 window.addEventListener("wealth-settings-changed",reloadDisplay);
 window.addEventListener("pageshow",reloadDisplay);
-// A standalone legacy URL uses the same theme control and storage as the hosts.
-if(!embedded)window.addEventListener("wealth-theme-change",e=>{
- const settings=loadSettings();
- settings.views=normalizeViews({theme:e.detail},settings.parameters,settings.views);
- storeSettings(settings);
-});
 $("expenseAll").addEventListener("click",()=>{month=null;render();$("expenseAll").focus();});
 $("expenseYear").addEventListener("change",()=>{month=null;load();});
 $("expenseRefresh").addEventListener("click",()=>load(true));
@@ -202,7 +197,11 @@ async function load(force=false){
  }catch(error){if(request===controller)$("expenseStatus").textContent=controller.signal.aborted?"读取超时，请重试。":error.message;}
  finally{clearTimeout(timer);if(request===controller){request=null;$("expenseRefresh").disabled=false;}}
 }
-reloadDisplay();if(!embedded)connectFx(reloadDisplay);load();
+reloadDisplay();if(!embedded){
+ let hadLocal=false;try{hadLocal=!!localStorage.getItem(storageKey)}catch{}
+ const plan=connectPlan({hadLocal,onChange:reloadDisplay,status:message=>{const el=$("planSyncStatus");if(el)el.textContent=message;}});
+ plan.ready.finally(()=>connectFx(reloadDisplay));
+}load();
 }
 const mounts=new WeakMap();
 export function openExpensePanel(host){

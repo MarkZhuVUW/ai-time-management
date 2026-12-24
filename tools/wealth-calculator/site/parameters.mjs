@@ -6,22 +6,22 @@ export const groups = [
     "初始资产与时间",
     "现金、KiwiSaver 和澳洲 Super 余额可留空，按零计。起始年份和模拟期限可改。",
     [
-      ["stock", "IBKR / 股票当前余额（NZD）", null, 0, 1000],
+      ["stock", "IBKR / 股票起始年底余额（NZD）", null, 0, 1000],
       ["cash", "其他可投资现金（NZD）", null, 0, 1000],
-      ["ks", "KiwiSaver 当前余额（NZD）", null, 0, 1000],
-      ["ausuper", "澳洲 Super 当前余额（AUD）", null, 0, 1000],
-      ["home", "奥克兰房产市值（NZD）", null, 0, 10000],
-      ["loan", "剩余房贷本金（NZD）", null, 0, 1000],
+      ["ks", "KiwiSaver 起始年底余额（NZD）", null, 0, 1000],
+      ["ausuper", "澳洲 Super 起始年底余额（AUD）", null, 0, 1000],
+      ["home", "奥克兰房产起始年底市值（NZD）", null, 0, 10000],
+      ["loan", "起始年底剩余房贷本金（NZD）", null, 0, 1000],
       ["currentAge", "起始年底年龄（Super 领取条件）", null, 18, 1, 120],
       ["years", "模拟年限（年）", 30, 1, 1, 100],
-      ["start", "起始年份（年底）", new Date().getFullYear(), 2000, 1, 2100],
+      ["start", "起始年份（年底资产基准）", new Date().getFullYear(), 2000, 1, 2100],
     ],
   ],
   [
     "中国资产 · 压力情景",
-    "可选。仅计入你明确认为最终可动用的中国资产；父母名下资产不自动计入。填写当前可出售净值（万本币，市值扣贷款及预计费用；250 代表 250 万本币）。底层参数和 JSON 仍按人民币元保存。名义人民币第1–10年每年−6%，第11–20年每年−3%，之后0%；使用最近可用参考汇率，单次模拟固定。第N年末一次性出售并转入IBKR，出售前不产生可用现金；假定可合法汇出且不另扣出售税费，非房价预测。",
+    "可选。仅计入你明确认为最终可动用的中国资产；父母名下资产不自动计入。填写起始年底可出售净值（万本币，市值扣贷款及预计费用；250 代表 250 万本币）。底层参数和 JSON 仍按人民币元保存。名义人民币第1–10年每年−6%，第11–20年每年−3%，之后0%；使用最近可用参考汇率，单次模拟固定。第N年末一次性出售并转入IBKR，出售前不产生可用现金；假定可合法汇出且不另扣出售税费，非房价预测。",
     [
-      ["chinaAsset", "中国资产当前总净市值（万 RMB）", null, 0, 10000],
+      ["chinaAsset", "中国资产起始年底总净市值（万 RMB）", null, 0, 10000],
       ["chinaSellYear", "中国资产卖出年份（0 = 不卖）", null, 0, 1, 100],
     ],
   ],
@@ -52,7 +52,7 @@ export const groups = [
     "卖房、租房与移居",
     "C、D 共用卖奥克兰房和赴澳的时间。两条卖房时间留空跟随赴澳月份，可分别覆盖。搬家费和额外出售比例留空按零计。",
     [
-      ["move", "赴澳时间（从现在起月数）", null, 0, 1, 1200],
+      ["move", "赴澳时间（从起始年底起月数）", null, 0, 1, 1200],
       ["saleFixed", "出售固定成本（NZD）", null, 0, 1000],
       ["relocate", "搬家及安置成本（AUD）", null, 0, 100],
       ["gap", "赴澳后无工资月数", null, 0, 1, 1200],
@@ -83,8 +83,8 @@ export const groups = [
     "可选 · 单独调整情景",
     "卖房时间默认跟随赴澳月，退休金收益跟随 IBKR。清空单项即可恢复跟随。雇主 Super 供款按现行法定 SG 比例12%计算，不可手动修改；仍受法定 SG 基数上限约束。自动供款：雇主供款后优先使用当年 CC，再按最早到期顺序使用过去5年未用 CC（上一财年末澳洲 Super 低于 A$50万才可用；无澳洲 Super 初始余额假设历史未用）。自动保留财年应税工资至少 A$45,000，避免低税档无效供款，并保留生活现金；税后可投资现金优先进入 Super，按上一财年末余额与 bring-forward 周期自动限额（2026–27：普通 A$130,000；余额低于 A$184万可用 A$39万/3年，A$184万至197万以下可用 A$26万/2年，A$197万至210万以下 A$13万/年，A$210万起为0）。首次 KiwiSaver 转入占额度；NZ 来源本金仍锁至65岁。预支周期内不能重复取得年度额度；到期重新判断。剩余现金留 IBKR，不主动卖出已有持仓或将卖房本金强制转入。未模拟供款年龄限制或未公布税表。初始澳洲 Super 非零时保守假定无已知历史额度。",
     [
-      ["sellNZ", "B 路线卖房时间（从现在起月数）", null, 0, 1, 1200],
-      ["sellAU", "C、D 卖奥克兰房时间（从现在起月数）", null, 0, 1, 1200],
+      ["sellNZ", "B 路线卖房时间（从起始年底起月数）", null, 0, 1, 1200],
+      ["sellAU", "C、D 卖奥克兰房时间（从起始年底起月数）", null, 0, 1, 1200],
       ["salePct", "额外出售成本 (% 房价)", null, 0, 0.1, 100],
       ["pensionReturn", "KiwiSaver / 澳洲 Super 税前年化总回报（含股息，%）", null, -95, 0.01, 100],
       ["superDividendYield", "澳洲 Super 税前股息率 (%)", null, 0, 0.1, 30],
@@ -95,9 +95,9 @@ export const groups = [
 
 export const retirementFields = [
   ["fiRoute","基础路线",2,0,1,3],
-  ["fiWorkYears","从现在起继续工作（年）",10,0,1,100],
+  ["fiWorkYears","从起始年底起继续工作（年）",10,0,1,100],
   ["fiYears","辞职后模拟年限（年）",30,1,1,100],
-  ["fiLife","辞职后每月非住房支出（今天 NZD 等值）",null,0,100],
+  ["fiLife","辞职后每月非住房支出（起始年底 NZD 等值）",null,0,100],
 ];
 
 const integerFields = new Set([
@@ -248,7 +248,7 @@ export function refreshMoneyInput(input,key,p,cur) {
     const value=p[key];
     hint.textContent=factor===null?"等待有效汇率；请联网关闭并重新打开网页，或导入含汇率的旧备份。原有金额仍保留。":
       key==="aptDutyOverride"&&value===-1?"−1 = 自动采用维州印花税税表，不参与换算。":
-      key==="fiLife"?"以今天购买力输入，不含住房。":"";
+      key==="fiLife"?"以起始年底购买力输入，不含住房。":"";
     hint.hidden=!hint.textContent;
   }
 }
@@ -297,7 +297,7 @@ export const fieldChoices = {
 // null year = follow the last year of the current simulation.
 export const viewDefaults=Object.freeze({
   currency:"NZD",baseCurrency:"NZD",real:false,metric:"total",snapshotYear:null,cashYear:2,detailRoute:0,
-  overviewYear:null,fiCurrency:"NZD",fiReal:false,theme:"dark"
+  overviewYear:null,fiCurrency:"NZD",fiReal:false,theme:"wuxia"
 });
 const currencies=["NZD","AUD","RMB","USD"];
 const choices={currency:currencies,baseCurrency:currencies,fiCurrency:currencies,metric:["total","stock","super","avgDca","debt","equity","china"],theme:["dark","wuxia"]};
@@ -308,13 +308,13 @@ export function normalizeViews(input,parameters=defaults,previous=viewDefaults,{
   for(const key of Object.keys(viewDefaults)){
     const valid=x=>choices[key]?choices[key].includes(x):
       key==="real"||key==="fiReal"?typeof x==="boolean":
-      key==="snapshotYear"||key==="overviewYear"?x===null||Number.isInteger(x)&&x>=0&&x<=100:
+      key==="snapshotYear"||key==="overviewYear"?x===null||Number.isInteger(x)&&x>=0&&x<=200:
       key==="cashYear"?Number.isInteger(x)&&x>=0&&x<=100:
       Number.isInteger(x)&&x>=0&&x<=3;
     if(valid(previous?.[key]))merged[key]=previous[key];
     if(Object.hasOwn(input??{},key)){
       // Retired display modes in old backups migrate without losing financial settings.
-      if(key==="theme"&&(input[key]==="light"||input[key]==="system"))merged[key]="dark";
+      if(key==="theme"&&["light","system","dark","wuxia"].includes(input[key]))merged[key]="wuxia";
       else if(valid(input[key]))merged[key]=input[key];
       else if(strict)throw Error("Invalid display setting: "+key);
     }
@@ -326,13 +326,11 @@ export function normalizeViews(input,parameters=defaults,previous=viewDefaults,{
   merged.fiReal=merged.real;
   // Canonical cross-page selections; main page wins conflicts in old backups.
   if(!Object.hasOwn(input??{},"currency")&&currencies.includes(input?.fiCurrency))merged.currency=input.fiCurrency;
-  if(!Object.hasOwn(input??{},"snapshotYear")&&Object.hasOwn(input??{},"overviewYear")&&(input.overviewYear===null||Number.isInteger(input.overviewYear)&&input.overviewYear>=0&&input.overviewYear<=100))merged.snapshotYear=input.overviewYear;
-  const years=parameters.years;
-  if(Number.isInteger(years)&&years>=1){
-    const year=merged.snapshotYear;
-    if(year!==null&&year>years)merged.snapshotYear=null;
-    merged.cashYear=Math.min(merged.cashYear,years);
-  }
+  if(!Object.hasOwn(input??{},"snapshotYear")&&Object.hasOwn(input??{},"overviewYear")&&(input.overviewYear===null||Number.isInteger(input.overviewYear)&&input.overviewYear>=0&&input.overviewYear<=200))merged.snapshotYear=input.overviewYear;
+  const years=parameters.years, horizon=(parameters.fiWorkYears??defaults.fiWorkYears)+(parameters.fiYears??defaults.fiYears);
+  if(Number.isInteger(horizon)&&merged.snapshotYear!==null&&merged.snapshotYear>horizon)merged.snapshotYear=null;
+  if(Number.isInteger(years)&&years>=1)merged.cashYear=Math.min(merged.cashYear,years);
+  merged.theme="wuxia";
   merged.overviewYear=merged.snapshotYear;
   merged.fiCurrency=merged.currency;
   return merged;

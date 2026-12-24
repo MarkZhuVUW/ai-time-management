@@ -34,9 +34,7 @@ const inView=async page=>assert.ok(await page.evaluate(()=>document.documentElem
 const cellText=async (locator,i)=>locator.locator("td").nth(i).innerText();
 const waitUi=async page=>{
   await page.locator("#startup").waitFor({state:"hidden"});
-  const boot=page.locator(".pip-startup");
-  await boot.waitFor({state:"attached"});
-  if(await boot.isVisible())await boot.locator(".pip-skip").click();
+  assert.equal(await page.locator(".pip-startup,#themeToggle").count(),0);
 };
 const scrub=async (page,label)=>page.locator(`svg[aria-label="${label}"]`).locator("..").evaluate(el=>JSON.parse(el.dataset.scrub));
 const rawCell=async (row,selector)=>await row.locator(selector).allTextContents();
@@ -67,7 +65,6 @@ test("P2 financial projections with independent synthetic UI oracles",{timeout:1
     if(captures)await mkdir(captures,{recursive:true});
     const save=async (el,name)=>{if(captures)await el.screenshot({path:resolve(captures,engine.name()+"-"+name+".png"),animations:"disabled"});};
     for(const [i,[name,patch]] of cases.entries())await t.test(name,async()=>{
-      if(new URL(page.url()).pathname.endsWith("retirement.html")){await page.locator('nav a[href="./index.html"]').click();await waitUi(page);}
       const p={...fixture,...patch};
       const ready=calculationReadiness(p,{retirement:true});
       assert.ok(ready.ready,ready.missing.join(","));
@@ -77,8 +74,8 @@ test("P2 financial projections with independent synthetic UI oracles",{timeout:1
       const scale=(n,y,denom=10000)=>n/denom/(1+p.inflation/100)**y;
       await page.locator('nav [data-view="compare"]').click();
       await page.locator("#load").setInputFiles({name:"fictional-p2.json",mimeType:"application/json",buffer:Buffer.from(JSON.stringify({
-        kind:"wealth-calculator-backup",version:2,parameters:p,baseline:null,baselineViews:null,
-        views:{...viewDefaults,currency:"NZD",real:true,snapshotYear:null}
+        kind:"wealth-calculator-backup",version:2,parameters:{...p,fiRoute:0,fiWorkYears:Math.max(p.years,p.fiWorkYears)},baseline:null,baselineViews:null,
+        views:{...viewDefaults,currency:"NZD",real:true,snapshotYear:p.years}
       }))});
       await page.waitForFunction(([key,cpi,stock,life,ks])=>{const data=JSON.parse(localStorage.getItem(key));return data?.parameters.inflation===cpi&&data.parameters.stock===stock&&data.parameters.fiLife===life&&data.parameters.ks===ks;},[storageKey,p.inflation,p.stock,p.fiLife,p.ks]);
       await page.locator('nav [data-view="annual"]').click();
@@ -133,7 +130,7 @@ test("P2 financial projections with independent synthetic UI oracles",{timeout:1
         const trend=await scrub(page,"累计投资税走势");
         for(const [j,projection] of overall.entries()){
           const sum=projection.months.reduce((v,m)=>v+scale(m.ibkrTax+m.superTax+m.nzPensionTax+m.div296,m.year),0);
-          near(Object.fromEntries(trend.points.at(-1)[2])[routeDefs[j].id],sum,1e-6);
+          near(Object.fromEntries(trend.points[p.years][2])[routeDefs[j].id],sum,1e-6);
         }
         assert.doesNotMatch(await page.locator("#modelStatus").textContent(),/部分路线出现未融资缺口/);
       }
@@ -141,7 +138,7 @@ test("P2 financial projections with independent synthetic UI oracles",{timeout:1
       await save(tax.locator(".."),i+"-tax-ratio");
 
       if(i===0){near(routeA,2*1.015);moneyNear(number(await cellText(taxRow,0)),.03);assert.equal(await cellText(taxRow,2),"0.0%");}
-      if(i===1){near(routeA,5/.95);assert.equal(await page.locator("#summaryChart [data-event-marker]").count(),0);}
+      if(i===1){near(routeA,5/.95);assert.ok((await page.locator("#summaryChart [data-event-marker] title").allTextContents()).every(t=>!t.includes("卖房")||t.includes("起点后 0 个月")));}
       if(i===2){
         near(routeA,10);
         near(number(await routeCards(page).nth(1).innerText()),9/1.05);
@@ -170,69 +167,59 @@ test("P2 financial projections with independent synthetic UI oracles",{timeout:1
       }
       if(i===6){near(routeA,1.5);moneyNear(number(await cellText(taxRow,0)),-.5);assert.equal(await cellText(taxRow,2),"—");}
 
-      await page.locator('nav a[href="./retirement.html"]').click();
-      await page.locator("#fiCards article").last().waitFor();
-      // FI tab matches other tabs: same nav, params in own panel, small print collapsed.
-      assert.equal(await page.locator("nav.page-tabs a").count(),4);
-      assert.equal(await page.locator(".fx-panel #fiFields").count(),0);
-      assert.equal(await page.locator("details.fi-note[open]").count(),0);
-      assert.ok(await page.locator("details.fi-note").count()>=3);
+      // The same dashboard now spans both phases; restore original retirement settings.
+      await page.locator('nav [data-view="compare"]').click();
+      await page.locator("#load").setInputFiles({name:"fi-original.json",mimeType:"application/json",buffer:Buffer.from(JSON.stringify({
+        kind:"wealth-calculator-backup",version:2,parameters:p,baseline:null,baselineViews:null,
+        views:{...viewDefaults,currency:"NZD",real:true,snapshotYear:null}
+      }))});
+      await page.waitForFunction(([key,years,route])=>{const data=JSON.parse(localStorage.getItem(key));return data?.parameters.fiWorkYears===years&&data.parameters.fiRoute===route;},[storageKey,p.fiWorkYears,p.fiRoute]);
+      await page.locator('nav [data-view="annual"]').click();await routeCards(page).last().waitFor();
+      assert.equal(await page.locator("nav.page-tabs a").count(),3);
+      assert.equal(await page.locator(".roadmap-point").count(),fi.fullAnnual.length);
       await inView(page);
-      assert.match(await page.locator("#fiInflationLabel").innerText(),new RegExp(`${p.inflation}%`));
-      assert.equal(await page.getByRole("slider",{name:"退休每月收入、售股与投资税"}).count(),0);
-      assert.equal(await page.locator("#fiVisuals .analytic-card").count(),1);
-      const retirement=await scrub(page,"资金缺口与可动用资产");
+      assert.match(await page.locator("#inflationLabel").innerText(),new RegExp(`${p.inflation}%`));
+      const retirement=await scrub(page,"净资产与可动用金融资产");
       assert.equal(retirement.points.length,fi.fullAnnual.length);
       for(const [k,row] of fi.fullAnnual.entries()){
-        near(Object.fromEntries(retirement.points[k][2])["可动用资产"],scale(row.liquid,k),1e-6);
-        near(Object.fromEntries(retirement.points[k][2])["未融资缺口"],scale(row.short,k),1e-6);
+        near(Object.fromEntries(retirement.points[k][2])["可动用金融资产"],scale(row.liquid,k),1e-6);
+        near(Object.fromEntries(retirement.points[k][2])["净资产"],scale(row.total,k),1e-6);
       }
-      const start=fi.annual[0],end=fi.annual.at(-1);
-      const cards=await page.locator("#fiCards article strong").allTextContents();
-      [scale(start.total,p.fiWorkYears),scale(start.liquid,p.fiWorkYears),
-        scale(end.total,p.fiWorkYears+p.fiYears),scale(end.liquid,p.fiWorkYears+p.fiYears)]
-        .forEach((expected,j)=>near(number(cards[j]),expected));
-      await save(page.locator("#fiCards"),i+"-retirement-cards");
-      assert.equal(await page.locator("#decision-analysis").count(),0);
-      assert.equal(await page.getByText("路线决策与盈亏平衡点",{exact:true}).count(),0);
-      const four=await scrub(page,"财务自由四条路线长期净资产");
+      const end=fi.annual.at(-1),horizon=fi.workYears+fi.retirementYears;
+      const selectedCard=await page.locator("#kpis .kpi[data-selected-route] strong").innerText();
+      near(number(selectedCard),scale(end.total,horizon));
+      const four=await scrub(page,"四条财务自由路线净资产走势");
       for(const [j,route] of routeDefs.entries()){
         const r=simulateRetirement({...effective,fiRoute:j});
         for(const [y,row] of r.fullAnnual.entries())near(Object.fromEntries(four.points[y][2])[route.id],scale(row.total,y),1e-6);
       }
-      if(i===0)near(number(cards[2]),2*1.015);
-      if(i===1)near(number(cards[2]),5/.95);
-      if(i===2)near(number(cards[2]),10);
+      if(i===0)near(number(selectedCard),2*1.015);
+      if(i===1)near(number(selectedCard),5/.95);
+      if(i===2)near(number(selectedCard),10);
       if(i===3){
-        // Nonhousing budget with 20% CPI plus NZ rent indexed separately at 1%.
         const expectedNominal=100*1.2+120*52/12*1.01;
         const first=fi.months[0];
         near(first.life+first.ownRent+first.propertyCost+first.mortgage,expectedNominal,1e-6);
-        await page.locator("#fiReal").uncheck();
-        const nominal=await scrub(page,"资金缺口与可动用资产");
-        near(Object.fromEntries(nominal.points.at(-1)[2])["可动用资产"],fi.annual.at(-1).liquid/10000,1e-6);
-        await page.reload();await page.locator("#fiCards article").last().waitFor();
-        assert.equal(await page.locator("#fiReal").isChecked(),false);
-        assert.match(await page.locator("#fiInflationLabel").innerText(),/20%/);
-        await save(page.locator("#fiVisuals .analytic-card").first(),"remaining-retirement-plot");
+        await page.locator("#real").uncheck();
+        const nominal=await scrub(page,"净资产与可动用金融资产");
+        near(Object.fromEntries(nominal.points.at(-1)[2])["可动用金融资产"],fi.annual.at(-1).liquid/10000,1e-6);
+        await page.reload();await waitUi(page);await routeCards(page).last().waitFor();
+        assert.equal(await page.locator("#real").isChecked(),false);
+        assert.match(await page.locator("#inflationLabel").innerText(),/20%/);
+        await save(page.locator("#assetVisuals"),"retirement-composition");
       }
       if(i===4){
         assert.match(await page.locator("#fiStatus").innerText(),/第 1 年、第 1 个月/);
-        const markers=await page.locator("#fiCompareChart [data-event-marker] title").allTextContents();
+        const markers=await page.locator("#summaryChart [data-event-marker] title").allTextContents();
         assert.match(markers.join(";"),/NZ退休金65岁解锁（起点后 12 个月）/);
         assert.match(markers.join(";"),/辞职（起点后 0 个月）/);
-        assert.equal(number(await page.locator("#fiCards article strong").nth(1).textContent()),0);
-        assert.ok(number(await page.locator("#fiCards article strong").last().textContent())>0);
-        const plot=page.locator('#fiCompareChart svg[role="slider"]');
+        const plot=page.locator('#summaryChart svg[role="slider"]');
         await plot.press("Home");await plot.press("ArrowRight");
         assert.match(await plot.getAttribute("aria-valuetext"),/NZ退休金65岁解锁/);
-        const tip=page.locator("#fiCompareChart .plot-scrub-tip");
-        assert.equal((await tip.innerText()).match(/NZ退休金65岁解锁/g)?.length,1,"coincident pension unlock markers should be grouped");
-        await save(page.locator("#fiCompareChart"),"pension-unlock-markers");
+        assert.equal((await page.locator("#summaryChart .plot-scrub-tip").innerText()).match(/NZ退休金65岁解锁/g)?.length,1);
+        await save(page.locator("#summaryChart"),"pension-unlock-markers");
       }
       await inView(page);
-      await page.locator('nav a[href="./index.html"]').click();
-      await routeCards(page).last().waitFor();
       if(i===6){
         await page.locator('nav [data-view="compare"]').click();
         const input=page.locator('#fields [data-key="inflation"]');

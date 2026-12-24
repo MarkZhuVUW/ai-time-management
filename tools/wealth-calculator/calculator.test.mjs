@@ -703,7 +703,7 @@ test("USD display uses the saved fixed exchange rate without changing NZD asset 
 test("complete backup round-trips every parameter, view, and personal baseline",()=>{
  const parameters={...defaults,years:50,fiRoute:0,fiWorkYears:10,fiYears:40,fiLife:0,usdfx:.58,return:7,pensionReturn:8};
  const baseline={...defaults,years:20,stock:0};
- const views={currency:"USD",baseCurrency:"NZD",real:true,metric:"stock",snapshotYear:15,cashYear:7,detailRoute:3,overviewYear:15,fiCurrency:"USD",fiReal:true,theme:"dark"};
+ const views={currency:"USD",baseCurrency:"NZD",real:true,metric:"stock",snapshotYear:15,cashYear:7,detailRoute:3,overviewYear:15,fiCurrency:"USD",fiReal:true,theme:"wuxia"};
  const baselineViews={...viewDefaults,currency:"AUD",fiCurrency:"AUD",snapshotYear:5,overviewYear:5,real:true,fiReal:true};
  const original={parameters,baseline,views,baselineViews};
  const json=JSON.parse(JSON.stringify(serializeSettings(original)));
@@ -727,7 +727,8 @@ test("view settings validate zero, false, year range and follow-end semantics",(
  assert.equal(reduced.snapshotYear,0);assert.equal(reduced.overviewYear,0);assert.equal(reduced.cashYear,4);
  assert.equal(normalizeViews({snapshotYear:12},p).snapshotYear,12);
  assert.equal(normalizeViews({snapshotYear:11},p).snapshotYear,11);
- assert.equal(normalizeViews({snapshotYear:13},p).snapshotYear,null);
+ assert.equal(normalizeViews({snapshotYear:13},p).snapshotYear,13);
+ assert.equal(normalizeViews({snapshotYear:41},{...p,fiWorkYears:10,fiYears:30}).snapshotYear,null);
  assert.equal(normalizeViews({cashYear:0},p,viewDefaults,{strict:true}).cashYear,0);
  assert.equal(normalizeViews({cashYear:3,cashMonth:4},p,viewDefaults,{strict:true}).cashYear,3);
  assert.equal(Object.hasOwn(normalizeViews({cashMonth:4},p),"cashMonth"),false);
@@ -740,7 +741,7 @@ test("browser storage preserves display settings, migrates theme and survives co
  Object.defineProperty(globalThis,"localStorage",{configurable:true,value:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v)}});
  try{
   storage.set(storageKey,JSON.stringify({stock:0,years:30}));storage.set("wealth-calculator:theme","dark");
-  const initial=loadSettings();assert.equal(initial.parameters.stock,0);assert.equal(initial.views.theme,"dark");
+  const initial=loadSettings();assert.equal(initial.parameters.stock,0);assert.equal(initial.views.theme,"wuxia");
   const state={...initial,views:{...initial.views,real:true,snapshotYear:10,overviewYear:10,fiReal:true,currency:"USD",fiCurrency:"USD"}};
   assert.equal(storeSettings(state),true);assert.deepEqual(loadSettings(),state);
   const wuxia={...state,views:{...state.views,theme:"wuxia"}};
@@ -750,12 +751,12 @@ test("browser storage preserves display settings, migrates theme and survives co
    const backup=serializeSettings({...state,baseline:state.parameters,baselineViews:state.views});
    backup.views.theme=legacyTheme;backup.baselineViews.theme=legacyTheme;
    const imported=importSettings(backup,wuxia);
-   assert.equal(imported.views.theme,"dark");assert.equal(imported.baselineViews.theme,"dark");
+   assert.equal(imported.views.theme,"wuxia");assert.equal(imported.baselineViews.theme,"wuxia");
    assert.deepEqual(imported.parameters,state.parameters);
    storage.set(storageKey,JSON.stringify(backup));
-   assert.equal(loadSettings().views.theme,"dark");
+   assert.equal(loadSettings().views.theme,"wuxia");
   }
-  assert.equal(viewDefaults.theme,"dark");
+  assert.equal(viewDefaults.theme,"wuxia");
   assert.throws(()=>normalizeViews({theme:"invalid"},state.parameters,viewDefaults,{strict:true}));
   assert.equal(storeSettings(state),true);
 

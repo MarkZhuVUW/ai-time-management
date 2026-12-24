@@ -45,6 +45,7 @@ test("offline bundle includes every offline-capable page/module/style and contai
  }
  assert.equal(await (await h.request(scope+"overview.html")).text(),await (await h.request(scope+"index.html")).text());
  assert.equal(await readFile(new URL("overview.html",root),"utf8"),await readFile(new URL("index.html",root),"utf8"));
+ assert.equal(await readFile(new URL("retirement.html",root),"utf8"),await readFile(new URL("index.html",root),"utf8"));
  assert.ok(!localFiles.includes("overview.mjs")&&!localFiles.includes("overview.html"));
  for(const file of localFiles.filter(n=>!n.endsWith(".html"))){
   const r=await h.request(scope+"assets/"+version+"/"+file,"cors");assert.equal(r.status,200);
@@ -95,7 +96,7 @@ test("controlled tabs discover releases via the worker, without cached or failed
  assert.equal(await offline.message("wealth-online-release",{closed:true}),undefined);
  assert.equal((await offline.message("wealth-offline-version")).ready,true);
  assert.equal(await offline.message("wealth-offline-version",{closed:true}),undefined);
- offline.storage.get(cacheName).delete(scope+"assets/"+version+"/retirement.html");
+ offline.storage.get(cacheName).delete(scope+"assets/"+version+"/index.html");
  assert.equal((await offline.message("wealth-offline-version")).ready,false);
 
 });

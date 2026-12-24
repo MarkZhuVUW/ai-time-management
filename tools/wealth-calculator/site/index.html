@@ -1,12 +1,12 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="dark" data-night>
+<html lang="zh-CN" data-theme="wuxia" data-night>
   <head>
     <meta charset="utf-8" />
     <meta
       name="viewport"
       content="width=device-width, initial-scale=1, viewport-fit=cover"
     />
-    <meta name="theme-color" content="#102113" />
+    <meta name="theme-color" content="#161b24" />
     <meta
       name="description"
       content="比较留在奥克兰、卖房或移居澳洲的长期净资产与现金流。"
@@ -54,8 +54,7 @@
           if(!valid(version)||version===current||reloading||approved===version)return;
           offered=version;
           if(dismissed===version||dialog.open)return;
-          const boot=document.querySelector(".pip-startup[open]");
-          if(boot||document.hidden)return;
+          if(document.hidden)return;
           message.textContent="";now.disabled=false;later.disabled=false;
           // WebKit can delay the close event of the standby dialog. Retry an
           // outstanding offer until the document is foregrounded and unblocked.
@@ -224,14 +223,14 @@
   <body>
 <div class="ios-status-edge" aria-hidden="true"></div>
     <header class="masthead">
-      <div class="shell intro"><div class="masthead-top"><span class="terminal-brand"><span class="fallout-brand">● VAULT-TEC / PIP-BOY</span><span class="wuxia-brand">江湖账册 · 山河长卷</span></span><button class="theme-toggle" id="themeToggle" type="button" aria-label="切换显示主题">主题</button></div>
+      <div class="shell intro"><div class="masthead-top"><span class="terminal-brand"><span class="wuxia-brand">江湖账册 · 山河长卷</span></span></div>
         <p class="eyebrow">
           财务规划 <span aria-hidden="true">/</span> NZ · AU
         </p>
         <h1>澳新复利计算器</h1>
-        <p>比较四条居住路线下的长期净资产、每月现金流和房贷。</p>
-        <nav class="page-tabs" aria-label="页面导航"><a class="button secondary" href="./index.html" data-view="annual" aria-current="page">年度资产构成</a><a class="button secondary" href="#cash" data-view="actual">现金流</a><a class="button secondary" href="./retirement.html">财务自由</a><a class="button secondary" href="#compare" data-view="compare">参数修改</a></nav><div class="quick-links"><a href="#parameters" id="parameterLink">调整参数 ↓</a></div>
-        <p class="release"><span id="offlineStatus" role="status">正在检查离线缓存…</span> <button type="button" id="pipReplay" class="pip-replay" aria-label="重播 Pip-Boy 启动动画">☢ 重播动画</button></p>
+        <p>以起始年底为基准，比较四条财务自由路线，记录逐年实际净资产。</p>
+        <nav class="page-tabs" aria-label="页面导航"><a class="button secondary" href="#fi" data-view="annual" aria-current="page">财务自由</a><a class="button secondary" href="#compare" data-view="compare">参数调整</a><a class="button secondary" href="#cash" data-view="actual">现金流</a></nav>
+        <p class="release"><span id="offlineStatus" role="status">正在检查离线缓存…</span> <span id="planSyncStatus" role="status">正在连接数据库…</span></p>
       </div>
     </header>
 
@@ -241,14 +240,6 @@
   <div class="fx-table-wrap"><table class="fx-table" aria-label="本币参考汇率"><caption id="fxBaseLabel">1 NZD 等于</caption><thead><tr><th scope="col">NZD</th><th scope="col">AUD</th><th scope="col">RMB</th><th scope="col">USD</th></tr></thead><tbody><tr><td data-fx-rate="NZD">—</td><td data-fx-rate="AUD">—</td><td data-fx-rate="RMB">—</td><td data-fx-rate="USD">—</td></tr></tbody></table></div>
   <p class="muted fx-note">本币锁定输入金额；显示币种仅换算。ECB / Frankfurter 每日参考价（RMB 对应 CNY），每次新开会话只获取一次；切换 Tab、刷新、恢复联网不重新获取。离线使用最近缓存；汇率显示两位小数，基础参考汇率先四舍五入到两位再计算。长期模拟固定采用该汇率。</p>
 <div class="controls shared-display">
-            <div class="control year-slider" id="cashYearControl" hidden>
-              <div class="year-slider-heading">
-                <label for="cashYear">现金流年份</label>
-                <span class="year-slider-value" data-year-value aria-hidden="true">—</span>
-              </div>
-              <input type="range" id="cashYear" min="0" max="0" step="1" value="0" disabled />
-              <div class="year-slider-endpoints"><span>第 0 年（当前）</span><span data-year-max>—</span></div>
-            </div>
             <label class="control" for="currency"
               >全局币种
               <select id="currency">
@@ -258,8 +249,19 @@
                 <option value="USD">USD</option>
               </select>
             </label>
-            <div id="cashInflationSlot" hidden><p id="cashInflationStatus" class="muted" role="status" hidden></p></div><label class="toggle" data-sim-only><input type="checkbox" id="real" /><span id="inflationLabel">以今天购买力显示（2% 通胀）</span></label></div>
+            <label class="toggle" data-sim-only><input type="checkbox" id="real" /><span id="inflationLabel">以起始年底购买力显示（2% 通胀）</span></label></div>
 </section>
+      <section class="panel roadmap-panel" id="roadmap" aria-labelledby="roadmapHeading">
+        <div class="section-heading"><div><p class="eyebrow">山河长卷 · 年度行迹</p><h2 id="roadmapHeading">财务自由 Roadmap</h2></div><label class="control roadmap-route" for="detailRoute">目标路线<select id="detailRoute"></select></label></div>
+        <p class="muted" id="roadmapExplain">按所选路线比较每年年底目标与实际净资产。金额为名义金额，不作通胀折现。</p>
+        <div id="roadmapList" class="roadmap-list" role="region" aria-label="年度净资产里程碑，向下滚动查看各年" tabindex="0"></div>
+        <dialog id="roadmapEditor" aria-labelledby="roadmapEditTitle" class="roadmap-editor">
+          <form id="roadmapForm"><h3 id="roadmapEditTitle"></h3><p id="roadmapEditTarget" class="muted"></p>
+          <label class="field"><span id="roadmapAmountLabel">实际净资产</span><input id="roadmapAmount" type="number" inputmode="decimal" step="0.01" required></label>
+          <p class="muted">年底净资产（资产减负债），名义金额。以当前参考汇率一次性换算为 NZD 保存，不折现、不改变模拟参数。</p><p id="roadmapEditError" role="status" class="notice" hidden></p>
+          <div class="actions"><button type="submit" id="roadmapSave" class="primary">保存记录</button><button type="button" id="roadmapCancel">取消</button></div></form>
+        </dialog>
+      </section>
       <section id="actualExpenses" class="panel" hidden><p role="status">正在加载现金流…</p></section>
       <p id="startup" class="notice" role="status">正在加载计算器…</p>
       <p id="draftStatus" class="notice" role="status" hidden></p><button id="nextMissing" class="secondary" type="button" hidden></button>
@@ -268,19 +270,12 @@
         ><p class="notice">请启用 JavaScript 以运行计算器。</p></noscript
       >
 
-      <section class="panel" id="cash" aria-labelledby="cash-heading" hidden>
-        <div class="section-heading"><div><h2 id="cash-heading">现金流</h2></div>
-          <label class="control" for="cashRoute">查看路线<select id="cashRoute"></select></label>
-        </div>
-        <p class="muted">收入减去税费、住房及生活等支出，得出投资前现金差额。净投资额 = IBKR、KiwiSaver、AU Super 供款减提款；不将投资计为消费。月均为所选年总额 ÷ 12；不计投资涨跌及资产间划转。</p>
-        <div id="cashVisuals" class="analytics-grid"></div>
-      </section>
-
       <section class="panel" id="annual" aria-labelledby="details-heading">
         <div class="section-heading">
           <div>
-            <p class="eyebrow">逐年明细</p>
-            <h2 id="details-heading">年度资产构成</h2>
+            <p class="eyebrow">财务自由 · 逐年资产</p>
+            <h2 id="details-heading">财务自由资产构成</h2>
+            <p class="muted" id="fiPeriod"></p>
           </div>
 
         </div>
@@ -291,31 +286,21 @@
                 <span class="year-slider-value" data-year-value aria-hidden="true">—</span>
               </div>
               <input type="range" id="snapshotYear" min="0" max="0" step="1" value="0" disabled />
-              <div class="year-slider-endpoints"><span>第 0 年（当前）</span><span data-year-max>—</span></div>
+              <div class="year-slider-endpoints"><span>起始年底</span><span data-year-max>—</span></div>
             </div>
         </div>
         <h3 id="horizon" class="table-heading">所选年份资产快照</h3><div id="kpis" class="kpis"></div>
-        <div class="chart-panel"><h3>四条路线长期净资产</h3><p class="muted" id="summaryUnit"></p><div id="summaryChart" class="chart" aria-label="四条路线净资产走势"></div><div id="summaryChartLegend"></div></div>
+        <div class="chart-panel"><h3>四条财务自由路线长期净资产</h3><p class="muted" id="summaryUnit"></p><div id="summaryChart" class="chart" aria-label="四条财务自由路线净资产走势"></div><div id="summaryChartLegend"></div></div>
         <div id="taxComparison"></div>
         <div class="section-heading"><h3>逐年资产构成</h3>
-          <label class="control" for="detailRoute"
-            >查看路线
-            <select id="detailRoute"></select>
-          </label>
+
         </div>
         <p class="muted">所有资产、累计税费及供款以万所选货币显示；月均定投以所选货币/月显示。现金流及房贷金额也跟随全局币种。</p>
         <div id="assetVisuals" class="analytics-grid"></div>
+        <p id="fiStatus" role="status" class="notice fi-result-status"></p>
         <div class="actions">
           <button type="button" id="exportCsv">导出逐月 CSV（所选币种 · 名义金额）</button>
         </div>
-      </section>
-
-      <section class="panel" id="sensitivity" aria-labelledby="sensitivityHeading" hidden>
-        <div class="section-heading"><div><p class="eyebrow">情景与风险</p><h2 id="sensitivityHeading">自动敏感性分析</h2></div></div>
-        <div id="sensitivityYearSlot"></div>
-        <p class="muted">自动使用当前参数，按全局对比年份、币种及购买力计算。股票与退休金收益按原参数中的跟随关系变化；独立设定的退休金收益保持不变。分析不会修改已保存参数。</p>
-        <div id="sensitivityResults" aria-live="polite"></div>
-        <details class="data-disclosure"><summary>A / B · 持房与卖房差额来源</summary><div id="abComparison"></div></details>
       </section>
 
       <section
@@ -329,9 +314,11 @@
             <h2 id="parameter-heading">模型参数</h2>
           </div>
           <p id="storageStatus" class="storage-status" role="status">
-            有效输入自动保存到此浏览器
+            正在连接数据库…
           </p>
         </div>
+        <div class="actions plan-actions"><button type="button" id="saveDatabase" class="primary">立即保存全部参数到数据库</button><button type="button" id="useServerPlan" hidden>读取服务器版本</button><button type="button" id="overwritePlan" hidden>保留本机版本并保存</button></div>
+        <p class="muted">数据库为准；浏览器缓存用于离线查看和待同步修改。每次有效编辑自动保存，不必手动点击。</p>
         <p class="muted">
           填写个人资产、收入、住房预算和移居计划即可比较四条路线。空框中的浅色数字是本次计算采用的默认值。「可选 · 单独调整情景」可分别修改卖房月份、退休金收益率和供款假设。
         </p>
@@ -371,10 +358,10 @@
       <details class="panel model-notes" id="modelNotes" hidden>
         <summary>模型口径与局限</summary>
         <p>
-          净资产包括股票、退休金、当地房产和未出售的中国资产，扣除剩余房贷和未融资缺口。中国资产出售后回款划入 IBKR 或优先回补缺口，不重复计入房产。缺口在可动用股票耗尽后单独累计。房贷按每年实际还款次数模拟，银行计息日历可能不同。股票按税前总回报计算后单独扣税，模拟期内持续工作，未自动计入退休或政府养老金。澳洲路线先支付生活、住房及投资税费，再定投；不为生活或购房卖股，仅现金不足缴投资税时按需卖股（含产生的 CGT）。Super 投资税由账户内资产支付。
+          净资产包括股票、退休金、当地房产和未出售的中国资产，扣除剩余房贷和未融资缺口。中国资产出售后回款划入 IBKR 或优先回补缺口，不重复计入房产。缺口在可动用股票耗尽后单独累计。房贷按每年实际还款次数模拟，银行计息日历可能不同。股票按税前总回报计算后单独扣税，在设定工作年数后停止工作，按退休支出和解锁规则模拟；不计政府养老金。澳洲路线先支付生活、住房及投资税费，再定投；不为生活或购房卖股，仅现金不足缴投资税时按需卖股（含产生的 CGT）。Super 投资税由账户内资产支付。
         </p>
         <p>
-          新西兰 IBKR 以初始余额近似历史成本，按财年比较 FDR 与 CV，未模拟 quick-sale。PIR 使用前两财年估算收入，缺少历史时从当前收入推算。澳洲按月年化估税，供款额度按财年累计；投资税采用成本池近似，不逐笔报税。模型未计国外预扣税抵免、KiwiSaver 政府补助、公共养老金或退休账户解锁。<a href="https://www.ato.gov.au/individuals-and-families/investments-and-assets/capital-gains-tax/calculating-your-cgt/cgt-discount">ATO CGT 折扣规则</a> · <a href="https://www.ato.gov.au/tax-rates-and-codes/key-superannuation-rates-and-thresholds/super-guarantee">澳洲雇主供款比例</a> · <a href="https://pages.stern.nyu.edu/~adamodar/New_Home_Page/datafile/histretSP.html">标普历史收益</a>。
+          新西兰 IBKR 以初始余额近似历史成本，按财年比较 FDR 与 CV，未模拟 quick-sale。PIR 使用前两财年估算收入，缺少历史时从当前收入推算。澳洲按月年化估税，供款额度按财年累计；投资税采用成本池近似，不逐笔报税。模型未计国外预扣税抵免、KiwiSaver 政府补助、公共养老金；退休账户按财务自由领取条件模拟。<a href="https://www.ato.gov.au/individuals-and-families/investments-and-assets/capital-gains-tax/calculating-your-cgt/cgt-discount">ATO CGT 折扣规则</a> · <a href="https://www.ato.gov.au/tax-rates-and-codes/key-superannuation-rates-and-thresholds/super-guarantee">澳洲雇主供款比例</a> · <a href="https://pages.stern.nyu.edu/~adamodar/New_Home_Page/datafile/histretSP.html">标普历史收益</a>。
         </p>
       </details>
     </main>

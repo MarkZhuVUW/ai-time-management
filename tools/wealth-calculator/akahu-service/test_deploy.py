@@ -127,7 +127,7 @@ class Deployment(unittest.TestCase):
                 (assets/"expenses.css").write_text("/* CSS "+version+" */")
                 (assets/"expenses.mjs").write_text('import "./expense-model.mjs"; // '+version)
                 (assets/"expense-model.mjs").write_text("// model "+version)
-                for name in ("styles.css","fx.mjs","parameters.mjs","d3-charts.mjs","chart-interaction.mjs","model.mjs","tax.mjs","tax-data.mjs","investment.mjs"):
+                for name in ("styles.css","fx.mjs","parameters.mjs","plan.mjs","d3-charts.mjs","chart-interaction.mjs","model.mjs","tax.mjs","tax-data.mjs","investment.mjs"):
                     (assets/name).write_text("/* "+version+" */")
             # Asset retention must never expose another release's metadata,
             # arbitrary siblings, or any symlink to a private file.
@@ -169,3 +169,13 @@ class Deployment(unittest.TestCase):
                     self.assertIn("no-store",err.exception.headers["Cache-Control"])
             finally:
                 server.shutdown();server.server_close();thread.join()
+
+class PlanAcceptanceTests(unittest.TestCase):
+    def test_read_only_plan_checks_revision_and_cache(self):
+        from remote_install import verify_plan_response
+        good=json.dumps({"revision":0,"settings":None,"actuals":{}}).encode()
+        verify_plan_response(200,"application/json","private, no-store",good)
+        for status,mime,cache,body in [(403,"application/json","no-store",good),
+              (200,"text/html","no-store",good),(200,"application/json","max-age=60",good),
+              (200,"application/json","no-store",b'{"revision":1,"settings":null,"actuals":{}}')]:
+            with self.assertRaises(ValueError):verify_plan_response(status,mime,cache,body)

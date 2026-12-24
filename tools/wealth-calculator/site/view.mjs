@@ -27,7 +27,7 @@ export const checkpoints = (years) =>
 function showSliderYear(input) {
   const year = input.valueAsNumber;
   const start = Number(input.dataset.startYear);
-  const label = year === 0 ? "第 0 年（当前）" : `第 ${year} 年${start ? ` · ${start + year} 年末` : ""}`;
+  const label = year === 0 ? "起始年底"+(start?" · "+start+" 年":"") : `第 ${year} 年${start ? ` · ${start + year} 年末` : ""}`;
   input.closest(".year-slider").querySelector("[data-year-value]").textContent = input.disabled ? "—" : label;
   input.setAttribute("aria-valuetext", label);
 }
@@ -247,8 +247,8 @@ export function renderOverview(elements, results, parameters, options) {
     metric: "total",
   });
   const display = (value) => format(netAssetScale(value, year), 1);
-  const basis = real ? ` · 今天购买力（${parameters.inflation??annualInflation}% 年通胀）` : "";
-  elements.horizon.textContent = `${year ? `第 ${year} 年` : "当前"}净资产 · 万 ${currency}`;
+  const basis = real ? ` · 起始年底购买力（${parameters.inflation??annualInflation}% 年通胀）` : "";
+  elements.horizon.textContent = `${year ? `${parameters.start+year} 年底 · 第 ${year} 年` : `${parameters.start} 年底 · 起始`}净资产 · 万 ${currency}`;
   if(elements.summaryUnit)elements.summaryUnit.textContent=`万 ${currency}`+basis;
   if(elements.summaryChart)renderChart(elements.summaryChart,results,parameters,{...options,metric:"total"});
   const balances = results.map(r=>series(r.id,r.annual.map(a=>netAssetScale(a.total,a.year))));
@@ -264,7 +264,7 @@ export function renderOverview(elements, results, parameters, options) {
     </article>`;
     })
     .join(""));
-  updateContent(elements.taxComparison,taxComparisonMarkup(results,parameters,options));
+  updateContent(elements.taxComparison,taxComparisonMarkup(results,parameters,options,{workYears:options.workYears??null}));
 }
 
 
@@ -363,7 +363,7 @@ function allocation(sets,colors,i,unit,net,debt,short){
  return frame("所选年份资产配置",unit,allocationRing(sets,colors,i,unit,"正资产配置比例","正资产合计","无正资产")+'<div class="analytics-legend"><span>房贷 <b>'+format(debt,1)+'</b></span><span>未融资缺口 <b>'+format(short,1)+'</b></span><span>净资产 <b>'+format(net,1)+'</b></span></div>');
 }
 export function renderAssetAnalytics(target,route,parameters,views){
- if(!target)return;const scale=moneyScale(parameters,views.currency,views.real),unit="万 "+views.currency+(views.real?" · 今天购买力":""),labels=route.annual.map(a=>a.year),i=views.snapshotYear??parameters.years,row=route.annual[i];
+ if(!target)return;const scale=moneyScale(parameters,views.currency,views.real),unit="万 "+views.currency+(views.real?" · 起始年底购买力":""),labels=route.annual.map(a=>a.year),i=views.snapshotYear??parameters.years,row=route.annual[i];
  const make=(name,key)=>series(name,route.annual.map(a=>scale(a[key]??0,a.year,10000)));
  const assets=[["IBKR / 股票","stock"],["KiwiSaver","ks"],["AU Super","au"],["当地房产","home"],["中国资产","china"],["购房预留现金","housingCash"]].filter(([,key])=>key!=="housingCash"||route.annual.some(a=>a.housingCash>0)).map(([name,key])=>make(name,key));
  const value=key=>scale(row[key]??0,i,10000);
@@ -493,7 +493,7 @@ function cashFlowPlot(data,unit,label,divisor){
 }
 function cashBreakdownChart(data,year,route,views,monthly){
  const divisor=monthly?12:1,amount=v=>format(v/divisor,1);
- const label=monthly?"月均现金流":"年度现金流",unit=views.currency+(monthly?"/月":"/年")+(views.real?" · 今天购买力":"");
+ const label=monthly?"月均现金流":"年度现金流",unit=views.currency+(monthly?"/月":"/年")+(views.real?" · 起始年底购买力":"");
  const title=label+" · "+route.id+" · 第 "+year+" 年";
  const stat=(name,value,color="var(--ink)")=>'<div><span>'+name+'</span><strong style="color:'+color+'">'+amount(value)+'</strong></div>';
  const summary='<div class="cash-summary">'+stat("收入合计",data.incomeTotal)+stat("支出合计",data.expenseTotal)+stat("收入 − 支出",data.difference,signedColor(data.difference))+stat("净投资合计",data.investmentTotal,signedColor(data.investmentTotal))+'</div>';
@@ -576,12 +576,12 @@ export function taxComparisonData(results,parameters,{currency,real,snapshotYear
 }
 export function taxComparisonMarkup(results,parameters,options,{workYears=null}={}){
  const data=taxComparisonData(results,parameters,options),year=options.snapshotYear;
- const unit="万 "+options.currency+(options.real?" · 今天购买力":"");
+ const unit="万 "+options.currency+(options.real?" · 起始年底购买力":"");
  const sets=taxCategories.map(([name],i)=>series(name,data.map(r=>r.totals[i]),-1));
  const lines=data.map(r=>series(r.id,r.investment,-1));
  const labels=results[0].annual.map(a=>a.year);
  let ratioMarkup="";
- if(workYears===null){
+ {
  const scale=moneyScale(parameters,options.currency,options.real);
  const ratios=results.map((route,i)=>{
    let prior=0,gross=0;
@@ -599,7 +599,7 @@ export function taxComparisonMarkup(results,parameters,options,{workYears=null}=
  const trend=analyticPlot("累计投资税走势",unit,lines,labels.map(year=>year+"年"),year,"line",{compact:true,selectedRoute:options.selectedRoute??0});
  const fi=workYears!==null;
  return '<section class="tax-analysis" aria-label="税务负担对比"><h3>'+(fi?'财务自由 · ':'')+'税费对比 · 第 '+year+' 年</h3>'
-  +(fi?'<p class="muted">第 0 年为现在，第 '+workYears+' 年末辞职。从现在累计至所选对比年份；包含工作和退休期间实际扣税，辞职后工资税及 ACC 不再增加。超过本页期限则以期末为准。</p>':'')
+  +(fi?'<p class="muted">第 0 年为起始年底，第 '+workYears+' 年末辞职。从起始年底累计至所选对比年份；包含工作和退休期间实际扣税，辞职后工资税及 ACC 不再增加。超过本页期限则以期末为准。</p>':'')
   +'<p class="muted">按实际模拟扣税月份累计；股票投资税包含 FIF 或 CGT 与股息税。不含未单列的 ESCT、印花税及未实现利得潜在税款。</p>'
   +'<div class="analytics-grid tax-charts">'+trend+breakdown+'</div>'+ratioMarkup+'</section>';
 }

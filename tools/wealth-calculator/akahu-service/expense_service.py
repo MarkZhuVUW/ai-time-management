@@ -1,5 +1,6 @@
 """Owner-only, read-only Akahu expense feed. Never serve this behind public ingress."""
 import json
+import math
 import base64
 import hashlib
 import sqlite3
@@ -1144,7 +1145,118 @@ def retained_asset(site, request_path):
     return None
 
 
-def handler_for(reports, site, origin):
+# The owner-only simulator adds a small independent SQLite document to the existing
+# private process and systemd StateDirectory. No new service, database host or listener.
+PLAN_LIMIT = 64 * 1024
+PLAN_FIELDS = set("""stock cash ks ausuper home loan currentAge years start chinaAsset chinaSellYear base
+bonus other auuplift gift rate pay freq housegrowth rentIn holdingCost move saleFixed relocate gap nzRent auRent
+nzLife auLife return dividendYield inflation ksEmp ksEmployer sellNZ sellAU salePct pensionReturn superDividendYield
+rates insurance repair aptPrice aptWait aptDeposit aptRate aptFreq aptPay aptFees aptDutyOverride aptOC aptHolding
+aptGrowth auCitizenshipMonths nzBonusBasis investmentTax officialTax hospitalCover auEmployer auLowTax auMedicare
+auMLS auContribTax auCap auDivThreshold auDivRate auTaxIndex fx rmbfx usdfx fiRoute fiWorkYears fiYears fiLife""".split())
+PLAN_CURRENCIES = {"NZD", "AUD", "RMB", "USD"}
+PLAN_VIEW_CHOICES = {"currency": PLAN_CURRENCIES, "baseCurrency": PLAN_CURRENCIES,
+                     "fiCurrency": PLAN_CURRENCIES, "theme": {"wuxia", "dark", "light", "system"},
+                     "metric": {"total", "stock", "super", "avgDca", "debt", "equity", "china"}}
+
+
+def finite_amount(value, maximum=10**15):
+    return type(value) in (int, float) and abs(value) <= maximum and math.isfinite(value)
+
+
+def validate_plan_parameters(params):
+    if not isinstance(params, dict) or not params or set(params) - PLAN_FIELDS - {"fxAnchor"}:
+        raise ValueError("Invalid settings")
+    for key, value in params.items():
+        if key == "fxAnchor":
+            if (not isinstance(value, dict) or set(value) != {"currency", "values"}
+                    or value["currency"] not in PLAN_CURRENCIES or not isinstance(value["values"], dict)
+                    or set(value["values"]) - PLAN_FIELDS
+                    or not all(finite_amount(v) and v >= 0 for v in value["values"].values())):
+                raise ValueError("Invalid anchor")
+        elif value is not None and not finite_amount(value):
+            raise ValueError("Invalid parameter")
+    for key, low, high in (("start", 2000, 2100), ("years", 1, 100), ("fiWorkYears", 0, 100),
+                           ("fiYears", 1, 100), ("fiRoute", 0, 3)):
+        value = params.get(key)
+        if value is not None and (type(value) is not int or not low <= value <= high):
+            raise ValueError("Invalid year or route")
+
+
+def validate_plan_views(views):
+    if not isinstance(views, dict):
+        raise ValueError("Invalid views")
+    for key, value in views.items():
+        if key in PLAN_VIEW_CHOICES:
+            if not isinstance(value, str) or value not in PLAN_VIEW_CHOICES[key]:
+                raise ValueError("Invalid display choice")
+        elif key in {"real", "fiReal"}:
+            if type(value) is not bool:
+                raise ValueError("Invalid display toggle")
+        elif key in {"snapshotYear", "cashYear", "overviewYear", "detailRoute"}:
+            if value is not None and (type(value) is not int or not 0 <= value <= (3 if key == "detailRoute" else 200)):
+                raise ValueError("Invalid display year")
+        else:
+            raise ValueError("Invalid display setting")
+
+
+def validate_plan_document(settings, actuals):
+    if (not isinstance(settings, dict) or set(settings) != {"kind", "version", "parameters", "baseline", "views", "baselineViews"}
+            or settings["kind"] != "wealth-calculator-backup" or settings["version"] != 2):
+        raise ValueError("Invalid backup")
+    validate_plan_parameters(settings["parameters"])
+    validate_plan_views(settings["views"])
+    if settings["baseline"] is not None:
+        validate_plan_parameters(settings["baseline"])
+    if settings["baselineViews"] is not None:
+        validate_plan_views(settings["baselineViews"])
+    # Actuals are year-end nominal NZD, signed, not inflation-adjusted.
+    if (not isinstance(actuals, dict) or len(actuals) > 301
+            or any(not re.fullmatch(r"\d{4}", y) or not 2000 <= int(y) <= 2300 or not finite_amount(v)
+                   for y, v in actuals.items())):
+        raise ValueError("Invalid roadmap")
+    return json.dumps({"settings": settings, "actuals": actuals}, ensure_ascii=False, allow_nan=False,
+                      separators=(",", ":"), sort_keys=True)
+
+
+class PlanStore:
+    def __init__(self, path):
+        self.path = Path(path)
+        with closing(self.connect()) as db, db:
+            db.execute("CREATE TABLE IF NOT EXISTS plan (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, document TEXT NOT NULL)")
+        self.path.chmod(0o600)
+
+    def connect(self):
+        db = sqlite3.connect(self.path, timeout=5)
+        db.execute("PRAGMA max_page_count=256")
+        return db
+
+    def read(self):
+        with closing(self.connect()) as db:
+            row = db.execute("SELECT revision, document FROM plan WHERE id=1").fetchone()
+        return {"revision": row[0], **json.loads(row[1])} if row else {"revision": 0, "settings": None, "actuals": {}}
+
+    def write(self, revision, settings, actuals):
+        if type(revision) is not int or revision < 0:
+            raise ValueError("Invalid revision")
+        doc = validate_plan_document(settings, actuals)
+        if len(doc.encode()) > PLAN_LIMIT:
+            raise ValueError("Plan too large")
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT revision, document FROM plan WHERE id=1").fetchone()
+            current = row[0] if row else 0
+            # Same successful request, even after a lost reply, remains idempotent.
+            if row and row[1] == doc:
+                return current
+            if current != revision:
+                return None
+            db.execute("INSERT INTO plan VALUES(1, ?, ?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision, document=excluded.document",
+                       (current + 1, doc))
+            return current + 1
+
+
+def handler_for(reports, site, origin, plan=None):
     from http.server import SimpleHTTPRequestHandler
     from functools import partial
     class Handler(SimpleHTTPRequestHandler):
@@ -1190,6 +1302,17 @@ def handler_for(reports, site, origin):
 
         def do_GET(self):
             u = urlsplit(self.path)
+            if u.path == "/api/plan":
+                if self.headers.get("Origin") not in (None, origin) or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin"):
+                    return self._json(403, {"error": "denied"})
+                if u.query:
+                    return self._json(400, {"error": "query"})
+                if plan is None:
+                    return self._json(503, {"error": "unavailable"})
+                try:
+                    return self._json(200, plan.read())
+                except (sqlite3.Error, ValueError):
+                    return self._json(503, {"error": "unavailable"})
             if u.path != "/api/expenses":
                 return super().do_GET()
             # Same-origin UI only, no CORS, no cross-site requests. The reverse
@@ -1218,6 +1341,33 @@ def handler_for(reports, site, origin):
             except (FeedError, ValueError, TypeError, AttributeError, sqlite3.Error):
                 return self._json(503, {"error": "交易数据暂不可用，请检查 Akahu 连接后重试"})
 
+        def do_PUT(self):
+            if self.path != "/api/plan":
+                return self._json(404, {"error": "not found"})
+            # Mutations require exact same-origin JSON. No CORS, no form POST,
+            # no HTTP cookies/secrets, and the private proxy remains the access gate.
+            if self.headers.get("Origin") != origin or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin"):
+                return self._json(403, {"error": "denied"})
+            if self.headers.get_content_type() != "application/json":
+                return self._json(415, {"error": "content type"})
+            length = self.headers.get("Content-Length", "")
+            if not length.isdecimal() or len(length)>6 or not 0 < int(length) <= PLAN_LIMIT:
+                return self._json(413, {"error": "size"})
+            if plan is None:
+                return self._json(503, {"error": "unavailable"})
+            try:
+                value = json.loads(self.rfile.read(int(length)))
+                if not isinstance(value, dict) or set(value) != {"revision", "settings", "actuals"}:
+                    raise ValueError("invalid document")
+                revision = plan.write(value["revision"], value["settings"], value["actuals"])
+                if revision is None:
+                    return self._json(409, {"error": "revision conflict"})
+                return self._json(200, {"revision": revision})
+            except (ValueError, TypeError, OverflowError, RecursionError):
+                return self._json(400, {"error": "invalid plan"})
+            except (sqlite3.Error, OSError):
+                return self._json(503, {"error": "unavailable"})
+
         def do_HEAD(self):
             if urlsplit(self.path).path.startswith("/api/"):
                 return self._json(405, {"error": "method"})
@@ -1239,4 +1389,4 @@ if __name__ == "__main__":
         raise SystemExit("Require staged Wealth site")
     client = Akahu(os.environ["AKAHU_APP_TOKEN"], os.environ["AKAHU_USER_TOKEN"], mortgage_refs=configured_refs(os.environ.get("AKAHU_MORTGAGE_REFS","")), history_path=Path(os.environ["STATE_DIRECTORY"])/"history-v1.sqlite3", rent_rules=configured_rents(os.environ.get("AKAHU_RENT_RULES","")))
     ThreadingHTTPServer(("127.0.0.1", int(os.environ.get("WEALTH_PORT", "8098"))),
-                        handler_for(Reports(client), site, origin)).serve_forever()
+                        handler_for(Reports(client), site, origin, PlanStore(Path(os.environ["STATE_DIRECTORY"])/"plan-v1.sqlite3"))).serve_forever()
