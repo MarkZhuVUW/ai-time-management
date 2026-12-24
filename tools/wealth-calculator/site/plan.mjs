@@ -7,7 +7,40 @@ const same=(a,b)=>JSON.stringify(ordered(a))===JSON.stringify(ordered(b));
 export const validActuals=x=>x&&typeof x==="object"&&!Array.isArray(x)&&Object.entries(x).every(([year,amount])=>/^\d{4}$/.test(year)&&+year>=2000&&+year<=2300&&typeof amount==="number"&&Number.isFinite(amount)&&Math.abs(amount)<=1e15);
 const normalized=x=>serializeSettings(importSettings(x,loadSettings()));
 
+// The controlled PWA uses a worker message rather than a page fetch. Mobile
+// WebKit can surface a caught same-origin fetch rejection as a page exception
+// on reload or offline navigation. The worker never caches private plan data.
+async function planWorker(){
+ if(!navigator.serviceWorker||!window.isSecureContext)return null;
+ const release=document.querySelector('meta[name="release"]')?.content;
+ if(!/^[a-f0-9]{12}$/.test(release??""))return null;
+ const matches=w=>w&&new URL(w.scriptURL).searchParams.get("v")===release;
+ if(matches(navigator.serviceWorker.controller))return navigator.serviceWorker.controller;
+ if(!document.getElementById("offlineStatus"))return null;
+ let timer;
+ try{
+  const registration=await Promise.race([navigator.serviceWorker.ready,new Promise(resolve=>{timer=setTimeout(()=>resolve(null),6000);})]);
+  return matches(registration?.active)?registration.active:null;
+ }finally{clearTimeout(timer)}
+}
+function viaWorker(worker,method,body){
+ return new Promise((resolve,reject)=>{
+  const channel=new MessageChannel();let timer,done=false;
+  const finish=(value,error)=>{if(done)return;done=true;clearTimeout(timer);channel.port1.onmessage=null;channel.port1.close();error?reject(error):resolve(value);};
+  timer=setTimeout(()=>finish(null,Error("Plan unavailable")),6500);
+  channel.port1.onmessage=e=>{
+   const {status,value}=e.data??{};
+   if(status===409)finish({conflict:true});
+   else if(status===200)finish(value);
+   else finish(null,Error("Plan unavailable"));
+  };
+  try{worker.postMessage({kind:"wealth-private-plan",method,body:body?JSON.stringify(body):null},[channel.port2]);}
+  catch(error){finish(null,error);}
+ });
+}
 async function request(method="GET",body){
+ const worker=await planWorker();
+ if(worker)return viaWorker(worker,method,body);
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),5000);
  try{
   const response=await fetch(endpoint,{method,cache:"no-store",credentials:"same-origin",mode:"same-origin",signal:controller.signal,

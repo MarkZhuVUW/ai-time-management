@@ -46,6 +46,23 @@ self.addEventListener("message",event=>{
   try{const cache=await caches.open(CACHE);ready=(await cache.keys()).length===FILES.length&&!!await cache.match(urlFor(pageCachePath("index.html")));}catch{}
   try{port.postMessage({version:VERSION,ready});}catch{}finally{port.close();}
  })());
+ // Only a calculator-page client under this origin/scope can request the
+ // fixed plan endpoint. No browser cache, no arbitrary path or method.
+ if(event.data?.kind==="wealth-private-plan")event.waitUntil((async()=>{
+  let status=503,value=null;const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),5000);
+  try{
+   const client=new URL(event.source?.url??"");
+   const {method,body}=event.data;
+   if(client.origin!==self.location.origin||!client.pathname.startsWith(new URL(self.registration.scope).pathname)
+      ||!["GET","PUT"].includes(method)||(method==="PUT"&&(typeof body!=="string"||body.length>65536)))status=403;
+   else{
+    const r=await fetch(urlFor("api/plan"),{method,credentials:"same-origin",mode:"same-origin",cache:"no-store",signal:abort.signal,
+      ...(method==="PUT"?{headers:{"Content-Type":"application/json"},body}:{})});
+    status=r.status;if(r.ok)value=await r.json();
+   }
+  }catch{status=503;value=null;}finally{clearTimeout(timer);}
+  try{port.postMessage({status,value});}catch{}finally{port.close();}
+ })());
  if(event.data==="wealth-online-release")event.waitUntil((async()=>{
   let result=null;
   try{

@@ -11,7 +11,7 @@ import subprocess
 
 SITE = Path(__file__).resolve().parents[1] / 'site'
 # Group related assets so gzip can reuse content within its compression window.
-ASSETS = ['theme.js', 'styles.css', 'tax-data.mjs', 'tax.mjs', 'model.mjs', 'investment.mjs', 'parameters.mjs', 'fx.mjs', 'app.mjs', 'plan.mjs', 'view.mjs', 'sensitivity.mjs', 'chart-interaction.mjs', 'chart-colors.mjs', 'd3-charts.mjs']
+ASSETS = ['theme.js', 'styles.css', 'tax-data.mjs', 'tax.mjs', 'model.mjs', 'investment.mjs', 'parameters.mjs', 'fx.mjs', 'app.mjs', 'plan.mjs', 'view.mjs', 'chart-interaction.mjs', 'chart-colors.mjs', 'd3-charts.mjs']
 target = Path(sys.argv[1])
 digest = sha256()
 PAGES = ['index.html']
@@ -86,7 +86,7 @@ files = [f'assets/{version}/{name}' for name in PAGES + ASSETS]
 types = {'.html': 'text/html; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8'}
 # Group the stylesheet, theme and HTML templates together to reuse selectors and markup in the gzip window.
 packing_order = ['styles.css','theme.js','index.html','retirement.html','fx.mjs','parameters.mjs','app.mjs',
-                 'sensitivity.mjs','plan.mjs','chart-interaction.mjs','chart-colors.mjs','d3-charts.mjs','view.mjs','investment.mjs','model.mjs',
+                 'plan.mjs','chart-interaction.mjs','chart-colors.mjs','d3-charts.mjs','view.mjs','investment.mjs','model.mjs',
                  'tax.mjs','tax-data.mjs']
 bundle = {name: {'body': (target / name).read_text(encoding='utf-8'), 'type': types[Path(name).suffix]}
           for name in sorted(files, key=lambda path: packing_order.index(Path(path).name))}

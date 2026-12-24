@@ -14,7 +14,9 @@ const prefix="wealth-offline:"+scope+":";
 const cacheName=prefix+version;
 const onlineOnly=["expense-model.mjs","expenses.css","expenses.html","expenses.mjs"];
 const allSiteFiles=(await readdir(site)).filter(n=>/\.(html|mjs|js|css)$/.test(n)&&n!=="sw.js");
-const localFiles=allSiteFiles.filter(n=>!onlineOnly.includes(n));
+// The retired sensitivity tab remains a tested source-only model, not a published entry point.
+const unpublished=["sensitivity.mjs"];
+const localFiles=allSiteFiles.filter(n=>!onlineOnly.includes(n)&&!unpublished.includes(n));
 function harness({requested=version,failAfter=Infinity,existing=new Map(),network}={}){
  const events=new Map(),storage=existing;let puts=0,skipped=false,claimed=false,net=0;
  const caches={keys:async()=>[...storage.keys()],delete:async k=>storage.delete(k),open:async k=>{
@@ -25,7 +27,7 @@ function harness({requested=version,failAfter=Infinity,existing=new Map(),networ
  vm.runInNewContext(source,{self,caches,URL,Response,AbortController,DecompressionStream,atob,setTimeout,clearTimeout,fetch:async (req,options)=>{net++;if(network)return network(req,options);throw Error("offline");},console:{error(){}}});
  const lifecycle=async name=>{let task;events.get(name)({waitUntil:p=>{task=p;}});await task;};
  const request=async(url,mode="navigate")=>{let result;events.get("fetch")({request:{url,method:"GET",mode},respondWith:p=>{result=p;}});return await result;};
- const message=async(data,{closed=false}={})=>{let result,task;events.get("message")({data,ports:[{postMessage:value=>{if(closed)throw Error("peer closed");result=value;},close(){}}],waitUntil:promise=>{task=promise;}});await task;return result;};
+ const message=async(data,{closed=false}={})=>{let result,task;events.get("message")({data,source:{url:scope+"index.html"},ports:[{postMessage:value=>{if(closed)throw Error("peer closed");result=value;},close(){}}],waitUntil:promise=>{task=promise;}});await task;return result;};
  return {storage,lifecycle,request,message,get skipped(){return skipped;},get claimed(){return claimed;},get net(){return net;}};
 }
 test("offline bundle includes every offline-capable page/module/style and contains exact staged contents",async()=>{
@@ -47,6 +49,7 @@ test("offline bundle includes every offline-capable page/module/style and contai
  assert.equal(await readFile(new URL("overview.html",root),"utf8"),await readFile(new URL("index.html",root),"utf8"));
  assert.equal(await readFile(new URL("retirement.html",root),"utf8"),await readFile(new URL("index.html",root),"utf8"));
  assert.ok(!localFiles.includes("overview.mjs")&&!localFiles.includes("overview.html"));
+ assert.ok(![...cached.keys()].some(k=>k.endsWith("/sensitivity.mjs")));
  for(const file of localFiles.filter(n=>!n.endsWith(".html"))){
   const r=await h.request(scope+"assets/"+version+"/"+file,"cors");assert.equal(r.status,200);
  }
@@ -130,4 +133,22 @@ test("installed PWA cold navigation never reuses stale HTTP expense shell",async
  assert.equal(await response.text(),fresh);assert.equal(mode,"no-store");
  assert.equal(h.storage.has(oldCache),false);
  assert.equal(h.storage.get(cacheName).has(scope+"expenses.html"),false);
+});
+
+
+test("controlled plan requests are same-origin network-only via worker, never cache personal data",async()=>{
+ const calls=[];
+ const h=harness({network:(url,options)=>{calls.push([url,options.method,options.cache,options.mode]);return Response.json({revision:1,settings:null,actuals:{}});}});
+ await h.lifecycle("install");
+ const cache=h.storage.get(cacheName),size=cache.size;
+ assert.deepEqual(JSON.parse(JSON.stringify(await h.message({kind:"wealth-private-plan",method:"GET",body:null}))),{status:200,value:{revision:1,settings:null,actuals:{}}});
+ assert.equal((await h.message({kind:"wealth-private-plan",method:"PUT",body:'{"revision":0}'})).status,200);
+ assert.deepEqual(calls,[[scope+"api/plan","GET","no-store","same-origin"],[scope+"api/plan","PUT","no-store","same-origin"]]);
+ assert.equal(cache.size,size);
+ assert.equal((await h.message({kind:"wealth-private-plan",method:"DELETE"})).status,403);
+ assert.equal((await h.message({kind:"wealth-private-plan",method:"PUT",body:"x".repeat(65537)})).status,403);
+ assert.equal(h.net,2);
+ const offline=harness();
+ assert.equal((await offline.message({kind:"wealth-private-plan",method:"GET"})).status,503);
+ assert.equal((await offline.message({kind:"wealth-private-plan",method:"PUT",body:"{}"})).status,503);
 });

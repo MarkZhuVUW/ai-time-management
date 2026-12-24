@@ -61,7 +61,14 @@ async function checkLineColors(locator){
  assert.deepEqual(report,{matches:true,distinct:4,labels:["A","B","C","D"],patterns:4,selected:true});
 }
 
-const upload=async(page,value)=>{await selectView(page,"compare");await page.locator("#load").setInputFiles({name:"settings.json",mimeType:"application/json",buffer:Buffer.from(JSON.stringify(value))});};
+const upload=async(page,value)=>{
+ await selectView(page,"compare");
+ const file=page.locator("#load");
+ await file.setInputFiles({name:"settings.json",mimeType:"application/json",buffer:Buffer.from(JSON.stringify(value))});
+ // File.text is asynchronous, particularly in mobile WebKit. The real handler
+ // clears the input after import/validation; wait for it before reading state.
+ await page.waitForFunction(()=>document.querySelector("#load").files.length===0);
+};
 const offlineFx=()=>{const original=window.fetch;window.fetch=(url,...args)=>String(url).startsWith("https://api.frankfurter.dev/")?Promise.reject(Error("synthetic FX fixture")):original(url,...args);};
 async function fixture(fn,{mobileContext=mobile}={}){
  const server=createServer(async(req,res)=>{
