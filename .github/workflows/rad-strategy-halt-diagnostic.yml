@@ -507,6 +507,31 @@ jobs:
               for line in tail("/var/log/dpkg.log").splitlines():
                   stamp=local_epoch(line[:19])
                   if stamp and start<=stamp<=end and re.match(r"\s+upgrade\s",line[19:]):origin["dpkg_upgrade_count"]+=1
+              # Inspect only the matching APT transaction's terminal output, never
+              # print it. Needrestart's service list may not be in systemd's journal.
+              origin["restart_tool_evidence"]=[]
+              for log in ("/var/log/apt/term.log","/var/log/unattended-upgrades/unattended-upgrades-dpkg.log"):
+                  text=tail(log)
+                  blocks=re.split(r"(?m)^Log started:\s*",text)
+                  for block in blocks[1:]:
+                      first=block.splitlines()[0] if block.splitlines() else ""
+                      begun=local_epoch(first)
+                      if begun is None or not start<=begun<=end:continue
+                      low=block.lower()
+                      names=sorted(set(re.findall(r"\brad-(?:tenant-reset|trader|gateway-app|gateway-desktop|gateway-window|gateway-web)\.service\b",low)))
+                      origin["restart_tool_evidence"].append({"transaction_start":begun,"needrestart_mentioned":"needrestart" in low,"restarting_services":"restarting services" in low,"rad_unit_mentions":names})
+              origin["upgraded_package_categories"]=[]
+              for line in tail("/var/log/dpkg.log").splitlines():
+                  stamp=local_epoch(line[:19])
+                  if not stamp or not start<=stamp<=end:continue
+                  m=re.match(r"\s+upgrade\s+([a-z0-9.+-]+)(?::[a-z0-9]+)?\s",line[19:])
+                  if m:
+                      name=m.group(1)
+                      category=("systemd" if "systemd" in name or name in {"udev","libudev1"} else "ssl" if "ssl" in name else "python" if "python" in name else "libc" if name.startswith("libc6") else "needrestart" if name=="needrestart" else "other")
+                      origin["upgraded_package_categories"].append(category)
+              rc,ver=run(["dpkg-query","-W","-f="+chr(36)+"{Version}","needrestart"])
+              origin["needrestart_installed"]=rc==0 and bool(re.fullmatch(r"[0-9A-Za-z.+:~-]{1,80}",ver.strip()))
+              origin["needrestart_version"]=ver.strip() if origin["needrestart_installed"] else None
           important=[e for e in events if e.get("event") in {"resident_reauth","resident_identity","sdk_connected"} or e.get("stage")=="session_restart"]
           print(json.dumps({"unit_status":units,"broker_events":events[-100:],"important_events":important[-80:],"host_boot_started_local":boot_started,"restart_origin":origin,"broker_log_ok":ok,"settings_files_scanned":scanned,"scheduling_candidates":[{"key":k,"value":v,"count":n} for (k,v),n in sorted(settings.items())]},separators=(",",":")))
           """
