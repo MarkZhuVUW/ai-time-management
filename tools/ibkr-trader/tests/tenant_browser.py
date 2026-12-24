@@ -323,7 +323,7 @@ def run_resident():
                     # A previously authenticated connection can disappear
                     # without any change to market prices or browser cookie.
                     runtime[0].offline=True
-                    expect(page.locator("#connection")).to_have_text("未连接",timeout=5000)
+                    expect(page.locator("#connection")).to_have_text("正在检查",timeout=5000)
                     expect(page.locator("#notice")).to_contain_text("重新登录")
                     expect(page.locator("#gateway-open")).to_be_visible()
                     expect(page.locator("#nav")).to_have_text("—")
@@ -646,9 +646,67 @@ def run_displaced():
                     runtimes[-1].displaced=True
                     expect(page.locator("#notice")).to_contain_text("60 秒")
                     now[0]+=61
+                    # A stale server outage age is not proof that the new
+                    # foreground attempt has failed. It may recover by itself.
                     page.reload()
-                    expect(page.locator("#notice")).to_contain_text("自动检查已暂停")
+                    expect(page.locator("#connection")).to_have_text("正在加载")
+                    expect(page.locator("#notice")).to_contain_text("60 秒")
                     expect(page.locator("#nav")).to_have_text("—")
+                    runtimes[-1].displaced=False
+                    expect(page.locator("#nav")).to_have_text("1,111.00",timeout=8000)
+                    expect(page.locator("#notice")).to_be_hidden()
+                    expect(page.locator("#gateway-dialog")).to_be_hidden()
+                    assert len(runtimes)==len(submissions)==1
+                    # Exercise a real browser transport failure and a follow-up
+                    # read still pending after the old independent timer would
+                    # have expired. An authenticated result may still arrive.
+                    probe=context.browser.new_context(
+                        storage_state=context.storage_state(),
+                        viewport={"width":402,"height":874},is_mobile=True,has_touch=True)
+                    try:
+                        checking=probe.new_page()
+                        checking.on("pageerror",lambda exc:errors.append(str(exc)))
+                        checking.clock.install()
+                        checking.goto(app.origin)
+                        expect(checking.locator("#nav")).to_have_text("1,111.00")
+                        # Pause the clock before intercepting the next poll so a
+                        # pending query begins near, not before, the deadline.
+                        checking.clock.pause_at(checking.evaluate("Date.now()")/1000+0.5)
+                        failed=[];held=[]
+                        def transport_then_pending(route):
+                            if not failed:
+                                failed.append(True)
+                                route.abort("failed")
+                            else:held.append(route)
+                        checking.route("**/api/dashboard",transport_then_pending)
+                        checking.clock.fast_forward(1000)
+                        expect(checking.locator("#notice")).to_contain_text("60 秒")
+                        expect(checking.locator("#connection")).to_have_text("正在检查")
+                        expect(checking.locator("#nav")).to_have_text("—")
+                        with checking.expect_request("**/api/dashboard"):
+                            checking.clock.fast_forward(56000)
+                        checking.evaluate("0")
+                        assert len(held)==1
+                        checking.clock.fast_forward(5000)
+                        expect(checking.locator("#connection")).to_have_text("正在检查")
+                        expect(checking.locator("#notice")).not_to_contain_text("自动检查已暂停")
+                        expect(checking.locator("#nav")).to_have_text("—")
+                        held[0].continue_()
+                        checking.unroute("**/api/dashboard",transport_then_pending)
+                        expect(checking.locator("#nav")).to_have_text("1,111.00")
+                        expect(checking.locator("#notice")).to_be_hidden()
+                        expect(checking.locator("#gateway-dialog")).to_be_hidden()
+                        assert len(runtimes)==len(submissions)==1
+                    finally:probe.close()
+                    # A freshly observed, sustained failure still stops automatic
+                    # reads after the budget, but must not claim auth was lost.
+                    runtimes[-1].displaced=True
+                    expect(page.locator("#notice")).to_contain_text("60 秒")
+                    page.evaluate("() => { window.recoveryTestNow=Date.now; Date.now=()=>window.recoveryTestNow()+61000; }")
+                    expect(page.locator("#notice")).to_contain_text("自动检查已暂停")
+                    expect(page.locator("#connection")).to_have_text("待确认")
+                    expect(page.locator("#nav")).to_have_text("—")
+                    page.evaluate("() => { Date.now=window.recoveryTestNow; delete window.recoveryTestNow; }")
                     page.locator("#gateway-open").click()
                     expect(page.locator("#ibkr-reset")).to_be_visible()
                     assert len(runtimes)==len(submissions)==1
