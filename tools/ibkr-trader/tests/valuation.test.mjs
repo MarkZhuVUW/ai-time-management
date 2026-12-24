@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {accountValuation,accountDailyPnl,calendarPeriods,calendarTotal,gain,liveHistory,portfolioCurve,range,positionSource,positionSessions,positionCostReturn} from '../site/model.js';
+import {accountValuation,accountDailyPnl,calendarPeriods,calendarTotal,gain,liveHistory,portfolioCurve,range,positionSource,positionSessions,displayQuoteSessions,positionCostReturn} from '../site/model.js';
 
 const seconds=iso=>String(Date.parse(iso)/1000);
 const yesterday=seconds('2026-01-04T04:59:50Z');
@@ -105,4 +105,35 @@ test('session source ages without rewriting the original price',()=>{
  assert.equal(positionSessions({...p,regular_source:'Delayed'},Number(today)+1261).source,'Last trade');
  assert.equal(positionSessions(p,Number(today)-1).source,'Last trade');
  assert.equal(positionSessions({...p,regular_source:'Delayed'},Number(today)+900).price,'105');
+});
+
+test('last available quote survives missing fields without inventing timestamps or crossing lots',()=>{
+  const cache=new Map(),p={conid:1,symbol:'AAA',currency:'USD',quantity:'2',cost_basis_local:'100',quote_phase:'Regular',
+    regular_price:'110',regular_change_percent:'0',regular_reference:'110',regular_source:'Streaming',change_timestamp:100};
+  const read=(rows,now)=>displayQuoteSessions(rows,cache,now).get('1');
+  const gap={...p,regular_price:null,regular_change_percent:null,regular_reference:null,regular_source:null,change_timestamp:null};
+  assert.deepEqual(read([gap],99).retained,{});
+  assert.equal(read([p],100).source,'Real-time');
+  const stale=read([gap],10000);
+  assert.equal(stale.price,'110');assert.equal(stale.pct,'0');
+  assert.equal(stale.source,'Last quote');assert.deepEqual(stale.retained,{price:100,pct:100});
+  assert.equal(gap.regular_price,null);
+  const partial=read([{...p,regular_price:'112',regular_change_percent:null,change_timestamp:10001}],10001);
+  assert.equal(partial.price,'112');assert.equal(partial.pct,'0');assert.deepEqual(partial.retained,{pct:100});
+  const next=read([{...p,regular_price:'113',regular_change_percent:'3',change_timestamp:10002}],10002);
+  assert.equal(next.pct,'3');assert.deepEqual(next.retained,{});
+  assert.equal(next.source,'Real-time');
+  const referenceChanged=read([{...gap,regular_reference:'120'}],10003);
+  assert.equal(referenceChanged.price,'113');assert.equal(referenceChanged.pct,null);
+  assert.equal(read([{...gap,quantity:'3'}],10004).price,null);
+  read([p],10005);read([],10006);assert.equal(cache.size,0);assert.equal(read([gap],10007).price,null);
+  const after={...p,quote_phase:'After-hours',extended_session:'After-hours',extended_price:'111',extended_change_percent:'1'};
+  read([after],10008);
+  const extendedGap=read([{...after,extended_price:null,extended_change_percent:null}],10009);
+  assert.equal(extendedGap.extendedPrice,'111');assert.equal(extendedGap.extendedPct,'1');
+  assert.equal(read([{...gap,quote_phase:'Pre-market',extended_session:'Pre-market'}],10010).extendedPct,undefined);
+  assert.equal(read([{...gap,quote_phase:'Regular'}],10011).price,null);
+  const legacy={conid:1,symbol:'AAA',quantity:'2',market_price:'100',change_percent:'1'};
+  read([legacy],10012);
+  assert.equal(read([{...legacy,market_price:null,change_percent:''}],10013).price,'100');
 });

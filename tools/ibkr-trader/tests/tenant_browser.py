@@ -1,5 +1,6 @@
 """Two isolated browser contexts exercise broker-only authentication through HTTP."""
 import os
+import re
 import time
 import tempfile
 import threading
@@ -151,6 +152,9 @@ def run():
                                     extended_session="After-hours" if phase=="Closed" else phase,
                                     extended_price=price,extended_change_percent=None if quote["fallback"] else "-12.34" if phase=="Early" else "0.96",
                                     extended_source="IBKR mark" if quote["fallback"] else "Last trade" if phase=="Closed" else "Streaming")
+                            if quote.get("gap"):
+                                pos.update(regular_price=None,regular_change_percent=None,regular_reference=None,regular_source=None,
+                                    change_timestamp=None,return_timestamp=None)
                             if quote.get("valuation"):
                                 mark=float(quote["valuation"])/10
                                 pos.update(cost_basis_local="900",marked_value_local=quote["valuation"],marked_value_nzd=str(mark*20),value_nzd=str(mark*20),
@@ -185,7 +189,9 @@ def run():
                         expect(page.locator("#position-market-value-100")).to_have_text("NZ$ 2,106.00")
                         expect(page.locator("#holdings .position-last")).to_have_text("USD 104")
                         expect(page.locator("#holdings .position-extended-price")).to_have_text("USD 105.3")
-                        expect(page.locator("#holdings .position-extended-change")).to_have_text("—")
+                        expect(page.locator("#holdings .position-extended-change")).to_have_text("+0.96%")
+                        expect(page.locator("#holdings .position-quote")).to_contain_text("Last quote")
+                        expect(page.locator("#holdings .position-extended-change")).to_have_attribute("title",re.compile("Last available observation"))
                         expect(page.locator("#holdings .position-trend")).to_have_count(0)
                         quote.update(nav="2227",market="2110",estimate="2232",fallback=False)
                         # IBKR Net Liq verbatim: the local estimate never replaces it.
@@ -199,6 +205,30 @@ def run():
                         expect(page.locator("#holdings .position-change")).to_have_text("+2.00%")
                         expect(page.locator("#holdings .position-extended-price")).to_be_hidden()
                         expect(page.locator("#holdings .position-extended-change")).to_be_hidden()
+                        quote.update(gap=True)
+                        expect(page.locator("#holdings .position-quote")).to_contain_text("Last quote")
+                        expect(page.locator("#holdings .position-last")).to_have_text("USD 105.5")
+                        expect(page.locator("#holdings .position-change")).to_have_text("+2.00%")
+                        assert page.evaluate("window.__radTestPosition===document.querySelector('#holdings .position')")
+                        # A mobile app switch pauses the poll without erasing the same
+                        # document's verified snapshot or restarting the entire history load.
+                        page.evaluate("""() => {
+                            window.__radNavBefore=document.querySelector('#nav').textContent;
+                            window.__radHoldingBefore=document.querySelector('#holdings .position');
+                            Object.defineProperty(document,'hidden',{configurable:true,value:true});
+                            document.dispatchEvent(new Event('visibilitychange'));
+                        }""")
+                        expect(page.locator("#nav")).to_have_text("2,227.00")
+                        expect(page.locator("#account-mode")).to_contain_text("旧数据")
+                        assert page.evaluate("window.__radHoldingBefore===document.querySelector('#holdings .position')")
+                        page.evaluate("""() => {
+                            delete document.hidden;
+                            document.dispatchEvent(new Event('visibilitychange'));
+                        }""")
+                        quote.update(gap=False)
+                        expect(page.locator("#account-mode")).not_to_contain_text("旧数据")
+                        expect(page.locator("#holdings .position-quote")).to_have_text("Real-time")
+                        assert page.evaluate("window.__radHoldingBefore===document.querySelector('#holdings .position')")
                         # Value, price, daily change and cost return share the same mark.
                         quote.update(valuation="1080")
                         expect(page.locator(".position-return")).to_have_text("+20.00%")
@@ -670,7 +700,9 @@ def run_displaced():
                     expect(page.locator("#connection")).to_have_text("正在检查",timeout=5000)
                     expect(page.locator("#notice")).to_contain_text("60 秒")
                     expect(page.locator("#gateway-open")).to_be_visible()
-                    expect(page.locator("#nav")).to_have_text("—")
+                    expect(page.locator("#nav")).to_have_text("1,111.00")
+                    expect(page.locator("#account-mode")).to_contain_text("旧数据")
+                    expect(page.locator("#trade-new")).to_be_disabled()
                     runtimes[-1].offline=False
                     expect(page.locator("#nav")).to_have_text("1,111.00",timeout=8000)
                     expect(page.locator("#notice")).to_be_hidden()
@@ -716,7 +748,8 @@ def run_displaced():
                         checking.clock.fast_forward(1000)
                         expect(checking.locator("#notice")).to_contain_text("60 秒")
                         expect(checking.locator("#connection")).to_have_text("正在检查")
-                        expect(checking.locator("#nav")).to_have_text("—")
+                        expect(checking.locator("#nav")).to_have_text("1,111.00")
+                        expect(checking.locator("#account-mode")).to_contain_text("旧数据")
                         with checking.expect_request("**/api/dashboard"):
                             checking.clock.fast_forward(56000)
                         checking.evaluate("0")
@@ -724,7 +757,8 @@ def run_displaced():
                         checking.clock.fast_forward(5000)
                         expect(checking.locator("#connection")).to_have_text("正在检查")
                         expect(checking.locator("#notice")).not_to_contain_text("自动检查已暂停")
-                        expect(checking.locator("#nav")).to_have_text("—")
+                        expect(checking.locator("#nav")).to_have_text("1,111.00")
+                        expect(checking.locator("#account-mode")).to_contain_text("旧数据")
                         held[0].continue_()
                         checking.unroute("**/api/dashboard",transport_then_pending)
                         expect(checking.locator("#nav")).to_have_text("1,111.00")
@@ -739,7 +773,8 @@ def run_displaced():
                     page.evaluate("() => { window.recoveryTestNow=Date.now; Date.now=()=>window.recoveryTestNow()+61000; }")
                     expect(page.locator("#notice")).to_contain_text("自动检查已暂停")
                     expect(page.locator("#connection")).to_have_text("待确认")
-                    expect(page.locator("#nav")).to_have_text("—")
+                    expect(page.locator("#nav")).to_have_text("1,111.00")
+                    expect(page.locator("#account-mode")).to_contain_text("旧数据")
                     page.evaluate("() => { Date.now=window.recoveryTestNow; delete window.recoveryTestNow; }")
                     page.locator("#gateway-open").click()
                     expect(page.locator("#ibkr-reset")).to_be_visible()

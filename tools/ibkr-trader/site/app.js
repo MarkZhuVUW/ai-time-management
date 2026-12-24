@@ -17,7 +17,7 @@ function renderTradeHistory(history,connected){
     (data.complete_since_inception?'Execution coverage from inception':'Partial execution coverage')+' · through '+(data.confirmed_through||'unknown')+' · Statement data, excludes trades not yet reported.';
   filter('trade-history-status').textContent=status;
   filter('trade-history-recent-status').textContent=!connected?'':recentTradeLoading?'Checking recent broker executions…':recentTradeError||(!fresh?'Recent executions not yet queried.':(fresh.status==='partial'?'Partial recent TWS download':'Recent TWS download')+' · '+fresh.rows.length+' execution(s) after '+(fresh.archive_cutoff||'available archive')+' · '+(Number.isFinite(Number(fresh.queried_at))?new Date(Number(fresh.queried_at)*1000).toLocaleString():'Query time unavailable')+' · SDK history is limited; fees may be pending.');
-  filter('trade-history-recent-refresh').disabled=!connected||recentTradeLoading;
+  filter('trade-history-recent-refresh').disabled=!account||recentTradeLoading;
   filter('trade-history-coverage').textContent=(data?.coverage||[]).map(c=>c.start+' → '+c.end).join(' · ');
   filter('trade-history-count').textContent=rows.length?filtered.length+' / '+rows.length+' executions':'';
   // Preserve expanded executions on account-history refresh, without persisting
@@ -54,7 +54,7 @@ function renderTradeHistory(history,connected){
   pager.hidden=list.length>=filtered.length;
 }
 
-import {strategyFigures,releaseChange,accountValuation,positionSessions,benchmarkNames,finite,range,gain,twr,twrCurve,comparison,benchmarkNzd,indexCurve,benchmarkSummary,benchmarkHeadline,liveHistory,nearest,path,displayPositions,netLiqPercent,positionValue,dailyPnlFigure,shouldApplySnapshot,positionCostReturn,calendarPeriods,calendarMonth,calendarSelection,topMover,rankLatestPnl,rankOpenPositions,reconcilePnl,rankAccountPnl} from './model.js';
+import {strategyFigures,releaseChange,accountValuation,displayQuoteSessions,benchmarkNames,finite,range,gain,twr,twrCurve,comparison,benchmarkNzd,indexCurve,benchmarkSummary,benchmarkHeadline,liveHistory,nearest,path,displayPositions,netLiqPercent,positionValue,dailyPnlFigure,shouldApplySnapshot,positionCostReturn,calendarPeriods,calendarMonth,calendarSelection,topMover,rankLatestPnl,rankOpenPositions,reconcilePnl,rankAccountPnl} from './model.js';
 const $=id=>document.getElementById(id);
 // Persist only explicitly chosen UI preferences, never credentials, account data,
 // broker identity, session tokens, or automatically inferred account history.
@@ -171,7 +171,7 @@ function setStrategyNavHidden(hidden){
   if(link)link.hidden=hidden;
 }
 let recentTradeReport=null,recentTradeLoading=false,recentTradeError='',recentTradeEpoch=0;
-let csrf='',account=null,accountPaper=null,historyEpoch=0,history={portfolio:[],benchmarks:[]},currentRange=preferences.range||'ALL',plotted=[],poll=null,busy=false,selectedPoint=0,selectedChartDate=null;
+let csrf='',account=null,displayAccount=null,displayReadAt=null,accountPaper=null,historyEpoch=0,history={portfolio:[],benchmarks:[]},currentRange=preferences.range||'ALL',plotted=[],poll=null,busy=false,selectedPoint=0,selectedChartDate=null;
 let strategyRows=[],strategyControl={global_halt:true},strategyExecutionEnabled=false,strategyMode=null,strategyRequest=false,strategyReloadPending=false,strategyEpoch=0;
 let strategyExpiry=null,strategyReconciliation=false,strategyReconciliationEpoch=0,strategyRecovering=false;
 let strategyLoading=false,strategyLoaded=false,strategyLoadError='',strategyUpdatedAt=null,strategyOffline=false;
@@ -189,11 +189,11 @@ function beginInitialAccountLoad(session,message){
   $('holdings').replaceChildren(node('p','正在读取 IBKR 资产','empty'));
 }
 function clearInitialAccountLoad(){initialAccountSession='';initialAccountStarted=0;initialPermissionSession='';}
-let dashboardSeq=0,appliedDashboardSeq=0;const lastIbkrPositionValues=new Map();
+let dashboardSeq=0,appliedDashboardSeq=0,viewGeneration=0;const lastIbkrPositionValues=new Map(),lastPositionQuotes=new Map();
 const activeReads=new Set();let pageLeaving=false;
 function cancelReads(){for(const controller of activeReads)controller.abort();activeReads.clear();}
-addEventListener('pagehide',()=>{pageLeaving=true;clearTimeout(poll);resetRecovery();stopBrokerTimers();clearBrokerFields();cancelReads();});
-addEventListener('pageshow',event=>{if(event.persisted){pageLeaving=false;resetRecovery();if(csrf&&!document.hidden){if($('gateway-dialog').open)resumeBrokerDialog();else refresh();}}});
+addEventListener('pagehide',()=>{pageLeaving=true;++viewGeneration;if(displayAccount)retainAccount('正在检查连接 · 旧数据',true);clearTimeout(poll);resetRecovery();stopBrokerTimers();clearBrokerFields();cancelReads();});
+addEventListener('pageshow',event=>{if(event.persisted){pageLeaving=false;resetRecovery();if(csrf&&!document.hidden){if($('gateway-dialog').open)resumeBrokerDialog();else refresh(false);}}});
 const previousValues=new Map();
 const motionPreference=matchMedia('(prefers-reduced-motion: reduce)');
 const activeMotion=new Set();
@@ -356,7 +356,7 @@ function gatewayButtons(connected,checking=false){
   document.querySelectorAll('[data-gateway-open]').forEach(button=>button.hidden=connected||checking||!csrf||button.id!=='gateway-open');
 }
 function clearAccount(message='账户未连接',checking=false){
-  valuation=accountValuation(null);$('valuation-stamp').textContent='';$('account-mode').removeAttribute('title');
+  displayAccount=null;displayReadAt=null;lastPositionQuotes.clear();valuation=accountValuation(null);$('valuation-stamp').textContent='';$('valuation-stamp').removeAttribute('title');$('account-mode').removeAttribute('title');
   account=null;recentTradeEpoch++;recentTradeReport=null;recentTradeLoading=false;recentTradeError='';renderTradeHistory(null,false);lastIbkrPositionValues.clear();$('holding-count').hidden=true;if(!document.querySelector('[data-view="ranking"]').hidden)renderRanking();previousValues.clear();holdingsSignature='';lastChartNav='';for(const id of ['nav','cash','leverage'])$(id).textContent='—';
   $('auto-refresh-status').hidden=true;$('account-mode').textContent=message;$('connection').textContent=checking?'正在加载':'未连接';$('connection').classList.remove('connected');$('connection').removeAttribute('title');
   $('holdings').replaceChildren(node('p',message,'empty'));renderDailyPnl();
@@ -364,6 +364,23 @@ function clearAccount(message='账户未连接',checking=false){
   gatewayButtons(false,checking);updateManualPermission();
   // Do not retain a provisional estimate after its live source is cleared.
   if(history.portfolio.length)renderChart();
+  if(strategyLoaded)renderStrategyStatus();
+}
+// A previously verified snapshot is display-only when refresh is interrupted.
+// Trading and credentials still require a new authenticated account read.
+function retainAccount(message,checking=false){
+  if(!displayAccount){clearAccount(message,checking);return;}
+  ++viewGeneration;account=null;closeManualTicket();manualListEpoch++;recentTradeEpoch++;recentTradeLoading=false;
+  $('trade-history-recent-refresh').disabled=true;
+  $('trade-monitor').textContent='Order status not verified';
+  $('trade-orders-list').textContent='Order status not verified';
+  $('connection').textContent=checking?'正在检查':'未连接';
+  $('connection').classList.remove('connected');
+  $('connection').title='Showing the last verified snapshot; trading disabled until a fresh account read.';
+  $('valuation-stamp').title='Last verified account read '+new Date(displayReadAt).toLocaleString();
+  $('account-mode').textContent=(displayAccount.paper?'IBKR Paper':'IBKR Live')+' · '+message+' · 上次读取 '+new Date(displayReadAt).toLocaleTimeString();
+  $('auto-refresh-status').hidden=true;
+  gatewayButtons(false,checking);updateManualPermission();
   if(strategyLoaded)renderStrategyStatus();
 }
 function clearPrivate(){
@@ -411,7 +428,7 @@ async function api(url,body,timeout=30000){
   finally{clearTimeout(timer);activeReads.delete(controller);}
 }
 function renderDailyPnl(){
-  const daily=dailyPnlFigure(account,history.portfolio,history.confirmed_through,history.inception===true);
+  const daily=dailyPnlFigure(displayAccount,history.portfolio,history.confirmed_through,history.inception===true);
   const amount=$('daily-pnl-amount'),percent=$('daily-pnl-return'),detail=$('daily-pnl-detail');
   const dailyLabel=daily?.multiDay?'Period P&L':'Daily P&L';
   const heading=document.querySelector('.daily-pnl-label');
@@ -420,39 +437,40 @@ function renderDailyPnl(){
   amount.className=tone(daily?.amount);percent.className=tone(daily?.percent);
   const a=daily?'NZ$ '+pnlMoney(daily.amount):'—',p=pnlPercent(daily?.percent);
   if(amount.textContent!==a)amount.textContent=a;if(percent.textContent!==p)percent.textContent=p;
-  const label=!daily?(account?'Daily P&L unavailable':'Waiting for account data')
+  const label=!daily?(displayAccount?'Daily P&L unavailable':'Waiting for account data')
     :'NAV P&L · Since '+daily.start+' close (ET)'+(daily.cashFlowsPending?' · Intraday estimate, cash flows pending':' · Confirmed '+daily.end);
   const basis=daily?(daily.percent==null?' · Lifetime net deposits unavailable':' · Return on confirmed net deposits'):'';
   if(detail.textContent!==label+basis)detail.textContent=label+basis;
 }
 function renderAccount(data){
-  const wasConnected=Boolean(account);
+  const wasConnected=Boolean(account),hadDisplay=Boolean(displayAccount);
   if(accountPaper!==null&&Boolean(data.paper)!==accountPaper){
     // Paper<->Live switch in the same website session: never render the
     // previous account's history/strategy/Flex state against this one.
     historyEpoch++;recentTradeEpoch++;recentTradeReport=null;recentTradeLoading=false;recentTradeError='';history={portfolio:[],benchmarks:[]};lastHistoryRead=0;
     manualHistoryPending=true;calendarSignature='';calendarPoints=null;
-    lastIbkrPositionValues.clear();previousValues.clear();holdingsSignature='';lastChartNav='';
+    lastIbkrPositionValues.clear();lastPositionQuotes.clear();previousValues.clear();holdingsSignature='';lastChartNav='';
     rankingSignature='';strategyEpoch++;strategyRequest=false;strategyReloadPending=false;
     strategyRows=[];strategyControl={global_halt:true};strategyExecutionEnabled=false;strategyRecovering=false;
     strategyLoaded=false;strategyUpdatedAt=null;strategyLoadError='';strategyLoading=false;
     strategyMode=null;$('flex-query').value='';$('flex-token').value='';
     $('history-source').textContent='';
     for(const dialog of document.querySelectorAll('dialog[id^="strategy-"][open]'))dialog.close();
-    clearManualTrade();account=null;renderChart();renderRanking();renderStrategies();
+    clearManualTrade();account=null;displayAccount=null;valuation=accountValuation(null);renderChart();renderRanking();renderStrategies();
     if(!document.querySelector('[data-view="strategies"]').hidden)void loadStrategies();
   }
   accountPaper=Boolean(data.paper);
-  account=data;
+  account=data;displayAccount=data;displayReadAt=Date.now();
   if(!wasConnected&&!document.querySelector('[data-view="trade-history"]').hidden)renderTradeHistory(history,true);
   valuation=accountValuation(data);
   const {nav:displayedNav,date,time,estimated}=valuation;
-  if(!wasConnected)reveal($('connection'));
+  if(!hadDisplay)reveal($('connection'));
   $('gateway-open').textContent='IBKR 登录 / 验证';
   updateValue('nav',displayedNav,fmt.format(finite(displayedNav)));
   const received=date?'IBKR NAV · '+date+' '+time+' ET':'Update time unavailable';
   const stamp=estimated?'Estimate only · IBKR NAV unavailable':received;
   if($('valuation-stamp').textContent!==stamp)$('valuation-stamp').textContent=stamp;
+  $('valuation-stamp').removeAttribute('title');
   const balances=Object.values(data.cash);
   const complete=balances.length>0&&balances.every(c=>c.balance!==null&&c.fx_nzd!==null);
   const cashValue=data.cash_total_nzd!=null?finite(data.cash_total_nzd):complete?balances.reduce((a,c)=>a+finite(c.balance)*finite(c.fx_nzd),0):null;
@@ -479,7 +497,8 @@ function renderAccount(data){
   }
   const positions=displayPositions(data.holdings,lastIbkrPositionValues,performance.now());
   $('holding-count').textContent=String(positions.length);$('holding-count').hidden=false;
-  const signature=JSON.stringify([displayedNav,positions,positions.map(p=>positionSessions(p).source),history.trade_history?.cost_basis,history.trade_history?.complete_since_inception]);if(signature===holdingsSignature)return;holdingsSignature=signature;
+  const quotes=displayQuoteSessions(positions,lastPositionQuotes);
+  const signature=JSON.stringify([displayedNav,positions,[...quotes.values()],history.trade_history?.cost_basis,history.trade_history?.complete_since_inception]);if(signature===holdingsSignature)return;holdingsSignature=signature;
   const table=$('holdings');
   table.classList.remove('empty');
   const keys=new Set(positions.map(p=>'position-market-value-'+String(p.conid)));
@@ -524,7 +543,7 @@ function renderAccount(data){
     const [change,sessionLabel,extendedChange]=changes.children;
     const [symbol,amount,quote,avgCost,effectiveCost]=name.children;
     const [value,last,extendedPrice]=valuation.children;
-    const session=positionSessions(p);
+    const session=quotes.get(key);
     const paintChange=(el,raw)=>{
       const pct=raw==null?null:Number(raw),valid=pct!==null&&Number.isFinite(pct);
       el.dataset.direction=valid?(pct>0?'up':pct<0?'down':'flat'):'none';
@@ -532,22 +551,25 @@ function renderAccount(data){
     };
     const priceText=price=>price!=null&&Number.isFinite(Number(price))&&Number(price)>0?p.currency+' '+quoteFmt.format(Number(price)):'—';
     paintChange(change,session.pct);
-    change.title='Regular-session change vs previous regular close';
+    const retainedLabel=field=>session.retained[field]?' · Last available observation '+new Date(session.retained[field]*1000).toLocaleString():'';
+    change.title='Regular-session change vs previous regular close'+retainedLabel('pct');
     setText(symbol,p.symbol);
-    setText(quote,session.source);
+    const retainedTimes=Object.values(session.retained);
+    const cacheTime=retainedTimes.length?new Date(Math.min(...retainedTimes)*1000).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}):'';
+    setText(quote,session.source+(cacheTime?' · '+cacheTime:''));
     quote.dataset.delayed=String(['Delayed','Last mark','Last quote','No quote'].includes(session.source));
     const observation=accountValuation({timestamp:p.change_timestamp??p.return_timestamp});
     quote.title=session.source+(session.quoteSource?' · '+session.quoteSource:'')+
-      (observation.time?' · '+observation.date+' '+observation.time+' ET':'');
-    setText(last,priceText(session.price));last.title='Regular session · '+last.textContent;
+      (retainedTimes.length?' · Cached quote; oldest retained observation '+new Date(Math.min(...retainedTimes)*1000).toLocaleString():observation.time?' · '+observation.date+' '+observation.time+' ET':'');
+    setText(last,priceText(session.price));last.title='Regular session · '+last.textContent+retainedLabel('price');
     extendedPrice.hidden=sessionLabel.hidden=extendedChange.hidden=!session.extended;
     if(session.extended){
       setText(extendedPrice,priceText(session.extendedPrice));
       setText(sessionLabel,session.label);
       paintChange(extendedChange,session.extendedPct);
       extendedChange.setAttribute('aria-label',session.label+' change '+extendedChange.textContent);
-      extendedChange.title=session.label+' · vs last regular close · '+(session.quoteSource||'No verified quote');
-      extendedPrice.title=extendedChange.title+' · '+extendedPrice.textContent;
+      extendedChange.title=session.label+' · vs last regular close · '+(session.quoteSource||'No verified quote')+retainedLabel('extendedPct');
+      extendedPrice.title=session.label+' · '+extendedPrice.textContent+retainedLabel('extendedPrice');
     }else{
       for(const el of [extendedPrice,sessionLabel,extendedChange])setText(el,'');
       extendedChange.removeAttribute('aria-label');
@@ -571,7 +593,7 @@ function resetRecovery(){
 function showInterrupted(){
   if(!csrf||account||$('gateway-dialog').open||document.hidden||!navigator.onLine)return;
   recoveryStopped=true;clearTimeout(poll);clearInitialAccountLoad();
-  clearAccount('暂时无法确认 IBKR 连接');$('connection').textContent='待确认';
+  retainAccount('暂时无法确认 IBKR 连接 · 旧数据');$('connection').textContent='待确认';
   $('gateway-open').textContent='重新登录 IBKR';
   notifyConnection('暂时无法确认 IBKR 连接，自动检查已暂停。请刷新检查，或重新登录 IBKR。');
 }
@@ -582,12 +604,12 @@ function dashboardUnavailable(error){
   const recovering=transientBrokerErrors.has(error.code)||['dashboard_transport_unavailable','invalid_response'].includes(error.code)||[502,503,504].includes(error.status)||(residentMode&&error.code==='broker_rejected');
   if(brokerOnly)$('gateway-open').textContent='重新登录 IBKR';
   if(recovering&&residentMode){
-    const initial=initialAccountSession===csrf&&!account;
+    const initial=initialAccountSession===csrf&&!displayAccount;
     // Only completed failed reads consume a foreground recovery attempt.
     // An old server outage or an in-flight request is not evidence of logout.
     recoverySince??=Date.now();
     if(Date.now()-recoverySince>=60000){showInterrupted();return;}
-    clearAccount(initial?'正在读取 IBKR 资产':'正在检查 IBKR 连接',true);
+    retainAccount(initial?'正在读取 IBKR 资产':'正在检查连接 · 旧数据',true);
     $('connection').textContent=initial?'正在加载':'正在检查';
     gatewayButtons(false);
     notifyConnection(initial?'正在核实 IBKR 连接并读取资产，自动检查约 60 秒。':'暂时无法读取 IBKR 数据，正在自动检查（60 秒）。如刚在其他设备登录，可选择「重新登录 IBKR」。');
@@ -650,12 +672,12 @@ async function refresh(withHistory=true,defaultPermissionSession=null){
   if(defaultPermissionSession===csrf&&initialAccountSession===csrf)initialPermissionSession=csrf;
   if(withHistory)manualHistoryPending=true;
   if(refreshRunning)return;
-  clearTimeout(poll);const session=csrf,generation=brokerGeneration,reconciliation=strategyReconciliationEpoch;
+  clearTimeout(poll);const session=csrf,generation=brokerGeneration,reconciliation=strategyReconciliationEpoch,view=viewGeneration;
   refreshRunning=true;const hadAccount=Boolean(account);
-  $('workspace').dataset.loading=String(!account);
+  $('workspace').dataset.loading=String(!displayAccount);
   const started=performance.now();
   try{
-    const current=()=>csrf===session&&generation===brokerGeneration&&reconciliation===strategyReconciliationEpoch&&!strategyReconciliation&&!document.hidden&&!$('gateway-dialog').open&&navigator.onLine;
+    const current=()=>csrf===session&&generation===brokerGeneration&&view===viewGeneration&&reconciliation===strategyReconciliationEpoch&&!strategyReconciliation&&!document.hidden&&!$('gateway-dialog').open&&navigator.onLine;
     const seq=++dashboardSeq;
     try{
       const data=await api('/api/dashboard',undefined,account?4000:30000);
@@ -686,11 +708,11 @@ async function refresh(withHistory=true,defaultPermissionSession=null){
     }
     if(!hadAccount&&account?.authenticated)loadVisibleAccountExtras();
     const interval=history.benchmark_status==='loading'||['configured','syncing'].includes(history.flex_sync?.status)?10000:60000;
-    if(csrf&&csrf===session&&(!initialAccountSession||account?.authenticated)&&!historyRunning&&(manualHistoryPending||Date.now()-lastHistoryRead>interval)){
+    if(csrf&&csrf===session&&(!displayAccount||account?.authenticated)&&(!initialAccountSession||account?.authenticated)&&!historyRunning&&(manualHistoryPending||Date.now()-lastHistoryRead>interval)){
       manualHistoryPending=false;historyRunning=true;renderRanking();
       // History network requests must not delay the one-second quote loop.
       void (async()=>{
-        try{const epoch=historyEpoch;const data=await api('/api/history');if(csrf&&csrf===session&&epoch===historyEpoch){if(!history.portfolio.length&&data.portfolio.length&&!preferences.calendarDate){calendarDate=liveHistory(data.portfolio,valuation.nav,valuation.date,data.confirmed_through).at(-1).date.slice(0,7);calendarSelected='';}history=data;if(!document.querySelector('[data-view="trade-history"]').hidden)renderTradeHistory(history,Boolean(account));lastHistoryRead=Date.now();$('history-source').textContent='来源：'+history.source;renderChart(true);}}
+        try{const epoch=historyEpoch;const data=await api('/api/history');if(csrf&&csrf===session&&epoch===historyEpoch){if(!history.portfolio.length&&data.portfolio.length&&!preferences.calendarDate){calendarDate=liveHistory(data.portfolio,valuation.nav,valuation.date,data.confirmed_through).at(-1).date.slice(0,7);calendarSelected='';}history=data;if(!document.querySelector('[data-view="trade-history"]').hidden)renderTradeHistory(history,Boolean(displayAccount));lastHistoryRead=Date.now();$('history-source').textContent='来源：'+history.source;renderChart(true);}}
         catch(error){if(current()&&account)notify(error.message);}
         finally{historyRunning=false;if(csrf===session)renderRanking();}
       })();
@@ -763,6 +785,7 @@ document.querySelectorAll('[data-gateway-open]').forEach(button=>button.addEvent
   if(!csrf){notify('请先登录 Rad Trader');return;}
   if($('gateway-dialog').open||(brokerOnly&&account?.authenticated===true))return;
   clearTimeout(poll);resetRecovery();clearInitialAccountLoad();clearBrokerLogin();
+  if(!account&&displayAccount)clearAccount('正在重新验证 IBKR 账户',true);
   $('gateway-dialog').showModal();brokerTick();pollBrokerLogin();
 }));
 function rejectMismatchedAccount(){
@@ -1094,18 +1117,18 @@ $('chart').addEventListener('keydown',event=>{if(['ArrowLeft','ArrowRight'].incl
 $('benchmark').addEventListener('change',()=>{remember('benchmark',$('benchmark').value);renderChart();reveal($('chart'));});
 document.querySelectorAll('[data-range]').forEach(button=>button.addEventListener('click',()=>{currentRange=button.dataset.range;remember('range',currentRange);document.querySelectorAll('[data-range]').forEach(b=>{b.classList.toggle('selected',b===button);b.setAttribute('aria-pressed',String(b===button));});renderChart();reveal($('chart'));}));
 
-addEventListener('offline',()=>{clearTimeout(poll);resetRecovery();clearAccount('网络离线');strategyOffline=true;renderStrategyStatus();notify('离线状态，未缓存账户数据');});
-addEventListener('online',()=>{resetRecovery();strategyOffline=false;renderStrategyStatus();if(csrf){if($('gateway-dialog').open)resumeBrokerDialog();else{refresh();if(!document.querySelector('[data-view="strategies"]').hidden)void loadStrategies();}}});
+addEventListener('offline',()=>{clearTimeout(poll);resetRecovery();retainAccount('网络离线 · 旧数据');strategyOffline=true;renderStrategyStatus();notify(displayAccount?'离线状态，保留上次读取的数据':'离线状态，暂无账户数据');});
+addEventListener('online',()=>{resetRecovery();strategyOffline=false;renderStrategyStatus();if(csrf){if($('gateway-dialog').open)resumeBrokerDialog();else{refresh(false);if(!document.querySelector('[data-view="strategies"]').hidden)void loadStrategies();}}});
 document.addEventListener('visibilitychange',()=>{
   clearTimeout(poll);stopBrokerTimers();
   if(document.hidden){
-    resetRecovery();clearBrokerFields();clearAccount('正在检查连接',true);
+    ++viewGeneration;resetRecovery();clearBrokerFields();if(displayAccount)retainAccount('正在检查连接 · 旧数据',true);
   }else if(csrf){
     if($('gateway-dialog').open)resumeBrokerDialog();
     else{
       resetRecovery();
-      if(residentMode&&!account&&initialAccountSession!==csrf)beginInitialAccountLoad(csrf,'正在恢复 IBKR 连接并读取资产');
-      refresh();if(!document.querySelector('[data-view="strategies"]').hidden)void loadStrategies();
+      if(residentMode&&!displayAccount&&initialAccountSession!==csrf)beginInitialAccountLoad(csrf,'正在恢复 IBKR 连接并读取资产');
+      refresh(false);if(!document.querySelector('[data-view="strategies"]').hidden)void loadStrategies();
     }
   }
 });
@@ -1523,7 +1546,7 @@ function selectPage(page){
   $('page-title').textContent=page==='calendar'?'P&L Calendar':page==='ranking'?'P&L Ranking':page==='trade'?'Trade':page==='trade-history'?'Trade History':page==='strategies'?'Trading Strategies':'Portfolio';
   if(page==='calendar')renderCalendar();
   if(page==='ranking')renderRanking();
-  if(page==='trade-history'){renderTradeHistory(history,Boolean(account));if(account&&!recentTradeReport&&!recentTradeLoading)void refreshRecentTrades();}
+  if(page==='trade-history'){renderTradeHistory(history,Boolean(displayAccount));if(account&&!recentTradeReport&&!recentTradeLoading)void refreshRecentTrades();}
   if(page==='strategies')void loadStrategies();
   if(page==='trade')void loadManualOrders();
   if(previous!==page){
@@ -1850,7 +1873,7 @@ function renderReconciliation(el,key,total=calendarSelection(statementPeriods(pe
   const summary=el.querySelector('summary'),rows=el.querySelector('.recon-rows');
   if(!total){el.hidden=true;el.open=false;summary.textContent='对账 · 详情';rows.textContent='';return;}
   el.hidden=false;
-  const ranking=rankLatestPnl(history.ranking_days||[],account?.holdings||[],key,Date.now()/1000,history.ranking_estimates||[]);
+  const ranking=rankLatestPnl(history.ranking_days||[],displayAccount?.holdings||[],key,Date.now()/1000,history.ranking_estimates||[]);
   const rec=reconcilePnl(total.amount,ranking,history.pnl_bridge||[],key);
   if(!ranking.days.length&&!rec.available){
     summary.textContent='Reconciliation · Calendar NZ$ '+pnlMoney(total.amount)+' · Ranking unavailable';
@@ -1948,7 +1971,7 @@ function renderRanking(){
   const period=$('ranking-period').value;
   const latest=accountValuation({timestamp:Date.now()/1000}).date;
   const key=period==='ALL'?'ALL':period==='YTD'?latest.slice(0,4):latest.slice(0,7);
-  const open=period==='OPEN',holdings=account?.holdings||[];
+  const open=period==='OPEN',holdings=displayAccount?.holdings||[];
   const stock=open?rankOpenPositions(holdings):rankLatestPnl(history.ranking_days||[],holdings,key,Date.now()/1000,history.ranking_estimates||[]);
   const calendar=open?null:calendarSelection(statementPeriods(performancePoints().all),key).total;
   const rec=open?null:reconcilePnl(calendar?.amount,stock,history.pnl_bridge||[],key);
@@ -1982,7 +2005,7 @@ function renderRanking(){
   $('ranking-fx-value').className=pnlTone(rec?.fx);
   $('ranking-profit').textContent=has?pnlMoney(result.profit):'—';
   $('ranking-loss').textContent=has?pnlMoney(result.loss):'—';
-  const coverage=open?(account?(has?'Current holdings · unrealized P&L'+(result.missing?' · '+result.missing+' unavailable':''):'Position P&L unavailable'):'Connect IBKR to load positions'):
+  const coverage=open?(displayAccount?(has?(account?'Current holdings':'Last verified holdings')+' · unrealized P&L'+(result.missing?' · '+result.missing+' unavailable':''):'Position P&L unavailable'):'Connect IBKR to load positions'):
     has?'Through '+through+(result.provisional?' · '+estimateLabel:through<latest?' · Latest confirmed':'')+(result.provisional&&result.liveMissing?' · '+result.liveMissing+' positions unavailable':'')+(missingCount?' · '+missingCount+' report days missing':'')+retry+(key==='ALL'&&!history.inception?' · Inception unverified':''):
     historyRunning||!lastHistoryRead?'Loading reports…':'No verified P&L for this period';
   const methodology=open?'':' · Stock net P&L includes broker-reported dividends and commissions. FX cash MTM and account currency translation are reported separately; FX within stock marks is already included. Positive net other fees indicate a broker fee credit or adjustment, not stock profit. Missing attribution is not assigned to a stock.';
@@ -2056,9 +2079,9 @@ boot().catch(()=>startupFailure('client_startup_error'));
 
 
 for(const id of ['symbol','side','currency','from','to','sort']){
-  $('trade-history-'+id).addEventListener(id==='symbol'?'input':'change',()=>{$('trade-history-more').dataset.page='1';renderTradeHistory(history,Boolean(account));});
+  $('trade-history-'+id).addEventListener(id==='symbol'?'input':'change',()=>{$('trade-history-more').dataset.page='1';renderTradeHistory(history,Boolean(displayAccount));});
 }
-$('trade-history-more').addEventListener('click',()=>{const button=$('trade-history-more');button.dataset.page=String((Number(button.dataset.page)||1)+1);renderTradeHistory(history,Boolean(account));});
+$('trade-history-more').addEventListener('click',()=>{const button=$('trade-history-more');button.dataset.page=String((Number(button.dataset.page)||1)+1);renderTradeHistory(history,Boolean(displayAccount));});
 
 async function refreshRecentTrades(){
   if(!csrf||!account||recentTradeLoading)return;
@@ -2074,7 +2097,7 @@ async function refreshRecentTrades(){
     if(epoch===recentTradeEpoch&&session===csrf)recentTradeError='Recent executions unavailable. Refresh to retry.';
   }finally{
     if(epoch===recentTradeEpoch&&session===csrf){
-      recentTradeLoading=false;renderTradeHistory(history,Boolean(account));
+      recentTradeLoading=false;renderTradeHistory(history,Boolean(displayAccount));
     }
   }
 }

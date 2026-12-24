@@ -47,6 +47,16 @@ archive replay recovers previously excluded cash MTM.
   trade is unavailable. Receipts are not exchange trade times. Outside regular
   hours compare the current session to the last verified regular close; do not
   substitute an old trade for a current valuation or relabel a mark as a trade.
+- A successful dashboard snapshot remains visible when the same authenticated
+  page is briefly backgrounded or a read is transiently unavailable. It is
+  labelled with the last read time, not represented as live; manual orders
+  require a new verified account snapshot. Returning to the page resumes
+  the normal quote poll without forcing a report reload or clearing the
+  portfolio. Previously observed missing quote fields are display-only,
+  labelled with their original observation time, and scoped to the same
+  account, open lot and session. Nothing financial is persisted to browser
+  storage; logout, account change and explicit authentication failure
+  clear the display and quote cache.
 - [IBKR market data types](https://www.interactivebrokers.com/docs/tws-api/doc/md/delayed-data):
   request streaming/delayed fallback once, respect entitlement and pacing.
   [API live-data limitations](https://www.interactivebrokers.com/docs/tws-api/doc/md/market-data-limitations)

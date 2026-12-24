@@ -552,6 +552,38 @@ export function positionSessions(p,now=Date.now()/1000){
     source,quoteSource:rawSource};
 }
 
+/** Memory-only display continuity for quotes. Never feed retained prices back
+ * to valuation, broker requests, or order previews. Cache is scoped to the
+ * authenticated account, open lot and quote session by the caller. */
+export function displayQuoteSessions(holdings,cache,now=Date.now()/1000){
+  const present=new Set(),result=new Map();
+  const valid=(value,price)=>value!=null&&String(value).trim()!==''&&Number.isFinite(Number(value))&&(!price||Number(value)>0);
+  for(const p of holdings){
+    const key=String(p.conid),scope=JSON.stringify([p.symbol,p.currency,p.quantity,p.cost_basis_local,p.quote_phase,p.extended_session]);
+    present.add(key);
+    const fresh=positionSessions(p,now),previous=cache.get(key);
+    const fields=previous?.scope===scope?previous.fields:{};
+    const reference=p.regular_reference??(previous?.scope===scope?previous.reference:null);
+    if(previous?.scope===scope&&previous.reference!=null&&reference!=null&&String(reference)!==String(previous.reference)){delete fields.pct;delete fields.extendedPct;}
+    const stamp=Number(p.change_timestamp??p.return_timestamp);
+    const observed=Number.isFinite(stamp)&&stamp>0&&stamp<=now?stamp:now;
+    const retained={};
+    for(const field of fresh.extended?['price','pct','extendedPrice','extendedPct']:['price','pct']){
+      if(valid(fresh[field],field.toLowerCase().includes('price'))){
+        fields[field]={value:fresh[field],at:observed};
+      }else if(fields[field]){
+        fresh[field]=fields[field].value;
+        retained[field]=fields[field].at;
+      }
+    }
+    cache.set(key,{scope,fields,reference});
+    if(Object.keys(retained).length)fresh.source='Last quote';
+    result.set(key,{...fresh,retained});
+  }
+  for(const key of cache.keys())if(!present.has(key))cache.delete(key);
+  return result;
+}
+
 /** A running page must not keep rendering data using an older release.
  * Ignore absent/invalid headers and never clear an already-detected change. */
 export function releaseChange(loaded,incoming) {
