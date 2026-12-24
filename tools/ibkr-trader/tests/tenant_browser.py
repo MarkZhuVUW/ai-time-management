@@ -499,22 +499,17 @@ def run_resident():
                         return {"orders":[{"id":"123","symbol":"TEST","side":"BUY","quantity":"1","filled":"0","filled_verified":True,"status":"Submitted","active":True,"observed":True,"session":"REGULAR","tif":"DAY","type":"LMT","currency":"USD","price":"20"}] if enabled else [],"monitor":{"state":"verified" if enabled else "unavailable","alerts":[]},"paper":False}
                     factory=lambda broker,account:SimpleNamespace(monitor=monitor)
                     app.manual_factory=lease.target.manual_factory=factory
-                    page.reload();expect(page.locator("#nav")).to_have_text("1,111.00",timeout=20000)
-                    page.locator('[data-page="trade"]').click()
-                    expect(page.locator("#trade-enable-live")).to_have_count(0)
-                    expect(page.locator("#trade-new")).to_be_disabled()
-                    assert not enable_calls
-                    # A reload is read-only. An explicitly reauthenticated
-                    # owner reclaim arms exactly one automatic permission restore.
-                    current=context.request.get(app.origin+"/api/session").json()
-                    locked=context.request.post(app.origin+"/api/logout",data={},headers={"Origin":app.origin,"X-CSRF-Token":current["csrf"]})
-                    assert locked.status==200 and locked.json()["broker_retained"] is True
-                    page.reload()
-                    page.locator("#entry-button").click()
-                    expect(page.locator("#password")).to_be_visible()
-                    page.locator("#password").fill("legacy-pass")
-                    page.locator("#entry-button").click()
+                    # Simulate loss of the memory-only grant (as on a web
+                    # deployment) while the original trusted owner cookie,
+                    # verified Live account and resident lease remain intact.
+                    bound.revoke_default_live_permission()
+                    original_cookie=next(c["value"] for c in context.cookies() if c["name"]=="rad_session")
+                    with page.expect_request(lambda req:req.method=="POST" and req.url.endswith("/api/manual-order/enable")) as automatic:
+                        page.reload()
+                    assert automatic.value.post_data_json=={"confirmation":"ENABLE LIVE MANUAL API","default":True}
+                    assert next(c["value"] for c in context.cookies() if c["name"]=="rad_session")==original_cookie
                     expect(page.locator("#nav")).to_have_text("1,111.00",timeout=20000)
+                    expect(page.locator("#gateway-dialog")).to_be_hidden()
                     page.locator('[data-page="trade"]').click()
                     expect(page.locator("#trade-orders-list")).to_contain_text("TEST",timeout=20000)
                     expect(page.locator("#trade-enable-live")).to_have_count(0)

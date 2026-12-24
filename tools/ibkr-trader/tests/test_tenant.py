@@ -296,6 +296,73 @@ class TenantTests(unittest.TestCase):
         broker.configure_live_manual_api.assert_not_called()
         broker.manual_submit.assert_not_called();broker.manual_cancel.assert_not_called()
 
+    def test_owner_default_recovers_verified_live_lease_without_memory_grant(self):
+        target,broker,bridge=fixture();b=target.engine.broker
+        consent="ENABLE LIVE MANUAL API"
+        b.account=broker.account="U123";b.resident=b.submitted=b.verified_session=True
+        broker.manual_enabled=True;broker.manual_api_generation.return_value=1
+        broker.manual_api_state.return_value="read_only"
+        # A web service restart loses the former grant, but an authenticated
+        # owner device retains the verified same-account lease. The hint may
+        # now advertise default-on; a generic or background dashboard may not.
+        self.assertFalse(b.default_live_recovery_pending())
+        self.assertTrue(b.default_live_recovery_pending(owner_default=True))
+        broker.configure_live_manual_api.assert_not_called()
+        with self.assertRaises(Rejected):b.enable_default_live_manual_api(consent)
+        def repair(*args):
+            broker.manual_api_state.return_value="enabled"
+            broker.manual_api_generation.return_value=2
+            return True
+        broker.configure_live_manual_api.side_effect=repair
+        self.assertEqual(b.enable_default_live_manual_api(consent,owner_default=True),{"manual_api_state":"enabled"})
+        self.assertFalse(b.default_live_recovery_pending(owner_default=True))
+        self.assertEqual(b.enable_default_live_manual_api(consent,owner_default=True),{"manual_api_state":"enabled"})
+        broker.configure_live_manual_api.assert_called_once()
+        # The verified native generation stays fenced if the same SDK reports
+        # a further permission error, rather than repeating a settings write.
+        broker.manual_api_state.return_value="read_only"
+        self.assertFalse(b.default_live_recovery_pending(owner_default=True))
+        with self.assertRaises(Rejected):b.enable_default_live_manual_api(consent,owner_default=True)
+        broker.configure_live_manual_api.assert_called_once()
+        broker.manual_submit.assert_not_called();broker.manual_cancel.assert_not_called()
+
+    def test_owner_default_probe_and_native_failure_never_loop(self):
+        target,broker,bridge=fixture();b=target.engine.broker
+        consent="ENABLE LIVE MANUAL API"
+        b.account=broker.account="U123";b.resident=b.submitted=b.verified_session=True
+        broker.manual_enabled=True;broker.manual_api_generation.return_value=1
+        broker.manual_api_state.return_value="unverified"
+        broker.orders.side_effect=Rejected("temporary read busy")
+        self.assertTrue(b.default_live_recovery_pending(owner_default=True))
+        with self.assertRaises(Rejected):b.enable_default_live_manual_api(consent,owner_default=True)
+        self.assertFalse(b.default_live_recovery_pending(owner_default=True))
+        with self.assertRaises(Rejected):b.enable_default_live_manual_api(consent,owner_default=True)
+        broker.orders.assert_called_once_with(force=True)
+        broker.configure_live_manual_api.assert_not_called()
+        # A genuine read-only response may now allow one native repair.
+        broker.manual_api_state.return_value="read_only"
+        self.assertTrue(b.default_live_recovery_pending(owner_default=True))
+        broker.configure_live_manual_api.side_effect=OSError("uncertain")
+        with self.assertRaises(Rejected):b.enable_default_live_manual_api(consent,owner_default=True)
+        broker.manual_api_generation.return_value=2
+        self.assertFalse(b.default_live_recovery_pending(owner_default=True))
+        with self.assertRaises(Rejected):b.enable_default_live_manual_api(consent,owner_default=True)
+        broker.configure_live_manual_api.assert_called_once()
+        broker.manual_submit.assert_not_called();broker.manual_cancel.assert_not_called()
+
+    def test_owner_default_never_authorizes_unverified_different_or_paper_accounts(self):
+        target,broker,bridge=fixture();b=target.engine.broker
+        consent="ENABLE LIVE MANUAL API"
+        b.account=broker.account="U123";b.resident=b.submitted=b.verified_session=True
+        broker.manual_enabled=True;broker.manual_api_generation.return_value=1
+        broker.manual_api_state.return_value="read_only"
+        for identity,reauth,lost,paper in [("U456",False,None,False),("U123",True,None,False),("U123",False,1,False),("U123",False,None,True)]:
+            broker.history_identity.return_value=identity;b.reauth_required=reauth;b.lost_since=lost;broker.paper=paper
+            self.assertFalse(b.default_live_recovery_pending(owner_default=True))
+            with self.assertRaises(Rejected):b.enable_default_live_manual_api(consent,owner_default=True)
+        broker.configure_live_manual_api.assert_not_called()
+        broker.manual_submit.assert_not_called();broker.manual_cancel.assert_not_called()
+
     def test_attended_live_enable_once_on_verified_current_account(self):
         target,broker,bridge=fixture();b=target.engine.broker
         consent="ENABLE LIVE MANUAL API"

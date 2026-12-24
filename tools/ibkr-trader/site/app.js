@@ -1768,7 +1768,7 @@ async function loadManualOrders(){
     const stamp=monitor?.checked_at?new Date(Number(monitor.checked_at)*1000).toLocaleTimeString():'';
     $('trade-monitor').textContent=[status,stamp,...(monitor?.alerts||[]).map(a=>(labels[a.code]||'Check IBKR order status')+' ('+a.count+')')].filter(Boolean).join(' · ');
     const visible=visibleManualOrders(data.orders);
-    if(!visible.length){list.textContent=monitor?.state==='unavailable'?(account?.paper===false&&account.manual_api_state==='read_only'?(account?.default_live_recovery_pending===true?'Restoring the verified Live API permission…':'Live order access is not verified. Lock RadTrader and unlock to verify your account again.'):'No verified order data'):'No recent non-cancelled orders';return;}
+    if(!visible.length){list.textContent=monitor?.state==='unavailable'?(account?.paper===false&&account.manual_api_state!=='enabled'?(account?.default_live_recovery_pending===true?'Restoring Live trading automatically…':'IBKR has not verified Live order access. Check the broker connection; do not repeat an uncertain order.'):'No verified order data'):'No recent non-cancelled orders';return;}
     for(const row of visible){
       const el=node('div','','manual-order-row');
       const display=manualOrderDisplay(row);

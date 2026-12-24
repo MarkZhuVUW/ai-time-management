@@ -347,7 +347,7 @@ class App:
         except (OSError,ValueError,Rejected,AttributeError,TypeError):
             event("flex_sync",outcome="live_pnl_cache_write_failed")
 
-    def portfolio(self):
+    def portfolio(self, *, owner_default=False):
         source = self.engine.broker.snapshot()
         # Resident background reads use the same observer directly. On the
         # older private runtime, capture here after the identity is verified.
@@ -365,7 +365,7 @@ class App:
         # This is a hint only. The subsequent owner-device and CSRF-checked
         # POST revalidates the same account and generation before any repair.
         pending=getattr(self.engine.broker,"default_live_recovery_pending",None)
-        if self.manual_factory is not None and callable(pending) and pending() is True:
+        if self.manual_factory is not None and callable(pending) and pending(owner_default=owner_default) is True:
             result["default_live_recovery_pending"]=True
         return result
 
@@ -552,7 +552,9 @@ def handler(app):
                     if self.path == "/api/events":
                         return self.output(200, {"events":list(lease.logs) if lease is not None else recent()})
                     if self.path == "/api/dashboard":
-                        data=target.portfolio()
+                        owner_default=(lease is not None and isinstance(app.tenant_pool,ResidentPool)
+                                       and app.owner_device(self.device_token()))
+                        data=target.portfolio(owner_default=owner_default)
                         if isinstance(app.tenant_pool,ResidentPool) and lease is not None:
                             app.tenant_pool.persist(app.tenant_pool.key(self.token()),lease)
                         return self.output(200,data,cookie=self.trusted_device_cookie(lease))
@@ -746,7 +748,7 @@ def handler(app):
                         if body=={"confirmation":"ENABLE LIVE MANUAL API","default":True} and body.get("default") is True:
                             if lease.csrf!=session["csrf"]:
                                 return self.output(403,{"error":"Owner lease changed"})
-                            return self.output(200,target.engine.broker.enable_default_live_manual_api(body["confirmation"]))
+                            return self.output(200,target.engine.broker.enable_default_live_manual_api(body["confirmation"],owner_default=True))
                         if body!={"confirmation":"ENABLE LIVE MANUAL API"}:
                             return self.output(400,{"error":"Explicit Live trading confirmation required"})
                         return self.output(200,target.engine.broker.enable_attended_live_manual_api(body["confirmation"]))

@@ -728,6 +728,44 @@ class HTTPTests(unittest.TestCase):
         broker.manual_submit.assert_not_called()
         broker.manual_cancel.assert_not_called()
 
+    def test_owner_default_live_recovery_after_lost_grant_http(self):
+        from rad.tenant import ResidentPool,Slot
+        from test_tenant import fixture
+        from types import SimpleNamespace
+        fixture_target,broker,bridge=fixture();bound=fixture_target.engine.broker
+        target=App(SimpleNamespace(broker=bound,lock=threading.RLock()),"unused",self.origin,
+                   gateway_login=bound,manual_factory=Mock())
+        pool=ResidentPool([Slot("primary",lambda:target,Mock())],Path(self.tmp.name)/"resident.json")
+        self.app.tenant_pool=pool;self.app.owner_key=b'x'*32;pool.warm()
+        path='/api/manual-order/enable';body={"default":True,"confirmation":"ENABLE LIVE MANUAL API"}
+        _,h,_=self.request('/api/owner/unlock',{'password':PASSWORD})
+        device=h['Set-Cookie'].split(';')[0];self.cookie=device
+        _,h,data=self.request('/api/start',{})
+        session=h['Set-Cookie'].split(';')[0];self.cookie=device+'; '+session;self.csrf=data['csrf']
+        bound.account=broker.account="U123";bound.submitted=bound.verified_session=True
+        broker.manual_enabled=True;broker.manual_api_generation.return_value=1
+        broker.manual_api_state.return_value="read_only"
+        self.assertIsNone(bound.default_live_account)
+        self.assertFalse(bound.default_live_permission_pending())
+        # An authenticated dashboard without the trusted device can only read;
+        # no settings are changed until a valid owner POST.
+        self.assertNotIn("default_live_recovery_pending",self.request('/api/dashboard',headers={'Cookie':session})[2])
+        self.assertEqual(self.request(path,body,headers={'Cookie':session})[0],403)
+        self.assertTrue(self.request('/api/dashboard')[2]['default_live_recovery_pending'])
+        self.assertEqual(self.request(path,body,headers={'X-CSRF-Token':'bad'})[0],403)
+        self.assertEqual(self.request(path,body,headers={'Origin':'https://evil.example'})[0],403)
+        broker.configure_live_manual_api.assert_not_called()
+        def enable(*args):
+            broker.manual_api_state.return_value="enabled"
+            broker.manual_api_generation.return_value=2
+            return True
+        broker.configure_live_manual_api.side_effect=enable
+        self.assertEqual(self.request(path,body)[2],{"manual_api_state":"enabled"})
+        self.assertEqual(self.request('/api/dashboard')[2]['manual_api_state'],"enabled")
+        self.assertEqual(self.request(path,body)[2],{"manual_api_state":"enabled"})
+        broker.configure_live_manual_api.assert_called_once()
+        broker.manual_submit.assert_not_called();broker.manual_cancel.assert_not_called()
+
     def test_resident_fast_identity_http_gate(self):
         from rad.tenant import ResidentPool,Slot
         from test_tenant import fixture

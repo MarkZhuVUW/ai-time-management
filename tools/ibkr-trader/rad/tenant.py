@@ -208,20 +208,29 @@ class BoundBroker:
             self.default_live_generation=generation
             self.default_live_probed_generation=None
 
-    def default_live_recovery_pending(self):
+    def default_live_recovery_pending(self, *, owner_default=False):
         """A new same-account verified SDK may need its permission rechecked.
 
         GETs only advertise the need for an owner-authenticated POST. Never
         alter native settings from a dashboard read or background monitor.
+        The attended owner device's active, verified resident lease also
+        qualifies for the default after a web restart or expired login hint.
+        A native repair with an uncertain outcome stays fenced in this runtime.
         """
         with self.lock:
-            if (not self.default_live_account or not self._strategy_session_ready()
-                    or self.live_permission_identity("ENABLE LIVE MANUAL API")!=self.default_live_account):
+            if not self.resident or not self._strategy_session_ready():
                 return False
+            identity=self.live_permission_identity("ENABLE LIVE MANUAL API")
+            if not identity or (self.default_live_account and identity!=self.default_live_account):return False
             generation=self._live_generation()
-            if generation is None or generation==self.default_live_generation:
-                return False
+            if generation is None:return False
             state=self.manual_api_state()
+            if not self.default_live_account or generation==self.default_live_generation:
+                # Default-on for an authenticated, trusted owner, even when
+                # the in-memory grant disappeared during a web deployment.
+                # The POST must still prove the pinned Live account again.
+                if not owner_default or self.attended_live_enable_attempted:return False
+                return (state=="read_only" or (state=="unverified" and generation!=self.default_live_probed_generation))
             if state=="enabled":
                 self._remember_default_live_verified(self.default_live_account)
                 return False
@@ -229,19 +238,20 @@ class BoundBroker:
             # authoritative read-only rejection may still permit one repair.
             return state=="read_only" or (state=="unverified" and generation!=self.default_live_probed_generation)
 
-    def enable_default_live_manual_api(self,confirmation):
+    def enable_default_live_manual_api(self,confirmation, *, owner_default=False):
         """An explicit owner Live login/reclaim, or its verified same-account SDK recovery."""
         with self.lock:
             identity=self.live_permission_identity(confirmation)
             recent=self.default_live_permission_pending()
-            restoring=not recent and self.default_live_recovery_pending()
+            restoring=not recent and self.default_live_recovery_pending(owner_default=owner_default)
             if (not self.resident or not identity or not self._strategy_session_ready()
                     or identity!=self.history_identity()):
                 raise TenantError("manual_permission_unverified","No verified recent owner Live login or authorized recovery")
             if not (recent or restoring):
                 # A monitor may have verified the new SDK after the dashboard
                 # advertised recovery. Return that evidence; never reapply.
-                if identity==self.default_live_account and self.manual_api_state()=="enabled":
+                if (identity==self.default_live_account or (owner_default and self._live_generation() is not None)) and self.manual_api_state()=="enabled":
+                    self._remember_default_live_verified(identity)
                     return {"manual_api_state":"enabled"}
                 raise TenantError("manual_permission_unverified","No verified recent owner Live login or authorized recovery")
             generation=self._live_generation()
@@ -251,7 +261,7 @@ class BoundBroker:
                 # A read can fail transiently. Do not repeat the automatic
                 # probe on this generation; only fresh ordinary broker
                 # evidence, or a real new SDK generation, may advance it.
-                if restoring:self.default_live_probed_generation=generation
+                if generation is not None:self.default_live_probed_generation=generation
                 probe_started=self.clock()
                 try:
                     self.broker.orders(force=True)
@@ -271,7 +281,7 @@ class BoundBroker:
                 return {"manual_api_state":"enabled"}
             if state!="read_only":
                 raise TenantError("manual_permission_unverified","IBKR order access could not be verified")
-            if restoring:
+            if restoring and self.default_live_account and generation!=self.default_live_generation:
                 # The earlier native attempt was proved successful, and this
                 # is a different authenticated SDK with a fresh read-only
                 # rejection. Only this bounded operation may clear its fence.
