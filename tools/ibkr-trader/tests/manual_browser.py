@@ -473,9 +473,17 @@ def run():
                 assert broker.submit_calls==2
                 page.locator("#trade-type").select_option("LMT")
                 page.locator("#trade-session").select_option("ALL_DAY")
-                expect(page.locator('#trade-tif option[value="GTC"]')).to_be_disabled()
+                # Playwright to_be_disabled may retarget an OPTION to its
+                # enabled parent SELECT. The native option itself must be
+                # disabled, match :disabled, and force the actual value to DAY.
+                gtc=page.locator('#trade-tif option[value="GTC"]')
+                expect(gtc).to_have_attribute("disabled", "")
+                assert gtc.evaluate("option => option.disabled && option.matches(':disabled')")
+                expect(page.locator("#trade-tif")).to_have_value("DAY")
                 page.locator("#trade-session").select_option("EXTENDED")
+                assert gtc.evaluate("option => !option.disabled && !option.matches(':disabled')")
                 page.locator("#trade-tif").select_option("GTC")
+                expect(page.locator("#trade-tif")).to_have_value("GTC")
                 expect(page.locator("#trade-submit")).to_be_disabled()
                 page.locator("#trade-preview").click()
                 expect(page.locator("#trade-submit")).to_be_enabled()
