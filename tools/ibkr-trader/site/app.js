@@ -671,7 +671,10 @@ async function refresh(withHistory=true,defaultPermissionSession=null){
   if(pageLeaving||!csrf||$('gateway-dialog').open||strategyReconciliation||manualPermissionBusy)return;
   if(defaultPermissionSession===csrf&&initialAccountSession===csrf)initialPermissionSession=csrf;
   if(withHistory)manualHistoryPending=true;
-  if(refreshRunning)return;
+  // WhatIf and the resident dashboard share the broker read lane. Let an
+  // already-started read report real failures, but don't enqueue new background
+  // dashboard/history reads while this authenticated session is previewing.
+  if(manualPreviewSession===csrf||refreshRunning)return;
   clearTimeout(poll);const session=csrf,generation=brokerGeneration,reconciliation=strategyReconciliationEpoch,view=viewGeneration;
   refreshRunning=true;const hadAccount=Boolean(account);
   $('workspace').dataset.loading=String(!displayAccount);
@@ -708,7 +711,7 @@ async function refresh(withHistory=true,defaultPermissionSession=null){
     }
     if(!hadAccount&&account?.authenticated)loadVisibleAccountExtras();
     const interval=history.benchmark_status==='loading'||['configured','syncing'].includes(history.flex_sync?.status)?10000:60000;
-    if(csrf&&csrf===session&&(!displayAccount||account?.authenticated)&&(!initialAccountSession||account?.authenticated)&&!historyRunning&&(manualHistoryPending||Date.now()-lastHistoryRead>interval)){
+    if(csrf&&csrf===session&&manualPreviewSession!==session&&(!displayAccount||account?.authenticated)&&(!initialAccountSession||account?.authenticated)&&!historyRunning&&(manualHistoryPending||Date.now()-lastHistoryRead>interval)){
       manualHistoryPending=false;historyRunning=true;renderRanking();
       // History network requests must not delay the one-second quote loop.
       void (async()=>{
@@ -719,7 +722,7 @@ async function refresh(withHistory=true,defaultPermissionSession=null){
     }
   }finally{
     refreshRunning=false;$('workspace').dataset.loading='false';
-    if(!recoveryStopped&&!pageLeaving&&csrf&&!document.hidden&&!$('gateway-dialog').open&&!strategyReconciliation&&!manualPermissionBusy)poll=setTimeout(()=>refresh(false),account?Math.max(0,1000-(performance.now()-started)):3000);
+    if(!recoveryStopped&&!pageLeaving&&csrf&&!document.hidden&&!$('gateway-dialog').open&&!strategyReconciliation&&!manualPermissionBusy&&manualPreviewSession!==csrf)poll=setTimeout(()=>refresh(false),account?Math.max(0,1000-(performance.now()-started)):3000);
   }
 }
 async function action(fn){
@@ -1562,7 +1565,7 @@ function updateManualPermission(){
   $('trade-new').disabled=manualPermissionBusy||!account?.authenticated||(residentMode&&account.paper===false&&account.manual_api_state!=='enabled');
   $('trade-refresh').disabled=manualPermissionBusy;
 }
-let manualPreview=null,manualTradeBusy=false,manualEpoch=0,manualListEpoch=0,manualOrdersLoading=false,manualSelectedOrder=null,manualEditOrder=null;
+let manualPreview=null,manualTradeBusy=false,manualPreviewSession=null,manualEpoch=0,manualListEpoch=0,manualOrdersLoading=false,manualSelectedOrder=null,manualEditOrder=null;
 function invalidateManualPreview(){
   manualEpoch++;manualPreview=null;$('trade-submit').disabled=true;$('trade-preview-panel').hidden=true;
 }
@@ -1796,6 +1799,7 @@ $('trade-form').addEventListener('submit',event=>{
   event.preventDefault();if(!$('trade-dialog').open||$('trade-form').hidden||!manualTradingAvailable||!csrf||manualTradeBusy||!event.isTrusted)return;
   action(async()=>{
     manualTradeBusy=true;invalidateManualPreview();const epoch=manualEpoch, session=csrf;
+    manualPreviewSession=session;clearTimeout(poll);
     $('trade-preview').disabled=true;$('trade-message').textContent='Requesting IBKR preview…';
     try{
       const result=manualEditOrder?await api('/api/manual-order/amend-preview',{order_id:manualEditOrder.id,quantity:$('trade-quantity').value,price:$('trade-price').value},60000):
@@ -1803,7 +1807,10 @@ $('trade-form').addEventListener('submit',event=>{
       if(epoch!==manualEpoch||session!==csrf)return;
       manualPreview=result;renderManualPreview(result);$('trade-message').textContent='';
     }catch(error){if(epoch===manualEpoch)$('trade-message').textContent=error.message;}
-    finally{manualTradeBusy=false;$('trade-preview').disabled=false;}
+    finally{
+      manualTradeBusy=false;manualPreviewSession=null;$('trade-preview').disabled=false;
+      if(session===csrf&&!document.hidden&&!pageLeaving)void refresh(false);
+    }
   });
 });
 $('trade-submit').addEventListener('click',event=>{

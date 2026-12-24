@@ -21,6 +21,8 @@ class PaperFixture(FakeBroker):
     margin_matrix_enabled=True
     margin_insufficient=False
     native_only=False
+    preview_release=None
+    preview_started=None
     def manual_api_state(self):return self.api_permission
     def history_identity(self):return self.account
     def snapshot(self):
@@ -30,6 +32,9 @@ class PaperFixture(FakeBroker):
     def recent_trade_history(self):return {"status":"ready","rows":[]}
     def manual_contract(self,symbol):return {"symbol":symbol,"currency":"USD","conid":"100","primary":"NASDAQ"}
     def manual_whatif(self,order,contract):
+        if self.preview_release is not None:
+            self.preview_started.set()
+            assert self.preview_release.wait(20), "test did not release slow preview"
         self.api_permission="enabled"
         result={"commission":"1","maximum":"2","currency":"USD","margin_impact":"20","margin_currency":"NZD"}
         if order["price"]=="20":
@@ -273,8 +278,33 @@ def run():
                 page.locator("#trade-side").select_option("BUY")
                 page.locator("#trade-quantity").fill("1")
                 page.locator("#trade-session").select_option("ALL_DAY")
+                # An attended preview occupies the broker read lane. Reproduce the
+                # real Paper contention for longer than the dashboard's 4s timeout.
+                broker.preview_started=threading.Event()
+                broker.preview_release=threading.Event()
+                dashboard_requests=[]
+                def observe_dashboard(request):
+                    if request.url.endswith("/api/dashboard"):
+                        dashboard_requests.append(request.url)
+                page.on("request",observe_dashboard)
                 page.locator("#trade-preview").click()
+                try:
+                    expect(page.locator("#trade-message")).to_have_text("Requesting IBKR preview…")
+                    assert broker.preview_started.wait(5)
+                    dashboard_requests.clear()
+                    page.wait_for_timeout(5200)
+                    assert not dashboard_requests, "background dashboard requests competed with a pending preview"
+                    expect(page.locator("#trade-dialog")).to_be_visible()
+                    expect(page.locator("#trade-price")).to_have_value("20")
+                    expect(page.locator("#trade-submit")).to_be_disabled()
+                finally:
+                    broker.preview_release.set()
+                    broker.preview_release=None
                 expect(page.locator("#trade-submit")).to_be_enabled()
+                assert broker.submit_calls==0
+                if not dashboard_requests:
+                    page.wait_for_event("request",predicate=lambda req:req.url.endswith("/api/dashboard"),timeout=5000)
+                page.remove_listener("request",observe_dashboard)
                 expect(page.locator("#trade-preview-values")).to_contain_text("IBKR estimated commission")
                 expect(page.locator("#trade-preview-values")).to_contain_text("upper bound")
                 expect(page.locator("#trade-preview-blockers")).to_contain_text("WhatIf preview only")
@@ -422,6 +452,33 @@ def run():
                 expect(page.locator("#trade-orders-list")).not_to_contain_text("API_CANCEL")
                 assert broker.submit_calls==1
                 assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+                # A dashboard already in flight must still revoke private state
+                # on a real HTTP 401, even when a slow preview is pending.
+                page.locator("#trade-new").click()
+                page.locator("#trade-symbol").fill("TEST")
+                page.locator("#trade-price").fill("20")
+                held=[]
+                page.route("**/api/dashboard",lambda route:held.append(route))
+                if not held:
+                    page.wait_for_event("request",predicate=lambda req:req.url.endswith("/api/dashboard"),timeout=5000)
+                page.wait_for_timeout(50)
+                assert len(held)==1, "expected one in-flight dashboard before preview"
+                broker.preview_started=threading.Event()
+                broker.preview_release=threading.Event()
+                page.locator("#trade-preview").click()
+                try:
+                    assert broker.preview_started.wait(5)
+                    held[0].fulfill(status=401,json={"error":"fixture authorization revoked"})
+                    expect(page.locator("#login-card")).to_be_visible()
+                    expect(page.locator("#workspace")).not_to_be_visible()
+                    expect(page.locator("#trade-dialog")).not_to_be_visible()
+                finally:
+                    broker.preview_release.set()
+                    broker.preview_release=None
+                expect(page.locator("#trade-preview")).to_be_enabled()
+                expect(page.locator("#trade-submit")).to_be_disabled()
+                assert broker.submit_calls==1
+                page.unroute("**/api/dashboard")
                 assert not errors
                 context.close();browser.close()
                 print(name+": manual preview, broker-verified margin/no short, explicit submission, cancel and retired strategy navigation passed (synthetic)")
