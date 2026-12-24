@@ -64,3 +64,25 @@ class ManualHTTPTests(unittest.TestCase):
         self.assertEqual(row["session_eligibility"],"unknown")
         self.assertFalse(row["cancellable"])
         self.b.manual_submit.assert_not_called()
+
+    def test_replacement_receipt_is_account_scoped_and_redacted(self):
+        self.login()
+        self.b.manual_submit.return_value={"order_id":"101","status":"Submitted","perm_id":"456"}
+        preview=self.request('/api/manual-order/preview',raw(quantity="1"))[2]
+        status,_,_=self.request('/api/manual-order/submit',{'token':preview['token'],'confirmation':'SUBMIT PAPER ORDER'})
+        self.assertEqual(status,200)
+        original={"id":"101","ref":"rad-manual-"+preview["token"],"perm_id":"456","account":"PRIVATE",
+                  "symbol":"TEST","side":"BUY","quantity":"1","filled":"0","filled_verified":True,
+                  "status":"Submitted","active":True,"observed":True,"modifiable":True,
+                  "session":"ALL_DAY","tif":"DAY","type":"LMT","currency":"USD","price":"20","conid":"100"}
+        self.b.rows=[original]
+        working=self.request('/api/manual-order/orders')[2]["orders"][0]
+        self.assertTrue(working["replaceable"]);self.assertIsNone(working.get("replacement_status"))
+        self.b.manual_cancel=Mock(return_value={"status":"Cancel requested"})
+        self.assertEqual(self.request('/api/manual-order/cancel',{'order_id':'101','confirmation':'CANCEL PAPER ORDER'})[0],200)
+        self.assertIsNone(self.request('/api/manual-order/orders')[2]["orders"][0].get("replacement_status"))
+        original.update(active=False,status="Cancelled")
+        completed=self.request('/api/manual-order/orders')[2]["orders"][0]
+        self.assertEqual((completed["replacement_for"],completed["replacement_status"]),("101","ready"))
+        for key in ("ref","account","perm_id","conid"):self.assertNotIn(key,completed)
+        self.b.manual_submit.assert_called_once();self.b.manual_cancel.assert_called_once()

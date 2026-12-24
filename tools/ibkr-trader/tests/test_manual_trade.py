@@ -418,6 +418,40 @@ class ManualTradeTests(unittest.TestCase):
         self.broker.manual_orders_snapshot.return_value=self.snapshot
         return issued["token"],row
 
+    def test_replacement_requires_verified_original_cancelled_zero_fill(self):
+        key,row=self._existing_edit()
+        first=self.service.monitor()["orders"][0]
+        self.assertTrue(first["editable"]);self.assertTrue(first["replaceable"])
+        self.assertNotIn("replacement_status",first)
+        self.broker.manual_cancel.return_value={"status":"Cancel requested"}
+        self.service.cancel("123","CANCEL PAPER ORDER")
+        pending=self.service.monitor()["orders"][0]
+        self.assertFalse(pending["replaceable"]);self.assertNotIn("replacement_status",pending)
+        row.update(active=False,status="Cancelled");self.snapshot["open_orders"]=[]
+        confirmed=self.service.monitor()["orders"][0]
+        self.assertEqual((confirmed["replacement_for"],confirmed["replacement_status"]),("123","ready"))
+        # This same receipt cannot seed a draft when the current broker row
+        # has lost its verified fill count, conflicts, or is duplicated.
+        row["filled_verified"]=False
+        self.assertEqual(self.service.monitor()["orders"][0]["replacement_status"],"closed")
+        row["filled_verified"]=True;row["filled"]="1"
+        self.assertEqual(self.service.monitor()["orders"][0]["replacement_status"],"closed")
+        row["filled"]="0";row["perm_id"]="789"
+        self.assertNotIn("replacement_status",self.service.monitor()["orders"][0])
+        row["perm_id"]="456";self.snapshot["orders"]=[row,dict(row)]
+        for item in self.service.monitor()["orders"]:self.assertNotIn("replacement_status",item)
+        self.broker.manual_cancel.assert_called_once();self.broker.manual_submit.assert_called_once()
+        self.broker.manual_amend.assert_not_called()
+
+    def test_unfilled_market_replacement_is_not_in_place_edit(self):
+        _,row=self._existing_edit()
+        row.update(type="MKT",price="",session="REGULAR")
+        projected=self.service.monitor()["orders"][0]
+        self.assertTrue(projected["replaceable"]);self.assertFalse(projected["editable"])
+        row["filled"]="1"
+        self.assertFalse(self.service.monitor()["orders"][0]["replaceable"])
+        self.broker.manual_cancel.assert_not_called()
+
     def test_margin_amend_excludes_original_then_blocks_worsened_loan(self):
         key,row=self._existing_edit()
         self.margin_evidence();self.snapshot["cash"]["USD"].update(balance="100",settled="100")

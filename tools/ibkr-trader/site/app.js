@@ -1565,7 +1565,7 @@ function updateManualPermission(){
   $('trade-new').disabled=manualPermissionBusy||!account?.authenticated||(residentMode&&account.paper===false&&account.manual_api_state!=='enabled');
   $('trade-refresh').disabled=manualPermissionBusy;
 }
-let manualPreview=null,manualTradeBusy=false,manualPreviewSession=null,manualEpoch=0,manualListEpoch=0,manualOrdersLoading=false,manualSelectedOrder=null,manualEditOrder=null;
+let manualPreview=null,manualTradeBusy=false,manualPreviewSession=null,manualEpoch=0,manualListEpoch=0,manualOrdersLoading=false,manualSelectedOrder=null,manualEditOrder=null,manualReplacement=null;
 function invalidateManualPreview(){
   manualEpoch++;manualPreview=null;$('trade-submit').disabled=true;$('trade-preview-panel').hidden=true;
 }
@@ -1575,7 +1575,7 @@ function clearManualTrade(){
   $('trade-form').reset();updateTradeInputs();
 }
 function closeManualTicket(){
-  invalidateManualPreview();
+  manualReplacement=null;invalidateManualPreview();
   if($('trade-dialog').open)$('trade-dialog').close();
 }
 function openManualTicket(row=null){
@@ -1596,8 +1596,10 @@ function openManualTicket(row=null){
     for(const [key,value] of [['Ticker',row.symbol],['Side',row.side],['Shares',row.quantity],['Filled',row.filled_verified!==true?'Unverified':row.filled],['Order type',row.type],['Price',price],['Session',display.session],['Duration',row.tif==='GTC'?'Good Till Cancelled':row.tif==='DAY'?'Day':row.tif],['Market window',display.market],['Submission time',manualOrderTimeLabel(row)],['Broker status',display.status]])
       details.append(node('dt',key),node('dd',String(value??'—')));
     $('trade-edit').hidden=row.editable!==true;
+    $('trade-replace').hidden=row.replaceable!==true;
+    $('trade-replace-check').hidden=true;
     $('trade-detail-cancel').hidden=row.cancellable!==true;
-    $('trade-detail-note').textContent=row.editable?'Edit quantity or limit price; changes require a fresh preview and confirmation.':
+    $('trade-detail-note').textContent=row.replaceable?'Change type or duration by cancelling the unfilled original, then preview and confirm a replacement. No replacement is sent automatically.':row.editable?'Edit quantity or limit price; changes require a fresh preview and confirmation.':
       row.cancellable?'This order can be cancelled but is not currently editable.':
       row.session_eligibility==='ended'?'This order is closed.':'Edit/cancel unavailable for this order. Manage it in the originating IBKR client.';
   }else{
@@ -1615,24 +1617,58 @@ $('trade-edit').addEventListener('click',event=>{
   updateTradeInputs();for(const id of ['trade-symbol','trade-side','trade-type','trade-session','trade-tif'])$(id).disabled=true;
   $('trade-preview').textContent='Preview changes';$('trade-dialog-title').setAttribute('tabindex','-1');$('trade-dialog-title').focus({preventScroll:true});
 });
+$('trade-replace').addEventListener('click',event=>{
+  const row=manualSelectedOrder;
+  if(event.isTrusted&&row?.replaceable===true&&csrf&&account?.authenticated&&!manualReplacement)void cancelManualOrder(row,Boolean(account.paper),true);
+});
+// A replacement is only a prefilled *new* ticket, not an order. Never open it
+// until a fresh broker/journal receipt confirms cancellation with zero fills.
+function checkReplacement(data){
+  const pending=manualReplacement;
+  if(!pending||pending.session!==csrf||pending.epoch!==manualListEpoch||pending.paper!==data.paper||
+     !$('trade-dialog').open||$('trade-order-detail').hidden||!account?.authenticated||document.hidden)return;
+  const original=pending.row;
+  const matches=(data.orders||[]).filter(row=>String(row.replacement_for)===String(original.id)&&
+    row.symbol===original.symbol&&row.side===original.side&&row.currency===original.currency&&Number(row.quantity)===Number(original.quantity));
+  if(matches.length!==1){$('trade-message').textContent=(pending.error?pending.error+' · ':'')+'Waiting for verified cancellation. No replacement has been sent.';return;}
+  if(matches[0].replacement_status!=='ready'){
+    manualReplacement=null;$('trade-replace-check').hidden=true;$('trade-message').textContent='Original order closed, but zero fills could not be verified. Check IBKR before placing a new order.';return;
+  }
+  if(manualTradeBusy||manualPermissionBusy||(residentMode&&account.paper===false&&account.manual_api_state!=='enabled'))return;
+  manualReplacement=null;openManualTicket();
+  $('trade-dialog-title').textContent='Replacement order';
+  $('trade-symbol').value=original.symbol;$('trade-side').value=original.side;$('trade-quantity').value=original.quantity;
+  $('trade-type').value=original.type;$('trade-price').value=original.price??'';$('trade-session').value=original.session;$('trade-tif').value=original.tif;
+  updateTradeInputs();$('trade-message').textContent='Original cancelled with zero fills. Change type or duration, then preview and confirm the new order.';
+  $('trade-order-notice').textContent='Original cancelled. Replacement is a draft only.';
+}
+$('trade-replace-check').addEventListener('click',event=>{if(event.isTrusted&&manualReplacement)void loadManualOrders();});
 $('trade-detail-cancel').addEventListener('click',event=>{
   if(event.isTrusted&&manualSelectedOrder?.cancellable)void cancelManualOrder(manualSelectedOrder,Boolean(account?.paper));
 });
-async function cancelManualOrder(row,paper){
-  if(!confirm('Cancel '+(paper?'Paper':'Live')+' order '+row.symbol+'?'))return;
+async function cancelManualOrder(row,paper,replacement=false){
+  if(!confirm(replacement?'Cancel the original '+(paper?'Paper':'LIVE — REAL MONEY')+' order '+row.side+' '+row.quantity+' '+row.symbol+'? Cancellation may lose queue priority. A replacement draft opens only after IBKR confirms zero fills. No new order is submitted automatically.':'Cancel '+(paper?'Paper':'Live')+' order '+row.symbol+'?'))return;
   const requestSession=csrf,requestEpoch=manualListEpoch;
-  await action(async()=>{try{
+  await action(async()=>{
+    if(replacement){
+      manualReplacement={row,paper,session:requestSession,epoch:requestEpoch};
+      for(const id of ['trade-edit','trade-replace','trade-detail-cancel'])$(id).hidden=true;
+      $('trade-replace-check').hidden=false;
+      $('trade-message').textContent='Requesting cancellation of the original order…';
+    }
+    try{
     const result=await api('/api/manual-order/cancel',{order_id:row.id,confirmation:paper?'CANCEL PAPER ORDER':'CANCEL LIVE ORDER'},60000);
     if(requestSession===csrf&&requestEpoch===manualListEpoch){
       $('trade-order-notice').textContent=result.status;
-      if($('trade-dialog').open)closeManualTicket();await loadManualOrders();
+      if(!replacement&&$('trade-dialog').open)closeManualTicket();
+      await loadManualOrders();
     }
-  }catch(error){if(requestSession===csrf&&requestEpoch===manualListEpoch){$('trade-order-notice').textContent=error.message;$('trade-message').textContent=error.message;}}});
+  }catch(error){if(requestSession===csrf&&requestEpoch===manualListEpoch){$('trade-order-notice').textContent=error.message;$('trade-message').textContent=error.message;if(replacement){if(manualReplacement)manualReplacement.error=error.message;await loadManualOrders();}}}});
 }
 
 $('trade-close').addEventListener('click',()=>closeManualTicket());
 $('trade-dialog').addEventListener('cancel',()=>invalidateManualPreview());
-$('trade-dialog').addEventListener('close',()=>invalidateManualPreview());
+$('trade-dialog').addEventListener('close',()=>{manualReplacement=null;invalidateManualPreview();});
 
 function updateTradeInputs(){
   const market=$('trade-type').value==='MKT';
@@ -1770,6 +1806,7 @@ async function loadManualOrders(){
     const status=monitor?.state==='verified'?'Order status checked':monitor?.state==='attention'?'Attention required': 'Order status unavailable';
     const stamp=monitor?.checked_at?new Date(Number(monitor.checked_at)*1000).toLocaleTimeString():'';
     $('trade-monitor').textContent=[status,stamp,...(monitor?.alerts||[]).map(a=>(labels[a.code]||'Check IBKR order status')+' ('+a.count+')')].filter(Boolean).join(' · ');
+    checkReplacement(data);
     const visible=visibleManualOrders(data.orders);
     if(!visible.length){list.textContent=monitor?.state==='unavailable'?(account?.paper===false&&account.manual_api_state!=='enabled'?(account?.default_live_recovery_pending===true?'Restoring Live trading automatically…':'IBKR has not verified Live order access. Check the broker connection; do not repeat an uncertain order.'):'No verified order data'):'No recent non-cancelled orders';return;}
     for(const row of visible){
@@ -1817,7 +1854,7 @@ $('trade-submit').addEventListener('click',event=>{
   if(!$('trade-dialog').open||$('trade-form').hidden||!event.isTrusted||!manualTradingAvailable||!manualPreview?.allowed||!manualPreview.token||manualTradeBusy)return;
   const preview=manualPreview;
   const order=preview.order;
-  const desc=order.side+' '+order.quantity+' '+order.symbol+' '+(order.type==='LMT'?'limit USD '+order.price:'at market')+' · '+order.session;
+  const desc=order.side+' '+order.quantity+' '+order.symbol+' '+(order.type==='LMT'?'limit USD '+order.price:'at market')+' · '+order.session+' · '+order.tif;
   const debt=manualDebtText(preview),marginRisk=preview.financing==='margin'||preview.would_use_leverage===true||manualDebtRows(preview).some(row=>Number(row.after_loan)>0);
   if(!confirm((preview.paper?'PAPER SIMULATION':'LIVE — REAL MONEY')+'\n'+desc+'\n'+(preview.fee_source==='broker_upper_bound'?'Commission upper bound ':'Estimated commission ')+manualMoney(preview.estimated_fee,preview.fee_currency)+'\n'+debt+(marginRisk?'\nMargin estimate may change. Borrowing incurs interest and may trigger liquidation.':'')+(preview.financing==='unverified'?'\nMargin eligibility is unverified. IBKR makes the final decision.':'')+(preview.amend?'\nModify this existing order? Original may fill before the edit is confirmed.':'\nSubmit this order?')))return;
   action(async()=>{

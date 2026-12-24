@@ -132,8 +132,16 @@ remain subject to IBKR eligibility and permission. Commission is the broker
 estimate, not an invented fixed amount; the cash reserve is displayed
 separately. Unknown order acknowledgements are durably fenced rather than
 replayed. Orders and cancellations require the owner to click and confirm.
-An unfilled RadTrader limit order may be edited in place after a fresh
-preview and owner confirmation; unknown edit acknowledgements remain fenced.
+An unfilled RadTrader limit order may be edited in place for price or size after
+fresh preview and owner confirmation; unknown edit acknowledgements remain fenced.
+The [IBKR API modification guidance](https://www.interactivebrokers.com/docs/tws-api/doc/orders/modify-order)
+does not guarantee arbitrary order type or duration changes. For an eligible
+unfilled RadTrader order, **Change type / duration** explicitly requests owner
+confirmation to cancel the original. A replacement draft opens only after a
+fresh matching broker/journal cancellation receipt confirms zero fills. A
+partial or unverified fill count, ambiguous identity, or unresolved cancellation
+never seeds a full-size replacement. The replacement uses the ordinary new
+order preview and separate owner confirmation; it is not submitted automatically.
 External orders are displayed but not automatically bound to this API client.
 Session eligibility uses broker contract metadata and original routing flags.
 The deployment gate requires actual isolated Paper acceptance for the

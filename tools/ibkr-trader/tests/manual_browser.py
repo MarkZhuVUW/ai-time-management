@@ -23,6 +23,7 @@ class PaperFixture(FakeBroker):
     native_only=False
     preview_release=None
     preview_started=None
+    defer_cancel=False
     def manual_api_state(self):return self.api_permission
     def history_identity(self):return self.account
     def snapshot(self):
@@ -56,9 +57,10 @@ class PaperFixture(FakeBroker):
     def manual_orders_snapshot(self):return self.snapshot()
     def manual_submit(self,order,contract,ref):
         self.submit_calls+=1
-        self.rows=[{"id":"123","ref":ref,"symbol":order["symbol"],"side":order["side"],"quantity":str(order["quantity"]),
-                    "filled":"0","type":order["type"],"currency":"USD","conid":contract["conid"],"price":order["price"],"status":"Submitted","active":True,"session":order["session"],"tif":order["tif"],"observed":True,"filled_verified":True,"modifiable":True,"perm_id":"456"}]
-        return {"order_id":"123","status":"Submitted","perm_id":"456"}
+        order_id=str(122+self.submit_calls);perm_id=str(455+self.submit_calls)
+        self.rows=[{"id":order_id,"ref":ref,"symbol":order["symbol"],"side":order["side"],"quantity":str(order["quantity"]),
+                    "filled":"0","type":order["type"],"currency":"USD","conid":contract["conid"],"price":order["price"],"status":"Submitted","active":True,"session":order["session"],"tif":order["tif"],"observed":True,"filled_verified":True,"modifiable":True,"perm_id":perm_id}]
+        return {"order_id":order_id,"status":"Submitted","perm_id":perm_id}
     def manual_amend(self,original,order,contract):
         assert self.rows[0]["id"]==original["id"] and self.rows[0]["ref"]==original["ref"]
         self.rows[0].update(quantity=str(order["quantity"]),price=order["price"])
@@ -66,7 +68,8 @@ class PaperFixture(FakeBroker):
         return {"order_id":"123","status":"Edit acknowledged by broker"}
     def manual_cancel(self,oid,ref,perm_id=None):
         assert self.rows[0]["id"]==oid and self.rows[0]["ref"]==ref
-        self.rows[0].update(active=False,status="Cancelled")
+        if self.defer_cancel:self.rows[0].update(status="PendingCancel")
+        else:self.rows[0].update(active=False,status="Cancelled")
         return {"status":"Cancel requested; broker confirmation pending"}
 
 def theme_capture(page, name, label, locator=None):
@@ -433,6 +436,51 @@ def run():
                 expect(page.locator("#trade-orders-list")).to_have_text("No recent non-cancelled orders")
                 assert broker.rows[0]["status"]=="Cancelled", "Visual filter must not delete broker/journal history"
                 assert broker.submit_calls==1
+                # New synthetic unfilled order; switching type/duration is a
+                # separately confirmed cancellation followed by a new draft.
+                page.locator("#trade-new").click()
+                page.locator("#trade-symbol").fill("TEST")
+                page.locator("#trade-price").fill("20")
+                page.locator("#trade-session").select_option("REGULAR")
+                page.locator("#trade-preview").click()
+                expect(page.locator("#trade-submit")).to_be_enabled()
+                page.once("dialog",lambda dialog:dialog.accept())
+                page.locator("#trade-submit").click()
+                expect(page.locator("#trade-orders-list")).to_contain_text("Submitted")
+                assert broker.submit_calls==2
+                page.locator(".manual-order-info").click()
+                expect(page.locator("#trade-replace")).to_be_visible()
+                page.once("dialog",lambda dialog:dialog.dismiss())
+                page.locator("#trade-replace").click()
+                assert broker.rows[0]["status"]=="Submitted"
+                broker.defer_cancel=True
+                page.once("dialog",lambda dialog:dialog.accept())
+                page.locator("#trade-replace").click()
+                expect(page.locator("#trade-message")).to_contain_text("Waiting for verified cancellation",timeout=20000)
+                expect(page.locator("#trade-form")).not_to_be_visible()
+                expect(page.locator("#trade-submit")).to_be_disabled()
+                assert broker.rows[0]["status"]=="PendingCancel" and broker.submit_calls==2
+                broker.rows[0].update(active=False,status="Cancelled")
+                page.locator("#trade-replace-check").click()
+                expect(page.locator("#trade-dialog-title")).to_have_text("Replacement order")
+                expect(page.locator("#trade-symbol")).to_have_value("TEST")
+                expect(page.locator("#trade-type")).to_be_enabled()
+                expect(page.locator("#trade-tif")).to_be_enabled()
+                page.locator("#trade-type").select_option("MKT")
+                expect(page.locator("#trade-price")).not_to_be_visible()
+                page.locator("#trade-preview").click()
+                expect(page.locator("#trade-submit")).to_be_enabled()
+                assert broker.submit_calls==2
+                page.locator("#trade-type").select_option("LMT")
+                page.locator("#trade-session").select_option("ALL_DAY")
+                expect(page.locator('#trade-tif option[value="GTC"]')).to_be_disabled()
+                page.locator("#trade-session").select_option("EXTENDED")
+                page.locator("#trade-tif").select_option("GTC")
+                expect(page.locator("#trade-submit")).to_be_disabled()
+                page.locator("#trade-preview").click()
+                expect(page.locator("#trade-submit")).to_be_enabled()
+                assert broker.submit_calls==2
+                page.locator("#trade-close").click()
                 # Existing external orders may have broker submitTime or no
                 # timestamp at all; never synthesize times from order IDs.
                 fixture_order={"side":"BUY","quantity":"1","filled":"0","filled_verified":True,"currency":"USD",
@@ -450,7 +498,7 @@ def run():
                 expect(page.locator(".manual-order-time").first).to_contain_text("Submitted ")
                 expect(page.locator(".manual-order-time").last).to_have_text("Submission time unavailable")
                 expect(page.locator("#trade-orders-list")).not_to_contain_text("API_CANCEL")
-                assert broker.submit_calls==1
+                assert broker.submit_calls==2
                 assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
                 # A dashboard already in flight must still revoke private state
                 # on a real HTTP 401, even when a slow preview is pending.
@@ -477,7 +525,7 @@ def run():
                     broker.preview_release=None
                 expect(page.locator("#trade-preview")).to_be_enabled()
                 expect(page.locator("#trade-submit")).to_be_disabled()
-                assert broker.submit_calls==1
+                assert broker.submit_calls==2
                 page.unroute("**/api/dashboard")
                 assert not errors
                 context.close();browser.close()

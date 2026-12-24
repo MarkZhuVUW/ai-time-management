@@ -4,6 +4,7 @@ import secrets
 import threading
 import time
 from decimal import Decimal
+from collections import Counter
 
 from .risk import Rejected, number, positive, ceil_cent
 from .eventlog import event
@@ -41,20 +42,46 @@ def _fresh(stamp, now):
         raise Rejected("Broker data expired; preview again")
 
 
-def editable_order(row):
-    """Only a broker-owned, freshly observed, entirely unfilled limit order."""
+def replaceable_order(row):
+    """A freshly observed, entirely unfilled supported stock order."""
     try:
         return (row.get("modifiable") is True and row.get("observed") is True
                 and row.get("active") is True and row.get("status") in {"Submitted","PreSubmitted"}
-                and row.get("type")=="LMT" and row.get("session") in {"REGULAR","EXTENDED","ALL_DAY"}
+                and row.get("type") in {"LMT","MKT"} and row.get("session") in {"REGULAR","EXTENDED","ALL_DAY"}
                 and row.get("tif") in {"DAY","GTC"} and row.get("currency")=="USD"
                 and row.get("side") in {"BUY","SELL"} and verified_perm_id(row.get("perm_id")) is not None
                 and re.fullmatch(r"[1-9][0-9]{0,19}",str(row.get("id",""))) is not None
                 and re.fullmatch(r"rad-manual-[a-f0-9]{32}",str(row.get("ref",""))) is not None
                 and row.get("filled_verified") is True and number(row.get("filled"))==0
                 and positive(row.get("quantity"))==number(row["quantity"]).to_integral_value()
-                and positive(row.get("price"))>0)
+                and (positive(row.get("price"))>0 if row["type"]=="LMT" else row["session"]=="REGULAR" and row.get("price") in (None,""))
+                and (row["session"]!="ALL_DAY" or row["tif"]=="DAY"))
     except (Rejected,KeyError,TypeError):return False
+
+def editable_order(row):
+    """The broker in-place modification contract stays limit price/size only."""
+    return row.get("type")=="LMT" and replaceable_order(row)
+
+def replacement_receipt(row, record):
+    """Expose only an exact, journal-reconciled terminal cancellation receipt.
+
+    A cancelled order without a verified zero fill count must never seed a new
+    full-size order. Completed downloads can use order id 0; the permanent
+    broker id and original journal id must still identify the same order.
+    """
+    if not record or not record.get("terminal") or record.get("status")!=row.get("status") or row.get("observed") is not True or row.get("active") is not False:return {}
+    if record.get("status") not in {"Cancelled","Canceled","ApiCancelled","Filled","Rejected"}:return {}
+    perm=verified_perm_id(record.get("perm_id"))
+    if not perm or perm!=verified_perm_id(row.get("perm_id")) or not record.get("order_id"):return {}
+    if any(record.get(k) is None or str(record[k])!=str(row.get(k)) for k in ("ref","conid","currency","side")):return {}
+    try:
+        if number(record.get("quantity"))!=number(row.get("quantity")):return {}
+        ready=(record["status"] in {"Cancelled","Canceled","ApiCancelled"} and record.get("reconciled") is True
+               and not record.get("monitor_issue") and not record.get("cancel_pending") and not record.get("amend_pending")
+               and record.get("filled_verified") is True and row.get("filled_verified") is True
+               and number(record.get("filled"))==number(row.get("filled"))==0)
+    except Rejected:return {}
+    return {"replacement_for":record["order_id"],"replacement_status":"ready" if ready else "closed"}
 
 
 def same_edit_order(row, original):
@@ -396,12 +423,20 @@ class ManualTrade:
                 summary=self._reconcile(snapshot)
                 pending={record["ref"] for record in self.journal.data["requests"].values() if record.get("cancel_pending") and record.get("ref")}
                 edit_pending={record["ref"] for record in self.journal.data["requests"].values() if record.get("amend_pending") and record.get("ref")}
-                refs={record.get("ref") for record in self.journal.data["requests"].values() if not record.get("terminal")}
+                records={record.get("ref"):record for record in self.journal.data["requests"].values() if record.get("ref")}
+                refs={ref for ref,record in records.items() if not record.get("terminal")}
                 submission_times=display_submission_times(self.journal.data["requests"],snapshot["orders"])
-                orders=[{**row,**submission,"cancel_pending":row.get("ref") in pending,
-                         "amend_pending":row.get("ref") in edit_pending,
-                         "editable":editable_order(row) and row.get("ref") in refs and row.get("ref") not in pending|edit_pending}
-                        for row,submission in zip(snapshot["orders"],submission_times)]
+                counts=Counter(row.get("ref") for row in snapshot["orders"])
+                orders=[]
+                for row,submission in zip(snapshot["orders"],submission_times):
+                    ref=row.get("ref");record=records.get(ref,{})
+                    eligible=ref in refs and ref not in pending|edit_pending
+                    replacement=(eligible and counts[ref]==1 and record.get("reconciled") is True and not record.get("monitor_issue")
+                                 and verified_perm_id(record.get("perm_id"))==verified_perm_id(row.get("perm_id"))
+                                 and replaceable_order(row))
+                    orders.append({**row,**submission,"cancel_pending":ref in pending,"amend_pending":ref in edit_pending,
+                                   "editable":editable_order(row) and eligible,"replaceable":replacement,
+                                   **(replacement_receipt(row,record) if counts[ref]==1 else {})})
                 return {"orders":orders,"monitor":summary,"paper":self.broker.paper}
             except Exception:
                 self._record_monitor_state("unavailable")
