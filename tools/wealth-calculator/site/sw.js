@@ -12,6 +12,7 @@ pages.set(new URL(self.registration.scope).pathname,"index.html");
 pages.set(new URL("overview.html",self.registration.scope).pathname,"index.html");
 pages.set(new URL("retirement.html",self.registration.scope).pathname,"index.html");
 const assetUrls=new Set(FILES.filter(x=>x.startsWith("assets/")).map(urlFor));
+let planChallenge=null;
 self.addEventListener("install",event=>{
  event.waitUntil((async()=>{
   // Validate before touching any cache; a mismatched worker must not erase an active release.
@@ -56,9 +57,17 @@ self.addEventListener("message",event=>{
    if(client.origin!==self.location.origin||!client.pathname.startsWith(new URL(self.registration.scope).pathname)
       ||!["GET","PUT"].includes(method)||(method==="PUT"&&(typeof body!=="string"||body.length>65536)))status=403;
    else{
-    const r=await fetch(urlFor("api/plan"),{method,credentials:"same-origin",mode:"same-origin",cache:"no-store",signal:abort.signal,
-      ...(method==="PUT"?{headers:{"Content-Type":"application/json"},body}:{})});
-    status=r.status;if(r.ok)value=await r.json();
+    const get=()=>fetch(urlFor("api/plan"),{credentials:"same-origin",mode:"same-origin",cache:"no-store",signal:abort.signal});
+    if(method==="PUT"&&!planChallenge){
+      const r=await get();if(!r.ok)throw Error("Plan challenge unavailable");
+      planChallenge=r.headers.get("X-Wealth-Plan-CSRF");
+    }
+    if(method==="PUT"&&!planChallenge)throw Error("Plan challenge unavailable");
+    const r=method==="GET"?await get():await fetch(urlFor("api/plan"),{method,credentials:"same-origin",mode:"same-origin",cache:"no-store",signal:abort.signal,
+       headers:{"Content-Type":"application/json","X-Wealth-Plan-CSRF":planChallenge},body});
+    status=r.status;if(method==="GET"&&r.ok)planChallenge=r.headers.get("X-Wealth-Plan-CSRF");
+    if(status===403)planChallenge=null;
+    if(r.ok)value=await r.json();
    }
   }catch{status=503;value=null;}finally{clearTimeout(timer);}
   try{port.postMessage({status,value});}catch{}finally{port.close();}

@@ -1,6 +1,7 @@
 import {loadSettings,serializeSettings,storeSettings,importSettings,storageKey,fxCacheKey,readFxCache} from "./parameters.mjs";
 const cacheKey="wealth-calculator:plan-v1";
 const readMeta=()=>{try{return JSON.parse(localStorage.getItem(cacheKey))??{}}catch{return {}}};
+let directChallenge=null;
 const endpoint=new URL("./api/plan",typeof location==="undefined"?"https://example.test/":location.href);
 const ordered=x=>x&&typeof x==="object"&&!Array.isArray(x)?Object.fromEntries(Object.keys(x).sort().map(k=>[k,ordered(x[k])])):x;
 const same=(a,b)=>JSON.stringify(ordered(a))===JSON.stringify(ordered(b));
@@ -43,8 +44,13 @@ async function request(method="GET",body){
  if(worker)return viaWorker(worker,method,body);
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),5000);
  try{
-  const response=await fetch(endpoint,{method,cache:"no-store",credentials:"same-origin",mode:"same-origin",signal:controller.signal,
-   ...(body?{headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}:{})});
+  const get=()=>fetch(endpoint,{cache:"no-store",credentials:"same-origin",mode:"same-origin",signal:controller.signal});
+  if(method==="PUT"&&!directChallenge){const r=await get();if(r.ok)directChallenge=r.headers.get("X-Wealth-Plan-CSRF");}
+  if(method==="PUT"&&!directChallenge)throw Error("Plan challenge unavailable");
+  const response=method==="GET"?await get():await fetch(endpoint,{method,cache:"no-store",credentials:"same-origin",mode:"same-origin",signal:controller.signal,
+   headers:{"Content-Type":"application/json","X-Wealth-Plan-CSRF":directChallenge},body:JSON.stringify(body)});
+  if(method==="GET"&&response.ok)directChallenge=response.headers.get("X-Wealth-Plan-CSRF");
+  if(response.status===403)directChallenge=null;
   if(response.status===409)return {conflict:true};
   if(!response.ok)throw Error("Plan unavailable");
   return await response.json();

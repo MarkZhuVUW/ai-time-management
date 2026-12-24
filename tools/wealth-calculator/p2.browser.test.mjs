@@ -58,6 +58,9 @@ test("P2 financial projections with independent synthetic UI oracles",{timeout:1
     const context=await browser.newContext(process.env.WEALTH_MOBILE==="1"?iphone:{viewport:{width:1100,height:850}});
     // Disable network FX refresh so the fictional, supplied FX never changes in the test.
     await context.route("https://api.frankfurter.dev/**",r=>r.abort());
+    // WebKit's service worker can bypass Playwright routing for FX requests.
+    // Suppress only the public live FX at page entry so all scenario rates stay fictional.
+    await context.addInitScript(()=>{const request=window.fetch.bind(window);window.fetch=(input,...args)=>String(input instanceof URL?input.href:input?.url??input).startsWith("https://api.frankfurter.dev/")?Promise.reject(Error("fixed synthetic FX")):request(input,...args);});
     const page=await context.newPage(),pageErrors=[];
     page.on("pageerror",e=>pageErrors.push(e.message));
     await page.goto(base);await waitUi(page);
@@ -82,8 +85,10 @@ test("P2 financial projections with independent synthetic UI oracles",{timeout:1
         views:{...viewDefaults,currency:"NZD",real:true,snapshotYear:p.years}
       }))});
       await page.waitForFunction(([key,cpi,stock,life,ks])=>{const data=JSON.parse(localStorage.getItem(key));return data?.parameters.inflation===cpi&&data.parameters.stock===stock&&data.parameters.fiLife===life&&data.parameters.ks===ks;},[storageKey,p.inflation,p.stock,p.fiLife,p.ks]);
+      await page.waitForFunction(([key,year,work,fx])=>{const state=JSON.parse(localStorage.getItem(key));return state?.views.snapshotYear===year&&state?.parameters.fiWorkYears===work&&state?.parameters.fx===fx&&state?.views.currency==="NZD"&&state?.views.real===true&&document.querySelector("#load").files.length===0;},[storageKey,p.years,Math.max(p.years,p.fiWorkYears),p.fx]);
       await page.locator('nav [data-view="annual"]').click();
       await routeCards(page).last().waitFor();
+      assert.equal(await page.locator("#snapshotYear").inputValue(),String(p.years));
       assert.match(await page.locator("#inflationLabel").innerText(),new RegExp(`${p.inflation}%`));
       await inView(page);
       const routeA=number(await routeCards(page).first().innerText());

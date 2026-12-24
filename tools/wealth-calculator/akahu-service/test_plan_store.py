@@ -64,27 +64,43 @@ class PlanTests(unittest.TestCase):
             try:
                 conn.request(method, path, body=body, headers=headers or {})
                 response = conn.getresponse()
-                return response.status, response.getheader("Cache-Control"), json.loads(response.read())
+                return response.status, response.getheader("Cache-Control"), json.loads(response.read()), response.getheader("X-Wealth-Plan-CSRF")
             finally:
                 conn.close()
         body = json.dumps({"revision": 0, "settings": fixture(), "actuals": {"2025": 1250}})
         good = {"Origin": origin, "Content-Type": "application/json", "Sec-Fetch-Site": "same-origin"}
         try:
-            self.assertEqual(request("GET", headers={"Origin": "https://other.example"})[0], 403)
+            invalid = request("GET", headers={"Origin": "https://other.example"})
+            self.assertEqual(invalid[0], 403)
+            self.assertIsNone(invalid[3])
+            challenge = request("GET", headers=good)[3]
+            self.assertGreaterEqual(len(challenge), 32)
+            self.assertEqual(request("PUT", body, good)[0], 403)
+            good["X-Wealth-Plan-CSRF"] = challenge
             self.assertEqual(request("GET", path="/api/plan?unexpected=1")[0], 400)
             self.assertEqual(request("PUT", body, {"Content-Type": "application/json"})[0], 403)
             self.assertEqual(request("PUT", body, {**good, "Sec-Fetch-Site": "cross-site"})[0], 403)
+            self.assertEqual(request("PUT", body, {**good, "Origin": "https://other.example"})[0], 403)
+            self.assertEqual(request("PUT", body, {**good, "Origin": "null", "X-Wealth-Plan-CSRF": "a"*len(challenge)})[0], 403)
+            self.assertEqual(request("PUT", body, {"Content-Type": "application/json", "X-Wealth-Plan-CSRF": challenge})[0], 403)
+            self.assertEqual(request("PUT", body, {"Content-Type": "application/json", "Sec-Fetch-Site": "same-origin"})[0], 403)
             self.assertEqual(request("PUT", body, {**good, "Content-Type": "text/plain"})[0], 415)
             self.assertEqual(request("PUT", "x" * (PLAN_LIMIT + 1), good)[0], 413)
             self.assertEqual(request("PUT", "{invalid", good)[0], 400)
             self.assertEqual(request("PUT", body, good)[2], {"revision": 1})
-            status, cache, value = request("GET")
+            status, cache, value, _ = request("GET")
             self.assertEqual(status, 200)
             self.assertIn("no-store", cache)
             self.assertEqual(value["actuals"], {"2025": 1250})
             stale = json.dumps({"revision": 0, "settings": fixture(), "actuals": {"2025": 999}})
             self.assertEqual(request("PUT", stale, good)[0], 409)
             self.assertEqual(request("GET")[2]["actuals"], {"2025": 1250})
+            # A WebKit service worker's missing or null Origin is legitimate
+            # only with its same-origin Fetch Metadata and actual challenge.
+            next_doc = json.dumps({"revision": 1, "settings": fixture(), "actuals": {"2025": 1500}})
+            worker = {k: v for k, v in good.items() if k != "Origin"}
+            self.assertEqual(request("PUT", next_doc, worker)[2], {"revision": 2})
+            self.assertEqual(request("PUT", json.dumps({"revision": 2, "settings": fixture(), "actuals": {"2025": 1600}}), {**worker, "Origin": "null"})[2], {"revision": 3})
         finally:
             server.shutdown()
             server.server_close()

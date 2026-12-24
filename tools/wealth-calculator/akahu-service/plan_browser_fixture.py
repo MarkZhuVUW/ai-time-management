@@ -15,8 +15,8 @@ class Fixture(base.func):
 
     def send_response(self, code, message=None):
         if self.path == "/api/plan":
-            print("PLAN_HTTP", self.command, code, "origin_matches=" + str(self.headers.get("Origin") == origin),
-                  "fetch_site=" + str(self.headers.get("Sec-Fetch-Site", "absent")), file=sys.stderr, flush=True)
+            print("PLAN_HTTP", self.command, code, "origin_state=" + ("absent" if self.headers.get("Origin") is None else "null" if self.headers.get("Origin") == "null" else "matched" if self.headers.get("Origin") == origin else "mismatch"),
+                  "fetch_site=" + str(self.headers.get("Sec-Fetch-Site", "absent")), "has_challenge=" + str(bool(self.headers.get("X-Wealth-Plan-CSRF"))), file=sys.stderr, flush=True)
         return super().send_response(code, message)
 
     def unavailable(self):

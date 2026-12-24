@@ -4,6 +4,7 @@ import math
 import base64
 import hashlib
 import sqlite3
+import secrets
 import unicodedata
 import os
 import re
@@ -1259,6 +1260,9 @@ class PlanStore:
 def handler_for(reports, site, origin, plan=None):
     from http.server import SimpleHTTPRequestHandler
     from functools import partial
+    # Process-local anti-CSRF challenge, issued only on a permitted no-store
+    # plan read; no cookie, token persistence, or public route.
+    plan_csrf = secrets.token_urlsafe(32)
     class Handler(SimpleHTTPRequestHandler):
         def log_message(self, *args):
             # Never log transaction details, URLs, tokens or raw upstream errors.
@@ -1291,12 +1295,14 @@ def handler_for(reports, site, origin, plan=None):
             self.send_header("X-Frame-Options", "DENY")
             super().end_headers()
 
-        def _json(self, status, value):
+        def _json(self, status, value, *, plan_challenge=False):
             payload = json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Cache-Control", "private, no-store, max-age=0")
             self.send_header("Content-Length", str(len(payload)))
+            if plan_challenge:
+                self.send_header("X-Wealth-Plan-CSRF", plan_csrf)
             self.end_headers()
             self.wfile.write(payload)
 
@@ -1310,7 +1316,7 @@ def handler_for(reports, site, origin, plan=None):
                 if plan is None:
                     return self._json(503, {"error": "unavailable"})
                 try:
-                    return self._json(200, plan.read())
+                    return self._json(200, plan.read(), plan_challenge=True)
                 except (sqlite3.Error, ValueError):
                     return self._json(503, {"error": "unavailable"})
             if u.path != "/api/expenses":
@@ -1344,9 +1350,17 @@ def handler_for(reports, site, origin, plan=None):
         def do_PUT(self):
             if self.path != "/api/plan":
                 return self._json(404, {"error": "not found"})
-            # Mutations require exact same-origin JSON. No CORS, no form POST,
-            # no HTTP cookies/secrets, and the private proxy remains the access gate.
-            if self.headers.get("Origin") != origin or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin"):
+            # A browser must present a process-local CSRF challenge from its
+            # authorized same-origin read. Never accept cross-site origins.
+            # Mobile WebKit worker PUT may omit Origin or use "null"; require
+            # browser-provided same-origin Fetch Metadata AND the challenge
+            # in that case. No CORS, form POST, cookies, or public access.
+            incoming_origin = self.headers.get("Origin")
+            fetch_site = self.headers.get("Sec-Fetch-Site")
+            origin_ok = (incoming_origin == origin and fetch_site in (None, "same-origin")
+                         or incoming_origin in (None, "null") and fetch_site == "same-origin")
+            supplied = self.headers.get("X-Wealth-Plan-CSRF", "")
+            if not origin_ok or not supplied.isascii() or len(supplied) != len(plan_csrf) or not secrets.compare_digest(supplied, plan_csrf):
                 return self._json(403, {"error": "denied"})
             if self.headers.get_content_type() != "application/json":
                 return self._json(415, {"error": "content type"})

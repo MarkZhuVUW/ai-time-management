@@ -138,7 +138,7 @@ test("installed PWA cold navigation never reuses stale HTTP expense shell",async
 
 test("controlled plan requests are same-origin network-only via worker, never cache personal data",async()=>{
  const calls=[];
- const h=harness({network:(url,options)=>{calls.push([url,options.method,options.cache,options.mode]);return Response.json({revision:1,settings:null,actuals:{}});}});
+ const h=harness({network:(url,options)=>{calls.push([url,options.method??"GET",options.cache,options.mode]);if(options.method==="PUT")assert.equal(options.headers["X-Wealth-Plan-CSRF"],"synthetic-test-challenge");return Response.json({revision:1,settings:null,actuals:{}},{headers:{"X-Wealth-Plan-CSRF":"synthetic-test-challenge"}});}});
  await h.lifecycle("install");
  const cache=h.storage.get(cacheName),size=cache.size;
  assert.deepEqual(JSON.parse(JSON.stringify(await h.message({kind:"wealth-private-plan",method:"GET",body:null}))),{status:200,value:{revision:1,settings:null,actuals:{}}});
