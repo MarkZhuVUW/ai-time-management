@@ -24,12 +24,30 @@ def exercise_trade_history(page,context,origin):
     check(not any("accountId" in row or "account" in row for row in report["rows"]),"Unexpected account identifier in executions")
     if not report.get("complete_since_inception"):
         check(not report.get("cost_basis"),"Partial trade archive must not claim effective costs")
-    recent=context.request.get(origin+"/api/trade-history/recent",timeout=30000)
-    check(recent.ok,"Paper recent execution retrieval failed")
-    recent_data=recent.json()
+    # Verify the actual UI request instead of issuing a competing duplicate
+    # SDK query through the test client. Monitor browser-started dashboard polls
+    # only while that same browser's execution download is pending.
+    state={"pending":False,"count":0,"overlap":False}
+    def observe_start(request):
+        if request.url==origin+"/api/trade-history/recent":
+            state["pending"]=True;state["count"]+=1
+        elif request.url==origin+"/api/dashboard" and state["pending"]:
+            state["overlap"]=True
+    def observe_response(response):
+        if response.url==origin+"/api/trade-history/recent":
+            state["pending"]=False
+    page.on("request",observe_start);page.on("response",observe_response)
+    try:
+        with page.expect_response(lambda r:r.url==origin+"/api/trade-history/recent",timeout=30000) as response:
+            page.locator('[data-page="trade-history"]').click()
+        recent=response.value
+        check(recent.ok,"Paper recent execution retrieval failed")
+        recent_data=recent.json()
+        check(state["count"]==1 and not state["overlap"],"Recent execution download competed with browser dashboard poll")
+    finally:
+        page.remove_listener("request",observe_start);page.remove_listener("response",observe_response)
     check(recent_data.get("paper") is True and recent_data.get("status") in {"ready","partial"},"Recent executions not verified Paper")
     check(not any("accountId" in row or "execution_fingerprint" in row for row in recent_data.get("rows",[])),"Unexpected execution identifier exposure")
-    page.locator('[data-page="trade-history"]').click()
     page.locator('[data-view="trade-history"]').wait_for(state="visible",timeout=30000)
     deadline=time.monotonic()+20
     status=""

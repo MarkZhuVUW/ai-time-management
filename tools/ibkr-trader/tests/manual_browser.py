@@ -23,6 +23,8 @@ class PaperFixture(FakeBroker):
     native_only=False
     preview_release=None
     preview_started=None
+    recent_release=None
+    recent_started=None
     defer_cancel=False
     def manual_api_state(self):return self.api_permission
     def history_identity(self):return self.account
@@ -30,7 +32,11 @@ class PaperFixture(FakeBroker):
         value=super().snapshot()
         value["holdings"][0]["broker_avg_cost"]="80"
         return value
-    def recent_trade_history(self):return {"status":"ready","rows":[]}
+    def recent_trade_history(self):
+        if self.recent_release is not None:
+            self.recent_started.set()
+            assert self.recent_release.wait(20), "test did not release recent execution download"
+        return {"status":"ready","rows":[]}
     def manual_contract(self,symbol):return {"symbol":symbol,"currency":"USD","conid":"100","primary":"NASDAQ"}
     def manual_whatif(self,order,contract):
         if self.preview_release is not None:
@@ -248,9 +254,29 @@ def run():
                 summary=executions.first.locator("summary").element_handle()
                 assert option and summary
                 summary.focus()
-                with page.expect_response(lambda r:r.url.endswith("/api/trade-history/recent") and r.ok):
+                broker.recent_started=threading.Event()
+                broker.recent_release=threading.Event()
+                recent_dashboard_requests=[]
+                def observe_recent_dashboard(request):
+                    if request.url.endswith("/api/dashboard"):
+                        recent_dashboard_requests.append(request.url)
+                page.on("request",observe_recent_dashboard)
+                try:
                     page.locator("#trade-history-recent-refresh").evaluate("(el)=>el.click()")
+                    expect(page.locator("#trade-history-recent-status")).to_contain_text("Checking recent")
+                    assert broker.recent_started.wait(5)
+                    recent_dashboard_requests.clear()
+                    page.wait_for_timeout(5200)
+                    assert not recent_dashboard_requests, "background polls competed with execution download"
+                    assert page.locator("#auto-refresh-status").evaluate("(el)=>el.hidden")
+                finally:
+                    broker.recent_release.set()
+                    broker.recent_release=None
                 expect(page.locator("#trade-history-recent-status")).to_contain_text("TWS download")
+                if not recent_dashboard_requests:
+                    page.wait_for_event("request",predicate=lambda req:req.url.endswith("/api/dashboard"),timeout=5000)
+                page.remove_listener("request",observe_recent_dashboard)
+                page.wait_for_function("!document.getElementById('auto-refresh-status').hidden")
                 assert option.evaluate("(el)=>el.isConnected")
                 assert summary.evaluate("(el)=>el.isConnected && document.activeElement===el && el.parentElement.open")
                 executions.first.locator("summary").press("Space")

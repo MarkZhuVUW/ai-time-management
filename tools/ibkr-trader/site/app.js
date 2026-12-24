@@ -493,7 +493,7 @@ function renderAccount(data){
   updateValue('cash',cashValue,cashValue==null?(balances.length?'Unavailable':'Cash unavailable'):money(cashValue));
   $('leverage').textContent=data.leverage===null?'Unavailable':fmt.format(finite(data.leverage))+'×';
   const feed=data.delayed_mark_count?'Delayed':data.pnl_mark_count===data.holdings.length?'IBKR P&L':data.live_mark_count===data.holdings.length?'Streaming':'Mixed marks';
-  $('auto-refresh-status').hidden=false;
+  $('auto-refresh-status').hidden=recentTradeLoading;
   $('account-mode').textContent=(data.paper?'IBKR Paper':'IBKR Live')+' · '+(estimated?'Est. Net Liq (fallback)':'IBKR Net Liq')+(data.market_session?' · '+data.market_session:'');
   $('account-mode').title=estimated?'IBKR NetLiquidation unavailable; showing a local estimate':'IBKR NetLiquidation, as reported by IBKR · '+feed;
   const tradePermission=data.manual_api_state;
@@ -687,10 +687,10 @@ async function refresh(withHistory=true,defaultPermissionSession=null){
   if(pageLeaving||!csrf||$('gateway-dialog').open||strategyReconciliation||manualPermissionBusy)return;
   if(defaultPermissionSession===csrf&&initialAccountSession===csrf)initialPermissionSession=csrf;
   if(withHistory)manualHistoryPending=true;
-  // WhatIf and the resident dashboard share the broker read lane. Let an
-  // already-started read report real failures, but don't enqueue new background
-  // dashboard/history reads while this authenticated session is previewing.
-  if(manualPreviewSession===csrf||refreshRunning)return;
+  // WhatIf, execution downloads and the dashboard share the broker read lane.
+  // Let already-started reads report real failures, but don't enqueue new
+  // background reads while either attended download owns that lane.
+  if(manualPreviewSession===csrf||recentTradeLoading||refreshRunning)return;
   clearTimeout(poll);const session=csrf,generation=brokerGeneration,reconciliation=strategyReconciliationEpoch,view=viewGeneration;
   refreshRunning=true;const hadAccount=Boolean(account);
   $('workspace').dataset.loading=String(!displayAccount);
@@ -727,7 +727,7 @@ async function refresh(withHistory=true,defaultPermissionSession=null){
     }
     if(!hadAccount&&account?.authenticated)loadVisibleAccountExtras();
     const interval=history.benchmark_status==='loading'||['configured','syncing'].includes(history.flex_sync?.status)?10000:60000;
-    if(csrf&&csrf===session&&manualPreviewSession!==session&&(!displayAccount||account?.authenticated)&&(!initialAccountSession||account?.authenticated)&&!historyRunning&&(manualHistoryPending||Date.now()-lastHistoryRead>interval)){
+    if(csrf&&csrf===session&&manualPreviewSession!==session&&!recentTradeLoading&&(!displayAccount||account?.authenticated)&&(!initialAccountSession||account?.authenticated)&&!historyRunning&&(manualHistoryPending||Date.now()-lastHistoryRead>interval)){
       manualHistoryPending=false;historyRunning=true;renderRanking();
       // History network requests must not delay the one-second quote loop.
       void (async()=>{
@@ -738,7 +738,7 @@ async function refresh(withHistory=true,defaultPermissionSession=null){
     }
   }finally{
     refreshRunning=false;$('workspace').dataset.loading='false';
-    if(!recoveryStopped&&!pageLeaving&&csrf&&!document.hidden&&!$('gateway-dialog').open&&!strategyReconciliation&&!manualPermissionBusy&&manualPreviewSession!==csrf)poll=setTimeout(()=>refresh(false),account?Math.max(0,1000-(performance.now()-started)):3000);
+    if(!recoveryStopped&&!pageLeaving&&csrf&&!document.hidden&&!$('gateway-dialog').open&&!strategyReconciliation&&!manualPermissionBusy&&manualPreviewSession!==csrf&&!recentTradeLoading)poll=setTimeout(()=>refresh(false),account?Math.max(0,1000-(performance.now()-started)):3000);
   }
 }
 async function action(fn){
@@ -2157,6 +2157,7 @@ $('trade-history-more').addEventListener('click',()=>{const button=$('trade-hist
 async function refreshRecentTrades(){
   if(!csrf||!account||recentTradeLoading)return;
   recentTradeLoading=true;recentTradeError='';
+  clearTimeout(poll);$('auto-refresh-status').hidden=true;
   const epoch=++recentTradeEpoch,session=csrf,mode=account.paper;
   renderTradeHistory(history,true);
   try{
@@ -2169,6 +2170,7 @@ async function refreshRecentTrades(){
   }finally{
     if(epoch===recentTradeEpoch&&session===csrf){
       recentTradeLoading=false;renderTradeHistory(history,Boolean(displayAccount));
+      if(!document.hidden&&!pageLeaving&&navigator.onLine)void refresh(false);
     }
   }
 }

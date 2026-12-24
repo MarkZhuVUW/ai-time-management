@@ -73,3 +73,21 @@ test('unchanged trade history preserves native currency options and row nodes',(
   assert.notEqual(get('results').children[0],row);
   assert.match(get('results').children[0].textContent,/No confirmed executions/);
 });
+
+test('recent execution download does not enqueue a competing dashboard poll',()=>{
+  const source=readFileSync(new URL('../site/app.js',import.meta.url),'utf8');
+  const start=source.indexOf('async function refresh(withHistory'),end=source.indexOf('async function action(fn)',start);
+  const calls=[],el={open:false,dataset:{}};
+  const context={pageLeaving:false,csrf:'TEST',$:()=>el,strategyReconciliation:false,
+    manualPermissionBusy:false,manualPreviewSession:null,recentTradeLoading:true,
+    manualHistoryPending:false,refreshRunning:false,clearTimeout(){},poll:null,
+    brokerGeneration:1,strategyReconciliationEpoch:1,viewGeneration:1,
+    account:{authenticated:true,paper:true},displayAccount:{authenticated:true},
+    performance:{now:()=>0},dashboardSeq:0,api(url){calls.push(url);return new Promise(()=>{});},
+    document:{hidden:false},navigator:{onLine:true}};
+  runInNewContext(source.slice(start,end)+'\nrefresh(false);',context);
+  assert.deepEqual(calls,[],'slow execution read shares the broker lane');
+  context.recentTradeLoading=false;
+  runInNewContext('refresh(false);',context);
+  assert.deepEqual(calls,['/api/dashboard'],'normal account refresh must resume');
+});
