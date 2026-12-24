@@ -42,7 +42,7 @@ async function rememberChartNodes(page, container) {
 }
 async function checkHeatmapContrast(page) {
  const themes=new Set();
- for(let cycle=0;cycle<4;cycle++){
+ for(let cycle=0;cycle<2;cycle++){
   await page.locator("#themeToggle").click();
   const theme=await page.locator("html").getAttribute("data-theme");
   themes.add(theme);
@@ -64,7 +64,7 @@ async function checkHeatmapContrast(page) {
   });
   assert.ok(Number.isFinite(minimum)&&minimum>=4.5,`${theme} heatmap text contrast is ${minimum}:1`);
  }
- assert.deepEqual([...themes].sort(),["dark","light","wuxia"]);
+ assert.deepEqual([...themes].sort(),["dark","wuxia"]);
 }
 async function checkLineColors(locator){
  const report=await locator.evaluate(svg=>{
@@ -158,10 +158,10 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
     const fits=[...legend.querySelectorAll("span,b")].every(el=>bounds(el).right<=bounds(card).right+1&&el.scrollWidth<=el.clientWidth+1);
     return {background:style.backgroundColor,radius:style.borderTopLeftRadius,fonts:style.fontFamily,fits};
   });
-  for(let i=0;i<4;i++){
-    const theme=await page.locator("html").getAttribute("data-theme"),dark=theme!=="light";
+  for(let i=0;i<2;i++){
+    const theme=await page.locator("html").getAttribute("data-theme");
     const style=await annualStyle();
-    assert.equal(style.background,theme==="wuxia"?"rgb(21, 28, 39)":dark?"rgb(20, 32, 25)":"rgb(255, 255, 255)");
+    assert.equal(style.background,theme==="wuxia"?"rgb(21, 28, 39)":"rgb(20, 32, 25)");
     assert.equal(style.radius,theme==="wuxia"?"3px":"16px");assert.doesNotMatch(style.fonts,/monospace/);
     assert.ok(style.fits,"Allocation labels and financial values must fit the card");
     assert.equal(await page.locator(".masthead-top").evaluate(row=>{
@@ -393,7 +393,7 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
 
   // Use the theme control, including the switch back to the original preference.
   const themes=new Set();
-  for(let cycle=0;cycle<4;cycle++){
+  for(let cycle=0;cycle<2;cycle++){
    await page.locator("#themeToggle").click();
    themes.add(await page.locator("html").getAttribute("data-theme"));
    assert.equal(await focusedCash.evaluate(svg=>{
@@ -401,7 +401,7 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
      return nodes.length===data.points.length&&nodes.every((node,j)=>node.getAttribute("fill")===data.colors[j][0])&&ribbons.length>0&&ribbons.every(path=>path.getAttribute("fill")===data.colors[Number(path.dataset.flowIndex)][0]);
    }),true,"cash flow nodes and ribbons retain consistent category colours");
   }
-  assert.deepEqual([...themes].sort(),["dark","light","wuxia"]);
+  assert.deepEqual([...themes].sort(),["dark","wuxia"]);
 
   await cashSlider.press("Home");
   assert.match(await page.locator("#cashVisuals").innerText(),/第 0 年/);assert.ok((await cashPoints(page)).every(p=>p[2].every(([,v])=>v===0)));
@@ -726,11 +726,20 @@ test("staged UI: refresh, cross-tab state, full JSON export/import, personal def
   await selectView(page,"cash");await slideTo(page.locator("#cashYear"),7);
   await selectView(page,"annual");await page.locator("#detailRoute").selectOption("3");await selectView(page,"compare");
   await page.locator("#themeToggle").click();
-  await waitSaved(page,"theme","light");
+  await waitSaved(page,"theme","wuxia");
+  await page.emulateMedia({colorScheme:"light"});
+  assert.equal(await page.locator("html").getAttribute("data-theme"),"wuxia");
+  await page.locator("#themeToggle").click();
+  await waitSaved(page,"theme","dark");
+  assert.match(await page.locator("#themeToggle").innerText(),/辐射/);
+  await page.emulateMedia({colorScheme:"dark"});
+  assert.equal(await page.locator("html").getAttribute("data-theme"),"dark");
+  await page.locator("#themeToggle").click();
+  await waitSaved(page,"theme","wuxia");
   await page.locator("#makeBaseline").click();
   const mainView={currency:"USD",snapshotYear:10,cashYear:7,detailRoute:3,real:true};
   await page.reload();await assertMain(page,mainView);
-  assert.equal(await page.locator("html").getAttribute("data-theme"),"light");
+  assert.equal(await page.locator("html").getAttribute("data-theme"),"wuxia");
   assert.ok(Math.abs(Number(await page.locator('[data-key="base"]').inputValue())-123456)<1e-6);
   assert.ok(Math.abs(Number(await page.locator('[data-key="bonus"]').inputValue())-4321)<1e-6);
   const overview=await context.newPage();overview.on("pageerror",e=>errors.push(e.message));
@@ -820,8 +829,8 @@ test("staged UI: refresh, cross-tab state, full JSON export/import, personal def
   assert.equal(backup.kind,"wealth-calculator-backup");assert.equal(backup.version,2);
   assert.equal(backup.parameters.fiYears,7);assert.equal(backup.parameters.fiLife,1500);
   assert.equal(backup.views.overviewYear,10);assert.equal(backup.views.snapshotYear,10);assert.equal(backup.views.currency,"RMB");assert.equal(backup.views.fiCurrency,"RMB");assert.equal(backup.views.fiReal,true);
-  assert.equal(backup.baselineViews.currency,"USD");assert.equal(backup.baselineViews.theme,"light");
-  assert.equal(backup.views.theme,"light");assert.deepEqual(await saved(page),backup);
+  assert.equal(backup.baselineViews.currency,"USD");assert.equal(backup.baselineViews.theme,"wuxia");
+  assert.equal(backup.views.theme,"wuxia");assert.deepEqual(await saved(page),backup);
 
   const fresh=await browser.newContext({...mobile});
   await fresh.addInitScript(()=>{const original=window.fetch;window.fetch=(url,...args)=>String(url).startsWith("https://api.frankfurter.dev/")?Promise.reject(new Error("deterministic FX offline fixture")):original(url,...args);});
@@ -833,7 +842,14 @@ test("staged UI: refresh, cross-tab state, full JSON export/import, personal def
   await assertMain(imported,finalView);
   assert.ok(Math.abs(Number(await imported.locator('[data-key="base"]').inputValue())-123456)<1e-6);
   assert.deepEqual(await saved(imported),backup);
-  assert.equal(await imported.locator("html").getAttribute("data-theme"),"light");
+  assert.equal(await imported.locator("html").getAttribute("data-theme"),"wuxia");
+  await upload(imported,{...backup,views:{...backup.views,theme:"light"},baselineViews:{...backup.baselineViews,theme:"system"}});
+  await waitSaved(imported,"theme","dark");
+  assert.equal((await saved(imported)).baselineViews.theme,"dark");
+  assert.deepEqual((await saved(imported)).parameters,backup.parameters);
+  assert.equal(await imported.locator("html").getAttribute("data-theme"),"dark");
+  await upload(imported,backup);
+  await waitSaved(imported,"theme","wuxia");
   const copyOverview=await fresh.newPage();await copyOverview.goto(base+"overview.html");assert.equal(await copyOverview.locator('nav a[href="./overview.html"]').count(),0);await copyOverview.locator("#snapshotYear:enabled").waitFor();assert.equal(await copyOverview.locator("#snapshotYear").inputValue(),"10");
   const copyFi=await fresh.newPage();await copyFi.goto(base+"retirement.html");await copyFi.locator("#fiFields [data-key=fiRoute]").waitFor();assert.equal(await copyFi.locator("#fiCurrency").inputValue(),"RMB");assert.equal(await copyFi.locator("#fiReal").isChecked(),true);assert.equal(await copyFi.locator('[data-key="fiYears"]').inputValue(),"7");
   await upload(imported,{...backup,views:{...backup.views,real:"invalid"}});
@@ -1066,7 +1082,7 @@ test("offline: first online visit caches every tab, offline reload and fresh nav
   const before=await page.locator("#kpis").textContent();
   // A visual-only theme must not mutate inputs, rendered values or require network.
   const paramsBefore=(await saved(page)).parameters;
-  for(let i=0;i<4&&(await page.locator("html").getAttribute("data-theme"))!=="wuxia";i++)await page.locator("#themeToggle").click();
+  for(let i=0;i<2&&(await page.locator("html").getAttribute("data-theme"))!=="wuxia";i++)await page.locator("#themeToggle").click();
   await waitSaved(page,"theme","wuxia");
   assert.deepEqual((await saved(page)).parameters,paramsBefore);
   assert.equal(await page.locator("#kpis").textContent(),before);

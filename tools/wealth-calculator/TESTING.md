@@ -32,7 +32,7 @@ Prefer many inexpensive focused assertions; only cross-component risks need inte
 |---|---|---|---|
 | A/B/C/D projections, housing, tax, pension | formulas and invariants | monthly ledger/annual balance, A/B bridge | change inputs and route comparison |
 | Tax comparison | monthly tax aggregation and zero-year boundary | all routes reconcile investment tax | always-visible charts, no cumulative tax table, and touch scrubbing |
-| Chart colours | stable category identity; signed heatmap ranks and ties | distinct cash, assets, routes and tax categories, 3:1 graphics contrast in light, dark and Wuxia themes | theme controls, ring selection, route keys and line patterns, tax and cash swatches, 4.5:1 heatmap text contrast on every row in all themes |
+| Chart colours | stable category identity; signed heatmap ranks and ties | distinct cash, assets, routes and tax categories, 3:1 graphics contrast in both Fallout and Wuxia themes (legacy palette contrast retained) | theme controls, ring selection, route keys and line patterns, tax and cash swatches, 4.5:1 heatmap text contrast on every row in all themes |
 | Global FX, real display, native currency | conversions/rounding | engine-to-view and CSV | switch currencies, cross-page sync, reload |
 | Cash flow & annual charts | existing finance calculations | signed annual income/expense allocation reconciles monthly cash ledgers using independent fictional cases; zero year, tax, mortgage, asset-transfer, FX/CPI boundaries | non-menu model-cash diagnostic: two charts only, route/currency/year/CPI, invalid inputs, chart scrubbing, persistence, offline navigation |
 | Sensitivity | bounded levels, immutable patches, ties, cache, matrix orientation | real-engine baseline and stressed matrix, converted display | navigate dedicated tab, inspect, change currency/year, refresh/history/offline, saved-input integrity |
@@ -58,6 +58,8 @@ Wealth-only changes or manual retry → refresh official tax tables when availab
 The former overview page is retired; its old URL is a compatibility alias for asset comparison, including offline navigation. No navigation tab links to it.
 
 Chart colour encodes identity, not amount: every route and financial category uses a stable hue in charts, cards, legends and inspection readouts. Income, expense and investment flows are separated by zero-axis position and named categories. Signed waterfalls use green/red by direction, and only sensitivity matrices use a magnitude ramp. Neutral plotting surfaces and theme-specific palettes maintain at least 3:1 graphical contrast, with direct labels, thicker solid selected lines, dashed alternatives and segment borders as redundant cues.
+
+Theme regression: exactly two modes (Fallout dark and Wuxia); default Fallout, OS preference ignored, legacy light/system settings and backups migrate to Fallout without changing financial inputs.
 
 Visualization regression: L1 tests signed waterfall running totals, tornado ranges including non-monotonic points and zero/single-point chart domains. L2 renders real-engine stress charts at year zero, checks all series and finite geometry. L3 checks stress lines, winner strips, tornado and waterfall, route sparklines, additional cash/asset charts and FI visuals; currency/year changes and offline history retain inputs. No new chart dependencies.
 

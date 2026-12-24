@@ -297,10 +297,10 @@ export const fieldChoices = {
 // null year = follow the last year of the current simulation.
 export const viewDefaults=Object.freeze({
   currency:"NZD",baseCurrency:"NZD",real:false,metric:"total",snapshotYear:null,cashYear:2,detailRoute:0,
-  overviewYear:null,fiCurrency:"NZD",fiReal:false,theme:"system"
+  overviewYear:null,fiCurrency:"NZD",fiReal:false,theme:"dark"
 });
 const currencies=["NZD","AUD","RMB","USD"];
-const choices={currency:currencies,baseCurrency:currencies,fiCurrency:currencies,metric:["total","stock","super","avgDca","debt","equity","china"],theme:["system","light","dark","wuxia"]};
+const choices={currency:currencies,baseCurrency:currencies,fiCurrency:currencies,metric:["total","stock","super","avgDca","debt","equity","china"],theme:["dark","wuxia"]};
 const record=x=>x!==null&&typeof x==="object"&&!Array.isArray(x);
 export function normalizeViews(input,parameters=defaults,previous=viewDefaults,{strict=false}={}){
   if(input!==undefined&&input!==null&&!record(input)){if(strict)throw Error("Invalid display settings");input={};}
@@ -313,7 +313,9 @@ export function normalizeViews(input,parameters=defaults,previous=viewDefaults,{
       Number.isInteger(x)&&x>=0&&x<=3;
     if(valid(previous?.[key]))merged[key]=previous[key];
     if(Object.hasOwn(input??{},key)){
-      if(valid(input[key]))merged[key]=input[key];
+      // Retired display modes in old backups migrate without losing financial settings.
+      if(key==="theme"&&(input[key]==="light"||input[key]==="system"))merged[key]="dark";
+      else if(valid(input[key]))merged[key]=input[key];
       else if(strict)throw Error("Invalid display setting: "+key);
     }
   }

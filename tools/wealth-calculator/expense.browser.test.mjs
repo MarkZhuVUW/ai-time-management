@@ -102,7 +102,7 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
   assert.equal(await p.evaluate(()=>document.documentElement.dataset.theme),themeBefore);
   const beforeThemeTotals=await p.locator(".flow-kpis strong").allTextContents();
   const beforeThemeRequests=requests;
-  for(let i=0;i<4&&(await p.locator("html").getAttribute("data-theme"))!=="wuxia";i++)await p.locator("#themeToggle").click();
+  for(let i=0;i<2&&(await p.locator("html").getAttribute("data-theme"))!=="wuxia";i++)await p.locator("#themeToggle").click();
   assert.equal(await p.locator("html").getAttribute("data-theme"),"wuxia");
   assert.equal(await p.evaluate(key=>JSON.parse(localStorage.getItem(key)).views.theme,settingsKey),"wuxia");
   assert.deepEqual(await p.locator(".flow-kpis strong").allTextContents(),beforeThemeTotals);

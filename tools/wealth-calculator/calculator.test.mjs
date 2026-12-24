@@ -746,6 +746,17 @@ test("browser storage preserves display settings, migrates theme and survives co
   const wuxia={...state,views:{...state.views,theme:"wuxia"}};
   assert.equal(storeSettings(wuxia),true);assert.deepEqual(loadSettings(),wuxia);
   assert.equal(importSettings(serializeSettings(wuxia),state).views.theme,"wuxia");
+  for(const legacyTheme of ["light","system"]){
+   const backup=serializeSettings({...state,baseline:state.parameters,baselineViews:state.views});
+   backup.views.theme=legacyTheme;backup.baselineViews.theme=legacyTheme;
+   const imported=importSettings(backup,wuxia);
+   assert.equal(imported.views.theme,"dark");assert.equal(imported.baselineViews.theme,"dark");
+   assert.deepEqual(imported.parameters,state.parameters);
+   storage.set(storageKey,JSON.stringify(backup));
+   assert.equal(loadSettings().views.theme,"dark");
+  }
+  assert.equal(viewDefaults.theme,"dark");
+  assert.throws(()=>normalizeViews({theme:"invalid"},state.parameters,viewDefaults,{strict:true}));
   assert.equal(storeSettings(state),true);
 
   const saved=JSON.parse(storage.get(storageKey));saved.views={...saved.views,real:"yes",currency:"xxx",snapshotYear:999};storage.set(storageKey,JSON.stringify(saved));

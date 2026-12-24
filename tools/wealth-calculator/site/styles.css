@@ -471,7 +471,7 @@ td.best {
   @keyframes appear { from {opacity:.4} }
 }
 
-/* User-selectable theme; default follows the OS. */
+/* Shared dark foundation for both selectable themes. */
 :root[data-night] {color-scheme:dark;--canvas:#0d1420;--surface:#172232;--ink:#e2eaf5;--muted:#a9b9cc;--line:#344356;--accent:#85b9ff;--soft-blue:#21354d;--navy:#0b1523;}
 
 :root[data-night] .masthead{background:linear-gradient(135deg,#0b1523,#182c46)}

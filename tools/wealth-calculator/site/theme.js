@@ -1,18 +1,18 @@
 (()=>{
- const key="wealth-calculator:theme",settingsKey="ai-time-management:wealth-calculator:parameters",system=matchMedia("(prefers-color-scheme: dark)");
- const modes=["system","light","dark","wuxia"],labels=["◐ 跟随系统","☀ 辐射浅色","☾ 辐射深色","◆ 燕云"];
- let mode="system";
- function read(){try{const saved=JSON.parse(localStorage.getItem(settingsKey));const candidate=saved?.views?.theme??localStorage.getItem(key);mode=modes.includes(candidate)?candidate:"system"}catch{}}
+ const key="wealth-calculator:theme",settingsKey="ai-time-management:wealth-calculator:parameters";
+ const modes=["dark","wuxia"],labels=["☢ 辐射","◆ 燕云"];
+ let mode="dark";
+ function read(){mode="dark";try{const saved=JSON.parse(localStorage.getItem(settingsKey));const candidate=saved?.views?.theme??localStorage.getItem(key);mode=modes.includes(candidate)?candidate:"dark"}catch{}}
  function apply(){
-  const theme=mode==="system"?(system.matches?"dark":"light"):mode;
+  const theme=mode;
   document.documentElement.dataset.theme=theme;
-  document.documentElement.toggleAttribute("data-night",theme!=="light");
+  document.documentElement.setAttribute("data-night","");
   document.querySelector('meta[name="theme-color"]')?.setAttribute("content",theme==="wuxia"?"#161b24":"#102113");
   const button=document.getElementById("themeToggle");
   if(button){button.textContent=labels[modes.indexOf(mode)];button.title="切换主题 · "+labels[(modes.indexOf(mode)+1)%modes.length];button.setAttribute("aria-label",labels[modes.indexOf(mode)]+" · "+button.title);}
  }
  function reload(){read();apply()}
- reload();system.addEventListener("change",apply);
+ reload();
  window.addEventListener("wealth-settings-changed",reload);
  window.addEventListener("storage",e=>{if(e.key===settingsKey||e.key===key||e.key===null)reload()});
  window.addEventListener("pageshow",reload);
