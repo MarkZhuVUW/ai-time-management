@@ -576,7 +576,10 @@ function showInterrupted(){
   notifyConnection('暂时无法确认 IBKR 连接，自动检查已暂停。请刷新检查，或重新登录 IBKR。');
 }
 function dashboardUnavailable(error){
-  const recovering=transientBrokerErrors.has(error.code)||['dashboard_transport_unavailable','invalid_response'].includes(error.code)||[502,503,504].includes(error.status);
+  // A generic rejection of the read-only resident snapshot is not proof of
+  // authentication loss. Explicit identity/mode/authentication failures
+  // still take the distinct fail-closed path below.
+  const recovering=transientBrokerErrors.has(error.code)||['dashboard_transport_unavailable','invalid_response'].includes(error.code)||[502,503,504].includes(error.status)||(residentMode&&error.code==='broker_rejected');
   if(brokerOnly)$('gateway-open').textContent='重新登录 IBKR';
   if(recovering&&residentMode){
     const initial=initialAccountSession===csrf&&!account;
