@@ -276,7 +276,7 @@ def run():
                 if not recent_dashboard_requests:
                     page.wait_for_event("request",predicate=lambda req:req.url.endswith("/api/dashboard"),timeout=5000)
                 page.remove_listener("request",observe_recent_dashboard)
-                page.wait_for_function("!document.getElementById('auto-refresh-status').hidden")
+                page.locator("#auto-refresh-status:not([hidden])").wait_for(state="attached")
                 assert option.evaluate("(el)=>el.isConnected")
                 assert summary.evaluate("(el)=>el.isConnected && document.activeElement===el && el.parentElement.open")
                 executions.first.locator("summary").press("Space")
