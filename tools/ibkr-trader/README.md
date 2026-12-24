@@ -155,8 +155,8 @@ credentials once within the same request. A lost response is resolved by
 status/identity reads, not credential replay. Already recovered sessions are
 verified without forwarding credentials again. Credentials are not retained.
 The deliberately fresh runtime can reset Gateway to its default read-only
-API. A verified Live owner can use the Trade screen’s Enable Live trading
-action to restore the native checkbox once for that session. The existing
+API. An explicitly verified Live owner login or reclaim restores permission
+by default without a separate Trade-screen enable button. The existing
 trusted device, CSRF and exact account verification are required; successful
 order reads prove permission. This action does not place or replay orders.
 
@@ -203,13 +203,21 @@ until the owner opens a fresh ticket, passes WhatIf, and personally confirms.
 
 On an explicitly selected successful owner Live broker login (or a website
 reclaim after fresh owner reauthentication), the native Live manual permission
-is restored by default once after the exact pinned account has been verified.
+is restored by default after the exact pinned account has been verified.
 The separate CSRF- and trusted-device-protected POST first checks fresh IBKR
 order-read evidence, only opens native API settings when Read-Only is detected,
-and verifies order reads again. A browser refresh, background polling, an
-uncertain login, Paper, an expired grant, and logout never change permissions.
-Unverified or failed native changes are not replayed. Order preview, cash and
-leverage checks and explicit final owner confirmation remain mandatory.
+and verifies order reads again. A successful grant authorizes re-verification
+of genuinely new SDK connections for that same pinned account within the
+resident backend runtime. GETs and background polling never change settings;
+the authenticated foreground browser may request a bounded fresh read probe
+and, only on explicit read-only evidence, one native repair per recovery.
+An uncertain native action revokes this memory-only grant before any retry;
+backend restart, account change, lock/logout, Paper, ambiguous login and a
+passive refresh alone do not authorize a native change. If permission remains
+unverified, the owner can lock and unlock to reverify without another Enable
+button. New Live orders stay unavailable until order API permission is verified.
+Order preview, cash and leverage checks and final owner confirmation remain
+mandatory.
 
 ### Resident Gateway session lifetime
 

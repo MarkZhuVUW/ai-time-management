@@ -359,9 +359,15 @@ class App:
         manual_state=status() if callable(status) else "read_only"
         if manual_state not in {"enabled","read_only","unverified"}:
             manual_state="unverified"
-        return {**{k: v for k, v in source.items() if k in allowed},
+        result={**{k: v for k, v in source.items() if k in allowed},
                 "paper": self.engine.broker.paper, "read_only": True,
                 "manual_api_state":manual_state}
+        # This is a hint only. The subsequent owner-device and CSRF-checked
+        # POST revalidates the same account and generation before any repair.
+        pending=getattr(self.engine.broker,"default_live_recovery_pending",None)
+        if self.manual_factory is not None and callable(pending) and pending() is True:
+            result["default_live_recovery_pending"]=True
+        return result
 
 
 def handler(app):
@@ -730,8 +736,9 @@ def handler(app):
                             return self.output(202,target.gateway_login.recover_and_login(lease.slot.prepare,body))
                         return self.output(202, target.gateway_login.login(body))
                     if self.path == "/api/manual-order/enable":
-                        # Explicit owner action, not an automatic reconnect side effect.
-                        # Require the existing trusted-device and resident account gates.
+                        # Explicit owner Live authorization, including its bounded
+                        # same-account SDK recovery. Trusted device, resident
+                        # lease, same-origin and CSRF gates remain mandatory.
                         if (lease is None or not isinstance(app.tenant_pool,ResidentPool)
                                 or not app.owner_key or not app.owner_device(self.device_token())
                                 or target.manual_factory is None):

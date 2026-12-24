@@ -1362,6 +1362,8 @@ class TWSReader:
         self._strategy_contracts = {}
         self._orders_cache = (0.0, None)
         self.session = None
+        # Monotonic in this runtime: a new SDK socket is not permission evidence.
+        self._sdk_generation = 0
         self.handshake_started = None
         self.retry_at = 0
         self.retry_code = None
@@ -1447,6 +1449,7 @@ class TWSReader:
                 raise failure(self.retry_code or "broker_upstream_unavailable","IBKR API 连接正在自动恢复")
             try:
                 self.session = self.factory(self.port, self.clock)
+                self._sdk_generation += 1
                 self._orders_cache = (0.0, None)
                 self.handshake_started=self.clock()
                 self.retry_at=0;self.retry_code=None
@@ -2092,6 +2095,7 @@ class TWSReader:
             self._retire_sdk()
             try:
                 self.session = self.factory(self.port, self.clock)
+                self._sdk_generation += 1
                 self.handshake_started = self.clock()
                 self.session.wait(self.session.handshake, "API 握手", deadline)
                 self.session.wait(self.session.managed, "账户授权", deadline)
@@ -2128,6 +2132,13 @@ class TWSReader:
                 return False
             self._reconnect_pinned_sdk()
             return True
+
+    def manual_api_generation(self):
+        """Only return a generation for the currently verified SDK identity."""
+        with self.lock:
+            if not self.account or self.history_identity()!=self.account:
+                return None
+            return self._sdk_generation
 
     def manual_api_state(self):
         with self.lock:

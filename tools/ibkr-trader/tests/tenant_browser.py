@@ -452,7 +452,8 @@ def run_resident():
                     # existing order read. Synthetic broker; no order write.
                     lease=next(iter(app.tenant_pool.leases.values()));bound=lease.target.engine.broker
                     rb=runtime[0];rb.paper=False;rb.account="U123";rb.manual_enabled=True
-                    permission=["read_only"];enable_calls=[]
+                    permission=["read_only"];enable_calls=[];sdk_generation=[1]
+                    rb.manual_api_generation=lambda:sdk_generation[0]
                     permission_wait=threading.Event();permission_wait.set()
                     permission_entered=threading.Event()
                     rb.manual_api_state=lambda:permission[0]
@@ -461,7 +462,7 @@ def run_resident():
                         assert confirmation=="ENABLE LIVE MANUAL API" and configure("U123")
                         enable_calls.append(True);permission_entered.set()
                         if not permission_wait.wait(12):raise AssertionError("test permission gate not released")
-                        permission[0]="enabled";return True
+                        sdk_generation[0]+=1;permission[0]="enabled";return True
                     rb.configure_live_manual_api=configure_live
                     def monitor():
                         enabled=permission[0]=="enabled"
@@ -470,7 +471,8 @@ def run_resident():
                     app.manual_factory=lease.target.manual_factory=factory
                     page.reload();expect(page.locator("#nav")).to_have_text("1,111.00",timeout=20000)
                     page.locator('[data-page="trade"]').click()
-                    expect(page.locator("#trade-enable-live")).to_be_visible()
+                    expect(page.locator("#trade-enable-live")).to_have_count(0)
+                    expect(page.locator("#trade-new")).to_be_disabled()
                     assert not enable_calls
                     # A reload is read-only. An explicitly reauthenticated
                     # owner reclaim arms exactly one automatic permission restore.
@@ -485,8 +487,26 @@ def run_resident():
                     expect(page.locator("#nav")).to_have_text("1,111.00",timeout=20000)
                     page.locator('[data-page="trade"]').click()
                     expect(page.locator("#trade-orders-list")).to_contain_text("TEST",timeout=20000)
-                    expect(page.locator("#trade-enable-live")).to_be_hidden()
+                    expect(page.locator("#trade-enable-live")).to_have_count(0)
+                    expect(page.locator("#trade-new")).to_be_enabled()
                     assert enable_calls==[True] and rb.submit_calls==0
+                    # A verified, genuinely fresh local SDK for the same owner
+                    # Live identity is the only recovery eligible for the
+                    # default permission restore. No button/click or order
+                    # action is required, and no extra native calls occur.
+                    with page.expect_request(lambda req:req.method=="POST" and req.url.endswith("/api/manual-order/enable")) as recovering:
+                        sdk_generation[0]+=1;permission[0]="read_only"
+                    assert recovering.value.post_data_json=={"confirmation":"ENABLE LIVE MANUAL API","default":True}
+                    expect(page.locator("#trade-new")).to_be_enabled(timeout=20000)
+                    expect(page.locator("#connection")).to_have_text("交易 API 已核实",timeout=20000)
+                    expect(page.locator("#trade-orders-list")).to_contain_text("TEST",timeout=20000)
+                    assert enable_calls==[True,True] and rb.submit_calls==0
+                    # Re-reading the same newly verified connection does not
+                    # repeat the native operation.
+                    page.reload()
+                    expect(page.locator("#nav")).to_have_text("1,111.00",timeout=20000)
+                    expect(page.locator("#trade-new")).to_be_enabled()
+                    assert enable_calls==[True,True] and rb.submit_calls==0
                     page.locator('[data-page="overview"]').click()
                     app.manual_factory=lease.target.manual_factory=None
                     # Simulate the real out-of-band broker account change. The

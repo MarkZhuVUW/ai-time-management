@@ -49,6 +49,24 @@ class TWSReadTests(unittest.TestCase):
         self.s=session()
         return TWSReader(factory=lambda port,clock:self.s,clock=lambda:100)
 
+    def test_manual_api_generation_requires_verified_sdk_and_advances_on_real_reconnect(self):
+        sessions=[session(),session()]
+        reader=TWSReader(factory=lambda port,clock:sessions.pop(0),clock=lambda:100)
+        self.assertIsNone(reader.manual_api_generation())
+        reader.ready()
+        original=reader.session
+        first=reader.manual_api_generation()
+        self.assertIs(type(first),int)
+        original.error(-1,0,1100,"upstream disconnected")
+        self.assertIsNone(reader.manual_api_generation())
+        original.error(-1,0,1102,"upstream restored")
+        with self.assertRaises(Rejected):reader.ready()
+        self.assertIsNone(reader.manual_api_generation())
+        reader.ready()
+        self.assertGreater(reader.manual_api_generation(),first)
+        self.assertEqual(reader.manual_api_state(),"unverified")
+        self.assertIsNot(reader.session,original)
+
     def test_extended_market_schedule_and_early_routing(self):
         from datetime import datetime
         from zoneinfo import ZoneInfo

@@ -172,6 +172,130 @@ class TenantTests(unittest.TestCase):
         with self.assertRaises(Rejected):b.enable_default_live_manual_api("ENABLE LIVE MANUAL API")
         broker.configure_live_manual_api.assert_not_called()
 
+    def test_authorized_live_default_recovers_only_a_new_verified_sdk_generation(self):
+        target,broker,bridge=fixture();b=target.engine.broker
+        consent="ENABLE LIVE MANUAL API"
+        b.account=broker.account="U123";b.resident=b.submitted=b.verified_session=True
+        broker.manual_enabled=True;broker.manual_api_generation.return_value=1
+        broker.manual_api_state.return_value="enabled"
+        b.arm_default_live_permission()
+        self.assertEqual(b.enable_default_live_manual_api(consent),{"manual_api_state":"enabled"})
+        broker.configure_live_manual_api.assert_not_called()
+        # Do not undo a setting change in the very same native SDK session.
+        broker.manual_api_state.return_value="read_only"
+        self.assertFalse(b.default_live_recovery_pending())
+        with self.assertRaises(Rejected):b.enable_default_live_manual_api(consent)
+        broker.configure_live_manual_api.assert_not_called()
+        # A genuine same-account new SDK: a read-only probe can establish
+        # permission without any native action when already enabled.
+        broker.manual_api_generation.return_value=2
+        broker.manual_api_state.return_value="unverified"
+        broker.orders.side_effect=lambda **kwargs:setattr(broker.manual_api_state,"return_value","enabled")
+        self.assertTrue(b.default_live_recovery_pending())
+        broker.configure_live_manual_api.assert_not_called() # GET hint only
+        self.assertEqual(b.enable_default_live_manual_api(consent),{"manual_api_state":"enabled"})
+        broker.orders.assert_called_once_with(force=True)
+        self.assertFalse(b.default_live_recovery_pending())
+        # Explicit read-only evidence on a later genuine reconnect permits
+        # exactly one native repair; the repair itself installs a fresh SDK.
+        broker.manual_api_generation.return_value=3
+        broker.manual_api_state.return_value="read_only"
+        self.assertTrue(b.default_live_recovery_pending())
+        def repair(*args):
+            broker.manual_api_state.return_value="enabled"
+            broker.manual_api_generation.return_value=4
+            return True
+        broker.configure_live_manual_api.side_effect=repair
+        self.assertEqual(b.enable_default_live_manual_api(consent),{"manual_api_state":"enabled"})
+        self.assertEqual(b.default_live_generation,4)
+        broker.configure_live_manual_api.assert_called_once()
+        self.assertFalse(b.default_live_recovery_pending())
+        self.assertEqual(b.enable_default_live_manual_api(consent),{"manual_api_state":"enabled"})
+        broker.configure_live_manual_api.assert_called_once()
+        broker.manual_submit.assert_not_called();broker.manual_cancel.assert_not_called()
+
+    def test_live_recovery_probe_is_bounded_and_uncertain_native_action_revokes_grant(self):
+        target,broker,bridge=fixture();b=target.engine.broker
+        consent="ENABLE LIVE MANUAL API"
+        b.account=broker.account="U123";b.resident=b.submitted=b.verified_session=True
+        broker.manual_enabled=True;broker.manual_api_generation.return_value=1
+        broker.manual_api_state.return_value="enabled"
+        b.arm_default_live_permission();b.enable_default_live_manual_api(consent)
+        broker.manual_api_generation.return_value=2
+        broker.manual_api_state.return_value="unverified"
+        broker.orders.side_effect=Rejected("temporary read timeout")
+        self.assertTrue(b.default_live_recovery_pending())
+        with self.assertRaises(Rejected):b.enable_default_live_manual_api(consent)
+        self.assertFalse(b.default_live_recovery_pending())
+        with self.assertRaises(Rejected):b.enable_default_live_manual_api(consent)
+        broker.orders.assert_called_once_with(force=True)
+        broker.configure_live_manual_api.assert_not_called()
+        # A later ordinary broker read can supply actual read-only evidence.
+        broker.manual_api_state.return_value="read_only"
+        self.assertTrue(b.default_live_recovery_pending())
+        broker.configure_live_manual_api.side_effect=OSError("uncertain setting change")
+        with self.assertRaises(Rejected):b.enable_default_live_manual_api(consent)
+        self.assertIsNone(b.default_live_account)
+        for generation in (2,3,4):
+            broker.manual_api_generation.return_value=generation
+            self.assertFalse(b.default_live_recovery_pending())
+            with self.assertRaises(Rejected):b.enable_default_live_manual_api(consent)
+        broker.configure_live_manual_api.assert_called_once()
+        # Fresh explicit owner reclaim, not reload/SDK rotation, permits
+        # one more operation after verifying the same pinned account.
+        b.arm_default_live_permission()
+        def verified(*args):
+            broker.manual_api_state.return_value="enabled";return True
+        broker.configure_live_manual_api.side_effect=verified
+        self.assertEqual(b.enable_default_live_manual_api(consent),{"manual_api_state":"enabled"})
+        self.assertEqual(broker.configure_live_manual_api.call_count,2)
+        broker.manual_submit.assert_not_called();broker.manual_cancel.assert_not_called()
+
+    def test_compatibility_attended_uncertain_change_also_revokes_default_recovery(self):
+        target,broker,bridge=fixture();b=target.engine.broker
+        consent="ENABLE LIVE MANUAL API"
+        b.account=broker.account="U123";b.resident=b.submitted=b.verified_session=True
+        broker.manual_enabled=True;broker.manual_api_generation.return_value=1
+        broker.manual_api_state.return_value="enabled"
+        b.arm_default_live_permission();b.enable_default_live_manual_api(consent)
+        broker.manual_api_generation.return_value=2
+        broker.manual_api_state.return_value="read_only"
+        broker.configure_live_manual_api.side_effect=OSError("uncertain")
+        with self.assertRaises(Rejected):b.enable_attended_live_manual_api(consent)
+        self.assertIsNone(b.default_live_account)
+        broker.manual_api_generation.return_value=3
+        self.assertFalse(b.default_live_recovery_pending())
+        with self.assertRaises(Rejected):b.enable_default_live_manual_api(consent)
+        broker.configure_live_manual_api.assert_called_once()
+        broker.manual_submit.assert_not_called();broker.manual_cancel.assert_not_called()
+
+    def test_live_default_recovery_fails_closed_after_passive_restart_or_different_identity(self):
+        target,broker,bridge=fixture();b=target.engine.broker
+        consent="ENABLE LIVE MANUAL API"
+        b.account=broker.account="U123";b.resident=b.submitted=b.verified_session=True
+        broker.manual_enabled=True;broker.manual_api_generation.return_value=1
+        broker.manual_api_state.return_value="read_only"
+        # Restoring a backend lease does not restore memory-only authority.
+        self.assertFalse(b.default_live_recovery_pending())
+        with self.assertRaises(Rejected):b.enable_default_live_manual_api(consent)
+        broker.configure_live_manual_api.assert_not_called()
+        broker.manual_api_state.return_value="enabled"
+        b.arm_default_live_permission();b.enable_default_live_manual_api(consent)
+        broker.manual_api_generation.return_value=2
+        broker.manual_api_state.return_value="read_only"
+        b.lost_since=1
+        self.assertFalse(b.default_live_recovery_pending())
+        b.lost_since=None
+        broker.history_identity.return_value="U456"
+        self.assertFalse(b.default_live_recovery_pending())
+        with self.assertRaises(Rejected):b.snapshot()
+        self.assertIsNone(b.default_live_account)
+        broker.history_identity.return_value="U123"
+        self.assertFalse(b.default_live_recovery_pending())
+        with self.assertRaises(Rejected):b.enable_default_live_manual_api(consent)
+        broker.configure_live_manual_api.assert_not_called()
+        broker.manual_submit.assert_not_called();broker.manual_cancel.assert_not_called()
+
     def test_attended_live_enable_once_on_verified_current_account(self):
         target,broker,bridge=fixture();b=target.engine.broker
         consent="ENABLE LIVE MANUAL API"

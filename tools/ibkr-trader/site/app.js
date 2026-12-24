@@ -361,7 +361,7 @@ function clearAccount(message='账户未连接',checking=false){
   $('auto-refresh-status').hidden=true;$('account-mode').textContent=message;$('connection').textContent=checking?'正在加载':'未连接';$('connection').classList.remove('connected');$('connection').removeAttribute('title');
   $('holdings').replaceChildren(node('p',message,'empty'));renderDailyPnl();
   $('gateway-help').hidden=brokerOnly;
-  gatewayButtons(false,checking);
+  gatewayButtons(false,checking);updateManualPermission();
   // Do not retain a provisional estimate after its live source is cleared.
   if(history.portfolio.length)renderChart();
   if(strategyLoaded)renderStrategyStatus();
@@ -464,7 +464,7 @@ function renderAccount(data){
   $('account-mode').title=estimated?'IBKR NetLiquidation unavailable; showing a local estimate':'IBKR NetLiquidation, as reported by IBKR · '+feed;
   const tradePermission=data.manual_api_state;
   updateManualPermission();
-  $('connection').textContent=tradePermission==='enabled'?'交易 API 已核实':tradePermission==='unverified'?'已连接 · 权限待核实':manualTradingAvailable?'已连接 · 交易未启用':'只读已连接';
+  $('connection').textContent=tradePermission==='enabled'?'交易 API 已核实':data.default_live_recovery_pending===true?'已连接 · 正在恢复交易权限':tradePermission==='unverified'?'已连接 · 权限待核实':manualTradingAvailable?'已连接 · 交易权限待重新验证':'只读已连接';
   $('connection').classList.add('connected');
   $('connection').title=tradePermission==='enabled'?'Broker API permission verified; order preview and confirmation are still required.':tradePermission==='read_only'?'IBKR Gateway API is read-only. Orders are blocked.':'Broker order permission has not been verified.';
   if(!wasConnected&&strategyLoaded)renderStrategyStatus();
@@ -606,7 +606,7 @@ function loadVisibleAccountExtras(){
   if(!document.querySelector('[data-view="trade-history"]').hidden&&!recentTradeReport&&!recentTradeLoading)void refreshRecentTrades();
 }
 async function defaultLivePermission(session){
-  if(!residentMode||!manualTradingAvailable||!session||session!==csrf||pageLeaving||document.hidden||manualPermissionBusy||!account?.authenticated||account.paper!==false)return;
+  if(!residentMode||!manualTradingAvailable||!session||session!==csrf||pageLeaving||document.hidden||manualPermissionBusy||manualTradeBusy||$('trade-dialog').open||!account?.authenticated||account.paper!==false)return;
   // Gateway settings verification is serialized with all broker account reads.
   // Keep the first complete authenticated dashboard visible, but indicate that
   // its live refresh is paused and order access is not yet verified.
@@ -672,10 +672,17 @@ async function refresh(withHistory=true,defaultPermissionSession=null){
     if(account?.authenticated&&initialAccountSession===session){
       // Only the still-open explicit owner flow can carry this one-shot
       // grant through a transient first-download failure; never a passive
-      // reload, stale session, a later reconnect, or hidden-tab polling.
+      // reload, stale session or hidden-tab polling. Subsequent recovery
+      // uses the separate server-verified generation hint below.
       const restore=initialPermissionSession===session&&Date.now()-initialAccountStarted<=60000&&account.paper===false;
       clearInitialAccountLoad();
       if(restore){void defaultLivePermission(session);if(manualPermissionBusy)return;}
+    }
+    // The server remembers a successful explicit owner grant only in this
+    // resident runtime. A fresh same-account SDK generation can advertise
+    // re-verification, but the protected POST validates it again.
+    if(account?.authenticated&&account.paper===false&&account.default_live_recovery_pending===true){
+      void defaultLivePermission(session);if(manualPermissionBusy)return;
     }
     if(!hadAccount&&account?.authenticated)loadVisibleAccountExtras();
     const interval=history.benchmark_status==='loading'||['configured','syncing'].includes(history.flex_sync?.status)?10000:60000;
@@ -1529,10 +1536,7 @@ function selectPage(page){
 // Manual order interaction is user-initiated only. No timer submits orders.
 let manualPermissionBusy=false;
 function updateManualPermission(){
-  const button=$('trade-enable-live');
-  button.hidden=!(residentMode&&manualTradingAvailable&&account?.authenticated&&account.paper===false&&account.manual_api_state==='read_only');
-  button.disabled=manualPermissionBusy;
-  $('trade-new').disabled=manualPermissionBusy;
+  $('trade-new').disabled=manualPermissionBusy||!account?.authenticated||(residentMode&&account.paper===false&&account.manual_api_state!=='enabled');
   $('trade-refresh').disabled=manualPermissionBusy;
 }
 let manualPreview=null,manualTradeBusy=false,manualEpoch=0,manualListEpoch=0,manualOrdersLoading=false,manualSelectedOrder=null,manualEditOrder=null;
@@ -1540,7 +1544,6 @@ function invalidateManualPreview(){
   manualEpoch++;manualPreview=null;$('trade-submit').disabled=true;$('trade-preview-panel').hidden=true;
 }
 function clearManualTrade(){
-  $('trade-enable-live').hidden=true;
   manualListEpoch++;manualSelectedOrder=manualEditOrder=null;closeManualTicket();$('trade-message').textContent='';$('trade-order-notice').textContent='';$('trade-detail-values').replaceChildren();$('trade-order-detail').hidden=true;$('trade-form').hidden=false;$('trade-dialog-mode').textContent='';
   $('trade-orders-list').textContent='No orders loaded';$('trade-monitor').textContent='Order status not verified';
   $('trade-form').reset();updateTradeInputs();
@@ -1550,7 +1553,8 @@ function closeManualTicket(){
   if($('trade-dialog').open)$('trade-dialog').close();
 }
 function openManualTicket(row=null){
-  if(manualTradeBusy||manualPermissionBusy||!manualTradingAvailable||!csrf)return;
+  if(manualTradeBusy||manualPermissionBusy||!manualTradingAvailable||!csrf||!account?.authenticated)return;
+  if(!row&&residentMode&&account.paper===false&&account.manual_api_state!=='enabled')return;
   invalidateManualPreview();
   manualSelectedOrder=row;manualEditOrder=null;
   for(const id of ['trade-symbol','trade-side','trade-type','trade-session','trade-tif'])$(id).disabled=false;
@@ -1741,7 +1745,7 @@ async function loadManualOrders(){
     const stamp=monitor?.checked_at?new Date(Number(monitor.checked_at)*1000).toLocaleTimeString():'';
     $('trade-monitor').textContent=[status,stamp,...(monitor?.alerts||[]).map(a=>(labels[a.code]||'Check IBKR order status')+' ('+a.count+')')].filter(Boolean).join(' · ');
     const visible=visibleManualOrders(data.orders);
-    if(!visible.length){list.textContent=monitor?.state==='unavailable'?(account?.paper===false&&account.manual_api_state==='read_only'?'Gateway API is read-only. Enable Live trading to recover order access.':'No verified order data'):'No recent non-cancelled orders';return;}
+    if(!visible.length){list.textContent=monitor?.state==='unavailable'?(account?.paper===false&&account.manual_api_state==='read_only'?(account?.default_live_recovery_pending===true?'Restoring the verified Live API permission…':'Live order access is not verified. Lock RadTrader and unlock to verify your account again.'):'No verified order data'):'No recent non-cancelled orders';return;}
     for(const row of visible){
       const el=node('div','','manual-order-row');
       const display=manualOrderDisplay(row);
@@ -1796,20 +1800,6 @@ $('trade-submit').addEventListener('click',event=>{
     }catch(error){if(requestSession===csrf&&requestEpoch===manualListEpoch){$('trade-message').textContent=error.message;$('trade-order-notice').textContent=error.message;}}
     finally{manualTradeBusy=false;}
   });
-});
-$('trade-enable-live').addEventListener('click',async event=>{
-  if(!event.isTrusted||manualPermissionBusy||manualTradeBusy||!residentMode||!csrf||account?.paper!==false||account.manual_api_state!=='read_only')return;
-  if(!confirm('Enable manual trading on the verified LIVE account? This only restores API permission. No order will be placed. All orders still require preview and your confirmation.'))return;
-  const session=csrf,epoch=manualListEpoch;manualPermissionBusy=true;updateManualPermission();
-  invalidateManualPreview();$('trade-order-notice').textContent='Verifying Live API permission…';
-  try{
-    const result=await api('/api/manual-order/enable',{confirmation:'ENABLE LIVE MANUAL API'},90000);
-    if(session!==csrf||epoch!==manualListEpoch)return;
-    if(result.manual_api_state==='enabled'){
-      account.manual_api_state='enabled';$('trade-order-notice').textContent='Live API verified. No order placed.';
-    }
-  }catch(error){if(session===csrf&&epoch===manualListEpoch)$('trade-order-notice').textContent=error.message;}
-  finally{manualPermissionBusy=false;updateManualPermission();if(session===csrf&&epoch===manualListEpoch){void refresh();void loadManualOrders();}}
 });
 $('trade-refresh').addEventListener('click',()=>void loadManualOrders());
 setInterval(()=>{if(manualTradingAvailable&&csrf&&account&&!document.hidden&&!manualTradeBusy&&!document.querySelector('[data-view="trade"]').hidden)void loadManualOrders();},15000);
