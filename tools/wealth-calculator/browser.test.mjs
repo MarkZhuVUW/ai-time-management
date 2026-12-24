@@ -42,7 +42,7 @@ async function rememberChartNodes(page, container) {
 }
 async function checkHeatmapContrast(page) {
  const themes=new Set();
- for(let cycle=0;cycle<3;cycle++){
+ for(let cycle=0;cycle<4;cycle++){
   await page.locator("#themeToggle").click();
   const theme=await page.locator("html").getAttribute("data-theme");
   themes.add(theme);
@@ -64,7 +64,7 @@ async function checkHeatmapContrast(page) {
   });
   assert.ok(Number.isFinite(minimum)&&minimum>=4.5,`${theme} heatmap text contrast is ${minimum}:1`);
  }
- assert.deepEqual([...themes].sort(),["dark","light"]);
+ assert.deepEqual([...themes].sort(),["dark","light","wuxia"]);
 }
 async function checkLineColors(locator){
  const report=await locator.evaluate(svg=>{
@@ -127,6 +127,17 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
   const page=await context.newPage(),errors=[];page.on("pageerror",e=>errors.push(e.message));
   const base="http://127.0.0.1:"+server.address().port+"/";
   await page.goto(base);await ready(page);
+  const edge=page.locator(".ios-status-edge");
+  assert.equal(await edge.count(),1);assert.equal(await edge.getAttribute("aria-hidden"),"true");
+  assert.equal(await edge.isVisible(),false);
+  const restoring=await page.evaluate(()=>{
+   function search(rules){for(const r of rules){if(r.selectorText===".ios-status-edge"&&r.style.position==="fixed")return r.cssText;if(r.cssRules){const found=search(r.cssRules);if(found)return found;}}}
+   const sheet=[...document.styleSheets].find(x=>x.href?.endsWith("/styles.css"));
+   const rule=search(sheet.cssRules);if(!rule)throw Error("Missing installed WebKit status edge");
+   return sheet.insertRule(rule,sheet.cssRules.length);
+  });
+  assert.equal(await edge.evaluate(el=>{const r=el.getBoundingClientRect(),s=getComputedStyle(el);return r.top===0&&r.left===0&&Math.abs(r.width-innerWidth)<2&&r.height===12&&el.childNodes.length===0&&s.pointerEvents==="none"&&s.backgroundClip==="text"&&document.elementFromPoint(innerWidth/2,4)!==el}),true);
+  await page.evaluate(index=>[...document.styleSheets].find(x=>x.href?.endsWith("/styles.css")).deleteRule(index),restoring);
    assert.equal(await page.locator('[aria-label="税务负担对比"]').count(),0);
    assert.equal(await page.locator("nav [data-view]").first().getAttribute("data-view"),"annual");
    assert.deepEqual(await page.locator("nav.page-tabs a").allTextContents(),["年度资产构成","现金流","财务自由","参数修改"]);
@@ -147,12 +158,24 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
     const fits=[...legend.querySelectorAll("span,b")].every(el=>bounds(el).right<=bounds(card).right+1&&el.scrollWidth<=el.clientWidth+1);
     return {background:style.backgroundColor,radius:style.borderTopLeftRadius,fonts:style.fontFamily,fits};
   });
-  for(let i=0;i<2;i++){
-    const dark=await page.locator("html").getAttribute("data-theme")==="dark";
+  for(let i=0;i<4;i++){
+    const theme=await page.locator("html").getAttribute("data-theme"),dark=theme!=="light";
     const style=await annualStyle();
-    assert.equal(style.background,dark?"rgb(20, 32, 25)":"rgb(255, 255, 255)");
-    assert.equal(style.radius,"16px");assert.doesNotMatch(style.fonts,/monospace/);
+    assert.equal(style.background,theme==="wuxia"?"rgb(21, 28, 39)":dark?"rgb(20, 32, 25)":"rgb(255, 255, 255)");
+    assert.equal(style.radius,theme==="wuxia"?"3px":"16px");assert.doesNotMatch(style.fonts,/monospace/);
     assert.ok(style.fits,"Allocation labels and financial values must fit the card");
+    assert.equal(await page.locator(".masthead-top").evaluate(row=>{
+     const brand=row.querySelector(".terminal-brand"),button=row.querySelector("#themeToggle"),a=brand.getBoundingClientRect(),b=button.getBoundingClientRect();
+     return b.height>=44&&a.right<=b.left+1&&b.right<=innerWidth&&getComputedStyle(button).position!=="absolute";
+    }),true,"Brand and theme control must not overlap in the status-area header");
+    const wuxia=await page.locator("html").getAttribute("data-theme")==="wuxia";
+    assert.equal(await page.locator(".wuxia-brand").isVisible(),wuxia);
+    assert.equal(await page.locator(".fallout-brand").isVisible(),!wuxia);
+    if(wuxia){
+     assert.equal(await page.locator("meta[name=theme-color]").getAttribute("content"),"#161b24");
+     assert.equal(await page.locator(".masthead").evaluate(el=>getComputedStyle(el,"::after").animationName),"none");
+    }
+
     await page.locator("#themeToggle").click();
   }
   const taxChart=page.locator('[aria-label="税务负担对比"]');
@@ -370,7 +393,7 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
 
   // Use the theme control, including the switch back to the original preference.
   const themes=new Set();
-  for(let cycle=0;cycle<3;cycle++){
+  for(let cycle=0;cycle<4;cycle++){
    await page.locator("#themeToggle").click();
    themes.add(await page.locator("html").getAttribute("data-theme"));
    assert.equal(await focusedCash.evaluate(svg=>{
@@ -378,7 +401,7 @@ test("automatic assumptions and visible cash flow/details survive editing, legac
      return nodes.length===data.points.length&&nodes.every((node,j)=>node.getAttribute("fill")===data.colors[j][0])&&ribbons.length>0&&ribbons.every(path=>path.getAttribute("fill")===data.colors[Number(path.dataset.flowIndex)][0]);
    }),true,"cash flow nodes and ribbons retain consistent category colours");
   }
-  assert.deepEqual([...themes].sort(),["dark","light"]);
+  assert.deepEqual([...themes].sort(),["dark","light","wuxia"]);
 
   await cashSlider.press("Home");
   assert.match(await page.locator("#cashVisuals").innerText(),/第 0 年/);assert.ok((await cashPoints(page)).every(p=>p[2].every(([,v])=>v===0)));
@@ -1041,6 +1064,12 @@ test("offline: first online visit caches every tab, offline reload and fresh nav
   await selectDisplayCurrency(page,"USD");
   assert.equal(await stock.inputValue(),oldStock);
   const before=await page.locator("#kpis").textContent();
+  // A visual-only theme must not mutate inputs, rendered values or require network.
+  const paramsBefore=(await saved(page)).parameters;
+  for(let i=0;i<4&&(await page.locator("html").getAttribute("data-theme"))!=="wuxia";i++)await page.locator("#themeToggle").click();
+  await waitSaved(page,"theme","wuxia");
+  assert.deepEqual((await saved(page)).parameters,paramsBefore);
+  assert.equal(await page.locator("#kpis").textContent(),before);
   // Playwright #42775: WebKit's offline emulation rejects even literal SW navigation responses.
   // Disconnect the actual origin for both engines; Chromium additionally disables its network.
   // No interception or mocked success responses: any network-dependent resource must fail.
@@ -1059,6 +1088,7 @@ test("offline: first online visit caches every tab, offline reload and fresh nav
   assert.match(await page.locator("#offlineStatus").innerText(),/离线模式/);
   assert.equal(await page.locator("#currency").inputValue(),"USD");
   assert.equal(await page.locator("#kpis").textContent(),before);
+  assert.equal(await page.locator("html").getAttribute("data-theme"),"wuxia");
   await page.locator('#fxStatus[data-fx-state="cached"]').waitFor({state:"attached"});
   assert.match(await page.locator("#fxStatus").innerText(),/2026-12-01/);
   assert.equal(await page.locator("#baseCurrency").inputValue(),"AUD");
@@ -1084,7 +1114,7 @@ test("offline: first online visit caches every tab, offline reload and fresh nav
    assert.equal(await boot.isVisible(),false);
   }
   await selectView(page,"annual");assert.equal(await page.locator("#assetVisuals svg").count(),4);
-  await nav("retirement.html","#fiCards article");
+  await nav("retirement.html","#fiCards article");assert.equal(await page.locator("html").getAttribute("data-theme"),"wuxia");
   assert.equal(await page.locator("#baseCurrency").isVisible(),false);
   assert.equal(await page.locator("#fxBaseLabel").innerText(),"1 AUD 等于");
   assert.equal((await saved(page)).views.baseCurrency,"AUD");

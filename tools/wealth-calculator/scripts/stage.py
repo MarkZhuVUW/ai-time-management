@@ -83,10 +83,10 @@ shutil.copyfile(target / 'index.html', target / 'overview.html')
 (target / 'release.json').write_text(json.dumps({'version': version, 'worker': f'sw-{version}.js'}), encoding='utf-8', newline='\n')
 files = [f'assets/{version}/{name}' for name in PAGES + ASSETS]
 types = {'.html': 'text/html; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8'}
-# Put the two pages last so their shared updater remains in the gzip window.
-packing_order = ['theme.js','index.html','retirement.html','fx.mjs','parameters.mjs','app.mjs',
+# Group the stylesheet, theme and HTML templates together to reuse selectors and markup in the gzip window.
+packing_order = ['styles.css','theme.js','index.html','retirement.html','fx.mjs','parameters.mjs','app.mjs',
                  'sensitivity.mjs','retirement.mjs','chart-interaction.mjs','chart-colors.mjs','d3-charts.mjs','view.mjs','investment.mjs','model.mjs',
-                 'tax.mjs','tax-data.mjs','styles.css']
+                 'tax.mjs','tax-data.mjs']
 bundle = {name: {'body': (target / name).read_text(encoding='utf-8'), 'type': types[Path(name).suffix]}
           for name in sorted(files, key=lambda path: packing_order.index(Path(path).name))}
 alphabet = ''.join(chr(i) for i in range(33, 127) if i not in (34, 92, 96))
@@ -143,7 +143,7 @@ if len(worker.encode()) >= 90000:
         from zopfli.gzip import compress
     except ImportError:
         raise SystemExit('Install the build-only dependency: python3 -m pip install zopfli==0.4.3') from None
-    worker = render_worker(compress(payload))
+    worker = render_worker(compress(payload,numiterations=30))
 if len(worker.encode()) >= 90000:
     raise SystemExit(f'Compressed offline worker exceeds its 90,000-byte limit ({len(worker.encode())} bytes)')
 print(f'Offline worker: {len(worker.encode())} bytes; raw bundle: {sum(len(v["body"].encode()) for v in bundle.values())} bytes')

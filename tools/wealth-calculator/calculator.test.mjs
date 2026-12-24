@@ -743,6 +743,11 @@ test("browser storage preserves display settings, migrates theme and survives co
   const initial=loadSettings();assert.equal(initial.parameters.stock,0);assert.equal(initial.views.theme,"dark");
   const state={...initial,views:{...initial.views,real:true,snapshotYear:10,overviewYear:10,fiReal:true,currency:"USD",fiCurrency:"USD"}};
   assert.equal(storeSettings(state),true);assert.deepEqual(loadSettings(),state);
+  const wuxia={...state,views:{...state.views,theme:"wuxia"}};
+  assert.equal(storeSettings(wuxia),true);assert.deepEqual(loadSettings(),wuxia);
+  assert.equal(importSettings(serializeSettings(wuxia),state).views.theme,"wuxia");
+  assert.equal(storeSettings(state),true);
+
   const saved=JSON.parse(storage.get(storageKey));saved.views={...saved.views,real:"yes",currency:"xxx",snapshotYear:999};storage.set(storageKey,JSON.stringify(saved));
   const recovered=loadSettings();assert.equal(recovered.parameters.stock,0);assert.equal(recovered.views.real,false);assert.equal(recovered.views.currency,"NZD");assert.equal(recovered.views.snapshotYear,null);assert.equal(recovered.views.fiReal,false);
  }finally{if(previous)Object.defineProperty(globalThis,"localStorage",previous);else delete globalThis.localStorage;}

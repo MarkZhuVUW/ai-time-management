@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#12253b">
+<meta name="theme-color" content="#102113">
 <meta name="description" content="模拟财务自由资产变化（含工作期）与退休现金流。">
 <meta name="release" content="dev">
 <title>财务自由 · 澳新复利计算器</title>
@@ -12,8 +12,8 @@
 <script src="./theme.js"></script>
 </head>
 <body>
-<button class="theme-toggle" id="themeToggle" type="button" aria-label="切换显示主题">主题</button>
-<header class="masthead"><div class="shell intro"><p class="eyebrow">财务规划 / NZ · AU</p><h1>财务自由模拟</h1><p>按所选路线累计资产，辞职后工资归零，继续模拟退休现金流。</p><nav class="page-tabs" aria-label="页面导航"><a class="button secondary" href="./index.html">年度资产构成</a><a class="button secondary" href="#cash" data-expense-tab>现金流</a><a class="button secondary" href="#fi" data-fi-tab aria-current="page">财务自由</a><a class="button secondary" href="./index.html#compare">参数修改</a></nav><p class="release"><span id="offlineStatus" role="status">正在检查离线缓存…</span> <button type="button" id="pipReplay" class="pip-replay" aria-label="重播 Pip-Boy 启动动画">☢ 重播动画</button></p></div></header>
+<div class="ios-status-edge" aria-hidden="true"></div>
+<header class="masthead"><div class="shell intro"><div class="masthead-top"><span class="terminal-brand"><span class="fallout-brand">● VAULT-TEC / PIP-BOY</span><span class="wuxia-brand">江湖账册 · 山河长卷</span></span><button class="theme-toggle" id="themeToggle" type="button" aria-label="切换显示主题">主题</button></div><p class="eyebrow">财务规划 / NZ · AU</p><h1>财务自由模拟</h1><p>按所选路线累计资产，辞职后工资归零，继续模拟退休现金流。</p><nav class="page-tabs" aria-label="页面导航"><a class="button secondary" href="./index.html">年度资产构成</a><a class="button secondary" href="#cash" data-expense-tab>现金流</a><a class="button secondary" href="#fi" data-fi-tab aria-current="page">财务自由</a><a class="button secondary" href="./index.html#compare">参数修改</a></nav><p class="release"><span id="offlineStatus" role="status">正在检查离线缓存…</span> <button type="button" id="pipReplay" class="pip-replay" aria-label="重播 Pip-Boy 启动动画">☢ 重播动画</button></p></div></header>
 <main class="shell dashboard">
 <section class="panel fx-panel" aria-labelledby="fxHeading">
   <div class="section-heading"><h2 id="fxHeading">最新汇率</h2><p id="fxStatus" class="muted fx-status" role="status">正在读取汇率…</p></div>

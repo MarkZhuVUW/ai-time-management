@@ -30,17 +30,12 @@ if(!embedded)$("expenseCurrency").addEventListener("change",e=>{
 window.addEventListener("storage",e=>{if(e.key===storageKey||e.key===null)reloadDisplay();});
 window.addEventListener("wealth-settings-changed",reloadDisplay);
 window.addEventListener("pageshow",reloadDisplay);
-// An embedded tab uses the existing host theme and controls.
-if(!embedded){
-let themeMode=loadSettings().views.theme;const systemTheme=matchMedia("(prefers-color-scheme: dark)");
-function renderTheme(){
- document.documentElement.dataset.theme=themeMode==="system"?(systemTheme.matches?"dark":"light"):themeMode;
- $("themeToggle").textContent={system:"◐ 跟随系统",light:"☀ 浅色",dark:"☾ 深色"}[themeMode];
-}
-$("themeToggle").addEventListener("click",()=>{themeMode={system:"light",light:"dark",dark:"system"}[themeMode];renderTheme();});
-systemTheme.addEventListener("change",renderTheme);
-renderTheme();
-}
+// A standalone legacy URL uses the same theme control and storage as the hosts.
+if(!embedded)window.addEventListener("wealth-theme-change",e=>{
+ const settings=loadSettings();
+ settings.views=normalizeViews({theme:e.detail},settings.parameters,settings.views);
+ storeSettings(settings);
+});
 $("expenseAll").addEventListener("click",()=>{month=null;render();$("expenseAll").focus();});
 $("expenseYear").addEventListener("change",()=>{month=null;load();});
 $("expenseRefresh").addEventListener("click",()=>load(true));

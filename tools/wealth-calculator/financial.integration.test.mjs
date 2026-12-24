@@ -321,7 +321,7 @@ test("monthly cash allocation separates deposits, withdrawals and unfunded bills
 
 });
 
-test("categorical chart palette separates all cash, asset, route and tax categories with 3:1 contrast in both themes",async()=>{
+test("categorical chart palette separates all cash, asset, route and tax categories with 3:1 contrast in all themes",async()=>{
  const {amountScale,seriesColor}=await import("./site/chart-colors.mjs");
  const {renderCash,taxComparisonMarkup}=await import("./site/view.mjs");
  const plots=html=>[...html.matchAll(/data-scrub="([^"]+)"/g)].map(m=>JSON.parse(m[1].replaceAll("&quot;",'"')));
@@ -353,7 +353,7 @@ test("categorical chart palette separates all cash, asset, route and tax categor
  const channels=color=>color.match(/\w{2}/g).map(v=>parseInt(v,16));
  const luminance=color=>channels(color).map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4).reduce((n,v,i)=>n+v*[.2126,.7152,.0722][i],0);
  const contrast=(a,b)=>(Math.max(luminance(a),luminance(b))+.05)/(Math.min(luminance(a),luminance(b))+.05);
- for(const [mode,surfaces] of [["light",["#f2f5e6","#f6f8ed","#ffffff"]],["dark",["#102117","#13231a","#151c27"]]]){
+ for(const [mode,surfaces] of [["light",["#f2f5e6","#f6f8ed","#ffffff"]],["dark",["#102117","#13231a","#151c27","#1c222b","#131923"]]]){
   const themed=value=>themes(value).at(mode==="light"?0:-1);
   for(const sign of [-1,1]){
    const amounts=Array.from({length:101},(_,i)=>sign*(i+1));

@@ -100,6 +100,14 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
   await p.locator("#currency").selectOption("NZD");
   assert.equal(await p.locator('[data-fx-rate="AUD"]').innerText(),"0.80");
   assert.equal(await p.evaluate(()=>document.documentElement.dataset.theme),themeBefore);
+  const beforeThemeTotals=await p.locator(".flow-kpis strong").allTextContents();
+  const beforeThemeRequests=requests;
+  for(let i=0;i<4&&(await p.locator("html").getAttribute("data-theme"))!=="wuxia";i++)await p.locator("#themeToggle").click();
+  assert.equal(await p.locator("html").getAttribute("data-theme"),"wuxia");
+  assert.equal(await p.evaluate(key=>JSON.parse(localStorage.getItem(key)).views.theme,settingsKey),"wuxia");
+  assert.deepEqual(await p.locator(".flow-kpis strong").allTextContents(),beforeThemeTotals);
+  assert.equal(requests,beforeThemeRequests,"Changing theme must not fetch bank records again");
+
   assert.match(await p.locator(".expense-nominal").innerText(),/不作通胀调整/);
   await p.locator("#expenseAll").click();
   assert.match(await p.locator("#expenseAnnual").textContent(),/45.00/);
@@ -179,7 +187,7 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
   assert.match(await p.locator(".expense-transaction").filter({hasText:"Mock shop"}).innerText(),/NZD 25\.00/);
   await p.locator("#currency").selectOption("NZD");
   const afterCurrency=await p.evaluate(key=>JSON.parse(localStorage.getItem(key)),settingsKey);
-  assert.deepEqual(afterCurrency,{...simulatorSettings,views:{...simulatorSettings.views,currency:"NZD",fiCurrency:"NZD"}});
+  assert.deepEqual(afterCurrency,{...simulatorSettings,views:{...simulatorSettings.views,currency:"NZD",fiCurrency:"NZD",theme:"wuxia"}});
   assert.equal(await p.evaluate(key=>localStorage.getItem(key),fxKey),simulatorFx);
   assert.match(await p.locator("#expenseMonthTotal").textContent(),/25.00/);
   assert.match(await p.locator("#cardSpendTotal").innerText(),/1月.*25.00/);
@@ -217,6 +225,7 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
   await p.locator("#fiFields [data-key]").first().waitFor({state:"attached"});
   await p.waitForFunction(()=>document.getElementById("fiCurrency")?.value==="USD");
   assert.equal(await p.locator("#fiCurrency").inputValue(),"USD");
+  assert.equal(await p.locator("html").getAttribute("data-theme"),"wuxia");
   assert.equal(await p.locator("#fiReal").isChecked(),true);
   await p.locator("#fiCurrency").selectOption("AUD");
   assert.equal(await p.evaluate(key=>JSON.parse(localStorage.getItem(key)).views.currency,settingsKey),"AUD");

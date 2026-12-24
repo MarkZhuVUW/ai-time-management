@@ -300,7 +300,7 @@ export const viewDefaults=Object.freeze({
   overviewYear:null,fiCurrency:"NZD",fiReal:false,theme:"system"
 });
 const currencies=["NZD","AUD","RMB","USD"];
-const choices={currency:currencies,baseCurrency:currencies,fiCurrency:currencies,metric:["total","stock","super","avgDca","debt","equity","china"],theme:["system","light","dark"]};
+const choices={currency:currencies,baseCurrency:currencies,fiCurrency:currencies,metric:["total","stock","super","avgDca","debt","equity","china"],theme:["system","light","dark","wuxia"]};
 const record=x=>x!==null&&typeof x==="object"&&!Array.isArray(x);
 export function normalizeViews(input,parameters=defaults,previous=viewDefaults,{strict=false}={}){
   if(input!==undefined&&input!==null&&!record(input)){if(strict)throw Error("Invalid display settings");input={};}
