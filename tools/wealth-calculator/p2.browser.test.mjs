@@ -69,7 +69,11 @@ test("P2 financial projections with independent synthetic UI oracles",{timeout:1
       const ready=calculationReadiness(p,{retirement:true});
       assert.ok(ready.ready,ready.missing.join(","));
       const effective=ready.parameters;
-      const overall=routeDefs.map(route=>simulate(effective,route));
+      // FI employment phase budgets the known resignation date in the final
+      // fiscal-year salary / voluntary contribution allocation. It can differ
+      // from the indefinitely-employed legacy route, especially after AU rebase.
+      const overall=routeDefs.map((route,j)=>{const r=simulateRetirement({...effective,fiWorkYears:Math.max(p.years,p.fiWorkYears),fiRoute:j});
+        return {...r,id:route.id,annual:r.fullAnnual.slice(0,p.years+1),months:r.fullMonths.slice(0,p.years*12)};});
       const fi=simulateRetirement(effective);
       const scale=(n,y,denom=10000)=>n/denom/(1+p.inflation/100)**y;
       await page.locator('nav [data-view="compare"]').click();

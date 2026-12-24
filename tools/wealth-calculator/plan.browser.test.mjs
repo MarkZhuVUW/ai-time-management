@@ -61,7 +61,13 @@ test("real SQLite persistence: first-device migration, annual actuals, cross-dev
   assert.match(await p.locator('[data-year="2025"]').innerText(),/1,000\.00 NZD/);
   // Force a concurrent edit after p's last GET; p must not overwrite that revision.
   await p.evaluate(()=>{window.__planOffline=true;});
-  doc=await read();await external({...doc,settings:{...doc.settings,parameters:{...doc.settings.parameters,stock:15000}}});
+  // A real second-device edit includes the locked-money anchor as well as
+  // the numerical parameter; an inconsistent handcrafted document is not a
+  // possible edit from the UI.
+  await q.locator('[data-key="stock"]').fill("15000");
+  await q.locator("#saveDatabase").click();
+  await q.locator('#storageStatus[data-sync="saved"]').waitFor();
+  assert.equal((await read()).settings.parameters.stock,15000);
   await p.getByRole("link",{name:"参数调整"}).click();await p.locator('[data-key="stock"]').fill("14000");
   await p.locator('#storageStatus[data-sync="pending"]').filter({hasText:"尚未同步"}).waitFor();
   await p.evaluate(()=>{window.__planOffline=false;window.dispatchEvent(new Event("online"));});

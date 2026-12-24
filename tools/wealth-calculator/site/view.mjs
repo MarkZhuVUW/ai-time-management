@@ -258,7 +258,7 @@ export function renderOverview(elements, results, parameters, options) {
       const row = route.annual[year];
       return `<article class="kpi" ${j===selectedRoute?'data-selected-route="true" aria-current="true"':""} style="--route:${colors[year][j]}">
       <h3><span class="route-code">${route.id}</span>${route.name}</h3>
-      ${row.purchaseFundingGap>0?'<small class="muted" data-purchase-unfunded>购房款不足，仍按租房计算</small>':""}<strong>${display(row.total)}</strong>${sparkline(balances[j].values.slice(0,year+1),colors.slice(0,year+1).map(row=>[row[j]]),"万 "+currency,route.id,routePattern(j,selectedRoute))}
+      <small class="muted" ${row.purchaseFundingGap>0?'data-purchase-unfunded':'hidden'}>购房款不足，仍按租房计算</small><strong>${display(row.total)}</strong>${sparkline(balances[j].values.slice(0,year+1),colors.slice(0,year+1).map(row=>[row[j]]),"万 "+currency,route.id,routePattern(j,selectedRoute))}
       <dl><div><dt>股票</dt><dd>${display(row.stock)}</dd></div>${row.housingCash>0?`<div><dt>购房预留现金</dt><dd>${display(row.housingCash)}</dd></div>`:""}
       <div><dt>退休金</dt><dd>${display(sumSuper(row))}</dd></div><div><dt>当地房产净值</dt><dd>${display(row.home-row.debt)}</dd></div><div><dt>中国资产余值</dt><dd data-china-value>${display(row.china??0)}</dd></div>${row.short>0?`<div><dt>资金缺口</dt><dd>${display(row.short)}</dd></div>`:""}<div><dt>相对 ${reference.id} 差额</dt><dd>${display(row.total-reference.annual[year].total)}</dd></div></dl>
     </article>`;

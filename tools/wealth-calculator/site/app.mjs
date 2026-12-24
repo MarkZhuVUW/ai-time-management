@@ -141,7 +141,7 @@ function recalculate() {
   if(simulationKey!==lastSimulationKey){
     results=routeDefs.map((route,i)=>{
       const retired=simulateRetirement({...calculated,fiRoute:i});
-      return {...retired,...route,annual:retired.fullAnnual,months:retired.fullMonths};
+      return {...retired,id:route.id,name:route.name,annual:retired.fullAnnual,months:retired.fullMonths};
     });
     lastSimulationKey=simulationKey;
   }

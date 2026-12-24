@@ -38,7 +38,7 @@ async function rememberChartNodes(page, container) {
  const nodes=await page.locator(container).locator("svg, polyline, .kpi").elementHandles();
  assert.ok(nodes.length>0,"Expected rendered chart nodes");
  return async()=>{
-  for(const node of nodes)assert.equal(await node.evaluate(element=>element.isConnected),true,"Changing the year must preserve existing charts");
+  for(const node of nodes){const result=await node.evaluate(element=>({connected:element.isConnected,tag:element.tagName,cls:element.getAttribute("class"),label:element.getAttribute("aria-label")}));assert.equal(result.connected,true,"Changing the year must preserve existing chart node: "+JSON.stringify(result));}
  };
 }
 async function checkLineColors(locator){
@@ -464,5 +464,5 @@ test("editable CPI and streamlined retirement controls",{timeout:90000},async()=
  await selectView(page,"annual");assert.notEqual(await page.locator("#kpis .kpi strong").first().innerText(),before);
  assert.equal(await page.locator("#fiVisuals,#fiCards,#decision-analysis").count(),0);
  await page.reload();await ready(page);await selectView(page,"compare");
- assert.equal((await openField(page,"fiLife")).inputValue(),"600");
+ assert.equal(await (await openField(page,"fiLife")).inputValue(),"600");
 }));
