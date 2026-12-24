@@ -514,6 +514,7 @@ def run_browser(origin, owner, credentials, runtime, targets, manual=False):
             expect(page.locator('[data-page="strategies"]')).to_have_count(0)
             page.locator('[data-page="trade"]').click()
             expect(page.locator('[data-view="trade"]')).to_be_visible()
+            expect(page.locator("#trade-mode")).to_have_text(re.compile(r"^PAPER · simulated · (Verify API with Preview \(no order\)|Manual API verified)$"))
             expect(page.locator("#trade-submit")).to_be_disabled()
             page.locator("#trade-new").click()
             expect(page.locator("#trade-dialog")).to_be_visible()
@@ -544,6 +545,10 @@ def run_browser(origin, owner, credentials, runtime, targets, manual=False):
                 # the independent synthetic browser test covers submission/cancel.
                 if not data["allowed"]:
                     expect(page.locator("#trade-submit")).to_be_disabled()
+                if session=="REGULAR":
+                    # The label must follow the fresh dashboard evidence after
+                    # the attended read-only WhatIf, without waiting for a list poll.
+                    expect(page.locator("#trade-mode")).to_have_text("PAPER · simulated · Manual API verified",timeout=10000)
                 stage("manual_paper_preview_"+session.lower()+"_verified")
             # Invalid market/extended combination is normalized by the UI.
             page.locator("#trade-type").select_option("MKT")

@@ -1564,6 +1564,12 @@ let manualPermissionBusy=false;
 function updateManualPermission(){
   $('trade-new').disabled=manualPermissionBusy||!account?.authenticated||(residentMode&&account.paper===false&&account.manual_api_state!=='enabled');
   $('trade-refresh').disabled=manualPermissionBusy;
+  // Use the latest authenticated dashboard evidence, not the last order-list
+  // poll. Paper's existing attended Preview is a no-order permission check.
+  if(account?.authenticated&&account.paper===true){
+    const label='PAPER · simulated · '+(account.manual_api_state==='enabled'?'Manual API verified':'Verify API with Preview (no order)');
+    const mode=$('trade-mode');if(mode.textContent!==label)mode.textContent=label;
+  }
 }
 let manualPreview=null,manualTradeBusy=false,manualPreviewSession=null,manualEpoch=0,manualListEpoch=0,manualOrdersLoading=false,manualSelectedOrder=null,manualEditOrder=null,manualReplacement=null;
 function invalidateManualPreview(){
@@ -1793,9 +1799,11 @@ function renderManualPreview(data){
 async function loadManualOrders(){
   if(!manualTradingAvailable||!csrf||!account?.authenticated||manualOrdersLoading||manualPermissionBusy)return;
   manualOrdersLoading=true;
-  const permission=account?.manual_api_state;
   updateManualPermission();
-  $('trade-mode').textContent=account?.authenticated?((account.paper?'PAPER · simulated':'LIVE · real money')+' · '+(permission==='enabled'?'Manual API verified':permission==='read_only'?'Trading unavailable':'Permission not verified')):'Verify IBKR account';
+  if(account.paper!==true){
+    const permission=account.manual_api_state;
+    $('trade-mode').textContent='LIVE · real money · '+(permission==='enabled'?'Manual API verified':permission==='read_only'?'Trading unavailable':'Permission not verified');
+  }
   const session=csrf,epoch=manualListEpoch;
   try{
     const data=await api('/api/manual-order/orders',undefined,30000);
@@ -1808,7 +1816,10 @@ async function loadManualOrders(){
     $('trade-monitor').textContent=[status,stamp,...(monitor?.alerts||[]).map(a=>(labels[a.code]||'Check IBKR order status')+' ('+a.count+')')].filter(Boolean).join(' · ');
     checkReplacement(data);
     const visible=visibleManualOrders(data.orders);
-    if(!visible.length){list.textContent=monitor?.state==='unavailable'?(account?.paper===false&&account.manual_api_state!=='enabled'?(account?.default_live_recovery_pending===true?'Restoring Live trading automatically…':'IBKR has not verified Live order access. Check the broker connection; do not repeat an uncertain order.'):'No verified order data'):'No recent non-cancelled orders';return;}
+    if(!visible.length){
+      list.textContent=monitor?.state==='unavailable'?(account?.paper===false&&account.manual_api_state!=='enabled'?(account?.default_live_recovery_pending===true?'Restoring Live trading automatically…':'IBKR has not verified Live order access. Check the broker connection; do not repeat an uncertain order.'):
+        account?.paper===true&&account.manual_api_state!=='enabled'&&monitor.unresolved===0?'Paper order status not verified. An attended Preview can check API access without placing an order.':'No verified order data'):'No recent non-cancelled orders';return;
+    }
     for(const row of visible){
       const el=node('div','','manual-order-row');
       const display=manualOrderDisplay(row);

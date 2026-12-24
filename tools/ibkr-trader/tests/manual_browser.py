@@ -54,7 +54,12 @@ class PaperFixture(FakeBroker):
         if self.native_only:
             snapshot["cash"]["USD"].update(balance_source="broker_native_balance",settled_source="unverified",settled=None)
         return snapshot
-    def manual_orders_snapshot(self):return self.snapshot()
+    def manual_orders_snapshot(self):
+        if self.api_permission!="enabled":
+            from rad.risk import Rejected
+            self.api_permission="read_only"
+            raise Rejected("fixture Paper gateway is read-only until the attended preview")
+        return self.snapshot()
     def manual_submit(self,order,contract,ref):
         self.submit_calls+=1
         order_id=str(122+self.submit_calls);perm_id=str(455+self.submit_calls)
@@ -255,6 +260,9 @@ def run():
                 expect(executions).to_have_count(3)
                 page.locator('[data-page="trade"]').click()
                 expect(page.locator('[data-view="trade"]')).to_be_visible()
+                expect(page.locator("#trade-mode")).to_have_text("PAPER · simulated · Verify API with Preview (no order)")
+                expect(page.locator("#trade-orders-list")).to_contain_text("Paper order status not verified")
+                expect(page.locator("#trade-new")).to_be_enabled()
                 expect(page.locator("#trade-submit")).to_be_disabled()
                 expect(page.locator("#trade-dialog")).not_to_be_visible()
                 page.locator("#trade-new").click()
@@ -271,7 +279,11 @@ def run():
                 page.locator("#trade-price").fill("9999")
                 page.locator("#trade-preview").click()
                 expect(page.locator("#trade-preview-blockers")).to_contain_text("Insufficient settled cash")
+                # Fresh dashboard permission reflects the preview even before
+                # the 15s order-list poll; blocked preview still cannot submit.
+                expect(page.locator("#trade-mode")).to_have_text("PAPER · simulated · Manual API verified")
                 expect(page.locator("#trade-submit")).to_be_disabled()
+                assert broker.submit_calls==0
                 page.locator("#trade-price").fill("20")
                 page.locator("#trade-side").select_option("SELL")
                 page.locator("#trade-quantity").fill("100")
