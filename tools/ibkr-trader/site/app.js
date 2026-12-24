@@ -8,8 +8,13 @@ function renderTradeHistory(history,connected){
   const lastArchive=[...(data?.rows||[]).map(r=>r.date),data?.confirmed_through].filter(Boolean).sort().at(-1);
   const rows=[...(data?.rows||[]).map(r=>({...r,source:'Confirmed Flex'})),...(fresh?.rows||[]).filter(r=>!lastArchive||r.date>lastArchive).map(r=>({...r,source:'Recent TWS'}))],currency=filter('trade-history-currency'),selected=currency.value;
   const currencies=[...new Set(rows.map(r=>r.currency))].sort();
-  currency.replaceChildren(new Option('All currencies',''),...currencies.map(c=>new Option(c,c)));
-  if(currencies.includes(selected))currency.value=selected;
+  // Keep native option nodes stable while a mobile picker is open.
+  // Account changes or changed currency sets still rebuild and reset safely.
+  const options=['',...currencies];
+  if(currency.options.length!==options.length||options.some((value,i)=>currency.options[i].value!==value)){
+    currency.replaceChildren(new Option('All currencies',''),...currencies.map(c=>new Option(c,c)));
+    if(currencies.includes(selected))currency.value=selected;
+  }
   const filtered=filterTrades(rows,{query:filter('trade-history-symbol').value,side:filter('trade-history-side').value,
     currency:currency.value,from:filter('trade-history-from').value,to:filter('trade-history-to').value,sort:filter('trade-history-sort').value});
   const status=!connected?'Connect IBKR to view trades.':!data||data.status==='not_available'?
@@ -20,22 +25,34 @@ function renderTradeHistory(history,connected){
   filter('trade-history-recent-refresh').disabled=!account||recentTradeLoading;
   filter('trade-history-coverage').textContent=(data?.coverage||[]).map(c=>c.start+' → '+c.end).join(' · ');
   filter('trade-history-count').textContent=rows.length?filtered.length+' / '+rows.length+' executions':'';
-  // Preserve expanded executions on account-history refresh, without persisting
-  // private financial figures or execution identifiers in browser storage.
-  const expanded=new Set([...root.querySelectorAll('details.trade-history-row[open]')].map(el=>el.tradeRowKey));
-  root.replaceChildren();
-  const pager=filter('trade-history-more');pager.hidden=true;
-  if(!filtered.length){const p=document.createElement('p');p.className='empty';p.textContent=rows.length?'No matching executions.':'No confirmed executions available.';root.append(p);return;}
+  const pager=filter('trade-history-more');
+  if(!filtered.length){
+    pager.hidden=true;
+    const message=rows.length?'No matching executions.':'No confirmed executions available.';
+    if(root.children.length===1&&root.children[0].className==='empty'&&root.children[0].textContent===message)return;
+    const p=document.createElement('p');p.className='empty';p.textContent=message;root.replaceChildren(p);return;
+  }
   // Display a bounded page while retaining the complete filter result.
   const pageSize=100;
   const page=Math.max(1,Number(pager.dataset.page)||1);
   const list=filtered.slice(0,page*pageSize);
+  pager.hidden=list.length>=filtered.length;
   const occurrences=new Map();
-  for(const row of list){
-    const article=document.createElement('details');article.className='trade-history-row';
+  const keys=list.map(row=>{
     const key=JSON.stringify([row.symbol,row.side,row.date,row.time,row.quantity,row.price,row.currency,row.commission,row.commission_currency,row.proceeds,row.net_cash,row.source]);
     const occurrence=(occurrences.get(key)||0)+1;occurrences.set(key,occurrence);
-    article.tradeRowKey=key+'#'+occurrence;article.open=expanded.has(article.tradeRowKey);
+    return key+'#'+occurrence;
+  });
+  // Identical reports and status-only refreshes must not replace the rows:
+  // a focused summary would otherwise lose focus even if expansion survived.
+  if(root.children.length===keys.length&&keys.every((key,i)=>root.children[i].tradeRowKey===key))return;
+  // Preserve expanded executions on changed history, without persisting
+  // private financial figures or execution identifiers in browser storage.
+  const expanded=new Set([...root.querySelectorAll('details.trade-history-row[open]')].map(el=>el.tradeRowKey));
+  root.replaceChildren();
+  for(const [i,row] of list.entries()){
+    const article=document.createElement('details');article.className='trade-history-row';
+    article.tradeRowKey=keys[i];article.open=expanded.has(article.tradeRowKey);
     const make=(tag,value,css='')=>{const el=document.createElement(tag);el.textContent=value;if(css)el.className=css;return el;};
     const summary=make('summary','','trade-history-summary');
     const main=make('span','','trade-history-main');
@@ -51,7 +68,6 @@ function renderTradeHistory(history,connected){
     }
     article.append(details);root.append(article);
   }
-  pager.hidden=list.length>=filtered.length;
 }
 
 import {strategyFigures,releaseChange,accountValuation,displayQuoteSessions,benchmarkNames,finite,range,gain,twr,twrCurve,comparison,benchmarkNzd,indexCurve,benchmarkSummary,benchmarkHeadline,liveHistory,nearest,path,displayPositions,netLiqPercent,positionValue,dailyPnlFigure,shouldApplySnapshot,positionCostReturn,calendarPeriods,calendarMonth,calendarSelection,topMover,rankLatestPnl,rankOpenPositions,reconcilePnl,rankAccountPnl} from './model.js';

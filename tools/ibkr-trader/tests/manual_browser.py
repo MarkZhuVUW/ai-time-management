@@ -241,6 +241,18 @@ def run():
                 expect(executions.first.locator(".trade-history-details")).to_contain_text("Commission")
                 expect(executions.first.locator(".trade-history-details")).to_contain_text("Proceeds")
                 expect(executions.first.locator(".trade-history-details")).to_contain_text("Confirmed Flex")
+                # A real refresh of unchanged data must preserve native option
+                # nodes, open disclosure and keyboard focus, not just text.
+                expect(page.locator("#trade-history-recent-status")).to_contain_text("TWS download")
+                option=page.locator('#trade-history-currency option[value="USD"]').element_handle()
+                summary=executions.first.locator("summary").element_handle()
+                assert option and summary
+                summary.focus()
+                with page.expect_response(lambda r:r.url.endswith("/api/trade-history/recent") and r.ok):
+                    page.locator("#trade-history-recent-refresh").evaluate("(el)=>el.click()")
+                expect(page.locator("#trade-history-recent-status")).to_contain_text("TWS download")
+                assert option.evaluate("(el)=>el.isConnected")
+                assert summary.evaluate("(el)=>el.isConnected && document.activeElement===el && el.parentElement.open")
                 executions.first.locator("summary").press("Space")
                 expect(executions.first.locator(".trade-history-details")).not_to_be_visible()
                 for width in (320,375,402,430):

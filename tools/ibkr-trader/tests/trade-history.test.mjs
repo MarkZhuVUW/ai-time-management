@@ -1,5 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {runInNewContext} from 'node:vm';
 import {filterTrades,effectivePositionCost,formatTradeAmount} from '../site/model.js';
 const rows=[
   {date:'2026-01-01',time:'11:00:00',symbol:'AAA',currency:'USD',side:'BUY',proceeds:'-50'},
@@ -22,4 +24,52 @@ test('only matching position quantities and complete reports yield effective cos
   assert.equal(effectivePositionCost(position,{...basis,complete_since_inception:false}),null);
   assert.equal(formatTradeAmount(null,'USD'),'—');
   assert.equal(formatTradeAmount('-2.5','USD'),'USD -2.5');
+});
+
+
+// Use the actual app renderer with minimal DOM node identity semantics.
+// The browser regression additionally verifies native focus and disclosure.
+test('unchanged trade history preserves native currency options and row nodes',()=>{
+  class Element {
+    constructor(tag='div'){this.tag=tag;this.children=[];this.dataset={};this.value='';this.textContent='';}
+    replaceChildren(...children){this.children=children;if(this.tag==='select')this.value=children[0]?.value||'';}
+    append(...children){this.children.push(...children);}
+    querySelectorAll(){return this.children.filter(el=>el.tag==='details'&&el.open);}
+    get options(){return this.children;}
+  }
+  class Option extends Element{constructor(label,value){super('option');this.textContent=label;this.value=value;}}
+  const elements=new Map();
+  const document={
+    getElementById(id){if(!elements.has(id))elements.set(id,new Element(id==='trade-history-currency'?'select':'div'));return elements.get(id);},
+    createElement(tag){return new Element(tag);}
+  };
+  const source=readFileSync(new URL('../site/app.js',import.meta.url),'utf8');
+  const start=source.indexOf('function renderTradeHistory('),end=source.indexOf('\nimport {strategyFigures',start);
+  assert.ok(start>=0&&end>start);
+  const context={document,Option,filterTrades,formatTradeAmount,recentTradeReport:null,recentTradeLoading:false,recentTradeError:'',account:{authenticated:true}};
+  runInNewContext(source.slice(start,end),context);
+  const get=id=>document.getElementById('trade-history-'+id);
+  const report={trade_history:{status:'complete',rows:[{...rows[0],quantity:'2',price:'25',commission:'-1',commission_currency:'USD',net_cash:'-51'}]}};
+  get('sort').value='date-asc';
+  context.renderTradeHistory(report,true);
+  const option=get('currency').options[1],row=get('results').children[0];
+  get('currency').value='USD';
+  row.open=true;
+  context.recentTradeLoading=true;
+  context.renderTradeHistory(structuredClone(report),true);
+  assert.equal(get('currency').options[1],option,'native dropdown option must not be replaced');
+  assert.equal(get('currency').value,'USD');
+  assert.equal(get('results').children[0],row,'unchanged execution DOM must retain identity');
+  assert.equal(row.open,true);
+  assert.match(get('recent-status').textContent,/Checking recent/);
+  context.recentTradeLoading=false;
+  report.trade_history.rows[0].commission='-2';
+  context.renderTradeHistory(report,true);
+  assert.notEqual(get('results').children[0],row,'changed execution must update');
+  assert.equal(get('currency').options[1],option);
+  context.renderTradeHistory(null,false);
+  assert.equal(get('currency').options.length,1);
+  assert.equal(get('currency').value,'');
+  assert.notEqual(get('results').children[0],row);
+  assert.match(get('results').children[0].textContent,/No confirmed executions/);
 });

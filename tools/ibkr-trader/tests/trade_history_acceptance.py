@@ -46,8 +46,11 @@ def exercise_trade_history(page,context,origin):
         time.sleep(.2)
     check("TWS download" in recent_status,"Recent execution status not rendered")
     # Exercise inputs against actual available data, including empty archives.
+    currency_option=page.locator("#trade-history-currency option").first.element_handle()
+    check(currency_option is not None,"Trade currency filter unavailable")
     page.locator("#trade-history-symbol").fill("ZZZ_NO_MATCH_ACCEPTANCE")
     check(page.locator(".trade-history-row").count()==0,"Trade symbol filter failed")
+    check(currency_option.evaluate("(el)=>el.isConnected"),"Unchanged native currency option replaced during filtering")
     page.locator("#trade-history-symbol").fill("")
     page.locator("#trade-history-sort").select_option("date-asc")
     page.locator("#trade-history-side").select_option("BUY")
