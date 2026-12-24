@@ -449,8 +449,66 @@ jobs:
           boot_status,boot=run(["uptime","-s"])
           boot=boot.strip()
           boot_started=boot if boot_status==0 and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}",boot) else None
+          # Find the most recent controller stop, rather than assuming that
+          # coincident app/web stops prove a host reboot or a particular actor.
+          controller_stops=[x["time"] for x in units["rad-tenant-reset.service"]["events"] if x["kind"]=="stop"]
+          origin={"target":max(controller_stops,default=None),"events":[],"apt_transactions":[],"dpkg_upgrade_count":0}
+          if origin["target"]:
+              target=origin["target"]; start=target-600; end=target+600
+              rc,window=run(["journalctl","--since",f"@{start}","--until",f"@{end}","--no-pager","-o","json","-n","8000"])
+              origin["journal_ok"]=rc==0
+              for line in window.splitlines():
+                  try:
+                      row=json.loads(line); msg=row.get("MESSAGE",""); stamp=int(row.get("__REALTIME_TIMESTAMP","0"))//1000000
+                      unit=row.get("_SYSTEMD_UNIT",""); ident=row.get("SYSLOG_IDENTIFIER","")
+                      if not isinstance(msg,str):continue
+                      low=msg.lower()
+                  except (ValueError,TypeError):continue
+                  # Project only fixed categories. No caller account, command text,
+                  # credentials, env vars, hostnames or service paths leave the host.
+                  labels=[]
+                  if ident=="sudo" and "command=" in low:
+                      if "systemctl" in low and "restart" in low and re.search(r"rad-(tenant-reset|gateway|trader)",low):labels.append("sudo_rad_service_restart")
+                      elif re.search(r"command=.*(?:python3?|bash|sh)(?:\s|$)",low):labels.append("sudo_script")
+                      elif "apt" in low or "dpkg" in low:labels.append("sudo_package_operation")
+                  if "needrestart" in low or ident=="needrestart":labels.append("needrestart")
+                  if re.search(r"(?:needrestart|restarting services|services to be restarted|restart.*service)",low) and re.search(r"rad-(tenant-reset|gateway|trader)",low):labels.append("rad_service_restart_mentioned")
+                  if unit in {"apt-daily-upgrade.service","apt-daily.service","unattended-upgrades.service"} or ident in {"unattended-upgrade","unattended-upgrades","apt.systemd.daily"}:
+                      labels.append("automatic_package_maintenance")
+                  if ident=="systemd" and re.search(r"reloading|reloaded|daemon-reload|reexecut",low):labels.append("systemd_manager_reload")
+                  if "oom killer" in low or "out of memory" in low:labels.append("oom")
+                  for label in labels:
+                      item={"time":stamp,"kind":label}
+                      if item not in origin["events"]:origin["events"].append(item)
+              origin["events"]=origin["events"][-120:]
+              # Apt history is local-clock time. Only retain the bounded transaction
+              # timing and whether the recorded command was unattended, never package
+              # names, arbitrary command lines or user information.
+              def tail(path,max_bytes=2*1024*1024):
+                  p=Path(path)
+                  try:
+                      if p.is_symlink() or not p.is_file():return ""
+                      with p.open("rb") as stream:
+                          stream.seek(max(0,p.stat().st_size-max_bytes))
+                          return stream.read(max_bytes).decode(errors="replace")
+                  except OSError:return ""
+              def local_epoch(raw):
+                  try:return int(datetime.datetime.strptime(re.sub(r"\s+"," ",raw.strip()),"%Y-%m-%d %H:%M:%S").timestamp())
+                  except (ValueError,OverflowError):return None
+              for record in tail("/var/log/apt/history.log").split("\n\n"):
+                  m=re.search(r"(?m)^Start-Date:\s*(.+)$",record)
+                  if not m:continue
+                  begun=local_epoch(m.group(1))
+                  m=re.search(r"(?m)^End-Date:\s*(.+)$",record); finished=local_epoch(m.group(1)) if m else None
+                  if begun is None or begun>end or (finished or begun)<start:continue
+                  cmd=re.search(r"(?m)^Commandline:\s*(.+)$",record)
+                  command=cmd.group(1).lower() if cmd else ""
+                  origin["apt_transactions"].append({"start":begun,"end":finished,"unattended":"unattended-upgrade" in command})
+              for line in tail("/var/log/dpkg.log").splitlines():
+                  stamp=local_epoch(line[:19])
+                  if stamp and start<=stamp<=end and re.match(r"\s+upgrade\s",line[19:]):origin["dpkg_upgrade_count"]+=1
           important=[e for e in events if e.get("event") in {"resident_reauth","resident_identity","sdk_connected"} or e.get("stage")=="session_restart"]
-          print(json.dumps({"unit_status":units,"broker_events":events[-100:],"important_events":important[-80:],"host_boot_started_local":boot_started,"broker_log_ok":ok,"settings_files_scanned":scanned,"scheduling_candidates":[{"key":k,"value":v,"count":n} for (k,v),n in sorted(settings.items())]},separators=(",",":")))
+          print(json.dumps({"unit_status":units,"broker_events":events[-100:],"important_events":important[-80:],"host_boot_started_local":boot_started,"restart_origin":origin,"broker_log_ok":ok,"settings_files_scanned":scanned,"scheduling_candidates":[{"key":k,"value":v,"count":n} for (k,v),n in sorted(settings.items())]},separators=(",",":")))
           """
           kind=os.environ.get("AUDIT_KIND") or "strategies"
           if kind not in {"strategies","history","manual_acceptance","session"}:raise ValueError("Unsupported diagnostic scope")
