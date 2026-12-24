@@ -123,6 +123,25 @@ def run():
                         assert guest.request.get(app.origin+"/api/"+route).status==401
                     assert guest.request.post(app.origin+"/api/history/sync",data={"token":"synthetic-token-123","query":"1234"},headers={"Origin":app.origin}).status==401
                     login(page,app.origin)
+                    # Keep everyday holdings above settings, in both DOM/tab
+                    # order and rendered order, on both available themes.
+                    for theme in ("fallout","wuxia"):
+                        expect(page.locator("html")).to_have_attribute("data-theme",theme)
+                        assert page.evaluate("""() => {
+                            const view=document.querySelector('[data-view="overview"]');
+                            const positions=view.querySelector('.positions-card');
+                            const flex=view.querySelector('#flex-form');
+                            const performance=view.querySelector('.overview-performance');
+                            const source=performance.querySelector('.inline-details:last-child');
+                            return view.lastElementChild===flex &&
+                                !!(positions.compareDocumentPosition(flex)&Node.DOCUMENT_POSITION_FOLLOWING) &&
+                                positions.getBoundingClientRect().top>=performance.getBoundingClientRect().bottom &&
+                                flex.getBoundingClientRect().top>=positions.getBoundingClientRect().bottom &&
+                                !performance.contains(flex) && !!source;
+                        }""")
+                        expect(page.locator('#holdings')).to_be_visible()
+                        expect(page.locator('#flex-form')).to_be_visible()
+                        page.locator('#theme-toggle').click()
                     expect(page.locator("#profit")).to_have_text("—")
                     page.locator("#benchmark").select_option("sp500")
                     expect(page.locator("#benchmark-path")).to_have_attribute("d",re.compile("^M"))
@@ -321,7 +340,8 @@ def run():
                     assert page.evaluate("Object.keys(localStorage).every(k=>k==='rad-trader-ui-v1')&&sessionStorage.length===0")
                     cached=page.evaluate("JSON.parse(localStorage.getItem('rad-trader-ui-v1'))")
                     assert cached["benchmark"]=="nasdaq100" and cached["range"]=="ALL"
-                    assert set(cached)<= {"range","benchmark","page","calendarDate","calendarSelected","calendarView","calendarMetric","rankingPeriod","rankingMode"}
+                    assert cached["theme"]=="fallout" # only the explicit, validated UI setting
+                    assert set(cached)<= {"range","benchmark","page","calendarDate","calendarSelected","calendarView","calendarMetric","rankingPeriod","rankingMode","theme"}
                     page.locator(".connection-tools summary").click()
                     page.locator("#logout").click()
                     expect(page.locator("#login-card")).to_be_visible()
