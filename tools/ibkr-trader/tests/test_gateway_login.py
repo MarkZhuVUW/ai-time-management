@@ -91,6 +91,18 @@ class GatewayLoginTests(unittest.TestCase):
                 self.assertEqual(GatewayLogin().status()['state'],expected)
             thread.join()
 
+    def test_session_restart_requires_verified_native_readback_and_never_replays_login(self):
+        login=GatewayLogin()
+        with patch.object(login,"exchange",side_effect=[response("session_restart_pending"),response("session_restart_ready")]) as call, patch("rad.gateway_login.time.sleep"):
+            self.assertTrue(login.configure_auto_restart("DU123"))
+            self.assertEqual([c.args for c in call.call_args_list],[("SESSION_RESTART","DU123")]*2)
+        with patch.object(login,"exchange",side_effect=[response("session_restart_blocked"),response("session_restart_blocked")]) as call:
+            self.assertFalse(login.configure_auto_restart("U123"))
+            self.assertEqual([c.args for c in call.call_args_list],[("SESSION_RESTART","U123"),("SESSION_RESTART_CANCEL","U123")])
+        with patch.object(login,"exchange") as call:
+            self.assertFalse(login.configure_auto_restart("invalid"))
+            call.assert_not_called()
+
     def test_paper_native_configuration_is_bounded_and_only_accepts_exact_success(self):
         login=GatewayLogin()
         with patch.object(login,"exchange",side_effect=[response("paper_api_pending"),response("paper_api_ready")]) as call, patch("rad.gateway_login.time.sleep"):

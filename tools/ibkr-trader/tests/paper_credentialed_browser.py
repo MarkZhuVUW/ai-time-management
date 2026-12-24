@@ -501,6 +501,11 @@ def run_browser(origin, owner, credentials, runtime, targets, manual=False):
               "Actual broker dashboard is not verified Paper")
         check(port_closed(4001) and not port_closed(4002), "Unexpected broker API port")
         stage("paper_dashboard_verified")
+        # Verify the actual native scheduling control in the same authenticated
+        # isolated Gateway. This changes neither API permission nor any order.
+        check(targets[-1].engine.broker.ensure_auto_restart() is True,
+              "Official Paper Gateway Auto restart setting was not verified")
+        stage("paper_native_auto_restart_verified")
         if manual:
             from trade_history_acceptance import exercise_trade_history
             stage("paper_trade_history")

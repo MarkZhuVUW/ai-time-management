@@ -13,8 +13,12 @@ from .eventlog import event
 STATES = {"login_ready", "awaiting_confirmation", "login_rejected", "unsupported_layout",
           "window_starting", "rate_limited", "invalid_request",
           "paper_api_ready", "paper_api_pending", "paper_api_blocked",
-          "live_api_ready", "live_api_pending", "live_api_blocked"}
+          "live_api_ready", "live_api_pending", "live_api_blocked",
+          "session_restart_ready", "session_restart_pending", "session_restart_blocked"}
 MESSAGES = {
+    "session_restart_ready": "Gateway 原生自动重启设置已重新打开核实。",
+    "session_restart_pending": "正在核实 Gateway 原生自动重启。",
+    "session_restart_blocked": "未能安全核实 Gateway 自动重启设置。",
     "live_api_ready": "实盘 API 原生配置已处理，正在核实订单读取权限。",
     "live_api_pending": "正在处理实盘 API 原生配置。",
     "live_api_blocked": "Gateway 实盘 API 原生设置无法安全核实。",
@@ -94,6 +98,33 @@ class GatewayLogin:
         except (OSError,ValueError,UnicodeError) as exc:
             event("bridge_error",stage="status",error_type=type(exc).__name__)
             return response("unavailable")
+
+    def configure_auto_restart(self, account):
+        """Select and re-read the official Auto restart option, no credentials."""
+        if not isinstance(account,str) or re.fullmatch(r"(?:U|DU|DUR)[0-9]+",account) is None:
+            return False
+        if not self.lock.acquire(blocking=False):return False
+        verified=False
+        try:
+            deadline=time.monotonic()+22
+            for _ in range(30):
+                if time.monotonic()>=deadline:break
+                result=self.exchange("SESSION_RESTART",account)
+                event("bridge_status",stage="session_restart",state=result["state"])
+                if result["state"]=="session_restart_ready":
+                    verified=True
+                    return True
+                if result["state"]!="session_restart_pending":break
+                time.sleep(.35)
+            return False
+        except (OSError,ValueError,UnicodeError) as exc:
+            event("bridge_error",stage="session_restart",error_type=type(exc).__name__)
+            return False
+        finally:
+            if not verified:
+                try:self.exchange("SESSION_RESTART_CANCEL",account)
+                except (OSError,ValueError,UnicodeError):pass
+            self.lock.release()
 
     def configure_paper_api(self):
         # Private bridge, one bounded native step per round trip. The caller

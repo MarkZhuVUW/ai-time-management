@@ -27,6 +27,9 @@ public final class LoginAgent {
     static String liveSettingsAccount = "";
     static boolean liveSettingsApplied = false;
     static boolean liveSettingsClosed = false;
+    static String restartSettingsAccount = "";
+    static int restartSettingsStage = 0;
+    static boolean restartMenuOpened = false;
     static final ArrayDeque<Long> attempts = new ArrayDeque<>();
     static final Set<String> loginLabels = Set.of("Login", "Log In");
     // Paper forms label the submit "Paper Log In" on current Gateway builds;
@@ -81,6 +84,11 @@ public final class LoginAgent {
         String result;
         if (command.equals("STATUS")) result = onUi(() -> state());
         else if (command.equals("PAPER_API_SETTINGS")) result = onUi(LoginAgent::paperApiStep);
+        else if (command.equals("SESSION_RESTART") || command.equals("SESSION_RESTART_CANCEL")) {
+            String account = field(channel, deadline);
+            result = onUi(() -> command.equals("SESSION_RESTART")
+                ? sessionRestartStep(account) : cancelSessionRestart(account));
+        }
         else if (command.equals("LIVE_API_SETTINGS")) {
             String account = field(channel, deadline);
             result = onUi(() -> liveApiStep(account));
@@ -454,6 +462,141 @@ public final class LoginAgent {
         return queueLiveClick(ok,config,account);
     }
 
+    // This is a session-lifetime setting only. Never change API permissions,
+    // lock/password options, time of day, credentials or order settings.
+    static boolean sessionModeReady(String account) {
+        return account != null && lastSubmit > 0 && loginWindow() == null
+            && (lastSubmitPaper ? account.matches("(DU|DUR)[0-9]+") : account.matches("U[0-9]+"));
+    }
+    static boolean sessionSettingsTitle(Window window, String account) {
+        return sessionModeReady(account) && warningTitle(window).equals(account + " Trader Workstation Configuration"
+            + (lastSubmitPaper ? " (Simulated Trading)" : ""));
+    }
+    static List<Window> sessionConfigs() {
+        return Arrays.stream(Window.getWindows()).filter(Window::isShowing)
+            .filter(w -> warningTitle(w).contains("Trader Workstation Configuration")).toList();
+    }
+    static boolean selectLockAndExit(Window config) {
+        List<JTree> trees = visibleComponents(config).stream().filter(JTree.class::isInstance)
+            .map(JTree.class::cast).toList();
+        if (trees.size()!=1) return false;
+        JTree tree=trees.get(0);
+        javax.swing.tree.TreeModel model=tree.getModel();
+        Object root=model.getRoot();
+        if(root==null || !"Configuration".equals(root.toString()))return false;
+        List<javax.swing.tree.TreePath> paths=new ArrayList<>();
+        findLockAndExit(model,new javax.swing.tree.TreePath(root),paths,0);
+        if(paths.size()!=1)return false;
+        tree.expandPath(paths.get(0).getParentPath());
+        tree.setSelectionPath(paths.get(0));tree.scrollPathToVisible(paths.get(0));
+        return true;
+    }
+    static void findLockAndExit(javax.swing.tree.TreeModel model,javax.swing.tree.TreePath path,
+                                List<javax.swing.tree.TreePath> paths,int depth) {
+        Object node=path.getLastPathComponent();
+        if("Lock and Exit".equalsIgnoreCase(node.toString()))paths.add(path);
+        if(depth>=3)return;
+        for(int i=0;i<model.getChildCount(node);i++)
+            findLockAndExit(model,path.pathByAddingChild(model.getChild(node,i)),paths,depth+1);
+    }
+    static String queueSessionClick(AbstractButton b,Window owner,String account) {
+        if(b==null || !b.isEnabled() || !b.isShowing())return "session_restart_blocked";
+        long submit=lastSubmit;
+        EventQueue.invokeLater(() -> {
+            if(submit==lastSubmit && account.equals(restartSettingsAccount) && sessionModeReady(account)
+                && owner.isShowing() && b.isShowing() && b.isEnabled()
+                && (gateway(owner) || sessionSettingsTitle(owner,account)))b.doClick(0);
+        });
+        return "session_restart_pending";
+    }
+    static String openSessionRestartMenu(String account) {
+        List<Window> gateways=Arrays.stream(Window.getWindows()).filter(LoginAgent::gateway).toList();
+        if(gateways.size()!=1)return "session_restart_blocked";
+        Window main=gateways.get(0);
+        AbstractButton configure=button(visibleComponents(main),Set.of("Configure"));
+        if(configure==null || !configure.isEnabled())return "session_restart_blocked";
+        JPopupMenu root=configure instanceof JMenu menu ? menu.getPopupMenu() : null;
+        if(root==null)for(MenuElement e:MenuSelectionManager.defaultManager().getSelectedPath())
+            if(e instanceof JPopupMenu popup && popup.getInvoker()==configure)root=popup;
+        if(root==null || !root.isShowing()) {
+            if(configure instanceof JMenu menu) {
+                long submit=lastSubmit;
+                EventQueue.invokeLater(() -> {
+                    if(submit==lastSubmit && account.equals(restartSettingsAccount) && sessionModeReady(account)
+                        && main.isShowing() && menu.isShowing() && menu.isEnabled())menu.setPopupMenuVisible(true);
+                });
+                return "session_restart_pending";
+            }
+            return queueSessionClick(configure,main,account);
+        }
+        JMenuItem settings=menuEntry(root,Set.of("Settings"));
+        if(settings==null || settings instanceof JMenu)return "session_restart_blocked";
+        restartMenuOpened=true;
+        return queueSessionClick(settings,main,account);
+    }
+    static String cancelSessionRestart(String account) {
+        // A cancelled or unrecognised layout is not success. Cancel only the
+        // exact configuration window opened by this operation.
+        if(account==null || !account.equals(restartSettingsAccount))return "session_restart_blocked";
+        List<Window> configs=sessionConfigs();
+        if(restartMenuOpened && configs.size()==1 && sessionSettingsTitle(configs.get(0),account)) {
+            AbstractButton cancel=button(visibleComponents(configs.get(0)),Set.of("Cancel"));
+            if(cancel!=null && cancel.isEnabled())cancel.doClick(0);
+        }
+        restartSettingsAccount="";restartSettingsStage=0;restartMenuOpened=false;
+        return "session_restart_blocked";
+    }
+    static String sessionRestartStep(String account) {
+        if(!sessionModeReady(account))return "session_restart_blocked";
+        List<Window> configs=sessionConfigs();
+        if(!restartSettingsAccount.isEmpty() && !restartSettingsAccount.equals(account))return "session_restart_blocked";
+        if(configs.size()>1 || (!configs.isEmpty() && !sessionSettingsTitle(configs.get(0),account)))
+            return "session_restart_blocked";
+        if(restartSettingsAccount.isEmpty()) {
+            if(!configs.isEmpty())return "session_restart_blocked";
+            restartSettingsAccount=account;restartSettingsStage=0;restartMenuOpened=false;
+        }
+        if(configs.isEmpty()) {
+            if(restartSettingsStage==2) {restartSettingsStage=3;restartMenuOpened=false;}
+            else if(restartSettingsStage==4) {
+                restartSettingsAccount="";restartSettingsStage=0;restartMenuOpened=false;
+                return "session_restart_ready";
+            }
+            return openSessionRestartMenu(account);
+        }
+        if(!restartMenuOpened)return "session_restart_blocked";
+        if(restartSettingsStage==2 || restartSettingsStage==4)return "session_restart_pending";
+        Window config=configs.get(0);
+        // Exact independent radio controls on the official Lock and Exit tab.
+        List<Component> controls=visibleComponents(config);
+        AbstractButton restart=button(controls,Set.of("Auto restart","Auto Restart","AutoRestart"));
+        AbstractButton logoff=button(controls,Set.of("Auto logoff","Auto Logoff","Auto log off","Auto Log Off","AutoLogoff"));
+        if(!(restart instanceof JToggleButton) || !(logoff instanceof JToggleButton)) {
+            return selectLockAndExit(config)?"session_restart_pending":"session_restart_blocked";
+        }
+        if(restartSettingsStage==3) {
+            if(!restart.isSelected() || logoff.isSelected())return "session_restart_blocked";
+            AbstractButton cancel=button(controls,Set.of("Cancel"));
+            if(cancel==null || !cancel.isEnabled())return "session_restart_blocked";
+            restartSettingsStage=4;
+            return queueSessionClick(cancel,config,account);
+        }
+        if(!restart.isSelected() || logoff.isSelected()) {
+            if(!restart.isEnabled() || (restart.isSelected() && logoff.isSelected()))return "session_restart_blocked";
+            return queueSessionClick(restart,config,account);
+        }
+        if(restartSettingsStage==0) {
+            AbstractButton apply=button(controls,Set.of("Apply"));
+            if(apply==null)return "session_restart_blocked";
+            restartSettingsStage=1;
+            if(apply.isEnabled())return queueSessionClick(apply,config,account);
+        }
+        AbstractButton ok=button(controls,Set.of("OK"));
+        if(ok==null || !ok.isEnabled())return "session_restart_blocked";
+        restartSettingsStage=2;
+        return queueSessionClick(ok,config,account);
+    }
+
     static String state() {
         if (rejection() != null) return "login_rejected";
         if (acknowledgePaperWarning()) return "awaiting_confirmation";
@@ -540,7 +683,8 @@ public final class LoginAgent {
         // Dedupe before the actual action; a lost response is never a new login.
         lastId = id; lastSubmit = now; lastSubmitPaper = paper;
         liveSettingsAccount="";liveSettingsApplied=false;liveSettingsClosed=false;
-        paperWarningAcknowledged = false; paperSettingsApplied = false; paperSettingsClosed = false; attempts.addLast(now);
+        paperWarningAcknowledged = false; paperSettingsApplied = false; paperSettingsClosed = false;
+        restartSettingsAccount="";restartSettingsStage=0;restartMenuOpened=false; attempts.addLast(now);
         submit.doClick(0);
         return "awaiting_confirmation";
     }

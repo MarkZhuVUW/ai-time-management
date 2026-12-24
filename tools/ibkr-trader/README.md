@@ -210,3 +210,22 @@ and verifies order reads again. A browser refresh, background polling, an
 uncertain login, Paper, an expired grant, and logout never change permissions.
 Unverified or failed native changes are not replayed. Order preview, cash and
 leverage checks and explicit final owner confirmation remain mandatory.
+
+### Resident Gateway session lifetime
+
+On the first successful idle read of a verified, pinned resident account,
+the private native bridge selects IBKR's official Lock and Exit → Auto
+restart option (without changing its configured time). It then reopens
+the exact account's configuration and verifies that Auto restart is
+selected, and Auto logoff is not selected. No password, MFA, API or order
+setting is replayed or changed. An unsupported layout is logged as
+unverified, not claimed as configured; a user can still manually reauthenticate.
+A fresh native runtime must repeat the check because explicit recovery
+intentionally disposes of that runtime's prior settings.
+
+A daily official auto-restart is not a promise of seven days after every
+login: the broker's weekly reauthentication, a full host reboot, or a
+competing login can still require the owner to authenticate. No attempt
+is made to bypass those security requirements. The isolated real Paper
+acceptance re-reads the actual native scheduling option, but cannot
+substitute for observing a later real daily restart without reauthentication.

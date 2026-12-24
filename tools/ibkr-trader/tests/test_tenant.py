@@ -53,6 +53,29 @@ class TenantTests(unittest.TestCase):
         b.close()
         broker.close.assert_called_once()
         self.assertIsNone(b.account)
+    def test_auto_restart_requires_resident_verified_identity_and_is_once_per_runtime(self):
+        target,broker,bridge=fixture()
+        b=target.engine.broker
+        bridge.configure_auto_restart.return_value=True
+        self.assertIsNone(b.ensure_auto_restart())
+        b.resident=True;b.submitted=b.verified_session=True;b.account="U123"
+        broker.history_identity.return_value="U999"
+        self.assertIsNone(b.ensure_auto_restart())
+        broker.history_identity.return_value="U123";b.reauth_required=True
+        self.assertIsNone(b.ensure_auto_restart())
+        bridge.configure_auto_restart.assert_not_called()
+        b.reauth_required=False
+        self.assertTrue(b.ensure_auto_restart())
+        self.assertTrue(b.ensure_auto_restart())
+        bridge.configure_auto_restart.assert_called_once_with("U123")
+        b._form_ready(response("login_ready"))
+        b.account="DU123"; b.submitted=b.verified_session=True
+        broker.history_identity.return_value="DU123"
+        bridge.configure_auto_restart.return_value=False
+        self.assertFalse(b.ensure_auto_restart())
+        self.assertFalse(b.ensure_auto_restart())
+        self.assertEqual(bridge.configure_auto_restart.call_count,2)
+
     def test_paper_native_configuration_requires_verified_opted_in_paper_identity(self):
         target,broker,bridge=fixture()
         b=target.engine.broker

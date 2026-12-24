@@ -142,6 +142,51 @@ public final class LoginAgentTest {
         LoginAgent.onUi(() -> {check(!field[0].isSelected(),"menu path unchecked the Paper checkbox");return true;});
     }
 
+    static void autoRestartTest(boolean paper) throws Exception {
+        String account=paper?"DU123":"U123";
+        AtomicInteger opens=new AtomicInteger(), applies=new AtomicInteger(), closes=new AtomicInteger();
+        boolean[] persisted={false};
+        LoginAgent.onUi(() -> {
+            for(Window w:Window.getWindows())w.dispose();
+            LoginAgent.lastSubmit=System.currentTimeMillis();LoginAgent.lastSubmitPaper=paper;
+            LoginAgent.restartSettingsAccount="";LoginAgent.restartSettingsStage=0;LoginAgent.restartMenuOpened=false;
+            JFrame gateway=new JFrame("IB Gateway");
+            JMenuBar bar=new JMenuBar();JMenu configure=new JMenu("Configure");
+            JMenuItem settings=new JMenuItem("Settings");
+            settings.addActionListener(e -> {
+                opens.incrementAndGet();
+                JFrame config=new JFrame(account+" Trader Workstation Configuration"+(paper?" (Simulated Trading)":""));
+                config.setLayout(new FlowLayout());
+                javax.swing.tree.DefaultMutableTreeNode root=new javax.swing.tree.DefaultMutableTreeNode("Configuration");
+                javax.swing.tree.DefaultMutableTreeNode security=new javax.swing.tree.DefaultMutableTreeNode("Lock and Exit");
+                root.add(security);JTree tree=new JTree(root);
+                JPanel options=new JPanel();
+                JRadioButton restart=new JRadioButton("Auto restart",persisted[0]);
+                JRadioButton logoff=new JRadioButton("Auto logoff",!persisted[0]);
+                ButtonGroup group=new ButtonGroup();group.add(restart);group.add(logoff);
+                JCheckBox unrelated=new JCheckBox("Read-Only API",true);
+                options.add(restart);options.add(logoff);options.add(unrelated);options.setVisible(false);
+                tree.addTreeSelectionListener(x -> {options.setVisible(tree.getLastSelectedPathComponent()==security);config.pack();});
+                JButton apply=new JButton("Apply"),ok=new JButton("OK"),cancel=new JButton("Cancel");
+                apply.addActionListener(x -> {check(unrelated.isSelected(),"API permission remains untouched");persisted[0]=restart.isSelected();applies.incrementAndGet();});
+                ok.addActionListener(x -> {persisted[0]=restart.isSelected();config.dispose();});
+                cancel.addActionListener(x -> {closes.incrementAndGet();config.dispose();});
+                config.add(tree);config.add(options);config.add(apply);config.add(ok);config.add(cancel);config.pack();config.setVisible(true);
+            });
+            configure.add(settings);bar.add(configure);gateway.setJMenuBar(bar);gateway.setSize(380,220);gateway.setVisible(true);
+            check(LoginAgent.sessionRestartStep(paper?"U123":"DU123").equals("session_restart_blocked"),"wrong mode never opens settings");
+            return true;
+        });
+        String result="session_restart_pending";
+        for(int i=0;i<35 && result.equals("session_restart_pending");i++) {
+            result=LoginAgent.onUi(() -> LoginAgent.sessionRestartStep(account));
+            Thread.sleep(80);
+        }
+        check(result.equals("session_restart_ready"),"native Auto restart re-read succeeds");
+        check(persisted[0] && opens.get()==2 && applies.get()==1 && closes.get()==1,"only exact scheduling control changed and persisted");
+        LoginAgent.onUi(() -> {for(Window w:Window.getWindows())w.dispose();return true;});
+    }
+
     static void liveSettingsTest() throws Exception {
         final JCheckBox[] field=new JCheckBox[1];
         final AtomicInteger applied=new AtomicInteger(), closed=new AtomicInteger();
@@ -347,6 +392,8 @@ public final class LoginAgentTest {
             paperSettingsTest();
             paperSettingsMenuTest();
             liveSettingsTest();
+            autoRestartTest(true);
+            autoRestartTest(false);
             check(LoginAgent.onUi(() -> EventQueue.isDispatchThread()), "mutations execute on Swing thread");
             System.out.println("Synthetic Swing: exact field transfer, one click, nonce, rate limit, wrong/ambiguous/disabled forms, explicit retry PASS");
             System.exit(0);

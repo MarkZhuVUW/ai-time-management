@@ -446,7 +446,11 @@ jobs:
                               if key in {"autorestart","autorestarttime","autologoff","autologofftime","restarttime","logofftime"}:
                                   settings[(key,value.lower())]+=1
                       except OSError:continue
-          print(json.dumps({"unit_status":units,"broker_events":events[-100:],"broker_log_ok":ok,"settings_files_scanned":scanned,"scheduling_candidates":[{"key":k,"value":v,"count":n} for (k,v),n in sorted(settings.items())]},separators=(",",":")))
+          boot_status,boot=run(["uptime","-s"])
+          boot=boot.strip()
+          boot_started=boot if boot_status==0 and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}",boot) else None
+          important=[e for e in events if e.get("event") in {"resident_reauth","resident_identity","sdk_connected"} or e.get("stage")=="session_restart"]
+          print(json.dumps({"unit_status":units,"broker_events":events[-100:],"important_events":important[-80:],"host_boot_started_local":boot_started,"broker_log_ok":ok,"settings_files_scanned":scanned,"scheduling_candidates":[{"key":k,"value":v,"count":n} for (k,v),n in sorted(settings.items())]},separators=(",",":")))
           """
           kind=os.environ.get("AUDIT_KIND") or "strategies"
           if kind not in {"strategies","history","manual_acceptance","session"}:raise ValueError("Unsupported diagnostic scope")

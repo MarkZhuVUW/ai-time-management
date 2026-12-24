@@ -48,6 +48,7 @@ class BoundBroker:
         self.recovery_attempts={}
         self.attended_live_enable_attempted=False
         self.default_live_until=None
+        self.auto_restart_configured=None
         self.lock=threading.RLock()
     @property
     def paper(self):
@@ -106,6 +107,23 @@ class BoundBroker:
                 return False
             configure=getattr(self.bridge,"configure_paper_api",None)
             return bool(callable(configure) and broker.configure_paper_api(configure))
+
+    def ensure_auto_restart(self):
+        """Only a freshly verified, pinned resident may change session settings."""
+        with self.lock:
+            if not self.resident or not self._strategy_session_ready() or self.broker.history_identity()!=self.account:
+                return None
+            if self.auto_restart_configured is not None:
+                return self.auto_restart_configured
+            configure=getattr(self.bridge,"configure_auto_restart",None)
+            self.auto_restart_configured=False
+            try:
+                if callable(configure):
+                    self.auto_restart_configured=configure(self.account) is True
+            except Exception as exc:
+                event("bridge_error",stage="session_restart",error_type=type(exc).__name__)
+            event("bridge_status",stage="session_restart",outcome="verified" if self.auto_restart_configured else "unverified")
+            return self.auto_restart_configured
 
     def manual_api_state(self):
         with self.lock:
@@ -290,6 +308,7 @@ class BoundBroker:
         self.attempt_returned=False
         self.attended_live_enable_attempted=False
         self.default_live_until=None
+        self.auto_restart_configured=None
         return {**native,"relogin_ready":True}
     def _session_check(self):
         return {**response("awaiting_confirmation"),"check_session":True,"broker_pending":False}
@@ -928,6 +947,10 @@ class ResidentPool(TenantPool):
                                     if self.live_dry_run.apply_permission(bound) is False:
                                         continue
                             dashboard=bound.snapshot()
+                            # Do not compete with active browser requests or
+                            # native permission setup. Once per runtime.
+                            if not lease.releasing and lease.refs==0:
+                                bound.ensure_auto_restart()
                             if self.live_dry_run is not None and not lease.releasing and lease.refs==0:
                                 # Session identity cannot change mid-probe.
                                 with bound.lock:
