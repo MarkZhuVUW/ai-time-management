@@ -5,7 +5,7 @@ on:
       audit_kind:
         description: Read-only diagnostic scope
         type: choice
-        options: [strategies, history, manual_acceptance]
+        options: [strategies, history, manual_acceptance, session]
         default: strategies
       recipient_certificate:
         description: One-time diagnosis recipient certificate (base64 PEM, public only)
@@ -369,10 +369,90 @@ jobs:
               result["status"]="observed"
           print(json.dumps(result,separators=(",",":")))
           """
+          SESSION = r"""
+          import collections, datetime, json, os, re, subprocess, time
+          from pathlib import Path
+          def run(args):
+              result=subprocess.run(args,capture_output=True,text=True,timeout=15)
+              return result.returncode,result.stdout
+          def log_rows(unit,since="48 hours ago",limit="5000"):
+              rc,out=run(["journalctl","-u",unit,"--since",since,"--no-pager","-o","json","-n",limit])
+              rows=[]
+              for line in out.splitlines():
+                  try:
+                      x=json.loads(line); msg=x.get("MESSAGE","")
+                      stamp=int(x.get("__REALTIME_TIMESTAMP","0"))//1000000
+                      if isinstance(msg,str) and stamp>0:rows.append((stamp,msg))
+                  except (TypeError,ValueError):pass
+              return rc==0,rows
+          properties=("ActiveState","SubState","Result","NRestarts","ExecMainStartTimestamp","ExecMainExitTimestamp","ExecMainCode","ExecMainStatus","MemoryCurrent","MemoryPeak","MemoryMax","OOMPolicy","Restart")
+          units={}
+          for unit in ("rad-gateway-app.service","rad-gateway-desktop.service","rad-tenant-reset.service","rad-trader.service"):
+              rc,out=run(["systemctl","show",unit,*["--property="+p for p in properties]])
+              info={}
+              for line in out.splitlines():
+                  k,sep,v=line.partition("=")
+                  if sep and k in properties and re.fullmatch(r"[A-Za-z0-9 :+_.()/-]{0,100}",v):info[k]=v
+              ok,rows=log_rows(unit)
+              classified=[]
+              for stamp,msg in rows:
+                  low=msg.lower()
+                  kind=next((k for k,pattern in (
+                      ("oom",r"oom killer|out of memory|memory cgroup out of memory"),
+                      ("process_exit",r"main process exited|main process terminated"),
+                      ("failed",r"failed with result|failed to start"),
+                      ("restart_scheduled",r"scheduled restart job"),
+                      ("stop",r"^stopping |^stopped "),
+                      ("start",r"^starting |^started "),
+                      ("normal_exit",r"deactivated successfully"),
+                      ("native_auto_restart",r"auto.?restart|automatic restart"),
+                      ("native_auto_logoff",r"auto.?log.?off|automatic log.?off"),
+                      ("native_displacement",r"competing session|another session|logged in from another"),
+                      ("native_authentication",r"weekly reauth|authentication required|login failed"),
+                  ) if re.search(pattern,low)),None)
+                  if kind:classified.append({"time":stamp,"kind":kind})
+              units[unit]={"show_ok":rc==0,"properties":info,"journal_ok":ok,"events":classified[-80:]}
+          ok,rows=log_rows("rad-trader.service",limit="15000")
+          events=[]
+          for stamp,msg in rows:
+              if not msg.startswith("RAD_EVENT "):continue
+              try:x=json.loads(msg[10:])
+              except ValueError:continue
+              name=x.get("event")
+              if name not in {"resident_reauth","resident_identity","tenant_slot","sdk_error","sdk_connected","sdk_closed","sdk_timeout","account_read_failed","bridge_status","bridge_error"}:continue
+              if name=="tenant_slot" and x.get("outcome")=="background_read_failed":continue
+              projection={k:v for k,v in x.items() if k in {"event","stage","state","outcome","code","duration_ms"} and (type(v) is int or isinstance(v,str) and re.fullmatch(r"[a-z0-9_]{1,64}",v))}
+              if not events or {k:v for k,v in events[-1].items() if k!="time"}!=projection:
+                  events.append({"time":stamp,**projection})
+          # Only classify finite, allowlisted scheduling settings. Never export account
+          # identifiers, file contents, paths, other settings, or authentication tokens.
+          settings=collections.Counter()
+          scanned=0
+          base=Path("/var/lib/rad-ibgateway/Jts")
+          names={"jts.ini","tws.xml","ibgateway.xml","settings.xml","config.xml","settings.ini","globalsettings.xml","tws.ini"}
+          pattern=re.compile(r"(?i)\b(auto.?restart(?:time)?|auto.?log.?off(?:time)?|restarttime|logofftime)\s*[\"']?\s*(?:=|:|>)\s*[\"']?\s*(true|false|yes|no|[01]|[0-2]?[0-9]:[0-5][0-9](?::[0-5][0-9])?)\b")
+          if base.is_dir() and not base.is_symlink():
+              for root,dirs,files in os.walk(base,followlinks=False):
+                  if len(Path(root).relative_to(base).parts)>=3:dirs[:]=[]
+                  for name in files:
+                      p=Path(root)/name
+                      if scanned>=30 or name.lower() not in names or p.is_symlink():continue
+                      try:
+                          if not p.is_file() or p.stat().st_size>2*1024*1024:continue
+                          scanned+=1
+                          raw=p.read_text(errors="replace")
+                          for key,value in pattern.findall(raw):
+                              key=re.sub(r"[^a-z]","",key.lower())
+                              if key in {"autorestart","autorestarttime","autologoff","autologofftime","restarttime","logofftime"}:
+                                  settings[(key,value.lower())]+=1
+                      except OSError:continue
+          print(json.dumps({"unit_status":units,"broker_events":events[-100:],"broker_log_ok":ok,"settings_files_scanned":scanned,"scheduling_candidates":[{"key":k,"value":v,"count":n} for (k,v),n in sorted(settings.items())]},separators=(",",":")))
+          """
           kind=os.environ.get("AUDIT_KIND") or "strategies"
-          if kind not in {"strategies","history","manual_acceptance"}:raise ValueError("Unsupported diagnostic scope")
+          if kind not in {"strategies","history","manual_acceptance","session"}:raise ValueError("Unsupported diagnostic scope")
           if kind=="history":REMOTE=HISTORY
           if kind=="manual_acceptance":REMOTE=MANUAL_ACCEPTANCE
+          if kind=="session":REMOTE=SESSION
           target, jump = private_target(os.environ["RAD_DEPLOY_HOST"], os.environ.get("RAD_DEPLOY_JUMP_HOST"))
           with tempfile.TemporaryDirectory() as folder:
               root = Path(folder)
