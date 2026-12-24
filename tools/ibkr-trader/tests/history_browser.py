@@ -202,8 +202,21 @@ def run():
                     expect(page.locator("#chart-tooltip")).to_contain_text("2026-01-04 · Portfolio 35.00%")
                     page.locator('[data-page="calendar"]').click()
                     expect(page.locator('[data-date="2026-01-04"] .pnl-cell-return')).to_have_text("+25.00%") # 50 / 200
+                    # Native keyboard selection and a live NAV update must
+                    # preserve the focused calendar button and year options.
+                    day=page.locator('[data-date="2026-01-04"]')
+                    day.focus()
+                    day.evaluate("(el) => { window.testDay=el; window.testYearOption=document.querySelector('#pnl-year option'); }")
+                    day.press("Enter")
+                    expect(day).to_have_attribute('aria-pressed','true')
+                    expect(day).to_be_focused()
+                    expect(page.locator('#pnl-detail')).to_be_visible()
                     broker.nav="242"
                     expect(page.locator('[data-date="2026-01-04"] .pnl-cell-return')).to_have_text("+11.00%",timeout=10000)
+                    expect(day).to_be_focused()
+                    assert day.evaluate("(el) => el===window.testDay && document.querySelector('#pnl-year option')===window.testYearOption")
+                    expect(day).to_have_attribute('aria-pressed','true')
+                    expect(page.locator('#pnl-detail')).to_contain_text("+11.00%")
                     page.locator('[data-page="overview"]').click()
                     expect(page.locator("#daily-pnl-return")).to_have_text("+11.00%") # 22 / 200 cumulative net deposits
                     expect(page.locator("#profit-return")).to_have_text("+21.00%")

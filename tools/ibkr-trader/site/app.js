@@ -1971,23 +1971,37 @@ function renderCalendar(){
   $('pnl-period').closest('.pnl-period').hidden=allYears;
   $('pnl-period').hidden=annual;$('pnl-year').hidden=!annual;$('pnl-period').value=calendarDate;
   const firstYear=Math.min(year,Number(points[0]?.date.slice(0,4)||year)),lastYear=Math.max(year,new Date().getUTCFullYear(),Number(points.at(-1)?.date.slice(0,4)||year));
-  const yearSelect=$('pnl-year');yearSelect.replaceChildren(...Array.from({length:lastYear-firstYear+1},(_,i)=>{const y=String(lastYear-i),o=node('option',y);o.value=y;return o;}));yearSelect.value=String(year);
+  const yearSelect=$('pnl-year'),yearValues=Array.from({length:lastYear-firstYear+1},(_,i)=>String(lastYear-i));
+  if(Array.from(yearSelect.options,o=>o.value).join('|')!==yearValues.join('|')){
+    yearSelect.replaceChildren(...yearValues.map(y=>{const o=node('option',y);o.value=y;return o;}));
+  }
+  if(yearSelect.value!==String(year))yearSelect.value=String(year);
   const allLabel=history.inception?'Since inception':'Available history';
   $('pnl-period-label').textContent=(allYears?allLabel:annual?String(year):monthLabel(calendarDate))+(selection.excluded?' Partial P&L':' P&L')+' · NZD'+(total?.provisional?' · Intraday':'');
   for(const [id,value,formatter] of [['pnl-total',total?.amount,pnlMoney],['pnl-return',total?.percent,pnlPercent]]){const e=$(id);if(periodChanged)previousValues.delete(id);e.className=pnlTone(value);updateValue(id,value,formatter(value));}
-  const grid=$('pnl-grid');grid.replaceChildren();grid.classList.toggle('pnl-year-grid',grouped);$('pnl-weekdays').hidden=grouped;
+  const grid=$('pnl-grid');grid.classList.toggle('pnl-year-grid',grouped);$('pnl-weekdays').hidden=grouped;
   const years=[...new Set(periods.map(p=>p.date.slice(0,4)))].reverse();
   const cells=allYears?years:annual?Array.from({length:12},(_,i)=>year+'-'+String(i+1).padStart(2,'0')):calendarMonth(year,month);
+  // Keep actual date buttons attached while selection or the broker mark
+  // changes; replacing them drops keyboard focus and interrupts touch input.
+  if(Array.from(grid.children,e=>e.dataset.date||'').join('|')!==cells.map(k=>k||'').join('|')||grid.children.length!==cells.length){
+    grid.replaceChildren(...cells.map(key=>{
+      if(!key)return node('div','','pnl-blank');
+      const cell=node('button','');cell.type='button';cell.dataset.date=key;
+      cell.addEventListener('click',()=>{calendarSelected=key;remember('calendarSelected',key);remember('calendarDate',calendarDate);renderCalendar();});
+      return cell;
+    }));
+  }
   let picked=null,pickedLabel='';
   const dailyByDate=new Map(selected.map(p=>[p.date,p]));
-  for(const key of cells){
-    if(!key){grid.append(node('div','','pnl-blank'));continue;}
+  for(const [index,key] of cells.entries()){
+    if(!key)continue;
     const label=allYears?key:annual?monthLabel(key).split(' ')[0]:String(Number(key.slice(-2)));
     const block=grouped?calendarSelection(periods,key):null;
     const data=grouped?block.total:dailyByDate.get(key);
     const multi=!grouped&&data?.days>1;
-    const cell=node('button','','pnl-cell '+(data?pnlTone(data.amount):'pnl-empty'));
-    cell.type='button';cell.dataset.date=key;cell.disabled=!data;
+    const cell=grid.children[index];cell.className='pnl-cell '+(data?pnlTone(data.amount):'pnl-empty');
+    cell.disabled=!data;cell.replaceChildren();
     cell.append(node('span',label+(multi||block?.excluded?'*':'')+(data?.provisional?' †':''),'pnl-day'));
     if(data){
       if(calendarMetric!=='return')cell.append(node('strong',pnlMoney(data.amount,true),'pnl-cell-amount'));
@@ -2003,10 +2017,8 @@ function renderCalendar(){
       }
       cell.setAttribute('aria-label',key+' P&L NZD '+pnlMoney(data.amount)+', return '+pnlPercent(data.percent)+moverLabel+(block?.excluded?', partial period':'')+(multi?', multiple days':'')+(data.provisional?', intraday estimate, cash flows pending':''));
       cell.setAttribute('aria-pressed',String(calendarSelected===key));
-      cell.addEventListener('click',()=>{calendarSelected=key;remember('calendarSelected',key);remember('calendarDate',calendarDate);renderCalendar();});
       if(calendarSelected===key){picked=data;pickedLabel=annual?monthLabel(key):key;}
-    }else{cell.append(node('span','—','pnl-cell-return'));cell.setAttribute('aria-label',key+' no confirmed P&L');}
-    grid.append(cell);
+    }else{cell.removeAttribute('aria-pressed');cell.append(node('span','—','pnl-cell-return'));cell.setAttribute('aria-label',key+' no confirmed P&L');}
   }
   const intervalCount=selected.filter(p=>p.days>1).length;
   const confirmedCount=selected.filter(p=>!p.provisional).length;

@@ -170,3 +170,50 @@ test('a spanning interval contributes once to the full total without inventing a
   assert.equal(calendarSelection(periods,'2026').excluded,1);
   assert.equal(calendarSelection(periods,'2026').total,null);
 });
+
+// Execute the actual calendar renderer with synthetic report values and
+// minimal DOM identity semantics; dual browser tests cover native focus.
+test('calendar selection and live valuation updates retain date buttons and year options', async()=>{
+  const {readFileSync}=await import('node:fs');
+  const {runInNewContext}=await import('node:vm');
+  class Element{
+    constructor(tag='div',text='',className=''){Object.assign(this,{tag,textContent:text,className,children:[],dataset:{},attrs:{},listeners:{},classList:{toggle(){}}});}
+    replaceChildren(...nodes){this.children=nodes;}
+    append(...nodes){this.children.push(...nodes);}
+    addEventListener(name,fn){(this.listeners[name]||=[]).push(fn);}
+    setAttribute(name,value){this.attrs[name]=String(value);}
+    removeAttribute(name){delete this.attrs[name];}
+    closest(){return this;}
+    get options(){return this.children;}
+    click(){for(const fn of this.listeners.click||[])fn();}
+  }
+  const elements=new Map(),$=id=>{if(!elements.has(id))elements.set(id,new Element());return elements.get(id);};
+  const source=readFileSync(new URL('../site/app.js',import.meta.url),'utf8');
+  const start=source.indexOf('function renderCalendar(){'),end=source.indexOf('function shiftCalendar(',start);
+  assert.ok(start>=0&&end>start);
+  const history={portfolio:[row('2026-03-01',1000),row('2026-03-02',1100)],inception:false};
+  let points=[...history.portfolio,row('2026-03-03',1200,0,true)];
+  const ctx={$,history,calendarDate:'2026-03',calendarView:'month',calendarMetric:'both',calendarSelected:'',calendarPoints:null,calendarSignature:'',
+    performancePoints:()=>({all:points}),statementPeriods:ps=>calendarPeriods(ps,true,null,true),
+    calendarSelection,calendarMonth,previousValues:new Map(),updateValue(){},node:(...args)=>new Element(...args),
+    pnlMoney:v=>String(v??'—'),pnlPercent:v=>String(v??'—'),pnlTone:()=>'',monthLabel:k=>k,
+    topMover:()=>null,renderReconciliation(){},calendarDetail(){},remember(){},reveal(){},document:{querySelectorAll:()=>[]}};
+  runInNewContext(source.slice(start,end),ctx);
+  ctx.renderCalendar();
+  const cell=key=>$('pnl-grid').children.find(e=>e.dataset.date===key);
+  const date=cell('2026-03-02'),live=cell('2026-03-03'),option=$('pnl-year').options[0];
+  date.click();
+  assert.equal(cell('2026-03-02'),date,'selecting a date must retain the focused button');
+  assert.equal(date.attrs['aria-pressed'],'true');
+  points=[...history.portfolio,row('2026-03-03',1250,0,true)];
+  ctx.renderCalendar();
+  assert.equal(cell('2026-03-02'),date);
+  assert.equal(cell('2026-03-03'),live);
+  assert.equal($('pnl-year').options[0],option,'existing native year options must remain');
+  assert.equal(live.listeners.click.length,1);
+  history.portfolio=[];points=[];
+  ctx.renderCalendar();
+  assert.equal(date.disabled,true);
+  assert.equal(date.attrs['aria-pressed'],undefined);
+  assert.equal(date.children.some(e=>e.className==='pnl-cell-amount'),false,'cleared account must not retain old values');
+});
