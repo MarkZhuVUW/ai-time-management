@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {tripStatus,liveUpcoming,alertsFor,fresh} from './site/realtime.mjs';
+import {tripStatus,liveUpcoming,alertsFor,fresh,displayTime} from './site/realtime.mjs';
 const now=new Date('2026-12-08T00:00:00Z'),date='2026-12-08',ts=now.getTime()/1000;
 const row={route:'WSTH',routeId:'w',tripId:'t',originStop:'a',destStop:'b',originSequence:1,destSequence:2,direction:'city',departure:'13:05',arrival:'13:40'};
 const data={days:{[date]:[row,{...row,tripId:'next',departure:'13:30'}]}};
@@ -42,4 +42,61 @@ test('non-positive or invalid epoch falls back to delay; negative delay means ea
  assert.deepEqual(tripStatus(row,date,rt,now),{status:'live',depMinute:780,arrMinute:817,delay:-5});
  const noPrediction=feed({},[{stop_sequence:1,departure:{time:-5}}]);
  assert.equal(tripStatus(row,date,noPrediction,now).status,'unknown');
+});
+
+test('malformed realtime values cannot hide the scheduled departure list',()=>{
+ for(const stops of [
+  [{stop_sequence:1,departure:{time:'99999999999999'}}],
+  [null],{},[{stop_sequence:1,departure:{delay:false}}],
+  [{stop_sequence:1,departure:{delay:'  '}}]
+ ]){
+  const rt=feed({},stops);rt.entity.unshift(null);
+  assert.deepEqual(tripStatus(row,date,rt,now),{status:'unknown'});
+  const departures=liveUpcoming(data,now,'city',rt);
+  assert.equal(departures[0].tripId,'t');
+  assert.equal(departures[0].delta,5);
+  assert.equal(departures[0].rt.status,'unknown');
+ }
+ // A broken epoch does not override a valid delay on the same event.
+ const rt=feed({},[null,{stop_sequence:1,departure:{time:'99999999999999',delay:120}}]);
+ assert.deepEqual(tripStatus(row,date,rt,now),{status:'live',depMinute:787,arrMinute:null,delay:2});
+});
+
+test('fresh timestamp boundaries, ambiguity and date-less service matching',()=>{
+ for(const stamp of [ts-120,ts+30,String(ts)])assert.equal(fresh({header:{timestamp:stamp},entity:[]},now),true);
+ for(const stamp of [ts-121,ts+31,null,' ',false,'invalid'])assert.equal(fresh({header:{timestamp:stamp},entity:[]},now),false);
+ assert.equal(fresh(null,now),false);
+ assert.equal(fresh({header:{timestamp:ts},entity:{}},now),false);
+ const prediction=[{stop_id:'a',departure:{delay:60}}];
+ assert.equal(tripStatus(row,date,feed({route_id:'other'},prediction),now).status,'unknown');
+ const duplicate=feed({},prediction);duplicate.entity.push(duplicate.entity[0]);
+ assert.equal(tripStatus(row,date,duplicate,now).status,'unknown');
+ const stale=feed({},prediction);stale.entity[0].trip_update.timestamp=ts-121;
+ assert.equal(tripStatus(row,date,stale,now).status,'unknown');
+ const withoutDate=feed({start_date:undefined},prediction);
+ assert.equal(tripStatus(row,date,withoutDate,now).delay,1);
+ assert.equal(tripStatus(row,'2026-12-09',withoutDate,now).status,'unknown');
+ assert.equal(tripStatus({...row,departure:'25:05'},date,withoutDate,now).status,'unknown');
+ const arriving=feed({},[{stop_id:'b',arrival:{delay:180}}]);
+ assert.deepEqual(tripStatus(row,date,arriving,now),{status:'live',depMinute:null,arrMinute:823,delay:null});
+});
+
+test('bad alert entries fail closed without suppressing other applicable alerts',()=>{
+ const valid={alert:{informed_entity:[{trip:{trip_id:'t'}}],header_text:{translation:[null,{language:'mi',text:'Pānui'},{language:'en',text:'Service change'}]},description_text:{translation:[{text:'Check terminal'}]}}};
+ const ferry={alert:{informed_entity:[null,{route_type:'4'}],active_period:[{start:ts-1,end:ts+1}],header_text:{translation:[{text:'Ferry alert'}]}}};
+ const bad=[
+  null,{alert:{informed_entity:{} }},{alert:{informed_entity:[{route_id:'w'}],active_period:{},header_text:{translation:[{text:'Unverified'}]}}},
+  {alert:{informed_entity:[{route_id:'w'}],active_period:[null,{start:'invalid'}],header_text:{translation:[{text:'Unverified'}]}}},
+  {alert:{informed_entity:[{route_id:'w'}],header_text:{translation:{}}}},
+  {alert:{informed_entity:[{route_id:'w'}],active_period:[{start:ts+1}],header_text:{translation:[{text:'Future'}]}}}
+ ];
+ const alerts={header:{timestamp:ts},entity:[...bad,valid,ferry]};
+ assert.deepEqual(alertsFor(data,alerts,now),[{title:'Service change',description:'Check terminal'},{title:'Ferry alert',description:''}]);
+ assert.deepEqual(alertsFor(data,{...alerts,header:{timestamp:ts-301}},now),[]);
+});
+
+test('display uses scheduled fallback and normalizes service-day minutes',()=>{
+ assert.equal(displayTime(null,'13:05'),'13:05');
+ assert.equal(displayTime(1450,'23:55'),'00:10');
+ assert.equal(displayTime(-5,'00:05'),'23:55');
 });

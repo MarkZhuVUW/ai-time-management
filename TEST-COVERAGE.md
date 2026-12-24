@@ -80,3 +80,21 @@ python -m coverage report
 ```
 
 Daily review remains incomplete against the 100% target. Continue with uncovered branch/contract scenarios, not duplicated arithmetic or synthetic success claims for external services.
+
+## 2026-12-25 review
+
+Source baseline: master `9fe5d8a` (no open pull requests at review time). Local Linux, pinned OCI/coverage and Wealth build dependencies. The Ferry figures include this review's regressions; the other figures are either measured today or explicitly dated CI evidence.
+
+| Project | Measured evidence | Remaining work |
+|---|---|---|
+| Ferry | **39 → 43** Node tests; loaded model/GTFS/worker/holiday/realtime modules **99.63/88.24/98.67 → 100.00/93.82/100.00%** line/branch/function. Reproduced invalid realtime timestamp throwing RangeError, null/malformed stop lists throwing TypeError, and boolean delay mislabelled as live. Invalid predictions fall back to scheduled status (or a valid delay); malformed alert records no longer suppress valid alerts. Freshness boundaries, ambiguity, date-less matching, arrival-only updates, and display formatting covered. Three Python stage/install contract tests passed. Added real loopback HTTP regression for malformed realtime feed with scheduled departures and legitimate alert preserved in Chromium/mobile WebKit; live feed acceptance compares the rendered count to date-verified parsed timetable, including legitimate zero-sailing holidays. | Browser regression, actual AT/mirror, CI/privacy and private deployment acceptance pending for this revision. App/PWA/service worker not included in the Node instrumentation. |
+| RadTrader | Exact prior master `9fe5d8a`: CI 51646336820, isolated real Paper 51646336990, privacy 51646336943, Oracle and read-only production Playwright all passed. **558 Python** tests and 91% combined branch-inclusive coverage; 101 deploy tests, both browser engines. Local **98 JS**, **99.87/95.51/98.55%** loaded modules line/branch/function. Actual Paper login, dashboard, all three WhatIf sessions, fresh manual API status and no broker writes verified. | Browser JS source coverage, remaining Python branches, actual other broker workflows; no real securities orders or Live session in this review. |
+| Wealth | Staged exact pinned Terser/zopfli release; **190/190** Node model/integration/offline tests; loaded source **84.45/89.24/84.04%** line/branch/function. **43/43** Akahu service tests. | Chart/DOM source instrumentation, other unmeasured browser paths and live account integration. |
+| Oracle free-resource guards | **20/20**; 237/330 lines (71.82%), 93/140 branches (66.43%), 70.21% combined, unchanged. | Remaining apply-only failure/waiter paths; no actual provisioning or OCI mutation. |
+| Shared audit/report and privacy | **70/70** audit/report tests; 978/1102 lines (88.75%), 353/442 branches (79.86%), 86.20% combined. **7/7** publication audit tests. | Remaining archive/CLI and shared CI branches. |
+| VPN | **114/114** control tests; 1433/1561 statements (91.80%), 464/634 branches (73.19%), 86.42% combined. | Native device, kernel and external gateway/restore, UI source and deploy coverage. No actual gateway change. |
+| Insider | No new Java runtime coverage measurement: cloud has JRE but no compiler/Maven. Last verified CI 51148154812: 349/639 lines (54.62%), 211/542 branches (38.93%), 34/64 methods (53.13%). | Next focus isolated feed/duplicate/failure handling, new measured JaCoCo in full JDK/Maven CI. |
+| Portfolio | Last verified browser/static evidence in Dec 24 review; today's cloud lacks an installed Playwright browser executable, so no new browser pass claimed. | Repeat both engines and actual protected publication, measure interactions. |
+| Airport SaaS | No independent executable implementation. | Coverage not applicable. |
+
+Reproduce the Ferry Node measurement: `node --experimental-test-coverage --test-coverage-include='tools/ferry-dashboard/site/*.mjs' --test tools/ferry-dashboard/*.test.mjs`. Python metrics use the exact commands from the Dec 24 review. All fixtures in the new tests are artificial; no personal data or paid resource creation. The overall target is still incomplete: 100% on loaded Ferry modules is not 100% across the project.

@@ -1,7 +1,8 @@
 import {localParts,minutes,format,addDate,NEXT_DEPARTURE_COUNT} from './model.mjs';
 const cancelled=x=>x===3||x==='3'||x==='CANCELED'||x==='CANCELLED';
 const skipped=x=>cancelled(x)||x===1||x==='1'||x==='SKIPPED';
-const number=x=>x!==null&&x!==undefined&&x!==''&&Number.isFinite(Number(x))?Number(x):null;
+const number=x=>(typeof x==='number'||(typeof x==='string'&&x.trim()!==''))&&Number.isFinite(Number(x))?Number(x):null;
+const list=x=>Array.isArray(x)?x:[];
 export function fresh(feed,now=new Date(),limit=120){
  const stamp=number(feed?.header?.timestamp),age=now.getTime()/1000-stamp;
  return !!feed&&Array.isArray(feed.entity)&&stamp!==null&&age>=-30&&age<=limit;
@@ -10,7 +11,7 @@ export function tripStatus(row,date,feed,now=new Date()){
  const unknown={status:'unknown'};
  if(!row.tripId||!fresh(feed,now))return unknown;
  const today=localParts(now).date;
- const candidates=feed.entity.map(e=>e.trip_update).filter(u=>{
+ const candidates=feed.entity.map(e=>e?.trip_update).filter(u=>{
   if(!u||u.trip?.trip_id!==row.tripId)return false;
   if(u.trip.route_id&&row.routeId&&u.trip.route_id!==row.routeId)return false;
   if(u.trip.start_date)return u.trip.start_date===date.replaceAll('-','');
@@ -22,7 +23,7 @@ export function tripStatus(row,date,feed,now=new Date()){
  // A fresh full feed explicitly carrying a cancellation remains authoritative even if the cancellation was recorded hours ago.
  if(cancelled(u.trip.schedule_relationship))return {status:'cancelled'};
  if(u.timestamp!=null&&!fresh({header:{timestamp:u.timestamp},entity:[]},now))return unknown;
- const stops=u.stop_time_update??[];
+ const stops=list(u.stop_time_update).filter(s=>s&&typeof s==='object');
  const match=(s,id,seq)=>s.stop_sequence!=null&&Number.isFinite(seq)?Number(s.stop_sequence)===seq:s.stop_id===id;
  const origin=stops.find(s=>match(s,row.originStop,row.originSequence));
  const dest=stops.find(s=>match(s,row.destStop,row.destSequence));
@@ -30,8 +31,9 @@ export function tripStatus(row,date,feed,now=new Date()){
  const dep=origin?.departure,arr=dest?.arrival;
  function prediction(event,scheduled){
   const epoch=number(event?.time);
-  if(epoch!==null&&epoch>0){
-   const p=localParts(new Date(epoch*1000));
+  const instant=epoch!==null&&epoch>0?new Date(epoch*1000):null;
+  if(instant&&!Number.isNaN(instant.getTime())){
+   const p=localParts(instant);
    const dayDiff=Math.round((Date.parse(p.date)-Date.parse(date))/86400000);
    return dayDiff*1440+p.minute;
   }
@@ -46,9 +48,15 @@ export function alertsFor(data,feed,now=new Date()){
  if(!fresh(feed,now,300))return [];
  const rows=Object.values(data?.days??{}).flat(),ids=new Set(rows.map(r=>r.routeId).filter(Boolean)),trips=new Set(rows.map(r=>r.tripId).filter(Boolean));
  const t=now.getTime()/1000;
- const translation=x=>x?.translation?.find(x=>x.language==='en')?.text??x?.translation?.[0]?.text??'';
- return feed.entity.map(e=>e.alert).filter(a=>a&&(!(a.active_period??[]).length||(a.active_period??[]).some(p=>(p.start==null||Number(p.start)<=t)&&(p.end==null||Number(p.end)>=t))))
- .filter(a=>(a.informed_entity??[]).some(e=>ids.has(e.route_id)||trips.has(e.trip?.trip_id)||Number(e.route_type)===4))
+ const translation=x=>{
+  const texts=list(x?.translation).filter(t=>typeof t?.text==='string'&&t.text.trim());
+  return texts.find(t=>t.language==='en')?.text??texts[0]?.text??'';
+ };
+ return feed.entity.map(e=>e?.alert).filter(a=>a&&(a.active_period==null||
+  (Array.isArray(a.active_period)&&(!a.active_period.length||a.active_period.some(p=>p&&
+   (p.start==null||(number(p.start)!==null&&number(p.start)<=t))&&
+   (p.end==null||(number(p.end)!==null&&number(p.end)>=t)))))))
+ .filter(a=>list(a.informed_entity).some(e=>e&&(ids.has(e.route_id)||trips.has(e.trip?.trip_id)||number(e.route_type)===4)))
  .map(a=>({title:translation(a.header_text),description:translation(a.description_text)})).filter(a=>a.title||a.description);
 }
 export function liveUpcoming(data,now,direction,feed,count=NEXT_DEPARTURE_COUNT){

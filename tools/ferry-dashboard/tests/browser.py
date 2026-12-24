@@ -2,6 +2,7 @@
 import argparse
 import datetime as dt
 import io
+import json
 import shutil
 import tempfile
 import threading
@@ -70,9 +71,36 @@ def run(engine, live=False):
             worker.write_text(worker.read_text().replace(
                 "https://storage.googleapis.com/mobilitydata-datasets-prod/mdb-1029/latest.zip",
                 feed_url + "/mirror.zip"))
+            (root / "realtime-config.mjs").write_text("export const endpoint='./fixture-realtime';\n")
         class App(SimpleHTTPRequestHandler):
             def __init__(self, *args, **kwargs):
                 super().__init__(*args, directory=str(root), **kwargs)
+            def do_GET(self):
+                if self.path == "/fixture-realtime" and not live:
+                    stamp = int(dt.datetime.now(dt.timezone.utc).timestamp())
+                    trip = {"trip_id": "hc", "route_id": "h", "start_date": TODAY.strftime("%Y%m%d")}
+                    payload = {
+                        "trips": {"header": {"timestamp": stamp}, "entity": [None, {
+                            "trip_update": {"trip": trip, "stop_time_update": [None, {
+                                "stop_sequence": 1, "departure": {"time": "99999999999999"}
+                            }]}
+                        }]},
+                        "alerts": {"header": {"timestamp": stamp}, "entity": [None, {
+                            "alert": {"informed_entity": {}, "header_text": {"translation": {}}}
+                        }, {
+                            "alert": {"informed_entity": [{"route_type": 4}],
+                                      "header_text": {"translation": [None, {"language": "en", "text": "Fixture service alert"}]}}
+                        }]},
+                    }
+                    body = json.dumps(payload).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                super().do_GET()
+
             def end_headers(self):
                 self.send_header("Cache-Control", "no-store")
                 super().end_headers()
@@ -91,11 +119,26 @@ def run(engine, live=False):
                 if live:
                     value = status.inner_text()
                     assert "Downloaded from AT just now" in value or "AT mirror downloaded" in value, value
-                    assert page.locator("#table .trip").count() > 0, value
+                    # A verified holiday with zero sailings is valid, not a feed failure.
+                    # Compare the rendered table against today's parsed official data.
+                    schedule = page.evaluate("JSON.parse(localStorage.getItem('ferry-schedule-v3'))")
+                    assert schedule and TODAY.isoformat() in schedule["days"], value
+                    assert "AT GTFS schedule" in value, value
+                    today_rows = schedule["days"][TODAY.isoformat()]
+                    expected = sum(r["direction"] == "city" and r["route"] in {"WSTH", "HOBS"}
+                                   for r in today_rows)
+                    expect(page.locator("#table .trip")).to_have_count(expected)
+                    if expected == 0:
+                        expect(page.locator("#table .empty")).to_have_count(2)
                     print(f"{engine} real AT/mirror fetch: {value}")
                 else:
                     expect(status).to_contain_text("AT mirror downloaded")
                     expect(page.locator("#table")).to_contain_text("07:00")
+                    # A malformed live trip must never erase the ordinary timetable or
+                    # prevent another, valid service alert from rendering.
+                    expect(status).to_contain_text("Live trip feed available")
+                    expect(page.locator("#alerts")).to_contain_text("Fixture service alert")
+                    expect(page.locator("#table")).to_contain_text("Scheduled · live status unknown")
                     expect(page.locator("#next .trip")).to_have_count(6)
                     page.locator("#home").click()
                     expect(page.locator("#next .trip")).to_have_count(6)
