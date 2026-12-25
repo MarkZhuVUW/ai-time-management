@@ -323,7 +323,7 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
   assert.equal(await p.locator('[data-category="unknown_out"]').count(),0);
   const consumption=p.locator(".expense-consumption");
   assert.equal(await consumption.count(),1);
-  assert.match(await consumption.locator(":scope > summary").innerText(),/生活支出.*200\.00/s);
+  assert.match(await consumption.locator(":scope > summary").innerText(),/住房固定开支.*200\.00/s);
   assert.equal(await p.locator('#expenseFilter option[value="消费"]').count(),0);
   assert.equal(await consumption.locator(".expense-subcategory").count(),0);
   await consumption.locator(":scope > summary").click();
@@ -333,8 +333,8 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
   const unknown=p.locator('.expense-category[data-detail-key="未分类支出"]');
   assert.equal(await unknown.count(),1);
   assert.match(await unknown.locator(":scope > summary").innerText(),/未分类支出.*10\.00/s);
-  assert.equal(await consumption.locator('[data-detail-key="生活支出 / 未分类支出"]').count(),0);
-  const water=consumption.locator('.expense-subcategory[data-detail-key="生活支出 / 水费"]');
+  assert.equal(await consumption.locator('[data-detail-key="住房固定开支 / 未分类支出"]').count(),0);
+  const water=consumption.locator('.expense-subcategory[data-detail-key="住房固定开支 / 水费"]');
   await water.locator(":scope > summary").click();
   await water.locator(".expense-transaction").first().waitFor();
   assert.match(await water.locator(".expense-transaction").innerText(),/Watercare synthetic bill.*20\.00/s);
@@ -342,7 +342,7 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
   await water.locator(".expense-transaction").first().waitFor();
   assert.equal(await consumption.getAttribute("open"),"");
   assert.equal(await water.getAttribute("open"),"");
-  await p.locator("#expenseFilter").selectOption("生活支出");
+  await p.locator("#expenseFilter").selectOption("住房固定开支");
   assert.match(await p.locator("#expenseMatch").innerText(),/5 \/ 9/);
   await p.locator("#expenseFilter").selectOption("未分类支出");
   assert.match(await p.locator("#expenseMatch").innerText(),/1 \/ 9/);

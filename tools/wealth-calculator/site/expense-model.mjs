@@ -35,8 +35,8 @@ export function summarizeExpenses(report,p,views,today=nzToday()){
  const rows=months.flatMap(m=>m.rows);
  return {total:months.reduce((n,m)=>n+m.total,0),months,rows,missingFx};
 }
-const HOUSEHOLD_GROUP="生活支出";
-// Present only identifiable household bills under 生活支出. Preserve
+const HOUSEHOLD_GROUP="住房固定开支";
+// Present only identifiable household bills under 住房固定开支. Preserve
 // the bank's original category and merchant; matched transfers, loan and investment
 // records are never reclassified. Explicit provider labels may disambiguate
 // a generic or uncategorised utility transaction.
