@@ -72,7 +72,43 @@ public final class DependencyCompatibilityTest {
             server.stop(0);
         }
         testProductionForm4Parser();
+        testNotificationFailureWithoutExternalSend();
+        testInvalidConfigFailsWithRedactedDiagnostics();
         System.out.println("Dependency compatibility and Form 4 workflow tests passed");
+    }
+
+    // No external API, webhook or live credentials are used by these cases.
+    private static void testNotificationFailureWithoutExternalSend() throws Exception {
+        var posts = new java.util.concurrent.atomic.AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/mock", exchange -> {
+            posts.incrementAndGet();
+            try { exchange.getRequestBody().readAllBytes(); exchange.sendResponseHeaders(503, -1); }
+            finally { exchange.close(); }
+        });
+        server.start();
+        try {
+            boolean delivered=StockInsiderBot.sendDiscordMessages("http://127.0.0.1:"+server.getAddress().getPort()+"/mock", List.of("Synthetic alert"));
+            check(!delivered && posts.get()==1,"Rejected webhook must not be silently successful or replayed");
+            try { InsiderDiagnostics.requireNotification(delivered); throw new AssertionError("Failed delivery accepted"); }
+            catch (InsiderDiagnostics.NotificationDeliveryFailure expected) { }
+        } finally { server.stop(0); }
+    }
+
+    private static void testInvalidConfigFailsWithRedactedDiagnostics() throws Exception {
+        var output=java.nio.file.Files.createTempFile("insider-empty-test", ".json");
+        try {
+            var pb=new ProcessBuilder(java.nio.file.Path.of(System.getProperty("java.home"),"bin","java").toString(),"-cp",System.getProperty("java.class.path"),StockInsiderBot.class.getName());
+            pb.environment().remove("TICKERS");
+            pb.environment().remove("DISCORD_WEBHOOK_URL");
+            pb.environment().put("INSIDER_DIAGNOSTIC_FILE",output.toString());
+            pb.redirectErrorStream(true);
+            var process=pb.start();
+            check(process.waitFor(10,java.util.concurrent.TimeUnit.SECONDS),"Empty config must fail promptly");
+            check(process.exitValue()!=0,"Empty config must not report success");
+            JsonNode log=new ObjectMapper().readTree(java.nio.file.Files.readString(output));
+            check(log.path("events").path("CONFIG_INVALID").asInt()==1 && log.path("events").path("RUN_FAILED").asInt()==1 && !log.path("events").has("RUN_SUCCEEDED"),"Missing safe failed-run diagnosis");
+        } finally { java.nio.file.Files.deleteIfExists(output); }
     }
 
     // The actual parser used by the scheduled bot, not a duplicate

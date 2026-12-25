@@ -60,3 +60,9 @@ Secret update only proceeds if `PAT` is set. The main check job runs only after 
 
 Each run displays a single Insider Alerts header showing the local Auckland run date, on the first message only. Each company has its own independently closed, color-coded `diff` block, with spacing between companies and compact dividers between trades. Multiple company blocks may share a Discord message. When a company fits in a fresh message, keep it together rather than splitting it across pages if prior companies occupy the current message. Oversized companies paginate at whole-trade boundaries, repeating the ticker heading with a continuation marker. Every message stays within Discord's 2,000-character content limit, including headers, whitespace and fences.
 
+
+## Failure handling and diagnostics
+
+The scheduled job reports a nonzero exit when data coverage is known to be incomplete or notification delivery fails. Exit 2 means notification delivery may have been partial; exit 3 means partial data coverage after a notification was delivered. Never automatically replay either job, because previously delivered Discord messages could be duplicated. An absent SEC daily index alone is not evidence of a failure on holidays or weekends; the browse fallback is recorded separately. The bot no longer prints raw failures or full notification bodies as fallback diagnostics.
+
+An optional `INSIDER_DIAGNOSTIC_FILE` can be set by a **private** operator to an existing private directory's JSON file. The output is a bounded aggregate of fixed event identifiers and counts, with no ticker, message, URL, account, or exception details. The public GitHub Actions workflow does not upload these records or expose private diagnostics; its existing protected wrapper reveals only exit status. A private retention sink is needed to maintain 15 days of these records. Do not publish actual runtime files in this repository or its artifacts.

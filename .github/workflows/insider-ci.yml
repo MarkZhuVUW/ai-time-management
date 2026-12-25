@@ -35,6 +35,7 @@ jobs:
           mvn -B -ntp dependency:copy -Dartifact=org.jacoco:org.jacoco.cli:0.8.15:jar:nodeps -DoutputDirectory=target/coverage-tools
           agent="-javaagent:target/coverage-tools/org.jacoco.agent-0.8.15-runtime.jar=destfile=target/jacoco.exec,append=true,includes=com.example.*"
           java "$agent" -cp target/classes:target/test-classes com.example.DiscordMessageFormatterTest
+          java "$agent" -cp target/classes:target/test-classes com.example.InsiderDiagnosticsTest
           java "$agent" -cp "target/classes:target/test-classes:$(cat target/test-classpath.txt)" com.example.DependencyCompatibilityTest
           java -jar target/coverage-tools/org.jacoco.cli-0.8.15-nodeps.jar report target/jacoco.exec --classfiles target/classes --sourcefiles src/main/java --csv target/jacoco-coverage.csv
           cat target/jacoco-coverage.csv

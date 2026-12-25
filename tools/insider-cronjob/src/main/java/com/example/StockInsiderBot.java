@@ -31,7 +31,7 @@ public class StockInsiderBot {
     private static final String DEFAULT_SEC_CONTACT_EMAIL = "contact@example.com";
     private static final long DEFAULT_MINIMUM_USD = 500_000L;
     private static final int DEFAULT_MAX_LOOKBACK_DAYS = 1;
-    private static final boolean DEFAULT_DEBUG = true;
+    private static final boolean DEFAULT_DEBUG = false;
     private static final Duration HTTP_TIMEOUT = Duration.ofSeconds(30);
     private static final Map<String, String> FALLBACK_TICKER_MAP = Map.ofEntries(
             Map.entry("BRKB", "1067983"),
@@ -40,7 +40,22 @@ public class StockInsiderBot {
             Map.entry("ZTS", "0001555285"),
             Map.entry("STZ", "0001593873"));
 
+    private static final InsiderDiagnostics diagnostics = new InsiderDiagnostics();
+
     public static void main(String[] args) {
+        diagnostics.record(InsiderDiagnostics.Event.RUN_STARTED);
+        int status = run(args);
+        diagnostics.record(status == 0 ? InsiderDiagnostics.Event.RUN_SUCCEEDED : status == 3 ? InsiderDiagnostics.Event.RUN_PARTIAL : InsiderDiagnostics.Event.RUN_FAILED);
+        try {
+            diagnostics.save(System.getenv("INSIDER_DIAGNOSTIC_FILE"));
+        } catch (java.io.IOException | RuntimeException ex) {
+            System.err.println("Insider diagnostics write failed");
+            status = 1;
+        }
+        if (status != 0) System.exit(status);
+    }
+
+    private static int run(String[] args) {
         try {
             Map<String, String> options = parseOptions(args);
             String tickersArg = firstNonBlank(options.get("tickers"), System.getenv("TICKERS"),
@@ -52,25 +67,25 @@ public class StockInsiderBot {
             boolean debug = parseBoolean(firstNonBlank(options.get("debug"), System.getenv("DEBUG")), DEFAULT_DEBUG);
             setDebug(debug);
             logDebug("Debug mode enabled: " + debug);
-            logDebug("Tickers: " + tickersArg);
-            logDebug("Threshold: " + minimumUsd);
-            logDebug("Lookback days: " + maxLookbackDays);
+            logDebug("Configured scan started");
 
             if (tickersArg == null || tickersArg.isBlank()) {
                 System.out.println("No tickers provided. Use --tickers=... or TICKERS env.");
-                return;
+                diagnostics.record(InsiderDiagnostics.Event.CONFIG_INVALID);
+                return 1;
             }
 
             String[] tickers = parseTickers(tickersArg);
             if (tickers.length == 0) {
                 System.out.println("No valid tickers found in input.");
-                return;
+                diagnostics.record(InsiderDiagnostics.Event.CONFIG_INVALID);
+                return 1;
             }
 
             Map<String, String> tickerToCik = downloadTickerMapping();
             if (tickerToCik.isEmpty()) {
                 System.err.println("Failed to download SEC ticker mapping.");
-                return;
+                return 1;
             }
 
             Map<String, String> cikToRequestedTicker = new HashMap<>();
@@ -81,15 +96,16 @@ public class StockInsiderBot {
                     String normalizedCik = cik.replaceFirst("^0+(?!$)", "");
                     ciks.add(normalizedCik);
                     cikToRequestedTicker.put(normalizedCik, ticker);
-                    logDebug("Ticker mapped: " + ticker + " -> " + normalizedCik);
+                    logDebug("Ticker mapping available");
                 } else {
-                    System.err.println("Warning: ticker not found in SEC mapping: " + ticker);
+                    diagnostics.record(InsiderDiagnostics.Event.TICKER_NOT_MAPPED);
+                    System.err.println("Warning: ticker not found in SEC mapping");
                 }
             }
 
             if (ciks.isEmpty()) {
                 System.err.println("No valid CIKs found for provided tickers.");
-                return;
+                return 1;
             }
 
             LocalDate currentDate = LocalDate.now(ZoneId.of("America/New_York"));
@@ -109,11 +125,12 @@ public class StockInsiderBot {
             }
 
             if (form4Urls.isEmpty()) {
+                if (incompleteCoverage()) throw new IllegalStateException("SEC filing coverage incomplete");
                 String msg = "No Form 4 filings found for " + String.join(", ", tickers) + " in the last "
                         + maxLookbackDays + " days.";
                 System.out.println(msg);
-                sendNotification(buildMissingNotification(tickers, "No Form 4 filings found"));
-                return;
+                InsiderDiagnostics.requireNotification(sendNotification(buildMissingNotification(tickers, "No Form 4 filings found")));
+                return 0;
             }
 
             Map<String, List<AlertEntry>> allRawAlerts = new LinkedHashMap<>();
@@ -123,7 +140,8 @@ public class StockInsiderBot {
             for (String url : form4Urls) {
                 try {
                     String xml = downloadText(url);
-                    logDebug("Processing Form 4 URL: " + url);
+                    logDebug("Processing Form 4");
+                    if (extractXmlPayload(xml).isBlank()) throw new IllegalStateException("Form 4 payload unavailable");
                     Map<String, List<AlertEntry>> parsed = parseForm4(xml, cikToRequestedTicker);
                     parsed.forEach((ticker, alerts) -> {
                         tickersWithForm4.add(ticker);
@@ -134,7 +152,8 @@ public class StockInsiderBot {
                     processedCount++;
                 } catch (Exception ex) {
                     failedCount++;
-                    System.err.println("Warning: failed to process Form 4 at " + url + " - " + ex.getMessage());
+                    diagnostics.record(InsiderDiagnostics.Event.FILING_PROCESS_FAILED);
+                    System.err.println("Warning: failed to process Form 4");
                 }
             }
 
@@ -152,30 +171,36 @@ public class StockInsiderBot {
             }
 
             if (filteredAlerts.isEmpty()) {
+                if (incompleteCoverage()) throw new IllegalStateException("SEC filing coverage incomplete");
                 String noTradeMsg = "📭 No insider transactions found today.";
                 System.out.println(noTradeMsg);
-                sendNotification(noTradeMsg);
-                return;
+                InsiderDiagnostics.requireNotification(sendNotification(noTradeMsg));
+                return 0;
             }
 
             List<String> messages = buildGroupedNotification(filteredAlerts);
-            boolean notified = sendNotification(messages);
-            System.out.println("Found " + filteredAlerts.values().stream().mapToInt(List::size).sum() + " alert(s) in " +
-                    filteredAlerts.size() + " ticker(s). Notification sent: " + notified);
-            if (!notified) {
-                System.out.println(String.join("\n\n", messages));
-            }
+            InsiderDiagnostics.requireNotification(sendNotification(messages));
+            System.out.println("Insider notification delivered.");
+            // Partial reporting is not a successful full scan; do not replay the sent pages.
+            return incompleteCoverage() ? 3 : 0;
+        } catch (InsiderDiagnostics.NotificationDeliveryFailure e) {
+            // Never replay a possibly partially delivered multi-page notification.
+            diagnostics.record(InsiderDiagnostics.Event.NOTIFICATION_FAILED);
+            System.err.println("Insider notification delivery failed or is unverified.");
+            return 2;
         } catch (Exception e) {
-            System.err.println("Fatal error: " + e.getMessage());
-            e.printStackTrace();
-            String errorMsg = e.getMessage() != null ? e.getMessage() : "Unknown error";
-            if (!errorMsg.contains("No Form 4 filings found") &&
-                    !errorMsg.contains("No large insider transactions found") &&
-                    !errorMsg.contains("No valid CIKs found")) {
-                sendErrorNotification("Insider Bot Error: " + errorMsg);
-            }
-            System.exit(1);
+            System.err.println("Fatal Insider processing error.");
+            sendErrorNotification("Insider Bot Error: processing failed; inspect the redacted run diagnostics.");
+            return 1;
         }
+    }
+
+    private static boolean incompleteCoverage() {
+        return diagnostics.observed(InsiderDiagnostics.Event.TICKER_NOT_MAPPED)
+                || diagnostics.observed(InsiderDiagnostics.Event.BROWSE_UNAVAILABLE)
+                || diagnostics.observed(InsiderDiagnostics.Event.INDEX_PAGE_UNAVAILABLE)
+                || diagnostics.observed(InsiderDiagnostics.Event.BROWSE_ENTRY_INVALID)
+                || diagnostics.observed(InsiderDiagnostics.Event.FILING_PROCESS_FAILED);
     }
 
     // ---------- AlertEntry ----------
@@ -382,7 +407,7 @@ static List<String> buildGroupedNotification(Map<String, List<AlertEntry>> alert
 
         JsonNode reportingOwner = root.path("reportingOwner");
         if (!isOfficerOrDirector(reportingOwner)) {
-            logDebug("Skipping " + ticker + " - not an officer/director");
+            logDebug("Skipping non-officer/director");
             return alerts;
         }
         String ownerName = reportingOwner.path("reportingOwnerId").path("rptOwnerName").asText("Unknown Owner");
@@ -451,7 +476,7 @@ static List<String> buildGroupedNotification(Map<String, List<AlertEntry>> alert
         String code = transaction.path("transactionCoding").path("transactionCode").asText();
         if (!"P".equals(code) && !"S".equals(code)) return null;
 
-            logDebug("transactionCoding raw: " + transaction.path("transactionCoding").toString());
+            logDebug("Transaction coding inspected");
 
         if (!transaction.path("exerciseDate").isMissingNode() &&
                 !transaction.path("exerciseDate").asText().isBlank()) return null;
@@ -497,7 +522,7 @@ static List<String> buildGroupedNotification(Map<String, List<AlertEntry>> alert
 
         Set<String> referencedIds = new HashSet<>();
         collectFootnoteIds(transaction, referencedIds);
-        logDebug("footnoteIds in tx: " + referencedIds);
+        logDebug("Transaction footnotes inspected");
 
         if (!referencedIds.isEmpty() && docRoot != null) {
             JsonNode footnotesNode = docRoot.path("footnotes");
@@ -507,7 +532,7 @@ static List<String> buildGroupedNotification(Map<String, List<AlertEntry>> alert
                 for (JsonNode fn : fnList) {
                     String id = fn.path("id").asText(fn.path("_id").asText(""));
                     String text = fn.path("").asText(fn.asText(""));
-                    logDebug("Checking footnote " + id + " [" + text.substring(0, Math.min(80, text.length())) + "]");
+                    logDebug("Footnote inspected");
                     if (referencedIds.contains(id) && containsSellToCoverText(text)) return true;
                 }
             }
@@ -690,8 +715,8 @@ static List<String> buildGroupedNotification(Map<String, List<AlertEntry>> alert
                     if (parts.length == 2) map.put(parts[0].toUpperCase(Locale.ROOT), parts[1]);
                 }
             }
-        } catch (Exception e) {}
-        if (map.isEmpty()) map.putAll(FALLBACK_TICKER_MAP);
+        } catch (Exception e) { /* fallback is recorded below */ }
+        if (map.isEmpty()) { diagnostics.record(InsiderDiagnostics.Event.TICKER_MAPPING_FALLBACK); map.putAll(FALLBACK_TICKER_MAP); }
         return map;
     }
 
@@ -719,7 +744,7 @@ static List<String> buildGroupedNotification(Map<String, List<AlertEntry>> alert
                     content.append(idx);
                     if (found == null) found = date;
                 }
-            } catch (Exception ignored) {}
+            } catch (Exception ignored) { diagnostics.record(InsiderDiagnostics.Event.MASTER_INDEX_UNAVAILABLE); }
             date = date.minusDays(1);
         }
         return content.length() > 0 && found != null
@@ -745,7 +770,8 @@ static List<String> buildGroupedNotification(Map<String, List<AlertEntry>> alert
                 if (i < 2) Thread.sleep(1000);
             }
         }
-        throw lastEx != null ? lastEx : new Exception("Failed to download " + url);
+        diagnostics.record(InsiderDiagnostics.Event.HTTP_RETRY_EXHAUSTED);
+        throw lastEx != null ? lastEx : new Exception("SEC download failed");
     }
 
     private static List<String> parseMasterIdx(String content, Set<String> ciks) {
@@ -768,7 +794,7 @@ static List<String> buildGroupedNotification(Map<String, List<AlertEntry>> alert
                 String atom = downloadText("https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK="
                         + cik + "&type=4&owner=include&count=100&output=atom");
                 if (atom != null) urls.addAll(parseBrowseEdgarAtom(atom, maxDays));
-            } catch (Exception e) {}
+            } catch (Exception e) { diagnostics.record(InsiderDiagnostics.Event.BROWSE_UNAVAILABLE); }
         }
         return new ArrayList<>(urls);
     }
@@ -791,7 +817,7 @@ static List<String> buildGroupedNotification(Map<String, List<AlertEntry>> alert
                         String xmlUrl = findForm4XmlUrlFromIndexPage(hm.group(1).trim());
                         if (xmlUrl != null) urls.add(xmlUrl);
                     }
-                } catch (Exception ignored) {}
+                } catch (Exception ignored) { diagnostics.record(InsiderDiagnostics.Event.BROWSE_ENTRY_INVALID); }
             }
         }
         return new ArrayList<>(urls);
@@ -809,7 +835,7 @@ static List<String> buildGroupedNotification(Map<String, List<AlertEntry>> alert
                 if (best == null) best = full;
             }
             return best;
-        } catch (Exception e) { return null; }
+        } catch (Exception e) { diagnostics.record(InsiderDiagnostics.Event.INDEX_PAGE_UNAVAILABLE); return null; }
     }
 
     private static String extractXmlPayload(String raw) {
@@ -837,7 +863,7 @@ static List<String> buildGroupedNotification(Map<String, List<AlertEntry>> alert
 
     private static boolean sendNotification(List<String> messages) {
         String discord = System.getenv("DISCORD_WEBHOOK_URL");
-        if (discord == null || discord.isBlank()) return false;
+        if (discord == null || discord.isBlank()) { diagnostics.record(InsiderDiagnostics.Event.NOTIFICATION_NOT_CONFIGURED); return false; }
         return sendDiscordMessages(discord, messages);
     }
 
@@ -848,7 +874,7 @@ static List<String> buildGroupedNotification(Map<String, List<AlertEntry>> alert
         }
     }
 
-    private static boolean sendDiscordMessages(String url, List<String> messages) {
+    static boolean sendDiscordMessages(String url, List<String> messages) {
         boolean ok = true;
         for (String content : messages) {
             if (!sendSingle(url, content)) ok = false;
@@ -860,6 +886,7 @@ static List<String> buildGroupedNotification(Map<String, List<AlertEntry>> alert
     private static boolean sendSingle(String url, String content) {
         try {
             if (content.length() > DiscordMessageFormatter.MAX_CONTENT) {
+                diagnostics.record(InsiderDiagnostics.Event.NOTIFICATION_REJECTED);
                 System.err.println("Discord message exceeds content limit");
                 return false;
             }
@@ -874,13 +901,16 @@ static List<String> buildGroupedNotification(Map<String, List<AlertEntry>> alert
                     .build();
             HttpResponse<String> resp = client.send(req, HttpResponse.BodyHandlers.ofString());
             if (resp.statusCode() >= 200 && resp.statusCode() < 300) return true;
+            diagnostics.record(InsiderDiagnostics.Event.NOTIFICATION_REJECTED);
             System.err.println("Discord webhook returned HTTP " + resp.statusCode());
             return false;
         } catch (InterruptedException e) {
+            diagnostics.record(InsiderDiagnostics.Event.NOTIFICATION_INTERRUPTED);
             Thread.currentThread().interrupt();
             return false;
         } catch (Exception e) {
-            System.err.println("Discord webhook failed: " + e.getClass().getSimpleName());
+            diagnostics.record(InsiderDiagnostics.Event.NOTIFICATION_FAILED);
+            System.err.println("Discord webhook failed");
             return false;
         }
     }
