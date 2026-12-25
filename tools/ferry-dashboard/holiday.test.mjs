@@ -18,3 +18,24 @@ test("AT-confirmed holiday closures are distinct from unknown dates",async()=>{
  assert.equal(emptyFerrySchedule('HOBS','2026-12-26',false).showCount,false);
  assert.match(emptyFerrySchedule('HOBS','2026-12-26',true).message,/No departures listed/);
 });
+
+test('confirmed holiday shutdown filters stale GTFS and PDF rows without modifying the source',async()=>{
+ const {byDay,upcoming}=await import('./site/model.mjs');
+ const {liveUpcoming}=await import('./site/realtime.mjs');
+ const row={route:'HOBS',direction:'city',departure:'08:35',arrival:'09:05'};
+ const other={...row,route:'WSTH'};
+ const data={days:{'2026-12-25':[row,other],'2026-12-26':[row,other],'2026-12-29':[row,other],'2027-01-05':[row,other],'2027-01-11':[row,other]}};
+ const before=structuredClone(data);
+ assert.deepEqual(byDay(data,'2026-12-25','city'),{rows:[],official:true});
+ assert.deepEqual(byDay(data,'2026-12-26','city').rows,[row]);
+ assert.deepEqual(byDay(data,'2026-12-29','city').rows,[row,other]);
+ assert.deepEqual(byDay(data,'2027-01-05','city').rows,[row]);
+ assert.deepEqual(byDay(data,'2027-01-11','city').rows,[row,other]);
+ assert.ok(scheduleFor(null,'2027-01-05').rows.every(r=>r.route!=='WSTH'));
+ const now=new Date('2026-12-24T18:00:00Z');
+ for(const result of [upcoming(data,now,'city'),liveUpcoming(data,now,'city',null)]){
+  assert.ok(result.length>0);
+  assert.ok(result.every(r=>r.date!=='2026-12-25'&&(r.route!=='WSTH'||r.date>'2026-12-28')));
+ }
+ assert.deepEqual(data,before);
+});

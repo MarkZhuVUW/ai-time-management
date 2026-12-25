@@ -15,8 +15,11 @@ from playwright.sync_api import sync_playwright, expect
 
 SITE = Path(__file__).resolve().parents[1] / "site"
 TODAY = dt.datetime.now(ZoneInfo("Pacific/Auckland")).date()
+# Ordinary-service synthetic journeys must not depend on the CI calendar.
+FIXTURE_NOW = dt.datetime(2027, 2, 3, 0, 1, tzinfo=ZoneInfo("Pacific/Auckland"))
+FIXTURE_DAY = FIXTURE_NOW.date()
 
-def fixture(departure):
+def fixture(departure, day):
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("routes.txt", "route_id,route_short_name,route_type\nh,HOBS,4\nw,WSTH,4\n")
@@ -27,7 +30,7 @@ def fixture(departure):
             times += f"{trip},{departure}:00,{departure}:00,{origin},1\n{trip},23:55:00,23:55:00,{dest},2\n"
         z.writestr("stop_times.txt", times)
         z.writestr("calendar.txt", "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n"
-                   f"s,1,1,1,1,1,1,1,{TODAY:%Y%m%d},{TODAY+dt.timedelta(days=40):%Y%m%d}\n")
+                   f"s,1,1,1,1,1,1,1,{day:%Y%m%d},{day+dt.timedelta(days=40):%Y%m%d}\n")
     return buf.getvalue()
 
 def serve(handler):
@@ -38,6 +41,7 @@ def serve(handler):
 
 def run(engine, live=False):
     state = {"version": 1, "down": False}
+    test_day = TODAY if live else FIXTURE_DAY
     class Feed(BaseHTTPRequestHandler):
         def do_HEAD(self):
             self.respond(False)
@@ -46,7 +50,7 @@ def run(engine, live=False):
         def respond(self, body):
             # Real browser CORS rejection on the official path, not a JS mock.
             direct = self.path == "/direct.zip"
-            data = fixture("07:00" if state["version"] == 1 else "08:15")
+            data = fixture("07:00" if state["version"] == 1 else "08:15", test_day)
             self.send_response(503 if state["down"] and not direct else 200)
             if not direct:
                 self.send_header("Access-Control-Allow-Origin", "*")
@@ -77,8 +81,8 @@ def run(engine, live=False):
                 super().__init__(*args, directory=str(root), **kwargs)
             def do_GET(self):
                 if self.path == "/fixture-realtime" and not live:
-                    stamp = int(dt.datetime.now(dt.timezone.utc).timestamp())
-                    trip = {"trip_id": "hc", "route_id": "h", "start_date": TODAY.strftime("%Y%m%d")}
+                    stamp = int(FIXTURE_NOW.timestamp())
+                    trip = {"trip_id": "hc", "route_id": "h", "start_date": test_day.strftime("%Y%m%d")}
                     payload = {
                         "trips": {"header": {"timestamp": stamp}, "entity": [None, {
                             "trip_update": {"trip": trip, "stop_time_update": [None, {
@@ -110,6 +114,8 @@ def run(engine, live=False):
                 browser = getattr(p, engine).launch()
                 context = browser.new_context(**p.devices["iPhone 15"], service_workers="block")
                 page = context.new_page()
+                if not live:
+                    page.clock.set_fixed_time(FIXTURE_NOW)
                 if live:
                     page.on("console", lambda m: print(f"browser {m.type}: {m.text}"))
                     page.on("requestfailed", lambda r: print(f"request failed: {r.url} {r.failure}"))
@@ -151,7 +157,7 @@ def run(engine, live=False):
                         target_label = target.get_attribute("aria-label")
                         target.click()
                         expect(page.locator("#calendarDays .calendarDay.selected")).to_have_attribute("aria-label", target_label)
-                        page.locator(f'#calendarDays button[aria-label^="{TODAY.isoformat()}"]').click()
+                        page.locator(f'#calendarDays button[aria-label^="{test_day.isoformat()}"]').click()
                     assert page.locator("#calendarDays .calendarDay").count() >= 28
                     button.click()
                     expect(status).to_contain_text("AT mirror version checked · unchanged", timeout=165000)
@@ -171,10 +177,35 @@ def run(engine, live=False):
                     expect(page.locator("#table")).to_contain_text("08:15")
                     print(f"{engine}: CORS fallback, unchanged, changed feed, double failure, offline PASS")
                 context.close()
+                if not live:
+                    # Reproduce the actual stale December snapshot before any
+                    # network refresh. Both the day view and next departures
+                    # must honor the dated, verified AT closures.
+                    context = browser.new_context(**p.devices["iPhone 15"], service_workers="block")
+                    stale_row = {"route": "HOBS", "direction": "city", "departure": "08:35", "arrival": "09:05"}
+                    stale_other = {**stale_row, "route": "WSTH"}
+                    stale = {"generated": "2026-12-09T00:00:00Z", "days": {
+                        "2026-12-25": [stale_row, stale_other],
+                        "2026-12-26": [stale_row, stale_other],
+                    }}
+                    context.add_init_script("localStorage.setItem('ferry-schedule-v3', " + json.dumps(json.dumps(stale)) + ")")
+                    page = context.new_page()
+                    page.clock.set_fixed_time(dt.datetime(2026, 12, 25, 7, 0, tzinfo=ZoneInfo("Pacific/Auckland")))
+                    page.goto(app_url + "/")
+                    expect(page.locator("#table .trip")).to_have_count(0)
+                    expect(page.locator("#table .empty")).to_have_count(2)
+                    expect(page.locator("#table")).to_contain_text("No service · Christmas Day")
+                    expect(page.locator("#next .trip").first).to_contain_text("2026-12-26")
+                    page.locator('#calendarDays button[aria-label^="2026-12-26"]').click()
+                    expect(page.locator("#table .routehead").first).to_contain_text("West Harbour · 0 sailings")
+                    expect(page.locator("#table")).to_contain_text("Hobsonville Point · 1 sailings")
+                    context.close()
+                    print(f"{engine}: stale Christmas closures PASS")
                 if not live and engine == "chromium":
                     state.update(version=1, down=False)
                     context = browser.new_context(service_workers="allow")
                     page = context.new_page()
+                    page.clock.set_fixed_time(FIXTURE_NOW)
                     page.goto(app_url + "/")
                     page.wait_for_function("!!navigator.serviceWorker.controller")
                     expect(page.locator("#table")).to_contain_text("07:00", timeout=165000)
@@ -204,6 +235,7 @@ def run(engine, live=False):
                     self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));
                     self.addEventListener('fetch',e=>{if(e.request.mode==='navigate')e.respondWith(caches.match('./'));});""")
                     page = context.new_page()
+                    page.clock.set_fixed_time(FIXTURE_NOW)
                     page.goto(app_url + "/")
                     page.wait_for_function("!!navigator.serviceWorker.controller")
                     expect(page.locator("#next .trip")).to_have_count(3)

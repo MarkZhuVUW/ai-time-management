@@ -1,4 +1,4 @@
-import {holiday} from './holidays.mjs';
+import {holiday,atHolidayClosure} from './holidays.mjs';
 export const zone='Pacific/Auckland';
 export const NEXT_DEPARTURE_COUNT=6;
 export const routes={WSTH:'West Harbour',HOBS:'Hobsonville Point'};
@@ -24,7 +24,13 @@ export function fallback(date){
  const weekend=day===0||day===6;
  return [...(weekend?[]:[...fallbackRows('WSTH','city',whCity,35),...fallbackRows('WSTH','home',whHome+(day===5?' 21:00':''),35)]),...fallbackRows('HOBS','city',weekend?wkCity+(day===6?' 23:05':''):hbCity,30),...fallbackRows('HOBS','home',weekend?wkHome+(day===6?' 22:25':''):hbHome,30)];
 }
-export function scheduleFor(data,date){return data&&Object.hasOwn(data.days??{},date)?{rows:data.days[date],official:true}:{rows:fallback(date),official:false}}
+export function scheduleFor(data,date){
+ const official=!!data&&Object.hasOwn(data.days??{},date);
+ // A date-specific AT shutdown announcement must also apply to cached GTFS
+ // and PDF rows, before a fresh download succeeds or while offline.
+ const rows=(official?data.days[date]:fallback(date)).filter(r=>!atHolidayClosure(r.route,date));
+ return {rows,official};
+}
 export function upcoming(data,now,direction,count=NEXT_DEPARTURE_COUNT){
  const p=localParts(now);const rows=[];
  for(let i=0;i<4;i++){const date=addDate(p.date,i),s=scheduleFor(data,date);for(const r of s.rows){const delta=i*1440+minutes(r.departure)-p.minute;if(r.direction===direction&&(delta>0||(delta===0&&p.second===0)))rows.push({...r,date,delta,official:s.official});}}
