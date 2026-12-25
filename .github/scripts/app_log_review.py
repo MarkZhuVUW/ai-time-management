@@ -1,0 +1,189 @@
+"""Bounded read-only diagnostics for existing app hosts.
+
+Run remotely using the existing private operator transport. Never print a
+journal MESSAGE, URL, request identifier, path, credential or broker/account
+data. A failure or truncation is explicit, not evidence of a clean log.
+"""
+import json
+import os
+import re
+import subprocess
+from collections import Counter
+from datetime import datetime, timedelta, timezone
+
+UNITS = {
+    "arm": ("rad-trader.service", "rad-gateway-app.service", "rad-gateway-desktop.service",
+            "rad-gateway-window.service", "rad-tenant-reset.service", "ferry-express.service"),
+    "edge": ("wealth-akahu.service",),
+}
+LOG_EVENTS = frozenset({"http_response","http_exception","bridge_error","sdk_error","sdk_timeout",
+    "sdk_thread_failed","account_read_failed","account_selection_failed","nav_missing","cash_missing",
+    "benchmark_fetch","history_import","flex_sync","manual_order_monitor","resident_reauth",
+    "resident_identity","tenant_slot","memory_sample","auth_stage"})
+LOG_CODES = frozenset({"handshake_timeout","broker_disconnected","website_auth_required","captcha_required",
+    "owner_reauth_required","tenant_capacity","request_timeout","invalid_response","broker_unavailable",
+    "session_expired","invalid_request","upstream_timeout","upstream_auth","upstream_http","upstream_io",
+    "upstream_parse","upstream_size","upstream_shape","feed_invalid","sqlite_error","io_error","validation",
+    "type_error","attribute_error","connection_error","timeout","unexpected","feed_error",
+    "diagnostic_write_failed","daily_log_capacity_reached","diagnostic_overflow_count"})
+OUTCOMES = frozenset({"pending","unavailable","failed","denied","error","pressure","partial","timeout",
+                      "background_read_failed","resident_check_failed","restore_pending"})
+BROKER_INFO = frozenset({2104,2106,2158})
+MAX_LINE = 65536
+MAX_ROWS = 150000
+
+def safe_int(value,lo,hi):
+    if type(value) is int and lo<=value<=hi:
+        return value
+    return None
+
+def journal_category(entry):
+    """Return fixed category tuple or None; examine text only inside host."""
+    message=entry.get("MESSAGE")
+    priority=entry.get("PRIORITY","6")
+    if not isinstance(message,str):
+        return ("malformed_message",None,None,None)
+    if message.startswith("RAD_EVENT "):
+        try:
+            event=json.loads(message[len("RAD_EVENT "):])
+            if not isinstance(event,dict):
+                return ("invalid_structured_event",None,None,None)
+            name=event.get("event")
+            if name not in LOG_EVENTS:
+                return None
+            status=safe_int(event.get("status"),100,599)
+            code=event.get("code")
+            if name=="sdk_error":
+                code=safe_int(code,0,99999)
+                return ("broker_info" if code in BROKER_INFO else "broker_callback",None,code,None)
+            code=code if isinstance(code,str) and code in LOG_CODES else None
+            outcome=event.get("outcome")
+            outcome=outcome if isinstance(outcome,str) and outcome in OUTCOMES else None
+            if (status is not None and status>=400) or outcome or name in {
+                    "http_exception","bridge_error","sdk_timeout","sdk_thread_failed","account_read_failed",
+                    "account_selection_failed","nav_missing","cash_missing"}:
+                return (name,status,code,outcome)
+            return None
+        except (ValueError,TypeError):
+            return ("invalid_structured_event",None,None,None)
+    # Python HTTPServer legacy access statements are deliberately reduced to
+    # status only. Never copy client addresses or request paths.
+    match=re.search(r'"\s+([45]\d\d)\s+(?:-|\d+)\s*$',message)
+    if match:
+        return ("http_status",int(match.group(1)),None,None)
+    if message.startswith("{") and len(message)<=MAX_LINE:
+        try:
+            event=json.loads(message)
+            if isinstance(event,dict) and event.get("component")=="wealth" and event.get("level") in ("WARN","ERROR"):
+                kind=event.get("kind")
+                return ("wealth_journal",None,kind if isinstance(kind,str) and kind in LOG_CODES else None,None)
+        except (ValueError,TypeError):
+            pass
+    # Plain exception text may contain sensitive values, so only fixed
+    # exception category names, regardless of its text or identifiers.
+    for prefix in ("TimeoutError","ConnectionError","ConnectionResetError","BrokenPipeError",
+                   "OperationalError","PermissionError","OSError","ValueError","RuntimeError"):
+        if message.startswith(prefix+":"):
+            return ("exception",None,prefix,None)
+    if str(priority) in ("0","1","2","3","4"):
+        return ("journal_warning_or_error",None,None,None)
+    return None
+
+def iso_timestamp(value):
+    try:
+        value=int(value)
+        if not 0<value<4102444800000000:
+            return None
+        return datetime.fromtimestamp(value/1_000_000,timezone.utc).isoformat(timespec="seconds")
+    except (ValueError,TypeError,OverflowError,OSError):
+        return None
+
+def summarize(lines, limit=MAX_ROWS):
+    counts=Counter()
+    oldest=latest=None
+    invalid=0
+    rows=0
+    truncated=False
+    for line in lines:
+        if rows>=limit:
+            truncated=True
+            break
+        rows+=1
+        if len(line)>MAX_LINE:
+            invalid+=1
+            continue
+        try:
+            entry=json.loads(line)
+            if not isinstance(entry,dict):
+                raise ValueError()
+            stamp=iso_timestamp(entry.get("__REALTIME_TIMESTAMP"))
+            if stamp:
+                oldest=min(oldest,stamp) if oldest else stamp
+                latest=max(latest,stamp) if latest else stamp
+            category=journal_category(entry)
+            if category:
+                counts[category]+=1
+        except (ValueError,TypeError,AttributeError):
+            invalid+=1
+    return {"rows":rows,"oldest":oldest,"latest":latest,"invalid":invalid,"truncated":truncated,
+            "groups":[{"event":event,"status":status,"code":code,"outcome":outcome,"count":count}
+                      for (event,status,code,outcome),count in sorted(counts.items(),key=lambda p:str(p[0]))]}
+
+def bounded_lines(stdout):
+    # Do not load an oversized journal line into memory.
+    while part:=stdout.readline(MAX_LINE+1):
+        if len(part)>MAX_LINE and not part.endswith(b"\n"):
+            while part2:=stdout.readline(MAX_LINE+1):
+                if part2.endswith(b"\n"):
+                    break
+        yield part
+
+def journal_review(unit,since,until):
+    cert={"unit":unit}
+    try:
+        # timeout and row caps are explicit. Read-only; no vacuum, rotate,
+        # reload, service restart, or live broker/account request.
+        cmd=["timeout","35s","journalctl","--unit",unit,"--since",f"@{since}",
+             "--until",f"@{until}","--output=json","--no-pager","--quiet"]
+        proc=subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+        try:
+            result=summarize(bounded_lines(proc.stdout))
+        finally:
+            proc.stdout.close()
+            if proc.poll() is None:
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    proc.terminate();proc.wait(timeout=3)
+        cert.update(result)
+        cert["available"]=proc.returncode==0 and not result["truncated"]
+    except (OSError,subprocess.SubprocessError):
+        cert.update(available=False,rows=0,groups=[],truncated=True)
+    return cert
+
+def wealth_file_review():
+    """Use the app's read-only summary, never open a plan/history database."""
+    try:
+        result=subprocess.run(["/usr/bin/python3","-I","/opt/wealth-akahu/expense_service.py","--review-diagnostics"],
+            env={"STATE_DIRECTORY":"/var/lib/wealth-akahu","PATH":"/usr/bin:/bin"},
+            capture_output=True,timeout=20)
+        if result.returncode or len(result.stdout)>1_000_000:
+            return None
+        value=json.loads(result.stdout)
+        return value if isinstance(value,dict) else None
+    except (OSError,ValueError,subprocess.SubprocessError):
+        return None
+
+def audit(role,since=None,until=None):
+    if role not in UNITS:
+        raise ValueError("Unknown fixed role")
+    now=int(datetime.now(timezone.utc).timestamp())
+    until=now if until is None else until
+    since=until-90*86400 if since is None else since
+    if type(since) is not int or type(until) is not int or not now-91*86400<=since<until<=now+60:
+        raise ValueError("Invalid read-only audit window")
+    volume=os.statvfs("/")
+    return {"role":role,"since":since,"until":until,
+            "free_mib":volume.f_bavail*volume.f_frsize//(1024*1024),
+            "units":[journal_review(unit,since,until) for unit in UNITS[role]],
+            "wealth_file":wealth_file_review() if role=="edge" else None}

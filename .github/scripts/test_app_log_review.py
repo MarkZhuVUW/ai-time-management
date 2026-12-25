@@ -1,0 +1,49 @@
+import json
+import unittest
+from app_log_review import audit, summarize, journal_category
+from run_app_log_review import validate_unit, validate_wealth
+
+class ReviewTests(unittest.TestCase):
+    def test_redacted_rad_and_legacy_logs(self):
+        entries=[
+            {"MESSAGE":'RAD_EVENT '+json.dumps({"event":"http_response","status":409,"code":"handshake_timeout","request_id":"private-id"}),"__REALTIME_TIMESTAMP":"1798202290000000"},
+            {"MESSAGE":'RAD_EVENT '+json.dumps({"event":"sdk_error","code":2104,"detail":"private token"}),"__REALTIME_TIMESTAMP":"1798202291000000"},
+            {"MESSAGE":'RAD_EVENT '+json.dumps({"event":"sdk_error","code":502}),"__REALTIME_TIMESTAMP":"1798202292000000"},
+            {"MESSAGE":'1.2.3.4 - - [date] "GET /private?token=abc HTTP/1.1" 503 -'},
+            {"MESSAGE":"ValueError: private bank amount"},
+            {"MESSAGE":"private fatal text","PRIORITY":"3"},
+        ]
+        result=summarize([json.dumps(e) for e in entries])
+        self.assertEqual(result["rows"],6)
+        self.assertEqual(sum(e["count"] for e in result["groups"]),6)
+        self.assertTrue(any(e["event"]=="broker_info" and e["code"]==2104 for e in result["groups"]))
+        self.assertTrue(any(e["event"]=="http_status" and e["status"]==503 for e in result["groups"]))
+        raw=json.dumps(result)
+        for secret in ("private-id","private token","1.2.3.4","token=abc","private bank amount","private fatal"):
+            self.assertNotIn(secret,raw)
+    def test_untrusted_fields_and_bounds(self):
+        self.assertEqual(journal_category({"MESSAGE":'RAD_EVENT '+json.dumps({"event":"http_response","status":503,"code":"secret_123","outcome":"secret"})}),("http_response",503,None,None))
+        result=summarize(["bad","{}","{}"],limit=2)
+        self.assertTrue(result["truncated"])
+        self.assertEqual(result["rows"],2)
+        self.assertEqual(result["invalid"],1)
+        with self.assertRaises(ValueError):
+            audit("unauthorized")
+    def test_runner_revalidates_all_remote_categories(self):
+        unit={"unit":"rad-trader.service","available":True,"truncated":False,"rows":1,
+              "invalid":0,"oldest":None,"latest":None,"raw":"private credential",
+              "groups":[{"event":"sdk_error","status":None,"code":"private token","outcome":None,"count":1}]}
+        with self.assertRaises(ValueError):
+            validate_unit(unit,"rad-trader.service")
+        unit["groups"]=[{"event":"broker_callback","status":None,"code":502,"outcome":None,"count":1,"raw":"private credential"}]
+        self.assertNotIn("private credential",json.dumps(validate_unit(unit,"rad-trader.service")))
+        self.assertIsNone(validate_wealth(None))
+        with self.assertRaises(ValueError):
+            validate_wealth({"days":["private"],"groups":[],"invalid":0,"unavailable":0})
+    def test_status_only_when_appropriate(self):
+        self.assertIsNone(journal_category({"MESSAGE":'RAD_EVENT {"event":"http_response","status":200}'}))
+        self.assertIsNone(journal_category({"MESSAGE":"normal forecast","PRIORITY":"6"}))
+        self.assertEqual(journal_category({"MESSAGE":'{"component":"wealth","level":"ERROR","kind":"diagnostic_write_failed","secret":"secret"}'}),("wealth_journal",None,"diagnostic_write_failed",None))
+
+if __name__=="__main__":
+    unittest.main()

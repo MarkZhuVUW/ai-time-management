@@ -1,0 +1,128 @@
+"""Manual read-only review over the repository's existing private operator route."""
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from app_log_review import UNITS, LOG_EVENTS, LOG_CODES, OUTCOMES, safe_int
+
+ROOT=Path(__file__).resolve().parents[2]
+sys.path.insert(0,str(ROOT/"tools/ibkr-trader/deploy"))
+
+CATEGORIES=LOG_EVENTS|{"broker_info","broker_callback","http_status","wealth_journal","exception",
+                       "journal_warning_or_error","malformed_message","invalid_structured_event"}
+EXCEPTION_CODES={"TimeoutError","ConnectionError","ConnectionResetError","BrokenPipeError","OperationalError",
+                 "PermissionError","OSError","ValueError","RuntimeError"}
+STAMP=re.compile(r"^20\d{2}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00$")
+DAY=re.compile(r"^20\d{2}-\d{2}-\d{2}$")
+
+def optional_stamp(value):
+    if value is None:
+        return None
+    if not isinstance(value,str) or not STAMP.fullmatch(value):
+        raise ValueError()
+    return value
+
+def require_int(value,limit=10**9):
+    if safe_int(value,0,limit) is None:
+        raise ValueError()
+    return value
+
+def validate_unit(value,unit):
+    if value.get("unit")!=unit or type(value.get("available")) is not bool or type(value.get("truncated")) is not bool:
+        raise ValueError()
+    groups=[]
+    for group in value.get("groups",[]):
+        name=group.get("event")
+        if name not in CATEGORIES:
+            raise ValueError()
+        status=group.get("status");code=group.get("code");outcome=group.get("outcome")
+        if status is not None and safe_int(status,100,599) is None:
+            raise ValueError()
+        if code is not None and not (isinstance(code,str) and code in LOG_CODES|EXCEPTION_CODES or
+                                     name in ("broker_info","broker_callback") and safe_int(code,0,99999) is not None):
+            raise ValueError()
+        if outcome is not None and outcome not in OUTCOMES:
+            raise ValueError()
+        groups.append({"event":name,"status":status,"code":code,"outcome":outcome,"count":require_int(group.get("count"))})
+    return {"unit":unit,"available":value["available"],"truncated":value["truncated"],
+            "rows":require_int(value["rows"]),"invalid":require_int(value.get("invalid",0)),
+            "oldest":optional_stamp(value.get("oldest")),"latest":optional_stamp(value.get("latest")),"groups":groups}
+
+def validate_wealth(value):
+    if value is None:
+        return None
+    days=value["days"]
+    if not isinstance(days,list) or len(days)>90 or any(not isinstance(day,str) or not DAY.fullmatch(day) for day in days):
+        raise ValueError()
+    groups=[]
+    for e in value["groups"]:
+        level,op,status,kind=(e[k] for k in ("level","operation","status","kind"))
+        if level not in ("INFO","WARN","ERROR") or op not in ("plan","expenses","static","request","storage","service"):
+            raise ValueError()
+        if status is not None and safe_int(status,100,599) is None:
+            raise ValueError()
+        if kind is not None and kind not in LOG_CODES:
+            raise ValueError()
+        groups.append({"level":level,"operation":op,"status":status,"kind":kind,"count":require_int(e["count"])})
+    return {"days":days,"groups":groups,"invalid":require_int(value["invalid"]),"unavailable":require_int(value["unavailable"])}
+
+def validate_result(value,role,since,until):
+    if value.get("role")!=role or value.get("since")!=since or value.get("until")!=until:
+        raise ValueError()
+    units=value["units"]
+    if len(units)!=len(UNITS[role]):
+        raise ValueError()
+    return {"role":role,"since":since,"until":until,"free_mib":require_int(value["free_mib"]),
+            "units":[validate_unit(v,u) for v,u in zip(units,UNITS[role])],
+            "wealth_file":validate_wealth(value.get("wealth_file")) if role=="edge" else None}
+
+def main():
+    from ssh_transport import private_target, proxy_options
+    if os.environ.get("GITHUB_REF")!="refs/heads/master" or os.environ.get("GITHUB_EVENT_NAME")!="workflow_dispatch":
+        raise ValueError()
+    now=int(time.time())
+    until_raw=os.environ.get("AUDIT_UNTIL","")
+    since_raw=os.environ.get("AUDIT_SINCE","")
+    until=int(until_raw) if until_raw else now
+    since=int(since_raw) if since_raw else until-90*86400
+    if not now-91*86400<=since<until<=now+60:
+        raise ValueError()
+    target,jump=private_target(os.environ["RAD_DEPLOY_HOST"],os.environ["RAD_DEPLOY_JUMP_HOST"])
+    if not jump:
+        raise ValueError()
+    code=(Path(__file__).with_name("app_log_review.py")).read_text()
+    with tempfile.TemporaryDirectory() as folder:
+        root=Path(folder)
+        key=root/"operator";known=root/"known_hosts"
+        key.touch(mode=0o600);key.write_text(os.environ["RAD_OCI_ADMIN_SSH_KEY"].rstrip()+"\n")
+        known.touch(mode=0o600);known.write_text(os.environ["RAD_DEPLOY_KNOWN_HOSTS"])
+        options=proxy_options(root,target,jump,key,known,os.environ["RAD_DEPLOY_SSH_KEY"])
+        base=["-i",str(key),"-o","BatchMode=yes","-o","IdentitiesOnly=yes","-o","StrictHostKeyChecking=yes",
+              "-o","UserKnownHostsFile="+str(known),"-o","ConnectTimeout=15"]
+        failed=False
+        for role,host,extra in (("arm",target,options),("edge",jump,[])):
+            try:
+                payload=code+"\nprint(json.dumps(audit("+repr(role)+","+str(since)+","+str(until)+"),separators=(',',':')))\n"
+                result=subprocess.run(["ssh",*extra,*base,"ubuntu@"+host,"sudo -n python3 -"],
+                                    input=payload.encode(),capture_output=True,timeout=280)
+                if result.returncode or len(result.stdout)>1_000_000:
+                    raise ValueError()
+                value=validate_result(json.loads(result.stdout),role,since,until)
+                print("APP_LOG_REVIEW "+json.dumps(value,separators=(",",":")),flush=True)
+            except (ValueError,KeyError,TypeError,AttributeError,OSError,subprocess.SubprocessError):
+                # Never print remote stdout/stderr on unsuccessful validation.
+                failed=True
+                print("APP_LOG_REVIEW "+json.dumps({"role":role,"available":False}),flush=True)
+        if failed:
+            raise SystemExit(1)
+
+if __name__=="__main__":
+    try:
+        main()
+    except Exception:
+        print("Private app log review unavailable; no remote content emitted",file=sys.stderr)
+        raise SystemExit(1) from None

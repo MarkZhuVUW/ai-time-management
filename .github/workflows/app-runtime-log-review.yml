@@ -1,0 +1,46 @@
+name: App runtime log review (read-only)
+on:
+  workflow_dispatch:
+    inputs:
+      since_epoch:
+        description: Previous successful audit cursor in UTC Unix seconds (blank for 90-day initial review)
+        type: string
+        default: ''
+      until_epoch:
+        description: Optional UTC Unix seconds for bounded historical slices (blank is now)
+        type: string
+        default: ''
+permissions:
+  contents: read
+concurrency:
+  group: rad-trader-oracle-production
+  cancel-in-progress: false
+jobs:
+  review:
+    if: github.repository_id == '1493607562' && github.ref == 'refs/heads/master' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    environment: rad-operator
+    timeout-minutes: 11
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Validate redacted audit and bounds
+        run: PYTHONPATH=.github/scripts python3 -m unittest discover -s .github/scripts -p test_app_log_review.py
+      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c
+        with:
+          oauth-client-id: ${{ secrets.RAD_TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.RAD_TS_OAUTH_SECRET }}
+          tags: tag:rad-deploy
+          log-mode: quiet
+          use-cache: false
+      - name: Aggregate fixed application logs without reading account data or modifying services
+        env:
+          RAD_DEPLOY_HOST: ${{ secrets.RAD_DEPLOY_HOST }}
+          RAD_DEPLOY_JUMP_HOST: ${{ secrets.RAD_DEPLOY_JUMP_HOST }}
+          RAD_DEPLOY_SSH_KEY: ${{ secrets.RAD_DEPLOY_SSH_KEY }}
+          RAD_DEPLOY_KNOWN_HOSTS: ${{ secrets.RAD_DEPLOY_KNOWN_HOSTS }}
+          RAD_OCI_ADMIN_SSH_KEY: ${{ secrets.RAD_OCI_ADMIN_SSH_KEY }}
+          AUDIT_SINCE: ${{ inputs.since_epoch }}
+          AUDIT_UNTIL: ${{ inputs.until_epoch }}
+        run: python3 .github/scripts/run_app_log_review.py
