@@ -672,6 +672,18 @@ export function strategyFigures(rows,now){
     equity:pnl===null?null:equity,pnl,percent:pnl===null||capital<=0?null:pnl/capital*100};
 }
 
+// Execution dates follow the US market calendar used by the broker reports.
+// Blank inputs stay blank; resolve defaults at render time, not on page load.
+export function tradeHistoryDateRange(from='',to='',now=new Date()){
+  const parts=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(now);
+  const value=type=>parts.find(part=>part.type===type).value;
+  const present=value('year')+'-'+value('month')+'-'+value('day');
+  const end=to||present;
+  const first=new Date(end+'T00:00:00Z');
+  first.setUTCDate(first.getUTCDate()-4);
+  return {from:from||first.toISOString().slice(0,10),to:end};
+}
+
 // Broker statement values remain in their original currency; no mixed-CCY totals.
 export function filterTrades(rows,{query='',side='',currency='',from='',to='',sort='date-desc'}={}){
   const q=query.trim().toUpperCase();

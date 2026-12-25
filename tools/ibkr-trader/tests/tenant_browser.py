@@ -126,8 +126,8 @@ def run():
                     assert rotor.evaluate("(e)=>getComputedStyle(e).animationName")=="none"
                     page.emulate_media(reduced_motion="no-preference")
                     page.locator("#holdings .position").wait_for()
-                    page.evaluate("window.__radTestPosition=document.querySelector('#holdings .position');window.scrollTo(0,document.querySelector('#holdings').offsetTop-100)")
-                    start_y=page.evaluate("window.scrollY")
+                    page.evaluate("window.__radTestPosition=document.querySelector('#holdings .position');const main=document.querySelector('main');main.scrollTop += document.querySelector('#holdings').getBoundingClientRect().top - main.getBoundingClientRect().top - 100")
+                    start_y=page.evaluate("document.querySelector('main').scrollTop")
                     assert start_y>0
                     quote={"nav":"2223","market":"2101","fallback":False,"estimate":None,"phase":"Overnight"}
                     def live_quote(route):
@@ -176,14 +176,14 @@ def run():
                             expect(page.locator("#holdings .position-quote")).to_have_text("Real-time")
                             expect(page.locator("#holdings .position-weight")).to_have_text(f"{int(market)/int(nav)*100:.2f}%")
                             assert page.evaluate("window.__radTestPosition===document.querySelector('#holdings .position')")
-                            assert abs(page.evaluate("window.scrollY")-start_y)<=2
+                            assert abs(page.evaluate("document.querySelector('main').scrollTop")-start_y)<=2
                         expect(page.get_by_role("columnheader",name="Trend")).to_have_count(0)
                         expect(page.locator("#holdings .position").first.get_by_role("cell")).to_have_count(4)
                         # Do not force the user back to an old scroll coordinate.
-                        page.evaluate("window.scrollTo(0,0)")
+                        page.evaluate("document.querySelector('main').scrollTop=0")
                         quote.update(nav="2226",market="2104")
                         expect(page.locator("#nav")).to_have_text("2,226.00")
-                        assert page.evaluate("window.scrollY")==0
+                        assert page.evaluate("document.querySelector('main').scrollTop")==0
                         quote.update(nav="2227",market="2106",fallback=True)
                         expect(page.locator("#nav")).to_have_text("2,227.00")
                         expect(page.locator("#position-market-value-100")).to_have_text("NZ$ 2,106.00")

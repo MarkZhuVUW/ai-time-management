@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
-import {filterTrades,effectivePositionCost,formatTradeAmount} from '../site/model.js';
+import {filterTrades,tradeHistoryDateRange,effectivePositionCost,formatTradeAmount} from '../site/model.js';
 const rows=[
   {date:'2026-01-01',time:'11:00:00',symbol:'AAA',currency:'USD',side:'BUY',proceeds:'-50'},
   {date:'2026-01-02',time:'12:00:00',symbol:'AAA',currency:'USD',side:'SELL',proceeds:'100'},
@@ -14,6 +14,16 @@ test('filters and sorts without mutating original broker executions',()=>{
   assert.deepEqual(filterTrades(rows,{sort:'amount-desc'}),[rows[2],rows[1],rows[0]]);
   assert.deepEqual(filterTrades(rows,{currency:'USD',sort:'amount-asc'}),[rows[0],rows[1]]);
   assert.equal(rows[0].symbol,'AAA');
+});
+test('blank execution date fields resolve to five inclusive market days through Present',()=>{
+  const now=new Date('2026-01-05T02:00:00Z'); // Jan 4 in New York
+  assert.deepEqual(tradeHistoryDateRange('','',now),{from:'2025-12-31',to:'2026-01-04'});
+  assert.deepEqual(tradeHistoryDateRange('','2026-01-03',now),{from:'2025-12-30',to:'2026-01-03'});
+  assert.deepEqual(tradeHistoryDateRange('2025-11-01','',now),{from:'2025-11-01',to:'2026-01-04'});
+  assert.deepEqual(tradeHistoryDateRange('2025-10-02','2025-10-04',now),{from:'2025-10-02',to:'2025-10-04'});
+  assert.deepEqual(tradeHistoryDateRange('','',new Date('2026-03-09T04:00:00Z')),{from:'2026-03-05',to:'2026-03-09'});
+  const samples=['2025-12-30','2025-12-31','2026-01-04','2026-01-05'].map(date=>({...rows[0],date}));
+  assert.deepEqual(filterTrades(samples,tradeHistoryDateRange('','',now)).map(row=>row.date),['2026-01-04','2025-12-31']);
 });
 test('only matching position quantities and complete reports yield effective cost, including negative values',()=>{
   const position={conid:'1',currency:'USD',quantity:'10'};
@@ -46,11 +56,12 @@ test('unchanged trade history preserves native currency options and row nodes',(
   const source=readFileSync(new URL('../site/app.js',import.meta.url),'utf8');
   const start=source.indexOf('function renderTradeHistory('),end=source.indexOf('\nimport {strategyFigures',start);
   assert.ok(start>=0&&end>start);
-  const context={document,Option,filterTrades,formatTradeAmount,recentTradeReport:null,recentTradeLoading:false,recentTradeError:'',account:{authenticated:true}};
+  const context={document,Option,filterTrades,tradeHistoryDateRange,formatTradeAmount,recentTradeReport:null,recentTradeLoading:false,recentTradeError:'',account:{authenticated:true}};
   runInNewContext(source.slice(start,end),context);
   const get=id=>document.getElementById('trade-history-'+id);
   const report={trade_history:{status:'complete',rows:[{...rows[0],quantity:'2',price:'25',commission:'-1',commission_currency:'USD',net_cash:'-51'}]}};
   get('sort').value='date-asc';
+  get('from').value='2026-01-01';get('to').value='2026-01-03';
   context.renderTradeHistory(report,true);
   const option=get('currency').options[1],row=get('results').children[0];
   get('currency').value='USD';

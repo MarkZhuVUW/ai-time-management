@@ -99,6 +99,25 @@ def check_theme_viewport(page):
         assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
     page.set_viewport_size({"width":402,"height":874})
 
+def check_mobile_tabbar(page):
+    # The native document must not scroll with the app; only main scrolls.
+    main=page.locator("main")
+    bar=page.locator("aside")
+    main.evaluate("(el)=>el.scrollTop=0")
+    before=bar.bounding_box()
+    assert before and abs(before["y"]+before["height"]-page.evaluate("innerHeight"))<=2
+    assert main.evaluate("(el)=>el.scrollHeight>el.clientHeight")
+    main.evaluate("(el)=>el.scrollTop=el.scrollHeight")
+    assert main.evaluate("(el)=>el.scrollTop")>0
+    assert page.evaluate("window.scrollY")==0
+    after=bar.bounding_box()
+    assert after and abs(after["y"]-before["y"])<=1
+    assert page.locator('[data-page="trade-history"]').evaluate("""(el)=>{
+      const r=el.getBoundingClientRect();return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))
+    }""")
+    main.evaluate("(el)=>el.scrollTop=0")
+    assert abs(bar.bounding_box()["y"]-before["y"])<=1
+
 def switch_theme(page, theme):
     page.locator("#theme-toggle").click()
     expect(page.locator("html")).to_have_attribute("data-theme",theme)
@@ -195,11 +214,13 @@ def run():
                 assert values()==before and portfolio.get_attribute("d")==curve
                 assert portfolio.evaluate("(el)=>getComputedStyle(el).stroke")!=ink
                 check_chart_series(page)
+                check_mobile_tabbar(page)
                 theme_capture(page,name,"overview-fallout")
                 expect(page.locator("#wuxia-page-title")).not_to_be_visible()
                 expect(page.locator('[data-page="overview"] .wuxia-icon')).not_to_be_visible()
                 switch_theme(page,"wuxia")
                 assert values()==before and portfolio.get_attribute("d")==curve
+                check_mobile_tabbar(page)
                 for view in ("calendar","ranking","trade","trade-history"):
                     page.locator(f'[data-page="{view}"]').click()
                     expect(page.locator(f'[data-view="{view}"]')).to_be_visible()
@@ -212,6 +233,18 @@ def run():
                 assert broker.submit_calls==0
                 page.locator('[data-page="trade-history"]').click()
                 expect(page.locator("#trade-history-status")).to_contain_text("Execution coverage from inception")
+                expect(page.get_by_text("Report coverage & cost basis",exact=True)).to_have_count(0)
+                expect(page.locator("#trade-history-from")).to_have_value("")
+                expect(page.locator("#trade-history-to")).to_have_value("")
+                expect(page.locator(".trade-date-placeholder").filter(has_text="Present")).to_be_visible()
+                expect(page.locator(".trade-date-placeholder").filter(has_text="Last 5 days")).to_be_visible()
+                expected_default=page.evaluate("""async ()=>{
+                  const {tradeHistoryDateRange}=await import('/model.js');
+                  const dates=tradeHistoryDateRange();
+                  return ['2026-01-01','2026-01-02','2026-01-03'].filter(d=>d>=dates.from&&d<=dates.to).length;
+                }""")
+                expect(page.locator(".trade-history-row")).to_have_count(expected_default)
+
                 # iOS WebKit date widgets have intrinsic minimum sizes. Ensure
                 # actual bounding boxes remain contained and do not overlap,
                 # including filled native dates at narrow/mobile viewports.
@@ -233,8 +266,13 @@ def run():
                             overlap=(min(a["x"]+a["width"],b["x"]+b["width"])-max(a["x"],b["x"])>1 and
                                      min(a["y"]+a["height"],b["y"]+b["height"])-max(a["y"],b["y"])>1)
                             assert not overlap
-                page.locator("#trade-history-from").fill("")
+                # Explicit older range still exposes the full synthetic archive.
+                page.locator("#trade-history-from").fill("2026-01-01")
                 page.locator("#trade-history-to").fill("")
+                page.locator("#trade-history-to").blur()
+                expect(page.locator(".trade-date-placeholder").filter(has_text="Present")).to_be_visible()
+                page.locator("#trade-history-to").fill("2026-01-03")
+                expect(page.locator(".trade-date-placeholder").filter(has_text="Present")).to_be_hidden()
                 page.set_viewport_size({"width":402,"height":874})
                 executions=page.locator(".trade-history-row")
                 expect(executions).to_have_count(3)

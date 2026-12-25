@@ -1,4 +1,4 @@
-import {filterTrades,effectivePositionCost,formatTradeAmount,manualOrderDisplay,visibleManualOrders,manualOrderTimeLabel} from './model.js';
+import {filterTrades,tradeHistoryDateRange,effectivePositionCost,formatTradeAmount,manualOrderDisplay,visibleManualOrders,manualOrderTimeLabel} from './model.js';
 function renderTradeHistory(history,connected){
   const root=document.getElementById('trade-history-results');
   if(!root)return;
@@ -15,15 +15,17 @@ function renderTradeHistory(history,connected){
     currency.replaceChildren(new Option('All currencies',''),...currencies.map(c=>new Option(c,c)));
     if(currencies.includes(selected))currency.value=selected;
   }
+  const from=filter('trade-history-from'),to=filter('trade-history-to');
+  for(const input of [from,to])input.dataset.empty=String(!input.value);
+  const dates=tradeHistoryDateRange(from.value,to.value);
   const filtered=filterTrades(rows,{query:filter('trade-history-symbol').value,side:filter('trade-history-side').value,
-    currency:currency.value,from:filter('trade-history-from').value,to:filter('trade-history-to').value,sort:filter('trade-history-sort').value});
+    currency:currency.value,...dates,sort:filter('trade-history-sort').value});
   const status=!connected?'Connect IBKR to view trades.':!data||data.status==='not_available'?
     'No execution-level Flex reports available. Enable Trades → Executions in your account’s Activity Flex query.':
     (data.complete_since_inception?'Execution coverage from inception':'Partial execution coverage')+' · through '+(data.confirmed_through||'unknown')+' · Statement data, excludes trades not yet reported.';
   filter('trade-history-status').textContent=status;
   filter('trade-history-recent-status').textContent=!connected?'':recentTradeLoading?'Checking recent broker executions…':recentTradeError||(!fresh?'Recent executions not yet queried.':(fresh.status==='partial'?'Partial recent TWS download':'Recent TWS download')+' · '+fresh.rows.length+' execution(s) after '+(fresh.archive_cutoff||'available archive')+' · '+(Number.isFinite(Number(fresh.queried_at))?new Date(Number(fresh.queried_at)*1000).toLocaleString():'Query time unavailable')+' · SDK history is limited; fees may be pending.');
   filter('trade-history-recent-refresh').disabled=!account||recentTradeLoading;
-  filter('trade-history-coverage').textContent=(data?.coverage||[]).map(c=>c.start+' → '+c.end).join(' · ');
   filter('trade-history-count').textContent=rows.length?filtered.length+' / '+rows.length+' executions':'';
   const pager=filter('trade-history-more');
   if(!filtered.length){
