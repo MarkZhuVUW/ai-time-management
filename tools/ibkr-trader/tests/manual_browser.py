@@ -131,6 +131,7 @@ def check_chart_series(page):
       const series=(path, value, swatch) => {
         const line=getComputedStyle(document.querySelector(path));
         const legend=[...document.querySelectorAll('.performance-card '+swatch)]
+          .filter(el=>el.getClientRects().length>0)
           .map(el=>{const css=getComputedStyle(el);return [css.borderTopColor,css.borderTopStyle]});
         return {stroke:line.stroke,width:parseFloat(line.strokeWidth),
           dash:line.strokeDasharray,vector:line.vectorEffect,
@@ -143,9 +144,22 @@ def check_chart_series(page):
     assert a["stroke"] != b["stroke"]
     for series, pattern in ((a,"solid"),(b,"dashed")):
         assert series["stroke"]==series["value"],series
-        assert series["legend"]==[[series["stroke"],pattern]]*2,series
+        assert series["legend"]==[[series["stroke"],pattern]],series
         assert series["width"]>=2 and series["vector"]=="non-scaling-stroke",series
     assert a["dash"]=="none" and b["dash"]!="none",styles
+
+    # With no comparison, the fallback portfolio legend alone is visible,
+    # and still uses the exact stroke color and solid line pattern.
+    page.locator("#benchmark").select_option("")
+    expect(page.locator("#benchmark-summary")).not_to_be_visible()
+    expect(page.locator(".performance-card .legend .dot.green")).to_be_visible()
+    expect(page.locator(".performance-card .legend .dot.blue")).not_to_be_visible()
+    assert page.locator(".performance-card .legend .dot.green").evaluate("""(el)=>
+        getComputedStyle(el).borderTopColor===getComputedStyle(document.querySelector("#portfolio-path")).stroke &&
+        getComputedStyle(el).borderTopStyle==="solid" """)
+    page.locator("#benchmark").select_option("sp500")
+    expect(page.locator("#benchmark-summary")).to_be_visible()
+    expect(page.locator(".performance-card .legend")).not_to_be_visible()
 
 def run():
     with tempfile.TemporaryDirectory() as tmp,sync_playwright() as p:

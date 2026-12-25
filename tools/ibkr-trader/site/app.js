@@ -1139,6 +1139,7 @@ function renderChart(keepSelection=false) {
   $('benchmark-summary-period').hidden=!benchmark;
   $('portfolio-label').textContent='Portfolio · TWR';
   $('benchmark-label').textContent=benchmark?'Benchmark · NZD TWR':'Benchmark';
+  $('benchmark-label').parentElement.hidden=!benchmark;
   const values=plotted.flatMap(p=>[p.value,p.benchmark]).filter(Number.isFinite),bounds=[Math.min(0,...values),Math.max(0,...values)];
   $('portfolio-path').setAttribute('d',indexOnly?'':path(plotted,'value',900,300,bounds));
   $('benchmark-path').setAttribute('d',indexOnly?path(plotted,'value',900,300,bounds):shared.length?path(plotted,'benchmark',900,300,bounds):'');
