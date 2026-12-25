@@ -1,4 +1,4 @@
-import {nzToday,summarizeExpenses,summarizeIncomeDetails,filterExpenseDetails,summarizeCashFlows,summarizeCardSpend,isSpendingCategory} from "./expense-model.mjs";
+import {nzToday,summarizeExpenses,summarizeIncomeDetails,filterExpenseDetails,summarizeCashFlows,summarizeCardSpend,isSpendingCategory,expenseCategoryNames} from "./expense-model.mjs";
 import {connectFx} from "./fx.mjs";
 import {connectPlan} from "./plan.mjs";
 import {loadSettings,normalizeViews,storeSettings,storageKey} from "./parameters.mjs";
@@ -35,11 +35,22 @@ $("expenseAll").addEventListener("click",()=>{month=null;render();$("expenseAll"
 $("expenseYear").addEventListener("change",()=>{month=null;load();});
 $("expenseRefresh").addEventListener("click",()=>load(true));
 for(const id of ["expenseFilter","expenseSort","expenseSearch"])$(id).addEventListener(id==="expenseSearch"?"input":"change",renderDetails);
-function detail(group,denominator,isIncome=false){
+function detail(group,denominator,isIncome=false,opened=new Set(),parentKey=""){
  const d=create("details",null,isIncome?"income-category":"expense-category"),summary=create("summary",null),name=create("span",group.name),value=create("b",money(group.total)),note=create("small",group.rows.length+" 笔"+(group.total<0?" · 净退款":denominator>0?" · "+(100*Math.max(0,group.total)/denominator).toFixed(1)+"%":""));
+ const key=parentKey?parentKey+" / "+group.name:group.name;
+ d.dataset.detailKey=key;
+ if(group.children)d.classList.add("expense-consumption");
+ if(parentKey)d.classList.add("expense-subcategory");
  const track=create("div",null,"expense-share"),fill=create("i",null);fill.style.width=(denominator>0?Math.min(100,100*Math.max(0,group.total)/denominator):0)+"%";track.append(fill);track.setAttribute("aria-hidden","true");summary.append(name,value,note);if(isIncome||isSpendingCategory(group.name))summary.append(track);d.append(summary);
  // Materialize category transactions only on demand; no full-year DOM explosion.
- d.addEventListener("toggle",()=>{if(!d.open||d.dataset.rows)return;d.dataset.rows="loaded";for(const item of group.rows){
+ d.addEventListener("toggle",()=>{if(!d.open||d.dataset.rows)return;d.dataset.rows="loaded";
+  if(group.children){
+   const total=group.children.reduce((sum,child)=>sum+Math.max(0,child.total),0);
+   const nested=create("div",null,"expense-subcategories");
+   for(const child of group.children){const entry=detail(child,total,false,opened,key);nested.append(entry);if(opened.has(entry.dataset.detailKey))entry.open=true;}
+   d.append(nested);return;
+  }
+  for(const item of group.rows){
   const row=create("div",null,isIncome?"income-transaction expense-transaction":"expense-transaction"),name=create("span",item.merchant),date=create("small",item.date+(item.refund?" · 退款":"")),amount=create("b",money(item.displayAmount),item.refund?"expense-refund":null);
   const bank={westpac:"Westpac",anz:"ANZ",wise:"Wise",amex:"Amex",asb:"ASB",bnz:"BNZ",kiwibank:"Kiwibank",tsb:"TSB",hsbc:"HSBC"}[item.sourceBank];
   if(bank)date.textContent+=" · "+bank;
@@ -88,27 +99,27 @@ function renderCashFlow(){
 }
 function renderDetails(){
  const categories=$("expenseCategories"),incoming=$("incomeCategories"),filter=$("expenseFilter"),selected=filter.value;
- const names=[...new Set([...detailRows,...(incomeRows??[])].map(r=>r.category))].sort((a,b)=>a.localeCompare(b));
+ const names=[...new Set([...expenseCategoryNames(detailRows),...(incomeRows??[]).map(r=>r.category)])].sort((a,b)=>a.localeCompare(b));
  const options=["",...names];
  if(options.join("\0")!==[...filter.options].map(o=>o.value).join("\0")){
   filter.replaceChildren(...options.map(name=>new Option(name||"全部类别",name)));
   filter.value=options.includes(selected)?selected:"";
  }
  const optionsForRows={category:filter.value,query:$("expenseSearch").value,sort:$("expenseSort").value};
- const {groups,count}=filterExpenseDetails(detailRows,optionsForRows);
+ const {groups,count}=filterExpenseDetails(detailRows,{...optionsForRows,groupConsumption:true});
  const incomeGroups=filterExpenseDetails(incomeRows??[],optionsForRows);
- const incomeOpen=new Set([...incoming.querySelectorAll("details[open] summary span")].map(n=>n.textContent));
+ const incomeOpen=new Set([...incoming.querySelectorAll("details[open]")].map(n=>n.dataset.detailKey));
  incoming.replaceChildren();
  $("incomeMatch").textContent=incomeRows===null?"\u6682\u65e0\u6536\u5165\u660e\u7ec6":incomeGroups.count+" / "+incomeRows.length+" \u7b14";
  if(!incomeGroups.groups.length)incoming.append(create("p","\u6682\u65e0\u5339\u914d\u7684\u6536\u5165\u660e\u7ec6","muted"));
  const incomeDenominator=incomeGroups.groups.reduce((n,g)=>n+g.total,0);
  for(const group of incomeGroups.groups){const d=detail(group,incomeDenominator,true);incoming.append(d);if(incomeOpen.has(group.name))d.open=true;}
  $("expenseMatch").textContent="匹配 "+count+" / "+detailRows.length+" 笔";
- const opened=new Set([...categories.querySelectorAll("details[open] summary span")].map(n=>n.textContent));
+ const opened=new Set([...categories.querySelectorAll("details[open]")].map(n=>n.dataset.detailKey));
  categories.replaceChildren();
  const denominator=groups.filter(g=>isSpendingCategory(g.name)).reduce((n,g)=>n+Math.max(0,g.total),0);
  if(!groups.length)categories.append(create("p",detailRows.length?"没有匹配的交易。":"所选期间暂无可显示的支出记录。","muted"));
- for(const group of groups){const d=detail(group,isSpendingCategory(group.name)?denominator:null);categories.append(d);if(opened.has(group.name))d.open=true;}
+ for(const group of groups){const d=detail(group,isSpendingCategory(group.name)?denominator:null,false,opened);categories.append(d);if(opened.has(d.dataset.detailKey))d.open=true;}
 }
 function renderCardSpend(rows){
  const target=$("cardSpend");target.replaceChildren();

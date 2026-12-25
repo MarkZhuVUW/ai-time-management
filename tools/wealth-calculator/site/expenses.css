@@ -119,3 +119,9 @@
 }
 
 .detail-direction{margin-top:14px}.detail-direction h4{margin:0;font-size:.95rem}.income-category summary b,.income-transaction b{color:light-dark(#147652,#87dcae)}
+
+/* Expand consumption once, then an individual subcategory; keep the same
+   currency, sign and amount hierarchy as the other transaction details. */
+.expense-subcategories{margin-left:.65rem;padding-left:.5rem;border-inline-start:2px solid var(--line)}
+.expense-subcategories>.expense-subcategory:last-child{border-bottom:0}
+.expense-subcategory>summary{font-size:.88rem}

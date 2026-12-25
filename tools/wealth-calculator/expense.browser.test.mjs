@@ -15,7 +15,7 @@ const mime={".html":"text/html",".js":"text/javascript",".mjs":"text/javascript"
 const launch={headless:true,...(browserType===chromium&&process.env.WEALTH_CHROMIUM_EXECUTABLE?{executablePath:process.env.WEALTH_CHROMIUM_EXECUTABLE,args:["--no-sandbox","--disable-dev-shm-usage"]}:{})};
 
 test("actual expense tab: real navigation, all-month and per-month drilldown, shared display currency and reference FX, private data not persisted", {timeout:60000},async()=>{
- let requests=0,fail=false,forced=false;
+ let requests=0,fail=false,forced=false,categorized=false;
  const server=createServer(async(req,res)=>{
   const url=new URL(req.url,"http://localhost");
   if(url.pathname==="/api/expenses"){
@@ -23,19 +23,24 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
    if(fail){res.writeHead(503,{"Content-Type":"application/json","Cache-Control":"no-store"});res.end("{}");return;}
    const year=Number(url.searchParams.get("year"));
    res.writeHead(200,{"Content-Type":"application/json","Cache-Control":"no-store"});
+   const extra=categorized?[
+    {date:year+"-01-02",category:"Utilities",merchant:"Watercare synthetic bill",amount:20,currency:"NZD"},
+    {date:year+"-01-03",category:"未分类",merchant:"Powershop synthetic bill",amount:30,currency:"NZD"},
+    {date:year+"-01-04",category:"Internet and phone",merchant:"Skinny Broadband synthetic bill",amount:40,currency:"NZD"},
+    {date:year+"-01-05",category:"未分类",merchant:"Unknown synthetic bill",amount:10,currency:"NZD"}]:[];
    res.end(JSON.stringify({year,accounts:3,transactionAccounts:2,excludedTransfers:1,firstDate:year+"-01-01",cacheMode:year===Number(new Intl.DateTimeFormat("en",{timeZone:"Pacific/Auckland",year:"numeric"}).format(new Date()))?"incremental":"archive",historicalThrough:year+"-02-01",fetchedAt:year+"-03-01T00:00:00Z",incomeItems:[{date:year+"-01-01",category:"salary",merchant:"Mock employer",amount:1000,currency:"NZD"},{date:year+"-02-01",category:"rent",merchant:"Mock tenant",amount:150,currency:"NZD"}],cashFlows:[
     {date:year+"-01-01",category:"salary",amount:1000,currency:"NZD"},
     {date:year+"-01-01",category:"invest",amount:-300,currency:"NZD"},
     {date:year+"-01-01",category:"transfer_out",amount:-333,currency:"NZD"},
     {date:year+"-01-01",category:"spend",amount:-25,currency:"NZD"},
     {date:year+"-02-01",category:"rent",amount:150,currency:"NZD"},
-    {date:year+"-02-01",category:"spend",amount:-20,currency:"NZD"}],items:[
+    {date:year+"-02-01",category:"spend",amount:-20,currency:"NZD"},...extra.map(r=>({date:r.date,category:r.category==="未分类"?"unknown_out":"spend",amount:-r.amount,currency:r.currency}))],items:[
     {date:year+"-01-01",category:"Mock food",merchant:"Mock shop <script>",amount:25,currency:"NZD",card:"amex"},
     {date:year+"-01-05",category:"退款（已剔除）",merchant:"Mock refund",amount:-5,currency:"NZD",refund:true,card:"amex"},
     {date:year+"-02-01",category:"Mock travel",merchant:"Mock bus",amount:20,currency:"NZD",card:"platinum"},
     {date:year+"-01-01",category:"投资",merchant:"Mock investment",amount:300,currency:"NZD"},
     {date:year+"-01-02",category:"内部转账（已剔除）",merchant:"Mock own transfer",amount:333,currency:"NZD"},
-    {date:year+"-01-03",category:"再融资（已剔除）",merchant:"Mock refinance",amount:900000,currency:"NZD"}]}));return;
+    {date:year+"-01-03",category:"再融资（已剔除）",merchant:"Mock refinance",amount:900000,currency:"NZD"},...extra]}));return;
   }
   try{const p=resolve(root,"."+url.pathname);if(!p.startsWith(root+sep))throw Error("path");
    const file=await readFile(p);res.writeHead(200,{"Content-Type":mime[extname(p)]??"text/plain"});res.end(file);
@@ -301,6 +306,44 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
   assert.equal(await missingPage.locator("#expenseAnnual").innerText(),"—");
   assert.match(await missingPage.locator("#expenseStatus").innerText(),/缺失汇率/);
   await missing.close();
+  // With classified and unclassified utilities, the requested rollup remains
+  // a two-level disclosure, conserving every bill and all cash-flow totals.
+  categorized=true;
+  await p.locator("#currency").selectOption("NZD");
+  await p.locator("#expenseRefresh").click();
+  await p.locator("#expenseReport").waitFor({state:"visible"});
+  await p.locator("#expenseAll").click();
+  assert.match(await p.locator("#expenseAnnual").innerText(),/145\.00/);
+  assert.match(await p.locator('[data-category="spend"]').innerText(),/145\.00/);
+  assert.equal(await p.locator('[data-category="unknown_out"]').count(),0);
+  const consumption=p.locator(".expense-consumption");
+  assert.equal(await consumption.count(),1);
+  assert.match(await consumption.locator(":scope > summary").innerText(),/100\.00/);
+  assert.equal(await consumption.locator(".expense-subcategory").count(),0);
+  await consumption.locator(":scope > summary").click();
+  await consumption.locator(".expense-subcategory").first().waitFor();
+  const childNames=await consumption.locator(".expense-subcategory > summary > span").allTextContents();
+  assert.deepEqual(childNames.sort(),["水费","电费","网费","未分类支出"].sort());
+  const water=consumption.locator('.expense-subcategory[data-detail-key="消费 / 水费"]');
+  await water.locator(":scope > summary").click();
+  await water.locator(".expense-transaction").first().waitFor();
+  assert.match(await water.locator(".expense-transaction").innerText(),/Watercare synthetic bill.*20\.00/s);
+  await p.locator("#expenseSort").selectOption("amount-asc");
+  await water.locator(".expense-transaction").first().waitFor();
+  assert.equal(await consumption.getAttribute("open"),"");
+  assert.equal(await water.getAttribute("open"),"");
+  await p.locator("#expenseFilter").selectOption("消费");
+  assert.match(await p.locator("#expenseMatch").innerText(),/4 \/ 7/);
+  await p.locator("#expenseFilter").selectOption("网费");
+  assert.match(await p.locator("#expenseMatch").innerText(),/1 \/ 7/);
+  assert.match(await consumption.locator(":scope > summary").innerText(),/40\.00/);
+  await p.locator("#expenseFilter").selectOption("");
+  await p.locator("#expenseSearch").fill("Powershop");
+  assert.match(await p.locator("#expenseMatch").innerText(),/1 \/ 7/);
+  assert.match(await consumption.locator(":scope > summary").innerText(),/30\.00/);
+  assert.match(await p.locator("#expenseAnnual").innerText(),/145\.00/);
+  assert.deepEqual((await p.locator(".flow-kpis strong").allTextContents()).map(value=>Number(value.replace(/[^0-9.]/g,""))),[1150,445,705]);
+
  }finally{await browser.close();await new Promise(r=>server.close(r));}
 });
 

@@ -35,15 +35,52 @@ export function summarizeExpenses(report,p,views,today=nzToday()){
  const rows=months.flatMap(m=>m.rows);
  return {total:months.reduce((n,m)=>n+m.total,0),months,rows,missingFx};
 }
-export function groupExpenses(rows){
+// Present only the requested utility/unknown categories under 消费. Preserve
+// the bank's original category and merchant; matched transfers, loan and investment
+// records are never reclassified. Explicit provider labels may disambiguate
+// a generic or uncategorised utility transaction.
+export function consumptionSubcategory(row){
+ if(isExcluded(row)||["投资","房贷及贷款还款","税费","银行费用及利息"].includes(row.category))return null;
+ const category=String(row.category??"").trim(),group=String(row.group??"").trim();
+ const merchant=String(row.merchant??"");
+ const evidence=category+" "+merchant;
+ if(/水费|水务|水账单|\b(?:watercare|water bills?|water supply|water sewerage|water utilities|water and wastewater)\b/i.test(evidence)||/^water$/i.test(category))return "水费";
+ if(/电费|电力|\b(?:powershop|electricity|power bills?|electric power|electric utilities|mercury energy|contact energy|genesis energy|meridian energy)\b/i.test(evidence)||/^power$/i.test(category))return "电费";
+ if(/网费|宽带|网络服务|互联网|\b(?:skinny|broadband|internet|fibre broadband|fiber broadband)\b/i.test(evidence))return "网费";
+ if(/水电网|公用事业|\butilities\b/i.test(category+" "+group))return "水电网（待细分）";
+ if(!category||/^(?:未分类(?:支出)?|unclassifi(?:ed|able)|uncategori[sz]ed|unknown expense)$/i.test(category))return "未分类支出";
+ if(category==="消费")return "其他消费";
+ return null;
+}
+export function expenseCategoryNames(rows){
+ const names=new Set();
+ for(const row of rows){
+  if(isExcluded(row))continue;
+  const sub=consumptionSubcategory(row);
+  if(sub){names.add("消费");names.add(sub);}else names.add(row.category);
+ }
+ return [...names].sort((a,b)=>a.localeCompare(b));
+}
+function groupBy(rows,keyFor){
  const groups=new Map();
  for(const row of rows){
   if(isExcluded(row))continue;
-  const key=row.category||"未分类",entry=groups.get(key)??{name:key,total:0,rows:[]};
+  const key=keyFor(row),entry=groups.get(key)??{name:key,total:0,rows:[]};
   entry.total+=row.displayAmount;entry.rows.push(row);groups.set(key,entry);
  }
  return [...groups.values()].sort((a,b)=>b.total-a.total||a.name.localeCompare(b.name)).map(g=>({...g,rows:g.rows.sort((a,b)=>b.date.localeCompare(a.date))}));
 }
+export function groupExpenses(rows){return groupBy(rows,row=>row.category||"未分类");}
+function groupConsumptionExpenses(rows){
+ const consumption=rows.filter(row=>consumptionSubcategory(row)!==null&&!isExcluded(row));
+ const groups=groupExpenses(rows.filter(row=>consumptionSubcategory(row)===null));
+ if(consumption.length){
+  const children=groupBy(consumption,consumptionSubcategory);
+  groups.push({name:"消费",total:children.reduce((sum,g)=>sum+g.total,0),rows:consumption,children});
+ }
+ return groups;
+}
+
 
 // Positive amounts enter the linked bank accounts; negative amounts leave.
 // A refund reduces its expense bucket, and a net refund becomes an inflow,
@@ -80,7 +117,8 @@ export function summarizeCashFlows(report,p,views,month=null,today=nzToday()){
   records++;
   const amount=conversion(row,p,views);
   if(amount===null){missingFx++;continue;}
-  totals.set(row.category,(totals.get(row.category)??0)+amount);
+  const kind=row.category==="unknown_out"?"spend":row.category;
+  totals.set(kind,(totals.get(kind)??0)+amount);
  }
  const groups=[],unresolved=[];
  for(const [key,[label,direction,color]] of Object.entries(cashKinds)){
@@ -95,21 +133,25 @@ export function summarizeCashFlows(report,p,views,month=null,today=nzToday()){
 }
 
 // Details filters never feed the full-period cash-flow totals.
-export function filterExpenseDetails(rows,{category="",query="",sort="amount-desc"}={}){
+export function filterExpenseDetails(rows,{category="",query="",sort="amount-desc",groupConsumption=false}={}){
  const needle=String(query).trim().toLocaleLowerCase();
- const filtered=rows.filter(row=>!isExcluded(row)&&(!category||row.category===category)&&(!needle||
-  [row.merchant,row.category,row.group,row.date].some(value=>String(value??"").toLocaleLowerCase().includes(needle))));
- const groups=groupExpenses(filtered),sortRows=(a,b)=>{
+ const filtered=rows.filter(row=>{
+  const sub=groupConsumption?consumptionSubcategory(row):null;
+  return !isExcluded(row)&&(!category||(sub!==null?(category==="消费"||sub===category):row.category===category))&&(!needle||
+   [row.merchant,row.category,row.group,row.date,sub,sub!==null?"消费":null].some(value=>String(value??"").toLocaleLowerCase().includes(needle)));
+ });
+ const groups=groupConsumption?groupConsumptionExpenses(filtered):groupExpenses(filtered),sortRows=(a,b)=>{
   if(sort==="date-asc")return a.date.localeCompare(b.date)||b.displayAmount-a.displayAmount;
   if(sort==="date-desc")return b.date.localeCompare(a.date)||b.displayAmount-a.displayAmount;
   return (sort==="amount-asc"?a.displayAmount-b.displayAmount:b.displayAmount-a.displayAmount)||b.date.localeCompare(a.date);
  };
- for(const g of groups)g.rows.sort(sortRows);
- groups.sort((a,b)=>{
+ const sortGroups=(a,b)=>{
   if(sort==="date-asc")return a.rows[0].date.localeCompare(b.rows[0].date)||a.name.localeCompare(b.name);
   if(sort==="date-desc")return b.rows[0].date.localeCompare(a.rows[0].date)||a.name.localeCompare(b.name);
   return (sort==="amount-asc"?a.total-b.total:b.total-a.total)||a.name.localeCompare(b.name);
- });
+ };
+ for(const g of groups){g.rows.sort(sortRows);if(g.children){for(const child of g.children)child.rows.sort(sortRows);g.children.sort(sortGroups);}}
+ groups.sort(sortGroups);
  return {groups,count:filtered.length};
 }
 
