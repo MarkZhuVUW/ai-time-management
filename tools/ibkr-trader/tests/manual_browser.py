@@ -198,6 +198,21 @@ def run():
                 expect(page.locator("#benchmark-summary")).to_be_visible()
                 check_theme_viewport(page)
                 check_chart_series(page)
+                # Primary metrics and the plot precede the collapsed explanations.
+                details=page.locator(".performance-details")
+                expect(page.locator("#profit-freshness")).to_be_visible()
+                expect(page.locator("#profit-flow")).to_be_visible()
+                expect(page.locator("#profit-return")).to_be_visible()
+                expect(page.locator("#benchmark-freshness")).to_be_visible()
+                expect(page.locator("#profit-detail")).not_to_be_visible()
+                expect(page.locator("#benchmark-summary-period")).not_to_be_visible()
+                assert details.evaluate("(el)=>Boolean(document.querySelector('#chart-wrap').compareDocumentPosition(el)&Node.DOCUMENT_POSITION_FOLLOWING)")
+                assert page.locator(".performance-card .legend").is_hidden()
+                page.locator("#profit-summary").press("Enter")
+                expect(page.locator("#profit-detail")).to_be_visible()
+                expect(page.locator("#benchmark-summary-period")).to_be_visible()
+                page.locator("#profit-summary").press("Enter")
+                expect(page.locator("#profit-detail")).not_to_be_visible()
                 theme_capture(page,name,"overview-wuxia")
                 theme_capture(page,name,"performance-wuxia",page.locator(".performance-card"))
                 assert page.locator("#wuxia-page-title").inner_text()=="江湖账"
@@ -232,7 +247,13 @@ def run():
                     theme_capture(page,name,view+"-wuxia")
                 assert broker.submit_calls==0
                 page.locator('[data-page="trade-history"]').click()
+                expect(page.locator("#trade-history-availability")).to_be_visible()
+                expect(page.locator("#trade-history-availability")).to_contain_text("Confirmed")
+                expect(page.locator("#trade-history-status")).not_to_be_visible()
+                page.locator(".history-details summary").press("Enter")
+                expect(page.locator("#trade-history-status")).to_be_visible()
                 expect(page.locator("#trade-history-status")).to_contain_text("Execution coverage from inception")
+                page.locator(".history-details summary").press("Enter")
                 expect(page.get_by_text("Report coverage & cost basis",exact=True)).to_have_count(0)
                 expect(page.locator("#trade-history-from")).to_have_value("")
                 expect(page.locator("#trade-history-to")).to_have_value("")
@@ -252,6 +273,9 @@ def run():
                 expect(page.locator("#trade-history-from")).to_have_value("")
                 expect(page.locator(".trade-history-row")).to_have_count(3)
 
+                expect(page.locator("#trade-history-side")).not_to_be_visible()
+                page.locator("#trade-history-filters-summary").press("Enter")
+                expect(page.locator("#trade-history-side")).to_be_visible()
                 # iOS WebKit date widgets have intrinsic minimum sizes. Ensure
                 # actual bounding boxes remain contained and do not overlap,
                 # including filled native dates at narrow/mobile viewports.

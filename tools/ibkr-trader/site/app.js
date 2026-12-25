@@ -24,10 +24,17 @@ function renderTradeHistory(history,connected){
   from.setAttribute('aria-label',from.value?'From':'From (default '+dates.from+')');
   const filtered=filterTrades(rows,{query:filter('trade-history-symbol').value,side:filter('trade-history-side').value,
     currency:currency.value,...dates,sort:filter('trade-history-sort').value});
+  const advancedCount=Number(Boolean(filter('trade-history-side').value))+Number(Boolean(currency.value))+Number(filter('trade-history-sort').value!=='date-desc');
+  const filterLabel='More filters'+(advancedCount?' · '+advancedCount+' active':'');
+  if(filter('trade-history-filters-summary').textContent!==filterLabel)filter('trade-history-filters-summary').textContent=filterLabel;
   const status=!connected?'Connect IBKR to view trades.':!data||data.status==='not_available'?
     'No execution-level Flex reports available. Enable Trades → Executions in your account’s Activity Flex query.':
     (data.complete_since_inception?'Execution coverage from inception':'Partial execution coverage')+' · through '+(data.confirmed_through||'unknown')+' · Statement data, excludes trades not yet reported.';
   filter('trade-history-status').textContent=status;
+  const archiveLabel=!connected?'IBKR disconnected':!data||data.status==='not_available'?'No Flex executions':(data.complete_since_inception?'Confirmed':'Partial')+' · '+(data.confirmed_through||'Unknown date');
+  const recentLabel=!connected?'':recentTradeLoading?'Checking recent…':recentTradeError?'Recent query failed':fresh?(fresh.status==='partial'?'Recent partial':'Recent')+' · '+fresh.rows.length:'Recent not checked';
+  const availability=[archiveLabel,recentLabel].filter(Boolean).join(' · ');
+  if(filter('trade-history-availability').textContent!==availability)filter('trade-history-availability').textContent=availability;
   filter('trade-history-recent-status').textContent=!connected?'':recentTradeLoading?'Checking recent broker executions…':recentTradeError||(!fresh?'Recent executions not yet queried.':(fresh.status==='partial'?'Partial recent TWS download':'Recent TWS download')+' · '+fresh.rows.length+' execution(s) after '+(fresh.archive_cutoff||'available archive')+' · '+(Number.isFinite(Number(fresh.queried_at))?new Date(Number(fresh.queried_at)*1000).toLocaleString():'Query time unavailable')+' · SDK history is limited; fees may be pending.');
   filter('trade-history-recent-refresh').disabled=!account||recentTradeLoading;
   filter('trade-history-count').textContent=rows.length?filtered.length+' / '+rows.length+' executions':'';
@@ -460,8 +467,8 @@ function renderDailyPnl(){
   const a=daily?'NZ$ '+pnlMoney(daily.amount):'—',p=pnlPercent(daily?.percent);
   if(amount.textContent!==a)amount.textContent=a;if(percent.textContent!==p)percent.textContent=p;
   const label=!daily?(displayAccount?'Daily P&L unavailable':'Waiting for account data')
-    :'NAV P&L · Since '+daily.start+' close (ET)'+(daily.cashFlowsPending?' · Intraday estimate, cash flows pending':' · Confirmed '+daily.end);
-  const basis=daily?(daily.percent==null?' · Lifetime net deposits unavailable':' · Return on confirmed net deposits'):'';
+    :(daily.cashFlowsPending?'Intraday estimate · cash flows pending':'Confirmed '+daily.end)+' · From '+daily.start+' ET close';
+  const basis=daily?(daily.percent==null?' · Lifetime net deposits unavailable':' · On confirmed net deposits'):'';
   if(detail.textContent!==label+basis)detail.textContent=label+basis;
 }
 function renderAccount(data){
@@ -1103,7 +1110,11 @@ function renderChart(keepSelection=false) {
   updateValue('profit-return',percent,pnlPercent(percent));
   $('profit-return').className='profit-return'+(percent==null?'':percent>=0?' positive':' negative');
   const twrSourceLabel=source=>source==='official'?'IBKR confirmed TWR':source==='mixed'?'TWR (IBKR + estimated links)':'TWR (estimated)';
-  $('profit-summary').textContent=profit?`Capital return · ${profit.start} — ${profit.end}${provisional?' · Intraday estimate':''} · 详情`:'No performance data';
+  $('profit-summary').textContent='Capital return · Details';
+  $('profit-flow-label').textContent=inception?'Net deposits':partialAll?'Partial net flows':'Net flows';
+  $('profit-flow').textContent=profit?money(profit.deposits):'—';
+  const profitFreshness=!profit?'Unavailable':partialAll?(provisional?'Partial · Estimate':'Partial history'):provisional?'Intraday estimate':'Confirmed';
+  if($('profit-freshness').textContent!==profitFreshness)$('profit-freshness').textContent=profitFreshness;
   $('profit-detail').textContent=profit?`${partialAll?'Observed net cash flows (not lifetime net deposits)':'Net Deposits & Withdrawals'} ${money(profit.deposits)} · ${profit.start} — ${profit.end}${provisional?' · Intraday (cash flows pending)':''}${partialAll?' · Lifetime net deposits unverified':''}${statementOnly?' · Last confirmed statement':''} · Capital return = Investment P&L / (opening NAV + net cash flows)${twrResult?' · '+twrSourceLabel(twrResult.source)+' '+pnlPercent(twrResult.percent)+' through '+twrResult.end+(twrResult.provisional?' (intraday estimate)':''):''}${twrResult?.confirmedPercent!=null&&twrResult.provisional?' · '+twrSourceLabel(twrResult.confirmedSource)+' through '+twrResult.confirmedEnd+': '+pnlPercent(twrResult.confirmedPercent):''}${twrResult?.approximate?' · Estimated multi-day cash flow timing':''}${twrResult?.restarted?' · TWR restarted after invalid capital':''}`:'No performance data';
   const benchmark=history.benchmarks.find(b=>b.id===selected),levels=benchmark?benchmarkNzd(benchmark):[],shared=benchmark?comparison(points,levels,officialTwr):[];
   indexOnly=Boolean(benchmark&&points.length<2);
@@ -1122,6 +1133,10 @@ function renderChart(keepSelection=false) {
     :comparisonReturn
     ?`${comparisonReturn.start} — ${comparisonReturn.end} · ${indexOnly?'Index only · no portfolio history':'Matched dates · NZD time-weighted return (TWR) · '+twrSourceLabel(comparisonReturn.portfolioSource)}${comparisonReturn.restarted?' · Restarted after invalid capital':''}`
     :(levels.length?'Insufficient matched data':'NZD benchmark data unavailable');
+  $('benchmark-freshness').textContent=!benchmark?'':headline?.extendsMatched
+    ?(headline.provisional?'Portfolio estimate':'Portfolio newer')+' · Benchmark '+(comparisonReturn?.end||'unavailable')
+    :comparisonReturn?(indexOnly?'Index only':'Matched · NZD TWR'):'No matched data';
+  $('benchmark-summary-period').hidden=!benchmark;
   $('portfolio-label').textContent='Portfolio · TWR';
   $('benchmark-label').textContent=benchmark?'Benchmark · NZD TWR':'Benchmark';
   const values=plotted.flatMap(p=>[p.value,p.benchmark]).filter(Number.isFinite),bounds=[Math.min(0,...values),Math.max(0,...values)];
@@ -1132,6 +1147,7 @@ function renderChart(keepSelection=false) {
   if(cursor>=0)showPoint(cursor/Math.max(1,plotted.length-1));
   else $('chart-tooltip').textContent='Touch chart to view returns';
   $('chart-dates').textContent=plotted.length?`${plotted[0].date} — ${plotted.at(-1).date}${benchmark&&!shared.length&&!indexOnly?' · Benchmark unavailable':shared.at(-1)?.provisional?' · Portfolio estimate (cash flows pending)':''}${benchmark?' · '+benchmark.source+' · '+(benchmark.method==='TOTAL_RETURN_NZD'||['dax','nzx50'].includes(benchmark.id)?'Published return index (includes dividends)':'Price index (excludes dividends)')+(benchmark.fx_source?' · FX: '+benchmark.fx_source:''):''}`:'';
+  $('chart-period').textContent=plotted.length?`${plotted[0].date} – ${plotted.at(-1).date}${benchmark&&!shared.length&&!indexOnly?' · Benchmark unavailable':shared.at(-1)?.provisional?' · Estimate':''}`:'';
   $('chart').setAttribute('tabindex','0');
 }
 function showPoint(fraction){const p=nearest(plotted,fraction);if(!p)return;selectedPoint=plotted.indexOf(p);selectedChartDate=p.date;$('chart-tooltip').textContent=`${p.date} · ${indexOnly?'Benchmark':'Portfolio'} ${p.value===undefined?'—':fmt.format(p.value)+'%'}${p.benchmark===undefined?'':` · Benchmark ${fmt.format(p.benchmark)}%`}`;const x=20+selectedPoint*860/Math.max(1,plotted.length-1);$('crosshair').setAttribute('x1',x);$('crosshair').setAttribute('x2',x);$('crosshair').removeAttribute('hidden');}
@@ -1705,7 +1721,7 @@ function updateTradeInputs(){
   if(market)$('trade-session').value='REGULAR';
   const all=$('trade-session').value==='ALL_DAY';
   $('trade-tif').querySelector('option[value="GTC"]').disabled=all;if(all)$('trade-tif').value='DAY';
-  $('trade-session-note').textContent=market?'Market prices can differ from the estimate. Margin market buys require a verified live quote and credit; Limit caps the price.':'Limit orders cap the execution price. Margin purchases require verified broker credit; no short selling.';
+  $('trade-session-note').textContent=market?'Market fills may differ. Margin buys require a verified live quote and credit.':'Limit caps price. Margin requires verified credit. No short selling.';
 }
 function manualTicket(){
   return {symbol:$('trade-symbol').value.trim().toUpperCase(),side:$('trade-side').value,
@@ -1833,7 +1849,7 @@ async function loadManualOrders(){
     const list=$('trade-orders-list');list.replaceChildren();
     const monitor=data.monitor;
     const labels={not_observed:'Order not yet observed by IBKR; do not resubmit',duplicate_reference:'Duplicate broker references; check IBKR',identity_mismatch:'Order identity mismatch; check IBKR',quantity_mismatch:'Order quantity mismatch; check IBKR',fill_mismatch:'Fill count mismatch; check IBKR',status_unconfirmed:'Order acknowledgement not confirmed',cancel_pending:'Cancellation awaiting broker confirmation',amend_pending:'Edit awaiting broker confirmation',amend_mismatch:'Order edit differs from expected; check IBKR',terminal_fill_unverified:'Order closed; final fill count unavailable',terminal_conflict:'Terminal order status conflict; check IBKR',fill_unverified:'Fill count not verified',monitor_limit:'Too many unresolved orders; check IBKR',broker_unavailable:'IBKR order status unavailable; do not repeat ambiguous actions'};
-    const status=monitor?.state==='verified'?'Order status checked':monitor?.state==='attention'?'Attention required': 'Order status unavailable';
+    const status=monitor?.state==='verified'?'Checked':monitor?.state==='attention'?'Attention required': 'Order status unavailable';
     const stamp=monitor?.checked_at?new Date(Number(monitor.checked_at)*1000).toLocaleTimeString():'';
     $('trade-monitor').textContent=[status,stamp,...(monitor?.alerts||[]).map(a=>(labels[a.code]||'Check IBKR order status')+' ('+a.count+')')].filter(Boolean).join(' · ');
     checkReplacement(data);
@@ -2099,7 +2115,7 @@ function renderRanking(){
     historyRunning||!lastHistoryRead?'Loading reports…':'No verified P&L for this period';
   const methodology=open?'':' · Stock net P&L includes broker-reported dividends and commissions. FX cash MTM and account currency translation are reported separately; FX within stock marks is already included. Positive net other fees indicate a broker fee credit or adjustment, not stock profit. Missing attribution is not assigned to a stock.';
   if($('ranking-coverage').textContent!==coverage+methodology)$('ranking-coverage').textContent=coverage+methodology;
-  $('ranking-coverage-summary').textContent=(open?coverage:has?'Through '+through+(result.provisional?' · Estimate':'')+(missingCount?' · '+missingCount+' days missing':''):'No verified P&L')+' · 详情';
+  $('ranking-coverage-summary').textContent=(open?coverage:has?'Through '+through+(result.provisional?' · Estimate':'')+(missingCount?' · '+missingCount+' days missing':''):'No verified P&L')+(!open&&rec?.residual!=null&&rec.residual!==0?' · Unattributed '+pnlMoney(rec.residual):'')+' · Details';
   if(open)$('pnl-reconciliation').hidden=true;else renderReconciliation($('pnl-reconciliation'),key);
   const list=$('ranking-list');
   for(const b of document.querySelectorAll('[data-ranking-mode]'))b.setAttribute('aria-pressed',String(b.dataset.rankingMode===rankingMode));

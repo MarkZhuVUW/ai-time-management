@@ -49,6 +49,9 @@ def exercise_trade_history(page,context,origin):
     check(recent_data.get("paper") is True and recent_data.get("status") in {"ready","partial"},"Recent executions not verified Paper")
     check(not any("accountId" in row or "execution_fingerprint" in row for row in recent_data.get("rows",[])),"Unexpected execution identifier exposure")
     page.locator('[data-view="trade-history"]').wait_for(state="visible",timeout=30000)
+    page.locator("#trade-history-availability").wait_for(state="visible",timeout=30000)
+    if not page.locator(".history-details").evaluate("(el)=>el.open"):
+        page.locator(".history-details summary").click()
     deadline=time.monotonic()+20
     status=""
     while time.monotonic()<deadline:
@@ -63,7 +66,10 @@ def exercise_trade_history(page,context,origin):
         if "TWS download" in recent_status:break
         time.sleep(.2)
     check("TWS download" in recent_status,"Recent execution status not rendered")
+    page.locator(".history-details summary").click()
     # Exercise inputs against actual available data, including empty archives.
+    if not page.locator(".history-filters").evaluate("(el)=>el.open"):
+        page.locator("#trade-history-filters-summary").click()
     currency_option=page.locator("#trade-history-currency option").first.element_handle()
     check(currency_option is not None,"Trade currency filter unavailable")
     page.locator("#trade-history-symbol").fill("ZZZ_NO_MATCH_ACCEPTANCE")

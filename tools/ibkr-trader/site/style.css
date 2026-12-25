@@ -615,3 +615,63 @@ footer{align-items:center;gap:8px;flex-wrap:wrap;padding-top:12px}
 .trade-date-box input[data-empty="true"]:not(:focus)::-webkit-datetime-edit{color:transparent}
 .trade-date-box input[data-empty="true"]:not(:focus)::-webkit-date-and-time-value{color:transparent}
 .trade-date-box input[data-empty="true"]:not(:focus)+.trade-date-placeholder{display:flex}
+
+/* Compact information hierarchy across all five production tabs. Financial
+   qualifications remain available, with estimate/partial states always visible. */
+.metric-caption{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 10px;color:var(--muted);font-size:12px;line-height:1.45;margin:5px 0;font-variant-numeric:tabular-nums}
+#profit-freshness{font-weight:600}
+.performance-card .profit-values{margin-bottom:2px}
+.performance-card .benchmark-summary{padding:8px 0 7px;margin:6px 0;border:0}
+.performance-card .benchmark-summary strong{font-size:clamp(22px,5.4vw,30px)}
+.performance-card .legend{font-size:11px;margin:0;padding-top:8px}
+.performance-card:has(#benchmark-summary:not([hidden])) .legend{display:none}
+.performance-card #chart-period{margin:4px 0 8px}
+.performance-card .performance-details{margin:4px 0 0;border-top:1px solid var(--line)}
+.inline-details>summary{border:0;border-radius:0;padding-inline:0;gap:8px;opacity:1;color:var(--muted)}
+.inline-details>summary::before{content:"›";font-size:18px;color:var(--accent);line-height:1}
+.inline-details[open]>summary::before{content:"⌄"}
+.inline-details>summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.pnl-ranking .attributed-totals{padding:6px 0 12px;border-top:1px solid var(--line)}
+.pnl-ranking .attributed-totals strong{font-size:clamp(16px,4vw,22px)}
+.pnl-ranking .pnl-detail-row{font-size:12px}
+.pnl-calendar .pnl-detail{margin-top:10px}
+.trade-history-status-line{display:flex;align-items:center;gap:10px;justify-content:space-between}
+.trade-history-status-line .metric-caption{flex:1;min-width:0;overflow-wrap:anywhere}
+.trade-history-status-line button{flex:none;width:auto;min-height:44px;margin:0;padding:6px 12px}
+.trade-history-controls{gap:8px;margin:10px 0 14px}
+.trade-history-controls label{font-size:12px;gap:3px}
+.trade-history-controls input,.trade-history-controls select{min-height:44px}
+.history-details{border-top:1px solid var(--line);margin-top:8px}
+.manual-orders .order-list-heading{margin-bottom:8px}
+.manual-orders #trade-monitor{margin:4px 0 8px}
+.manual-order-info{gap:4px}
+.manual-order-top>strong{font-size:16px;font-variant-numeric:tabular-nums}
+.trade-history-summary strong{font-size:16px}
+@media(max-width:650px){
+  .performance-card .section-heading{margin:0 0 8px}
+  .performance-card .section-heading .eyebrow{margin:0 0 3px}
+  .performance-card .periods{margin:10px 0 6px}
+  .performance-card #chart-wrap,.performance-card #chart{min-height:140px}
+  .pnl-calendar .pnl-period{margin-top:10px}
+  .pnl-totals{padding:12px 0}
+  .pnl-display{margin-bottom:10px}
+  .trade-history-controls{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .trade-history-date{grid-column:auto}
+}
+@media(max-width:370px){
+  .trade-history-date{grid-column:1/-1}
+  .metric-caption{font-size:11px}
+}
+.history-filters{grid-column:1/-1;margin:0}
+.history-filters>summary{min-height:44px}
+.history-filter-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+@media(max-width:650px){
+  .trade-history-controls>label:has(#trade-history-symbol){grid-column:1/-1}
+  .history-filter-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .history-filter-grid label:last-child{grid-column:1/-1}
+}
+.profit-rate{display:grid;justify-items:end;gap:3px;flex:none}
+.profit-rate>span{font-size:11px;color:var(--muted)}
+.profit-context strong{color:var(--ink)}
+.performance-card .profit-values{align-items:end;justify-content:space-between;flex-wrap:wrap}
+.performance-card .profit{font-variant-numeric:tabular-nums;overflow-wrap:anywhere;min-width:0;font-size:clamp(26px,7vw,40px)}
