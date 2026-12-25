@@ -1384,3 +1384,25 @@ test("retirement cumulative salary tax stops exactly when the configured work pe
    assert.ok(r.months.slice(60).every(m=>m.tax===0));
  }
 });
+
+test("NZ ESCT uses last April–March earnings and only changes on April 1",()=>{
+  // Independent monthly ledger for uninterrupted NZ employment, including the
+  // pre-origin baseline estimate. Cross all four current ESCT rate boundaries.
+  for(const base of [17500,60500,88500,203500]){
+    const p={...defaults,start:2025,years:4,base,bonus:0,ksEmployer:5,ksEmp:3,
+      move:48,sellNZ:48,sellAU:48,investmentTax:0};
+    for(const route of routeDefs){
+      const rows=simulateModel(p,route).months;
+      for(let m=0;m<48;m++){
+        const fyStart=m-(m+9)%12;
+        let previous=0;
+        for(let i=fyStart-12;i<fyStart;i++)
+          previous+=base*1.0339**Math.max(0,Math.floor(i/12))*1.05/12;
+        const esct=previous<=18720?.105:previous<=64200?.175:previous<=93720?.30:previous<=216000?.33:.39;
+        const row=rows[m];
+        assert.ok(Math.abs(row.kiwiIn-(row.employee+row.employer*(1-esct)))<1e-7,
+          "route "+route.id+" month "+m+" base "+base+" expected ESCT "+esct);
+      }
+    }
+  }
+});

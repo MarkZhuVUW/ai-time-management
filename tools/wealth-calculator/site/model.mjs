@@ -63,7 +63,13 @@ function nzPay(p, y, policy) {
     pb = eb,
     k = (pb * p.ksEmp) / 100,
     ek = (eb * p.ksEmployer) / 100,
-    esct = policy.esct((gross + ek) / power(growth.nzWage,Math.min(1,y)));
+    // The rate is fixed for an April–March tax year using the previous tax
+    // year's gross pay and employer contributions. Model wage rises occur in
+    // January; before the simulation origin, use the initial salary estimate.
+    previousFiscalStart=policy.nzFiscalYear-p.start-2,
+    previousFiscalFactor=.75*power(growth.nzWage,Math.max(0,previousFiscalStart))+
+      .25*power(growth.nzWage,Math.max(0,previousFiscalStart+1)),
+    esct = policy.esct((p.base+p.bonus)*(1+p.ksEmployer/100)*previousFiscalFactor);
   return {
     gross,
     net: gross - t - acc - k + p.other * f,
