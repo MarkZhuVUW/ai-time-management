@@ -100,3 +100,25 @@ Source baseline: master `9fe5d8a` (no open pull requests at review time). Local 
 Reproduce the Ferry Node measurement: `node --experimental-test-coverage --test-coverage-include='tools/ferry-dashboard/site/*.mjs' --test tools/ferry-dashboard/*.test.mjs`. Python metrics use the exact commands from the Dec 24 review. All fixtures in the new tests are artificial; no personal data or paid resource creation. The overall target is still incomplete: 100% on loaded Ferry modules is not 100% across the project.
 
 Ferry review acceptance: commit `5476b17`, CI 51650510117 (Chromium/mobile WebKit fixture and real AT mirror), private frontend deployment and privacy 51650510098 all passed.
+
+## 2026-12-26 review
+
+Source baseline `74699ff` (ESCT fiscal-year regression). Separate local Linux measurements used exact repository source blobs and fictional fixtures. Prior CI measurements are identified below; a passing test count is not coverage of uninstrumented source or proof of physical-device performance.
+
+| Project | Evidence and coverage | Next coverage gap |
+|---|---|---|
+| Wealth calculator | New independent IRD rate/ACC/ESCT/PIR audit: 3,684 scalar checks; reproduced the employer contribution tax changing in January instead of April, corrected the preceding April–March income basis and added 16 route/salary scenarios (768 monthly comparisons). Local 196/196 model, plan, expense and integration tests passed. Loaded 12 modules: 80.10/89.60/83.77% lines/branches/functions; the denominator now includes plan persistence, unlike the earlier reported slice. Model 100/94.63/100%, expense model 98.92/90.69/97.30%, plan 26.13/96.88/69.57%. CI 51838871208: 204 distinct Node unit/integration/offline tests, 60 Python tests, 48 Chromium and 48 WebKit browser cases passed; privacy 51838871170 and exact tested Oracle release job 160266000549 succeeded. | Plan online/offline conflict and persistence boundaries; chart interaction source coverage (12.21% lines in Node); uninstrumented UI and private service workflows. |
+| Ferry | 44/44 local tests, GTFS/model/worker/holiday/realtime 100/93.90/100% (line/branch/function), up from 100/93.82/100%. CI 51817161742: 44 JS, 12 Python, both browser engines, private feed and backend logging acceptance passed. | GTFS branch 85.86%; worker branch 92%; app and PWA are not included in the source coverage measurement. |
+| RadTrader | CI 51831164128: 102 JS tests, loaded model/input source 100/95.96/98.58%; 558 Python tests, 7,768/8,306 lines (93.52%), 3,019/3,502 branches (86.21%), branch-inclusive combined gate 91%; selected core 271/271 lines, 98/98 branches; 101 deploy tests. Chromium/WebKit, isolated Paper 51831164112 (no broker writes) and private production acceptance passed. | Source instrumentation for browser UI; physical iPhone and other broker-reported workflows not verified; no Live orders. |
+| Insider | Latest JaCoCo CI 51824270428: 7 classes, 395/684 lines (57.75%), 227/568 branches (39.96%), 45/75 methods (60.00%), 2,208/3,938 bytecode instructions (56.07%, not statements). Improved failure signaling, privacy and isolated failure/formatter/Form 4 contracts; no live notification repeated. | Next natural scheduled run; feed lookup/error branches, safe private logs; no actual delivery claimed for new code. |
+| VPN | Reused Dec 24 local 114 tests, 1,433/1,561 lines (91.80%), 464/634 branches (73.19%), combined 86.42%, and existing CI 51779313209 signed inventory. Not remeasured today. | Native device/physical tunnel and uninstrumented deployment/control UI. |
+| Oracle free resource guards | Prior 20 tests, 237/330 lines (71.82%), 93/140 branches (66.43%), combined 70.21%; same verified scope, not remeasured today. | Apply-only failure/waiter paths; do not provision resources as a test. |
+| Shared audit and privacy | Prior 70 tests, 978/1,102 lines (88.75%), 353/442 branches (79.86%), combined 86.20%; current publication gate passed. | CLI and archive failure branches, shared workflow instrumentation. |
+| Portfolio | Existing exact project release CI 50892914032 static/dual-browser and deployment passed; not remeasured today. | Source interaction and accessibility instrumentation. |
+| Airport SaaS | Documentation only; no independent executable scope. | No coverage percentage applicable. |
+
+Reproduce the updated local Wealth coverage (from repository root):
+```sh
+node --experimental-test-coverage --test-coverage-include='tools/wealth-calculator/site/*.mjs' --test tools/wealth-calculator/{calculator,plan,expense-model,sensitivity.unit,financial.integration,p2.integration,sensitivity.integration}.test.mjs
+```
+The full private release gate also executes the staged offline worker and both browser engines. For Ferry, use the preceding day's command. The overall 100% target remains incomplete; report coverage only for measured modules, and preserve every current regression and production gate.
