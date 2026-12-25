@@ -237,13 +237,20 @@ def run():
                 expect(page.locator("#trade-history-from")).to_have_value("")
                 expect(page.locator("#trade-history-to")).to_have_value("")
                 expect(page.locator(".trade-date-placeholder").filter(has_text="Present")).to_be_visible()
-                expect(page.locator(".trade-date-placeholder").filter(has_text="Last 5 days")).to_be_visible()
-                expected_default=page.evaluate("""async ()=>{
+                default_dates=page.evaluate("""async ()=>{
                   const {tradeHistoryDateRange}=await import('/model.js');
-                  const dates=tradeHistoryDateRange();
-                  return ['2026-01-01','2026-01-02','2026-01-03'].filter(d=>d>=dates.from&&d<=dates.to).length;
+                  return tradeHistoryDateRange();
                 }""")
+                expect(page.locator("#trade-history-from-default")).to_be_visible()
+                expect(page.locator("#trade-history-from-default")).to_have_text(default_dates["from"])
+                expect(page.locator("#trade-history-from")).to_have_attribute("aria-label",f'From (default {default_dates["from"]})')
+                expected_default=sum(default_dates["from"]<=d<=default_dates["to"] for d in ("2026-01-01","2026-01-02","2026-01-03"))
                 expect(page.locator(".trade-history-row")).to_have_count(expected_default)
+                page.locator("#trade-history-to").fill("2026-01-03")
+                page.locator("#trade-history-to").blur()
+                expect(page.locator("#trade-history-from-default")).to_have_text("2025-12-30")
+                expect(page.locator("#trade-history-from")).to_have_value("")
+                expect(page.locator(".trade-history-row")).to_have_count(3)
 
                 # iOS WebKit date widgets have intrinsic minimum sizes. Ensure
                 # actual bounding boxes remain contained and do not overlap,

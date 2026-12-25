@@ -46,6 +46,7 @@ test('unchanged trade history preserves native currency options and row nodes',(
     append(...children){this.children.push(...children);}
     querySelectorAll(){return this.children.filter(el=>el.tag==='details'&&el.open);}
     get options(){return this.children;}
+    setAttribute(name,value){this[name]=value;}
   }
   class Option extends Element{constructor(label,value){super('option');this.textContent=label;this.value=value;}}
   const elements=new Map();
@@ -83,6 +84,19 @@ test('unchanged trade history preserves native currency options and row nodes',(
   assert.equal(get('currency').value,'');
   assert.notEqual(get('results').children[0],row);
   assert.match(get('results').children[0].textContent,/No confirmed executions/);
+  get('from').value='';get('to').value='2026-01-03';
+  context.renderTradeHistory(report,true);
+  assert.equal(get('from-default').textContent,'2025-12-30');
+  assert.equal(get('from')['aria-label'],'From (default 2025-12-30)');
+  assert.equal(get('from').value,'','rolling default must not become an explicit filter');
+  get('to').value='2026-01-04';
+  context.renderTradeHistory(report,true);
+  assert.equal(get('from-default').textContent,'2025-12-31');
+  get('from').value='2026-01-01';
+  context.renderTradeHistory(report,true);
+  assert.equal(get('from')['aria-label'],'From');
+  assert.equal(get('from').value,'2026-01-01');
+
 });
 
 test('recent execution download does not enqueue a competing dashboard poll',()=>{

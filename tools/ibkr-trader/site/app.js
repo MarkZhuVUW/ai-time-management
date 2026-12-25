@@ -18,6 +18,10 @@ function renderTradeHistory(history,connected){
   const from=filter('trade-history-from'),to=filter('trade-history-to');
   for(const input of [from,to])input.dataset.empty=String(!input.value);
   const dates=tradeHistoryDateRange(from.value,to.value);
+  // Display the effective rolling date without turning it into a fixed filter.
+  const fromDefault=filter('trade-history-from-default');
+  if(fromDefault.textContent!==dates.from)fromDefault.textContent=dates.from;
+  from.setAttribute('aria-label',from.value?'From':'From (default '+dates.from+')');
   const filtered=filterTrades(rows,{query:filter('trade-history-symbol').value,side:filter('trade-history-side').value,
     currency:currency.value,...dates,sort:filter('trade-history-sort').value});
   const status=!connected?'Connect IBKR to view trades.':!data||data.status==='not_available'?

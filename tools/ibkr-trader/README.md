@@ -83,7 +83,8 @@ archive replay recovers previously excluded cash MTM.
 The Trade History view queries all available execution-level records in the
 private account's existing Activity Flex archive. Blank date inputs display
 the five inclusive calendar days ending on the US market date (or the
-selected To date); an empty To is shown as Present. Explicit dates allow
+selected To date); an empty From shows the computed start date and an empty To
+is shown as Present. Explicit dates allow
 older records to be viewed without changing the private archive.
 Set the Flex **Trades**
 section to **Executions** and include trade ID, trade date/time, symbol,
