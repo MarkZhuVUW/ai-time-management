@@ -5,6 +5,13 @@ let directChallenge=null;
 const endpoint=new URL("./api/plan",typeof location==="undefined"?"https://example.test/":location.href);
 const ordered=x=>x&&typeof x==="object"&&!Array.isArray(x)?Object.fromEntries(Object.keys(x).sort().map(k=>[k,ordered(x[k])])):x;
 const same=(a,b)=>JSON.stringify(ordered(a))===JSON.stringify(ordered(b));
+// Cache-integrity hint, not authentication. A missing or changed local
+// snapshot requests the full authoritative document, even at the same revision.
+export function planCacheSignature(settings,actuals){
+ const value=JSON.stringify(ordered({settings,actuals}));let hash=2166136261;
+ for(let i=0;i<value.length;i++)hash=Math.imul(hash^value.charCodeAt(i),16777619);
+ return value.length+":"+(hash>>>0).toString(16);
+}
 const currencies=["NZD","AUD","RMB","USD"];
 const validAmount=x=>typeof x==="number"&&Number.isFinite(x)&&Math.abs(x)<=1e15;
 export const validActual=x=>validAmount(x)||!!(x&&typeof x==="object"&&!Array.isArray(x)&&Object.keys(x).length===2&&Object.hasOwn(x,"amount")&&Object.hasOwn(x,"currency")&&validAmount(x.amount)&&currencies.includes(x.currency));
@@ -39,7 +46,7 @@ async function planWorker(){
   return matches(registration?.active)?registration.active:null;
  }finally{clearTimeout(timer)}
 }
-function viaWorker(worker,method,body){
+function viaWorker(worker,method,body,knownRevision){
  return new Promise((resolve,reject)=>{
   const channel=new MessageChannel();let timer,done=false;
   const finish=(value,error)=>{if(done)return;done=true;clearTimeout(timer);channel.port1.onmessage=null;channel.port1.close();error?reject(error):resolve(value);};
@@ -50,16 +57,16 @@ function viaWorker(worker,method,body){
    else if(status===200)finish(value);
    else finish(null,Error("Plan unavailable"));
   };
-  try{worker.postMessage({kind:"wealth-private-plan",method,body:body?JSON.stringify(body):null},[channel.port2]);}
+  try{worker.postMessage({kind:"wealth-private-plan",method,body:body?JSON.stringify(body):null,knownRevision},[channel.port2]);}
   catch(error){finish(null,error);}
  });
 }
-async function request(method="GET",body){
+async function request(method="GET",body,knownRevision=null){
  const worker=await planWorker();
- if(worker)return viaWorker(worker,method,body);
+ if(worker)return viaWorker(worker,method,body,knownRevision);
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),5000);
  try{
-  const get=()=>fetch(endpoint,{cache:"no-store",credentials:"same-origin",mode:"same-origin",signal:controller.signal});
+  const get=()=>fetch(endpoint,{cache:"no-store",credentials:"same-origin",mode:"same-origin",signal:controller.signal,...(knownRevision!=null?{headers:{"X-Wealth-Plan-Known-Revision":String(knownRevision)}}:{})});
   if(method==="PUT"&&!directChallenge){const r=await get();if(r.ok)directChallenge=r.headers.get("X-Wealth-Plan-CSRF");}
   if(method==="PUT"&&!directChallenge)throw Error("Plan challenge unavailable");
   const response=method==="GET"?await get():await fetch(endpoint,{method,cache:"no-store",credentials:"same-origin",mode:"same-origin",signal:controller.signal,
@@ -76,30 +83,40 @@ async function request(method="GET",body){
 // pending offline edits; a stale device cannot replace unseen server changes.
 export function connectPlan({onChange=()=>{},status=()=>{},hadLocal=false}={}){
  const meta=readMeta();
- let revision=Number.isInteger(meta.revision)&&meta.revision>=0?meta.revision:null;
+ let revision=Number.isSafeInteger(meta.revision)&&meta.revision>=0?meta.revision:null;
  let actuals=validActuals(meta.actuals)?{...meta.actuals}:{};
  let pending=meta.pending===true,applying=false,busy=false,conflict=null,timer=null;
  let lastLocal=serializeSettings(loadSettings());
+ let verified=revision>0&&hadLocal&&!pending&&validActuals(meta.actuals)&&meta.signature===planCacheSignature(lastLocal,actuals);
+ function knownRevision(){
+  if(!verified||pending||!(revision>0))return null;
+  const stored=readMeta();
+  return stored.revision===revision&&stored.signature===planCacheSignature(serializeSettings(loadSettings()),actuals)?revision:null;
+ }
  const get=()=>({...actuals});
- const remember=()=>{try{localStorage.setItem(cacheKey,JSON.stringify({revision,actuals,pending}));}catch{}};
+ const remember=()=>{try{localStorage.setItem(cacheKey,JSON.stringify({revision,actuals,pending,signature:verified&&!pending?planCacheSignature(serializeSettings(loadSettings()),actuals):null}));}catch{}};
  const notify=(message,kind="")=>status(message,kind);
  function apply(remote){
   applying=true;
-  revision=remote.revision;actuals={...remote.actuals};pending=false;conflict=null;
+  revision=remote.revision;actuals={...remote.actuals};pending=false;conflict=null;verified=revision>0;
   if(remote.settings){
    const quote=readFxCache(),p=remote.settings.parameters;
    // Cached public reference quote cannot silently reprice newly loaded DB
    // settings. Preserve matching FX metadata, invalidate differing cached rates.
    if(quote&&["fx","rmbfx","usdfx"].some(k=>p[k]!==quote[k]))try{localStorage.removeItem(fxCacheKey);}catch{}
-   storeSettings(importSettings(remote.settings,loadSettings()));
+   if(!storeSettings(importSettings(remote.settings,loadSettings())))verified=false;
   }
   lastLocal=serializeSettings(loadSettings());remember();
   applying=false;onChange();
   notify(revision?"数据库已同步":"尚未保存到数据库","saved");
  }
- async function pull(){
-  const remote=await request();
-  if(!Number.isInteger(remote.revision)||remote.revision<0||!validActuals(remote.actuals)||
+ async function pull(known=null){
+  const remote=await request("GET",undefined,known);
+  if(remote?.unchanged===true){
+   if(known===null||remote.revision!==known||Object.keys(remote).length!==2)throw Error("Invalid plan revision");
+   return remote;
+  }
+  if(!Number.isSafeInteger(remote.revision)||remote.revision<0||!validActuals(remote.actuals)||
      (remote.revision===0)!==(remote.settings===null))throw Error("Invalid plan");
   if(remote.settings)normalized(remote.settings);
   return remote;
@@ -113,16 +130,19 @@ export function connectPlan({onChange=()=>{},status=()=>{},hadLocal=false}={}){
    if(overwrite){const remote=await pull();revision=remote.revision;conflict=null;pending=true;remember();}
    if(conflict&&!overwrite){notify("另一台设备已修改。请选择使用服务器或保留本机。","conflict");return;}
    if(revision===null||!pending){
-    const remote=await pull();
-    if(remote.settings){
+    const remote=await pull(force?null:knownRevision());
+    if(remote.unchanged===true){
+     // The exact verified cache is still current; no full document download
+     // and no render, storage rewrite or database write are needed.
+    }else if(remote.settings){
      if((pending&&revision!==remote.revision)||(force&&revision!==null&&revision!==remote.revision)){
       conflict=remote;notify("数据库有较新版本，未覆盖任何记录。","conflict");return;
      }
      if(!pending&&(remote.revision!==revision||!same(remote.actuals,actuals)||!same(normalized(remote.settings),serializeSettings(loadSettings()))))apply(remote);
-     else if(!pending){revision=remote.revision;remember();}
+     else if(!pending){revision=remote.revision;verified=true;remember();}
     }else{
      if(!pending&&(hadLocal||force)){pending=true;hadLocal=false;}
-     revision=0;remember();
+     revision=0;verified=false;remember();
     }
    }
    if(force)pending=true;
@@ -131,10 +151,10 @@ export function connectPlan({onChange=()=>{},status=()=>{},hadLocal=false}={}){
    const sent={revision,settings:serializeSettings(loadSettings()),actuals:get()};
    const reply=await request("PUT",sent);
    if(reply.conflict){conflict=await pull();notify("另一台设备已修改。未覆盖任何记录。","conflict");return;}
-   if(!Number.isInteger(reply.revision)||reply.revision<1)throw Error("Invalid revision");
+   if(!Number.isSafeInteger(reply.revision)||reply.revision<1)throw Error("Invalid revision");
    revision=reply.revision;
    pending=!same(sent.settings,serializeSettings(loadSettings()))||!same(sent.actuals,actuals);
-   remember();notify(pending?"有待同步的修改":"数据库已保存",pending?"pending":"saved");if(pending)schedule();
+   verified=!pending;remember();notify(pending?"有待同步的修改":"数据库已保存",pending?"pending":"saved");if(pending)schedule();
   }catch{remember();notify(pending?"尚未同步 · 本机待保存，恢复连接后重试":"数据库暂不可用 · 使用本机缓存",pending?"pending":"cached");}
   finally{busy=false;}
  }
@@ -147,7 +167,7 @@ export function connectPlan({onChange=()=>{},status=()=>{},hadLocal=false}={}){
    const comparable=s=>{const {fx,rmbfx,usdfx,...p}=s.parameters;return {...s,parameters:p};};
    if(same(comparable(prior),comparable(current)))return;
   }
-  pending=true;remember();notify("等待同步…","pending");schedule();
+  pending=true;verified=false;remember();notify("等待同步…","pending");schedule();
  }
  window.addEventListener("wealth-settings-changed",changed);
  window.addEventListener("storage",e=>{
@@ -155,8 +175,8 @@ export function connectPlan({onChange=()=>{},status=()=>{},hadLocal=false}={}){
    // Another same-device tab may have saved. Re-read durable metadata before
    // any request and do not convert a server cache update into a new write.
    const next=readMeta();
-   if(!busy&&!pending&&Number.isInteger(next.revision)&&next.revision>=0&&validActuals(next.actuals)){
-    revision=next.revision;actuals={...next.actuals};pending=next.pending===true;lastLocal=serializeSettings(loadSettings());onChange();
+   if(!busy&&!pending&&Number.isSafeInteger(next.revision)&&next.revision>=0&&validActuals(next.actuals)){
+    revision=next.revision;actuals={...next.actuals};pending=next.pending===true;lastLocal=serializeSettings(loadSettings());verified=revision>0&&!pending&&next.signature===planCacheSignature(lastLocal,actuals);onChange();
    }
    sync();
   }

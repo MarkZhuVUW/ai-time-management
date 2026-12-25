@@ -12,7 +12,7 @@ import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
-from urllib.request import build_opener, ProxyHandler
+from urllib.request import build_opener, ProxyHandler, Request
 from zoneinfo import ZoneInfo
 
 DATA = None
@@ -126,6 +126,19 @@ def verify_plan_response(status, mime, cache, body):
             or (value["revision"]==0)!=(value["settings"] is None)
             or (value["settings"] is not None and not isinstance(value["settings"],dict))):
         raise ValueError("Invalid private plan response")
+    return value["revision"]
+
+
+def verify_plan_version_response(status, mime, cache, body, revision):
+    if status != 200 or "json" not in mime or "no-store" not in cache or len(body)>64*1024:
+        raise ValueError("Private plan revision API unavailable")
+    value=json.loads(body)
+    if value == {"revision": revision, "unchanged": True} and type(value["revision"]) is int and value["unchanged"] is True:
+        return None
+    newer=verify_plan_response(status,mime,cache,body)
+    if newer == revision:
+        raise ValueError("Private plan API did not return a lightweight revision")
+    return newer
 
 
 def existing_health(host, address="127.0.0.1"):
@@ -349,11 +362,19 @@ def deploy(data):
                     if r.status==200:break
             except OSError: time.sleep(1)
         else:raise ValueError("Wealth process did not become ready")
-        def local_get(path):
-            with local.open("http://127.0.0.1:8098"+path,timeout=10) as response:
+        def local_get(path, headers=None):
+            request=Request("http://127.0.0.1:8098"+path,headers=headers or {})
+            with local.open(request,timeout=10) as response:
                 return response.status,response.headers.get("Content-Type",""),response.headers.get("Cache-Control",""),response.read(3_000_001)
         verify_expense_shell(local_get,version)
-        verify_plan_response(*local_get("/api/plan"))
+        revision=verify_plan_response(*local_get("/api/plan"))
+        # An owner may legitimately edit during rollout. Retry a changed
+        # revision without writing or logging any private financial values.
+        for _ in range(3):
+            newer=verify_plan_version_response(*local_get("/api/plan",{"X-Wealth-Plan-Known-Revision":str(revision)}),revision)
+            if newer is None:break
+            revision=newer
+        else:raise ValueError("Private plan revision changed during acceptance")
         # The capped database plus rollback journal needs at most a few MiB.
         # Reject publication if the existing filesystem cannot safely hold it.
         volume=os.statvfs("/var/lib/wealth-akahu")

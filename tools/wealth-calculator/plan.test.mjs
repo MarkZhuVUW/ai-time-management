@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {roadmapPoints,validActuals,actualRecord,currentRoadmapSummary,actualInNzd} from "./site/plan.mjs";
+import {roadmapPoints,validActuals,actualRecord,currentRoadmapSummary,actualInNzd,planCacheSignature} from "./site/plan.mjs";
 import {simulateRetirement} from "./site/model.mjs";
 import {calculationReadiness} from "./site/parameters.mjs";
 import {simple} from "./financial.mock.mjs";
@@ -45,4 +45,13 @@ test("current-year goal uses actual or explicitly dated last record, never a pro
  assert.equal(currentRoadmapSummary(points,actuals,p,2028).target,null);
  const absent=currentRoadmapSummary(points,{},p,2026);
  assert.equal(absent.actual,null);assert.equal(absent.difference,null);
+});
+
+test("cache signature is deterministic and detects repaired settings or missing annual actuals",()=>{
+ const settings={views:{baseCurrency:"AUD"},parameters:{start:2025,stock:100}};
+ const actuals={2025:{amount:120,currency:"AUD"}};
+ const sig=planCacheSignature(settings,actuals);
+ assert.equal(sig,planCacheSignature({parameters:{stock:100,start:2025},views:{baseCurrency:"AUD"}},{2025:{currency:"AUD",amount:120}}));
+ assert.notEqual(sig,planCacheSignature({...settings,parameters:{start:2025,stock:101}},actuals));
+ assert.notEqual(sig,planCacheSignature(settings,{}));
 });

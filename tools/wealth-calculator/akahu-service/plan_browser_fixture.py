@@ -9,6 +9,7 @@ origin = "http://127.0.0.1:" + str(server.server_port)
 base = handler_for(None, Path(sys.argv[1]), origin, PlanStore(Path(sys.argv[2])))
 # The production handler is a functools.partial carrying the static directory.
 offline_devices = set()
+counts = {}
 class Fixture(base.func):
     def __init__(self, *args):
         super().__init__(*args, **base.keywords)
@@ -23,7 +24,18 @@ class Fixture(base.func):
         cookie = self.headers.get("Cookie", "")
         return self.path == "/api/plan" and any("wealth-fixture-device="+tag in cookie for tag in offline_devices)
 
+    def _json(self, status, value, **kwargs):
+        if self.path == "/api/plan" and self.command == "GET" and status == 200:
+            cookie = self.headers.get("Cookie", "")
+            for tag in ("WealthFixtureA", "WealthFixtureB"):
+                if "wealth-fixture-device="+tag in cookie:
+                    count = counts.setdefault(tag, {"full": 0, "unchanged": 0})
+                    count["unchanged" if value.get("unchanged") else "full"] += 1
+        return super()._json(status, value, **kwargs)
+
     def do_GET(self):
+        if self.path == "/_fixture/requests":
+            return self._json(200, counts)
         if self.unavailable():
             return self._json(503, {"error": "isolated temporary network failure"})
         return super().do_GET()

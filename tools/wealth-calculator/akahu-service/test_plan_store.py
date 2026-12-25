@@ -5,6 +5,7 @@ import os
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -107,6 +108,18 @@ class PlanTests(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertIn("no-store", cache)
             self.assertEqual(value["actuals"], {"2025": 1250})
+            # Matching revision checks only the integer column. The full
+            # document reader must not be called or returned.
+            with patch.object(self.plan, "read", side_effect=AssertionError("unexpected full read")):
+                status, cache, value, same_challenge = request("GET", headers={**good, "X-Wealth-Plan-Known-Revision": "1"})
+                self.assertEqual(status, 200)
+                self.assertIn("no-store", cache)
+                self.assertEqual(value, {"revision": 1, "unchanged": True})
+                self.assertEqual(same_challenge, challenge)
+            self.assertEqual(request("GET", headers={**good, "X-Wealth-Plan-Known-Revision": "0"})[2]["actuals"], {"2025": 1250})
+            self.assertEqual(request("GET", headers={**good, "X-Wealth-Plan-Known-Revision": "bad"})[0], 400)
+            self.assertEqual(request("GET", headers={**good, "Origin": "https://other.example", "X-Wealth-Plan-Known-Revision": "1"})[0], 403)
+            self.assertEqual(request("GET", headers={**good, "X-Wealth-Plan-Known-Revision": "9007199254740992"})[0], 400)
             stale = json.dumps({"revision": 0, "settings": fixture(), "actuals": {"2025": 999}})
             self.assertEqual(request("PUT", stale, good)[0], 409)
             self.assertEqual(request("GET")[2]["actuals"], {"2025": 1250})

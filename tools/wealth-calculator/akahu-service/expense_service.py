@@ -1236,6 +1236,11 @@ class PlanStore:
         db.execute("PRAGMA max_page_count=256")
         return db
 
+    def revision(self):
+        with closing(self.connect()) as db:
+            row = db.execute("SELECT revision FROM plan WHERE id=1").fetchone()
+        return row[0] if row else 0
+
     def read(self):
         with closing(self.connect()) as db:
             row = db.execute("SELECT revision, document FROM plan WHERE id=1").fetchone()
@@ -1320,6 +1325,12 @@ def handler_for(reports, site, origin, plan=None):
                 if plan is None:
                     return self._json(503, {"error": "unavailable"})
                 try:
+                    known = self.headers.get("X-Wealth-Plan-Known-Revision")
+                    if known is not None:
+                        if not re.fullmatch(r"0|[1-9][0-9]{0,15}", known) or int(known) > 9007199254740991:
+                            return self._json(400, {"error": "revision"})
+                        if plan.revision() == int(known):
+                            return self._json(200, {"revision": int(known), "unchanged": True}, plan_challenge=True)
                     return self._json(200, plan.read(), plan_challenge=True)
                 except (sqlite3.Error, ValueError):
                     return self._json(503, {"error": "unavailable"})

@@ -53,11 +53,12 @@ self.addEventListener("message",event=>{
   let status=503,value=null;const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),5000);
   try{
    const client=new URL(event.source?.url??"");
-   const {method,body}=event.data;
+   const {method,body,knownRevision}=event.data;
    if(client.origin!==self.location.origin||!client.pathname.startsWith(new URL(self.registration.scope).pathname)
-      ||!["GET","PUT"].includes(method)||(method==="PUT"&&(typeof body!=="string"||body.length>65536)))status=403;
+      ||!["GET","PUT"].includes(method)||(method==="PUT"&&(typeof body!=="string"||body.length>65536))
+      ||(knownRevision!=null&&(method!=="GET"||!Number.isSafeInteger(knownRevision)||knownRevision<0)))status=403;
    else{
-    const get=()=>fetch(urlFor("api/plan"),{credentials:"same-origin",mode:"same-origin",cache:"no-store",signal:abort.signal});
+    const get=()=>fetch(urlFor("api/plan"),{credentials:"same-origin",mode:"same-origin",cache:"no-store",signal:abort.signal,...(knownRevision!=null?{headers:{"X-Wealth-Plan-Known-Revision":String(knownRevision)}}:{})});
     if(method==="PUT"&&!planChallenge){
       const r=await get();if(!r.ok)throw Error("Plan challenge unavailable");
       planChallenge=r.headers.get("X-Wealth-Plan-CSRF");

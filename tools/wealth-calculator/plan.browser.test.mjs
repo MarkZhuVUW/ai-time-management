@@ -96,6 +96,14 @@ test("real SQLite persistence: first-device migration, annual actuals, cross-dev
    assert.match(await p.locator("#roadmapAmountLabel").innerText(),/NZD/);
    await p.locator("#roadmapCancel").click();
   }
+  // Real browser worker checks only the revision of a verified local cache.
+  const requests=async tag=>(await (await fetch(origin+"/_fixture/requests")).json())[tag];
+  const beforeCheck=await requests("WealthFixtureA");
+  await p.evaluate(()=>window.dispatchEvent(new Event("focus")));
+  for(let i=0;i<100&&(await requests("WealthFixtureA")).unchanged===beforeCheck.unchanged;i++)await new Promise(r=>setTimeout(r,50));
+  const afterCheck=await requests("WealthFixtureA");
+  assert.ok(afterCheck.unchanged>beforeCheck.unchanged,"matching revision must use the lightweight response");
+  assert.equal(afterCheck.full,beforeCheck.full,"same revision must not read the complete JSON document");
   // Another isolated device starts with no browser storage and reads the same DB.
   const b=await context("WealthFixtureB"),q=await b.newPage();q.on("pageerror",e=>errors.push(e.message));
   await q.goto(origin);await q.locator("#startup").waitFor({state:"hidden"});await q.locator('[data-year="2025"][data-status="reached"]').waitFor();
@@ -103,8 +111,10 @@ test("real SQLite persistence: first-device migration, annual actuals, cross-dev
   const stock=q.locator('[data-key="stock"]');await stock.fill("13000");
   await q.locator("#saveDatabase").click();await q.locator('#storageStatus[data-sync="saved"]').waitFor();
   assert.equal((await read()).settings.parameters.stock,13000);
+  const beforeMismatch=await requests("WealthFixtureA");
   await p.evaluate(()=>window.dispatchEvent(new Event("focus")));
   await p.locator('[data-year="2025"][data-status="behind"]').waitFor();
+  assert.ok((await requests("WealthFixtureA")).full>beforeMismatch.full,"a changed revision downloads the new plan");
   assert.match(await p.locator('[data-year="2025"]').innerText(),/1,000\.00 NZD/);
   // Force a concurrent edit after p's last GET; p must not overwrite that revision.
   await offline(true);

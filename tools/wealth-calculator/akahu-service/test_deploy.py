@@ -179,3 +179,11 @@ class PlanAcceptanceTests(unittest.TestCase):
               (200,"text/html","no-store",good),(200,"application/json","max-age=60",good),
               (200,"application/json","no-store",b'{"revision":1,"settings":null,"actuals":{}}')]:
             with self.assertRaises(ValueError):verify_plan_response(status,mime,cache,body)
+
+    def test_plan_version_response_requires_exact_lightweight_or_a_changed_document(self):
+        from remote_install import verify_plan_version_response
+        verify=lambda body,rev=2:verify_plan_version_response(200,"application/json","private, no-store",json.dumps(body).encode(),rev)
+        self.assertIsNone(verify({"revision":2,"unchanged":True}))
+        self.assertEqual(verify({"revision":3,"settings":{},"actuals":{}}),3)
+        for value in [{"revision":2,"settings":{},"actuals":{}},{"revision":2,"unchanged":False},{"revision":2,"unchanged":1},{"revision":2,"unchanged":True,"actuals":{}}]:
+            with self.assertRaises(ValueError):verify(value)

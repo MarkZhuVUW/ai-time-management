@@ -138,7 +138,7 @@ test("installed PWA cold navigation never reuses stale HTTP expense shell",async
 
 test("controlled plan requests are same-origin network-only via worker, never cache personal data",async()=>{
  const calls=[];
- const h=harness({network:(url,options)=>{calls.push([url,options.method??"GET",options.cache,options.mode]);if(options.method==="PUT")assert.equal(options.headers["X-Wealth-Plan-CSRF"],"synthetic-test-challenge");return Response.json({revision:1,settings:null,actuals:{}},{headers:{"X-Wealth-Plan-CSRF":"synthetic-test-challenge"}});}});
+ const h=harness({network:(url,options)=>{calls.push([url,options.method??"GET",options.cache,options.mode]);if(options.method==="PUT")assert.equal(options.headers["X-Wealth-Plan-CSRF"],"synthetic-test-challenge");const same=options.headers?.["X-Wealth-Plan-Known-Revision"]==="1";return Response.json(same?{revision:1,unchanged:true}:{revision:1,settings:null,actuals:{}},{headers:{"X-Wealth-Plan-CSRF":"synthetic-test-challenge"}});}});
  await h.lifecycle("install");
  const cache=h.storage.get(cacheName),size=cache.size;
  assert.deepEqual(JSON.parse(JSON.stringify(await h.message({kind:"wealth-private-plan",method:"GET",body:null}))),{status:200,value:{revision:1,settings:null,actuals:{}}});
@@ -148,6 +148,10 @@ test("controlled plan requests are same-origin network-only via worker, never ca
  assert.equal((await h.message({kind:"wealth-private-plan",method:"DELETE"})).status,403);
  assert.equal((await h.message({kind:"wealth-private-plan",method:"PUT",body:"x".repeat(65537)})).status,403);
  assert.equal(h.net,2);
+ assert.deepEqual(JSON.parse(JSON.stringify(await h.message({kind:"wealth-private-plan",method:"GET",body:null,knownRevision:1}))),{status:200,value:{revision:1,unchanged:true}});
+ assert.equal((await h.message({kind:"wealth-private-plan",method:"GET",knownRevision:-1})).status,403);
+ assert.equal((await h.message({kind:"wealth-private-plan",method:"PUT",body:"{}",knownRevision:1})).status,403);
+ assert.equal(h.net,3);assert.equal(cache.size,size);
  const offline=harness();
  assert.equal((await offline.message({kind:"wealth-private-plan",method:"GET"})).status,503);
  assert.equal((await offline.message({kind:"wealth-private-plan",method:"PUT",body:"{}"})).status,503);
