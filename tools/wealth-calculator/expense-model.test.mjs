@@ -184,3 +184,22 @@ test("consumption rollup preserves utility, unclassified, original records and o
  assert.deepEqual(summary.groups.map(g=>[g.key,g.value]),[["spend",100]]);
  assert.equal(summary.net,-100);assert.equal(summary.unresolved[0].value,999);
 });
+
+
+test("household rates and insurance join consumption without changing loan, tax or original amounts",async()=>{
+ const {filterExpenseDetails}=await import("./site/expense-model.mjs");
+ const rows=[
+  ["Rates","Mock council rates",50],
+  ["Insurance","Mock home insurance",60],
+  ["未分类","Southern Cro Card number: 1234",25],
+  ["Tax","Mock IRD income tax",70],
+  ["房贷及贷款还款","Mortgage insurance note",100]
+ ].map(([category,merchant,displayAmount])=>({category,merchant,displayAmount,date:"2025-03-01"}));
+ const before=structuredClone(rows),{groups}=filterExpenseDetails(rows,{groupConsumption:true});
+ const consumption=groups.find(g=>g.name==="消费");
+ assert.equal(consumption.total,135);
+ assert.deepEqual(consumption.children.map(g=>[g.name,g.total]),[["保险",85],["地税",50]]);
+ assert.equal(groups.find(g=>g.name==="Tax").total,70);
+ assert.equal(groups.find(g=>g.name==="房贷及贷款还款").total,100);
+ assert.deepEqual(rows,before);
+});

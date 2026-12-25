@@ -44,6 +44,9 @@ export function consumptionSubcategory(row){
  const category=String(row.category??"").trim(),group=String(row.group??"").trim();
  const merchant=String(row.merchant??"");
  const evidence=category+" "+merchant;
+ if(/^(?:rates|property rates|council rates|local authority rates|municipal rates)$/i.test(category)||/地税|市政费|\b(?:property rates|council rates|local authority rates|municipal rates)\b/i.test(evidence))return "地税";
+ if(/保险|保费|\b(?:insurance|insurance premiums?)\b/i.test(evidence)||/^southern cro(?:ss)?(?:\s+(?:health society|card number|insurance)|$)/i.test(merchant)||/^tower(?:\s+card number|$)/i.test(merchant))return "保险";
+
  if(/水费|水务|水账单|\b(?:watercare|water bills?|water supply|water sewerage|water utilities|water and wastewater)\b/i.test(evidence)||/^water$/i.test(category))return "水费";
  if(/电费|电力|\b(?:powershop|electricity|power bills?|electric power|electric utilities|mercury energy|contact energy|genesis energy|meridian energy)\b/i.test(evidence)||/^power$/i.test(category))return "电费";
  if(/网费|宽带|网络服务|互联网|\b(?:skinny|broadband|internet|fibre broadband|fiber broadband)\b/i.test(evidence))return "网费";
@@ -72,8 +75,9 @@ function groupBy(rows,keyFor){
 }
 export function groupExpenses(rows){return groupBy(rows,row=>row.category||"未分类");}
 function groupConsumptionExpenses(rows){
- const consumption=rows.filter(row=>consumptionSubcategory(row)!==null&&!isExcluded(row));
- const groups=groupExpenses(rows.filter(row=>consumptionSubcategory(row)===null));
+ const consumption=[],rest=[];
+ for(const row of rows){if(isExcluded(row))continue;(consumptionSubcategory(row)!==null?consumption:rest).push(row);}
+ const groups=groupExpenses(rest);
  if(consumption.length){
   const children=groupBy(consumption,consumptionSubcategory);
   groups.push({name:"消费",total:children.reduce((sum,g)=>sum+g.total,0),rows:consumption,children});

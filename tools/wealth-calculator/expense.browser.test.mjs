@@ -27,7 +27,9 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
     {date:year+"-01-02",category:"Utilities",merchant:"Watercare synthetic bill",amount:20,currency:"NZD"},
     {date:year+"-01-03",category:"未分类",merchant:"Powershop synthetic bill",amount:30,currency:"NZD"},
     {date:year+"-01-04",category:"Internet and phone",merchant:"Skinny Broadband synthetic bill",amount:40,currency:"NZD"},
-    {date:year+"-01-05",category:"未分类",merchant:"Unknown synthetic bill",amount:10,currency:"NZD"}]:[];
+    {date:year+"-01-05",category:"未分类",merchant:"Unknown synthetic bill",amount:10,currency:"NZD"},
+    {date:year+"-01-06",category:"Rates",merchant:"Mock council rates",amount:50,currency:"NZD"},
+    {date:year+"-01-07",category:"Insurance",merchant:"Mock home insurance",amount:60,currency:"NZD"}]:[];
    res.end(JSON.stringify({year,accounts:3,transactionAccounts:2,excludedTransfers:1,firstDate:year+"-01-01",cacheMode:year===Number(new Intl.DateTimeFormat("en",{timeZone:"Pacific/Auckland",year:"numeric"}).format(new Date()))?"incremental":"archive",historicalThrough:year+"-02-01",fetchedAt:year+"-03-01T00:00:00Z",incomeItems:[{date:year+"-01-01",category:"salary",merchant:"Mock employer",amount:1000,currency:"NZD"},{date:year+"-02-01",category:"rent",merchant:"Mock tenant",amount:150,currency:"NZD"}],cashFlows:[
     {date:year+"-01-01",category:"salary",amount:1000,currency:"NZD"},
     {date:year+"-01-01",category:"invest",amount:-300,currency:"NZD"},
@@ -313,17 +315,17 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
   await p.locator("#expenseRefresh").click();
   await p.locator("#expenseReport").waitFor({state:"visible"});
   await p.locator("#expenseAll").click();
-  assert.match(await p.locator("#expenseAnnual").innerText(),/145\.00/);
-  assert.match(await p.locator('[data-category="spend"]').innerText(),/145\.00/);
+  assert.match(await p.locator("#expenseAnnual").innerText(),/255\.00/);
+  assert.match(await p.locator('[data-category="spend"]').innerText(),/255\.00/);
   assert.equal(await p.locator('[data-category="unknown_out"]').count(),0);
   const consumption=p.locator(".expense-consumption");
   assert.equal(await consumption.count(),1);
-  assert.match(await consumption.locator(":scope > summary").innerText(),/100\.00/);
+  assert.match(await consumption.locator(":scope > summary").innerText(),/210\.00/);
   assert.equal(await consumption.locator(".expense-subcategory").count(),0);
   await consumption.locator(":scope > summary").click();
   await consumption.locator(".expense-subcategory").first().waitFor();
   const childNames=await consumption.locator(".expense-subcategory > summary > span").allTextContents();
-  assert.deepEqual(childNames.sort(),["水费","电费","网费","未分类支出"].sort());
+  assert.deepEqual(childNames.sort(),["水费","电费","网费","未分类支出","地税","保险"].sort());
   const water=consumption.locator('.expense-subcategory[data-detail-key="消费 / 水费"]');
   await water.locator(":scope > summary").click();
   await water.locator(".expense-transaction").first().waitFor();
@@ -333,16 +335,16 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
   assert.equal(await consumption.getAttribute("open"),"");
   assert.equal(await water.getAttribute("open"),"");
   await p.locator("#expenseFilter").selectOption("消费");
-  assert.match(await p.locator("#expenseMatch").innerText(),/4 \/ 7/);
+  assert.match(await p.locator("#expenseMatch").innerText(),/6 \/ 9/);
   await p.locator("#expenseFilter").selectOption("网费");
-  assert.match(await p.locator("#expenseMatch").innerText(),/1 \/ 7/);
+  assert.match(await p.locator("#expenseMatch").innerText(),/1 \/ 9/);
   assert.match(await consumption.locator(":scope > summary").innerText(),/40\.00/);
   await p.locator("#expenseFilter").selectOption("");
   await p.locator("#expenseSearch").fill("Powershop");
-  assert.match(await p.locator("#expenseMatch").innerText(),/1 \/ 7/);
+  assert.match(await p.locator("#expenseMatch").innerText(),/1 \/ 9/);
   assert.match(await consumption.locator(":scope > summary").innerText(),/30\.00/);
-  assert.match(await p.locator("#expenseAnnual").innerText(),/145\.00/);
-  assert.deepEqual((await p.locator(".flow-kpis strong").allTextContents()).map(value=>Number(value.replace(/[^0-9.]/g,""))),[1150,445,705]);
+  assert.match(await p.locator("#expenseAnnual").innerText(),/255\.00/);
+  assert.deepEqual((await p.locator(".flow-kpis strong").allTextContents()).map(value=>Number(value.replace(/[^0-9.]/g,""))),[1150,555,595]);
 
  }finally{await browser.close();await new Promise(r=>server.close(r));}
 });

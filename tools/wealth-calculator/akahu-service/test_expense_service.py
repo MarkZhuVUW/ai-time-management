@@ -275,6 +275,21 @@ class Tests(unittest.TestCase):
         self.assertTrue(all(set(row)=={"date","currency","category","amount"} for row in result["cashFlows"]))
         self.assertNotIn("IBKR",json.dumps(result["cashFlows"]))
 
+    def test_property_rates_are_household_spend_not_general_tax(self):
+        aa = [account("a")]
+        data = [txn("rates","a",-50,"Rates",description="Mock council rates"),
+                txn("council","a",-20,"Tax",description="Mock property rates",type="TAX"),
+                txn("other-tax","a",-25,"Tax",description="Mock IRD income tax",type="TAX"),
+                txn("ins","a",-60,"Insurance",description="Mock insurance"),
+                txn("other","a",-9,category=None,description="Mock unknown expense"),
+                txn("broker","a",-100,"Rates",description="IBKR investment transfer")]
+        result=normalized_expenses(aa,data,YEAR)
+        totals={r["category"]:r["amount"] for r in result["cashFlows"]}
+        self.assertEqual(totals,{"spend":-130,"tax":-25,"unknown_out":-9,"invest":-100})
+        original={r["merchant"]:r["amount"] for r in result["items"]}
+        self.assertEqual(original["Mock council rates"],50)
+        self.assertEqual(original["Mock insurance"],60)
+
     def test_refinance_drawdown_loan_ledger_and_mortgage_reference(self):
         # Fake identifiers only; no owner data in tests or source.
         aa=[account("cash",formatted_account="12-4567-1234567-00"),account("loan",type="LOAN",formatted_account="76543210-4321")]
