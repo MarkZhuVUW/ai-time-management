@@ -320,13 +320,14 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
   assert.equal(await p.locator('[data-category="unknown_out"]').count(),0);
   const consumption=p.locator(".expense-consumption");
   assert.equal(await consumption.count(),1);
-  assert.match(await consumption.locator(":scope > summary").innerText(),/210\.00/);
+  assert.match(await consumption.locator(":scope > summary").innerText(),/生活支出.*210\.00/s);
+  assert.equal(await p.locator('#expenseFilter option[value="消费"]').count(),0);
   assert.equal(await consumption.locator(".expense-subcategory").count(),0);
   await consumption.locator(":scope > summary").click();
   await consumption.locator(".expense-subcategory").first().waitFor();
   const childNames=await consumption.locator(".expense-subcategory > summary > span").allTextContents();
   assert.deepEqual(childNames.sort(),["水费","电费","网费","未分类支出","地税","保险"].sort());
-  const water=consumption.locator('.expense-subcategory[data-detail-key="消费 / 水费"]');
+  const water=consumption.locator('.expense-subcategory[data-detail-key="生活支出 / 水费"]');
   await water.locator(":scope > summary").click();
   await water.locator(".expense-transaction").first().waitFor();
   assert.match(await water.locator(".expense-transaction").innerText(),/Watercare synthetic bill.*20\.00/s);
@@ -334,7 +335,7 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
   await water.locator(".expense-transaction").first().waitFor();
   assert.equal(await consumption.getAttribute("open"),"");
   assert.equal(await water.getAttribute("open"),"");
-  await p.locator("#expenseFilter").selectOption("消费");
+  await p.locator("#expenseFilter").selectOption("生活支出");
   assert.match(await p.locator("#expenseMatch").innerText(),/6 \/ 9/);
   await p.locator("#expenseFilter").selectOption("网费");
   assert.match(await p.locator("#expenseMatch").innerText(),/1 \/ 9/);

@@ -35,7 +35,8 @@ export function summarizeExpenses(report,p,views,today=nzToday()){
  const rows=months.flatMap(m=>m.rows);
  return {total:months.reduce((n,m)=>n+m.total,0),months,rows,missingFx};
 }
-// Present only the requested utility/unknown categories under 消费. Preserve
+const HOUSEHOLD_GROUP="生活支出";
+// Present only the requested utility/unknown categories under 生活支出. Preserve
 // the bank's original category and merchant; matched transfers, loan and investment
 // records are never reclassified. Explicit provider labels may disambiguate
 // a generic or uncategorised utility transaction.
@@ -54,7 +55,7 @@ export function consumptionSubcategory(row){
  if(/网费|宽带|网络服务|互联网|\b(?:skinny|broadband|internet|fibre broadband|fiber broadband)\b/i.test(utilityEvidence))return "网费";
  if(/水电网|公用事业|\butilities\b/i.test(category+" "+group))return "水电网（待细分）";
  if(!category||/^(?:未分类(?:支出)?|unclassifi(?:ed|able)|uncategori[sz]ed|unknown expense)$/i.test(category))return "未分类支出";
- if(category==="消费")return "其他消费";
+ if(category==="消费"||category===HOUSEHOLD_GROUP)return "其他生活支出";
  return null;
 }
 export function expenseCategoryNames(rows){
@@ -62,7 +63,7 @@ export function expenseCategoryNames(rows){
  for(const row of rows){
   if(isExcluded(row))continue;
   const sub=consumptionSubcategory(row);
-  if(sub){names.add("消费");names.add(sub);}else names.add(row.category);
+  if(sub){names.add(HOUSEHOLD_GROUP);names.add(sub);}else names.add(row.category);
  }
  return [...names].sort((a,b)=>a.localeCompare(b));
 }
@@ -82,7 +83,7 @@ function groupConsumptionExpenses(rows){
  const groups=groupExpenses(rest);
  if(consumption.length){
   const children=groupBy(consumption,consumptionSubcategory);
-  groups.push({name:"消费",total:children.reduce((sum,g)=>sum+g.total,0),rows:consumption,children});
+  groups.push({name:HOUSEHOLD_GROUP,total:children.reduce((sum,g)=>sum+g.total,0),rows:consumption,children});
  }
  return groups;
 }
@@ -143,8 +144,8 @@ export function filterExpenseDetails(rows,{category="",query="",sort="amount-des
  const needle=String(query).trim().toLocaleLowerCase();
  const filtered=rows.filter(row=>{
   const sub=groupConsumption?consumptionSubcategory(row):null;
-  return !isExcluded(row)&&(!category||(sub!==null?(category==="消费"||sub===category):row.category===category))&&(!needle||
-   [row.merchant,row.category,row.group,row.date,sub,sub!==null?"消费":null].some(value=>String(value??"").toLocaleLowerCase().includes(needle)));
+  return !isExcluded(row)&&(!category||(sub!==null?(category===HOUSEHOLD_GROUP||sub===category):row.category===category))&&(!needle||
+   [row.merchant,row.category,row.group,row.date,sub,sub!==null?HOUSEHOLD_GROUP:null].some(value=>String(value??"").toLocaleLowerCase().includes(needle)));
  });
  const groups=groupConsumption?groupConsumptionExpenses(filtered):groupExpenses(filtered),sortRows=(a,b)=>{
   if(sort==="date-asc")return a.date.localeCompare(b.date)||b.displayAmount-a.displayAmount;

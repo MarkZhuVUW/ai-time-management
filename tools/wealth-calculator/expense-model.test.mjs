@@ -168,16 +168,18 @@ test("consumption rollup preserves utility, unclassified, original records and o
  const rows=[make("Utilities","Watercare original text",20),make("未分类","Powershop prepaid",30),make("Internet and phone","Skinny Broadband",40),make("未分类","Unknown statement",10),make("Utilities","Unknown utility",5),make("Groceries","Original shop",35),make("房贷及贷款还款","Watercare mortgage note",80),make("投资","Broker",100),make("内部转账（已剔除）","Own account",999)];
  const before=structuredClone(rows),all=filterExpenseDetails(rows,{groupConsumption:true});
  assert.equal(all.count,8);
- assert.deepEqual(all.groups.map(g=>[g.name,g.total]),[["消费",105],["投资",100],["房贷及贷款还款",80],["Groceries",35]]);
+ assert.deepEqual(all.groups.map(g=>[g.name,g.total]),[["生活支出",105],["投资",100],["房贷及贷款还款",80],["Groceries",35]]);
  const children=all.groups[0].children;
  assert.deepEqual(children.map(g=>[g.name,g.total]),[["网费",40],["电费",30],["水费",20],["未分类支出",10],["水电网（待细分）",5]]);
  assert.deepEqual(children.flatMap(g=>g.rows).map(r=>r.merchant).sort(),rows.slice(0,5).map(r=>r.merchant).sort());
- assert.equal(filterExpenseDetails(rows,{category:"消费",groupConsumption:true}).count,5);
+ assert.equal(filterExpenseDetails(rows,{category:"生活支出",groupConsumption:true}).count,5);
  assert.equal(filterExpenseDetails(rows,{category:"水费",groupConsumption:true}).groups[0].children[0].rows[0].merchant,"Watercare original text");
  assert.equal(filterExpenseDetails(rows,{query:"Powershop",groupConsumption:true}).groups[0].total,30);
- assert.deepEqual(filterExpenseDetails(rows,{category:"消费",sort:"amount-asc",groupConsumption:true}).groups[0].children.map(g=>g.total),[5,10,20,30,40]);
- assert.ok(expenseCategoryNames(rows).includes("消费"));assert.ok(expenseCategoryNames(rows).includes("未分类支出"));
+ assert.deepEqual(filterExpenseDetails(rows,{category:"生活支出",sort:"amount-asc",groupConsumption:true}).groups[0].children.map(g=>g.total),[5,10,20,30,40]);
+ assert.ok(expenseCategoryNames(rows).includes("生活支出"));assert.ok(expenseCategoryNames(rows).includes("未分类支出"));
  assert.ok(!expenseCategoryNames(rows).some(n=>n.includes("已剔除")));
+ assert.ok(!expenseCategoryNames(rows).includes("消费"));
+ assert.equal(filterExpenseDetails(rows,{query:"生活支出",groupConsumption:true}).count,5);
  assert.deepEqual(rows,before);
  const cashFlows=[{date:"2025-03-01",category:"spend",amount:-90,currency:"NZD"},{date:"2025-03-01",category:"unknown_out",amount:-10,currency:"NZD"},{date:"2025-03-01",category:"transfer_out",amount:-999,currency:"NZD"}];
  const summary=summarizeCashFlows({year:2025,cashFlows},settings,{currency:"NZD"},null,today);
@@ -196,7 +198,7 @@ test("household rates and insurance join consumption without changing loan, tax 
   ["房贷及贷款还款","Mortgage insurance note",100]
  ].map(([category,merchant,displayAmount])=>({category,merchant,displayAmount,date:"2025-03-01"}));
  const before=structuredClone(rows),{groups}=filterExpenseDetails(rows,{groupConsumption:true});
- const consumption=groups.find(g=>g.name==="消费");
+ const consumption=groups.find(g=>g.name==="生活支出");
  assert.equal(consumption.total,135);
  assert.deepEqual(consumption.children.map(g=>[g.name,g.total]),[["保险",85],["地税",50]]);
  assert.equal(groups.find(g=>g.name==="Tax").total,70);
