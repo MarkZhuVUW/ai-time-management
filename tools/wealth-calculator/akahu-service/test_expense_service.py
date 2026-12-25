@@ -630,6 +630,30 @@ class Tests(unittest.TestCase):
         self.assertEqual({r["merchant"] for r in transfers},{"WBC BILL PAYMENT","Example payee WBC INTERNET BILL PAYMENT"})
         self.assertEqual(sum(r["amount"] for r in transfers),170)
 
+    def test_explicit_dining_merchants_fix_unclassified_but_keep_other_transactions(self):
+        aa=[account("wbc",connection={"name":"Westpac"})]
+        data=[
+            txn("dash","wbc",-30,None,description="DOORDASH* MOCK ORDER",type="CREDIT CARD"),
+            txn("restaurant","wbc",-40,None,description="Example Restaurant",type="EFTPOS"),
+            txn("enriched","wbc",-25,None,description="Example purchase",merchant={"name":"Example Cafe"},type="EFTPOS"),
+            txn("takeaway","wbc",-15,None,description="Mock TAKEAWAYS",type="EFTPOS"),
+            txn("known","wbc",-20,"Dining",description="Example Dining",type="EFTPOS"),
+            txn("groceries","wbc",-50,"Groceries",description="DOORDASH grocery order",type="EFTPOS"),
+            txn("unknown","wbc",-5,None,description="Example merchant",type="EFTPOS"),
+            txn("internet","wbc",-7,None,description="Example Internet Cafe",merchant={"name":"Example Cafe"},type="EFTPOS"),
+            txn("trip","wbc",-8,None,description="UBER TRIP",type="EFTPOS"),
+            txn("transfer","wbc",-60,None,description="WBC INTERNET BILL PAYMENT Restaurant",type="PAYMENT"),
+            txn("salary","wbc",900,None,description="Restaurant SALARY",type="CREDIT"),
+        ]
+        result=normalized_expenses(aa,data,YEAR)
+        totals={row["category"]:row["amount"] for row in result["cashFlows"]}
+        self.assertEqual(totals,{"spend":-180,"unknown_out":-20,"transfer_out":-60,"salary":900})
+        dining=[r for r in result["items"] if r["category"]=="Dining"]
+        self.assertEqual(sum(r["amount"] for r in dining),130)
+        self.assertEqual({r["merchant"] for r in dining},{"DOORDASH* MOCK ORDER","Example Restaurant","Example purchase","Mock TAKEAWAYS","Example Dining"})
+        self.assertEqual(sum(r["amount"] for r in result["items"] if r["category"]=="Groceries"),50)
+        self.assertEqual(sum(r["amount"] for r in result["items"] if r["category"]=="未分类"),20)
+
     def test_atm_and_card_advance_principal_are_not_consumption_but_fee_is(self):
         aa=[account("cash",connection={"name":"Example Bank"}),
             account("card",connection={"name":"Westpac"},name="Westpac Platinum",type="CREDITCARD")]

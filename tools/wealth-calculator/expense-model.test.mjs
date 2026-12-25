@@ -227,3 +227,17 @@ test("Westpac internet bill payment channel is not broadband merchant evidence",
  const flows=summarizeCashFlows(report,settings,{currency:"NZD"},null,today);
  assert.equal(flows.outflow,103);assert.equal(flows.unresolved[0].value,100);
 });
+
+test("dining detail category groups known dining labels, not unrelated spending",async()=>{
+ const {filterExpenseDetails,expenseCategoryNames,summarizeCashFlows}=await import("./site/expense-model.mjs");
+ const make=(category,merchant,amount)=>({date:"2025-03-01",category,merchant,amount,displayAmount:amount,currency:"NZD"});
+ const rows=[make("Dining","DOORDASH mock order",30),make("Restaurants & Cafés","Example restaurant",40),make("Groceries","Example groceries",50),make("未分类","Unknown merchant",10)];
+ const before=structuredClone(rows), result=filterExpenseDetails(rows,{groupConsumption:true});
+ assert.deepEqual(result.groups.map(g=>[g.name,g.total]),[["餐饮外卖",70],["Groceries",50],["未分类支出",10]]);
+ assert.deepEqual(expenseCategoryNames(rows).sort(),["餐饮外卖","Groceries","未分类支出"].sort());
+ assert.equal(filterExpenseDetails(rows,{category:"餐饮外卖",groupConsumption:true}).count,2);
+ assert.equal(filterExpenseDetails(rows,{query:"餐饮外卖",groupConsumption:true}).count,2);
+ assert.deepEqual(rows,before);
+ const summary=summarizeCashFlows({year:2025,cashFlows:[{date:"2025-03-01",category:"spend",amount:-120,currency:"NZD"},{date:"2025-03-01",category:"unknown_out",amount:-10,currency:"NZD"}]},settings,{currency:"NZD"},null,today);
+ assert.equal(summary.outflow,130);
+});

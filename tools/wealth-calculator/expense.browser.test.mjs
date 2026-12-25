@@ -15,7 +15,7 @@ const mime={".html":"text/html",".js":"text/javascript",".mjs":"text/javascript"
 const launch={headless:true,...(browserType===chromium&&process.env.WEALTH_CHROMIUM_EXECUTABLE?{executablePath:process.env.WEALTH_CHROMIUM_EXECUTABLE,args:["--no-sandbox","--disable-dev-shm-usage"]}:{})};
 
 test("actual expense tab: real navigation, all-month and per-month drilldown, shared display currency and reference FX, private data not persisted", {timeout:60000},async()=>{
- let requests=0,fail=false,forced=false,categorized=false;
+ let requests=0,fail=false,forced=false,categorized=false,diningCategorized=false;
  const server=createServer(async(req,res)=>{
   const url=new URL(req.url,"http://localhost");
   if(url.pathname==="/api/expenses"){
@@ -30,6 +30,9 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
     {date:year+"-01-05",category:"未分类",merchant:"Unknown synthetic bill",amount:10,currency:"NZD"},
     {date:year+"-01-06",category:"Rates",merchant:"Mock council rates",amount:50,currency:"NZD"},
     {date:year+"-01-07",category:"Insurance",merchant:"Mock home insurance",amount:60,currency:"NZD"}]:[];
+   if(diningCategorized)extra.push(
+    {date:year+"-01-08",category:"Dining",merchant:"DOORDASH mock order",amount:30,currency:"NZD"},
+    {date:year+"-01-09",category:"Restaurants & Cafés",merchant:"Mock restaurant purchase",amount:40,currency:"NZD"});
    res.end(JSON.stringify({year,accounts:3,transactionAccounts:2,excludedTransfers:1,firstDate:year+"-01-01",cacheMode:year===Number(new Intl.DateTimeFormat("en",{timeZone:"Pacific/Auckland",year:"numeric"}).format(new Date()))?"incremental":"archive",historicalThrough:year+"-02-01",fetchedAt:year+"-03-01T00:00:00Z",incomeItems:[{date:year+"-01-01",category:"salary",merchant:"Mock employer",amount:1000,currency:"NZD"},{date:year+"-02-01",category:"rent",merchant:"Mock tenant",amount:150,currency:"NZD"}],cashFlows:[
     {date:year+"-01-01",category:"salary",amount:1000,currency:"NZD"},
     {date:year+"-01-01",category:"invest",amount:-300,currency:"NZD"},
@@ -356,6 +359,22 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
   assert.match(await consumption.locator(":scope > summary").innerText(),/30\.00/);
   assert.match(await p.locator("#expenseAnnual").innerText(),/255\.00/);
   assert.deepEqual((await p.locator(".flow-kpis strong").allTextContents()).map(value=>Number(value.replace(/[^0-9.]/g,""))),[1150,555,595]);
+  // A backend-normalized dining purchase and an existing dining category
+  // share one detail group without absorbing unknown or household rows.
+  diningCategorized=true;
+  await p.locator("#expenseSearch").fill("");
+  await p.locator("#expenseRefresh").click();
+  const dining=p.locator('.expense-category[data-detail-key="餐饮外卖"]');
+  await dining.waitFor();
+  assert.match(await dining.locator(":scope > summary").innerText(),/餐饮外卖.*70\.00/s);
+  await p.locator("#expenseFilter").selectOption("餐饮外卖");
+  assert.match(await p.locator("#expenseMatch").innerText(),/2 \/ 11/);
+  await dining.locator(":scope > summary").click();
+  await dining.locator(".expense-transaction").first().waitFor();
+  assert.match(await dining.innerText(),/DOORDASH mock order/);
+  assert.match(await dining.innerText(),/Mock restaurant purchase/);
+  assert.match(await p.locator("#expenseAnnual").innerText(),/325\.00/);
+  assert.match(await p.locator('[data-category="spend"]').innerText(),/325\.00/);
 
  }finally{await browser.close();await new Promise(r=>server.close(r));}
 });

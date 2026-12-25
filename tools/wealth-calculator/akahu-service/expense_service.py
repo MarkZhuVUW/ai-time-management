@@ -28,6 +28,14 @@ NZ = ZoneInfo("Pacific/Auckland")
 BASE = "https://api.akahu.io/v1/"
 CURRENCIES = {"NZD", "AUD", "USD", "CNY"}
 TRANSFER = re.compile(r"^(?:internal |inter-account )?transfers?$|^credit card (?:payments?|repayments?)$|^(?:savings|investment) transfers?$", re.I)
+UNCLASSIFIED_CATEGORY = re.compile(r"^(?:未分类(?:支出)?|unclassifi(?:ed|able)|uncategori[sz]ed|unknown expense)$", re.I)
+# Specific marketplace or explicitly named food-service merchants, not generic
+# shopping, bare Uber, or a person-to-person payment note.
+DINING_MERCHANT = re.compile(
+    r"\b(?:door\s?dash|uber\s+eats|menulog|restaurants?|caf[eé]s?|takeaways?|fast food|"
+    r"mc\s?donald(?:['’]?s)?|kfc|burger king|pizza hut|domino['’]?s|carl['’]?s\s*jr|"
+    r"nando['’]?s|starbucks|duck island ice crea(?:m)?)\b|餐厅|餐馆|外卖|咖啡店", re.I)
+DINING_AMBIGUOUS = re.compile(r"\b(?:internet caf[eé]|restaurant equipment|restaurant suppl(?:y|ies))\b", re.I)
 WBC_BILL_PAYMENT = re.compile(r"\bWBC\s+(?:INTERNET\s+)?BILL\s+PAYMENT\b", re.I)
 TRANSFER_HINT = re.compile(r"\b(?:transfers?|top[ -]?ups?|add(?:ed)? money|own account|internal movement|between accounts)\b", re.I)
 WISE_CREDIT_TOPUP = re.compile(r"^(?:topped\s+up\s+(?:your\s+)?account|added\s+money(?:\s+to\s+(?:your\s+)?account)?|top[ -]?up(?:\s+(?:your\s+)?account)?)$", re.I)
@@ -742,6 +750,13 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=(), rent_rul
                               if aid!=t["_account"] and p!=providers[t["_account"]])
         if provider_transfer and not ordinary and not mortgage and not broker and (transferish or kind in {"PAYMENT","DIRECT CREDIT","DIRECT DEBIT","CREDIT","DEBIT","STANDING ORDER"}):
             transfer=True
+        # Reclassify only a clearly identifiable purchase whose category is
+        # missing. Keep existing categories and transfer/loan/refund decisions.
+        if (a < 0 and not (loan_ledger or financing or mortgage or transfer or broker or ordinary)
+                and UNCLASSIFIED_CATEGORY.fullmatch(name.strip())
+                and not any(DINING_AMBIGUOUS.search(value) for value in (description, merchant))
+                and any(DINING_MERCHANT.search(value) for value in (description, merchant))):
+            name = "Dining"
         records.append(dict(id=t["_id"], migrated=t.get("_migrated"), account=t["_account"], day=day,
                             amount=a, currency=currency, category=name, group=group,
                             merchant=merchant, description=description, type=kind, transfer=transfer, internal=internal, broker=broker, mortgage=mortgage, financing=financing, loan_ledger=loan_ledger, ref_match=ref_match, targets=targets, provider=providers[t["_account"]], hint=hint, refs=transfer_reference(meta), conversion=conversion_key(meta), transferish=transferish, ordinary=ordinary, card=card, loan_evidence=loan_evidence, wbc_payment=wbc_payment))
