@@ -91,13 +91,17 @@ function auPay(p, month, policy, fiscal, stopWork=Infinity, cashNeed=0) {
   // Actual year-to-date SG base and CC headroom. Reserve projected employer
   // contributions through June before allowing any voluntary contributions.
   const sgBase=policy.sgBase||Infinity;
-  const qualifying=Math.min(gross/12,Math.max(0,sgBase-fiscal.sg));
-  fiscal.sg+=qualifying;
+  const sgPeriod=policy.sgQuarterly?Math.floor(month/3):policy.auFiscalYear;
+  const periodBase=policy.sgQuarterly?sgBase/4:sgBase;
+  if(fiscal.sgPeriod!==sgPeriod){fiscal.sgPeriod=sgPeriod;fiscal.sgPeriodUsed=0;}
+  const qualifying=Math.min(gross/12,Math.max(0,periodBase-fiscal.sgPeriodUsed));
+  fiscal.sg+=qualifying;fiscal.sgPeriodUsed+=qualifying;
   const employer=qualifying*p.auEmployer/100*12;
-  let reserve=0,remaining=Math.max(0,sgBase-fiscal.sg),futureGross=0;
+  let reserve=0,remaining=Math.max(0,periodBase-fiscal.sgPeriodUsed),futureGross=0;
   const end=month+(5-month%12+12)%12;
   for(let next=month+1;next<=end&&next<stopWork;next++){
     const nextGross=auGross(p,next)/12;
+    if(policy.sgQuarterly&&next%3===0)remaining=periodBase;
     futureGross+=nextGross;
     const earnings=Math.min(nextGross,remaining);
     remaining-=earnings;reserve+=earnings*p.auEmployer/100;
@@ -277,7 +281,7 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
       if(nzMonths>0) nzHistory.push({taxable:(nzWages+nzAssessable)*12/nzMonths,pie:nzPie*12/nzMonths});
       nzYear=policy.nzFiscalYear;nzOpening=stock;nzPeakCost=stockBasis;nzReturns=0;nzDividends=0;nzMonths=0;nzPaid=0;nzAssessable=0;nzWages=0;nzPie=0;
     }
-    if (nccYear !== policy.auFiscalYear) { nccYear = policy.auFiscalYear; auFiscal.sg=0;auFiscal.cc=0;auFiscal.gross=0;auFiscal.sacrifice=0;auFiscal.ccTracker.begin(policy.auFiscalYear,au/p.fx,policy.cap);nccTracker.begin(policy.auFiscalYear,au/p.fx,policy); superStartBalance = au; superEarnings = 0; }
+    if (nccYear !== policy.auFiscalYear) { nccYear = policy.auFiscalYear; auFiscal.sg=0;auFiscal.sgPeriod=null;auFiscal.sgPeriodUsed=0;auFiscal.cc=0;auFiscal.gross=0;auFiscal.sacrifice=0;auFiscal.ccTracker.begin(policy.auFiscalYear,au/p.fx,policy.cap);nccTracker.begin(policy.auFiscalYear,au/p.fx,policy); superStartBalance = au; superEarnings = 0; }
     const auTaxable=abroad && m>=citizenshipMonth;
     const auTaxBasisReset=auTaxable&&!lastAuTaxable?stock:0;
     // Deemed acquisition at market value when temporary residency ceases (non-TAP shares).

@@ -338,11 +338,12 @@ test("moving transfers KiwiSaver once, including before first Australian pay", (
   }
 });
 
-test("late years can have no headroom but retain cumulative savings", () => {
+test("late years have only statutory rounding headroom but retain cumulative savings", () => {
   const {annual, months} = simulate({...defaults, years:30, move:0, base:181000, bonus:0, fx:1, auuplift:0, auSacrifice:32500},routeDefs[2]);
   assert.ok(annual[1].annualNetTaxSaved > 0);
-  assert.equal(annual[30].annualSacrifice,0);
-  assert.equal(annual[30].annualNetTaxSaved,0);
+  // Payday Super MCB is A$270,830, leaving exactly A$0.40 CC room at 12%.
+  assert.ok(Math.abs(annual[30].annualSacrifice-0.4)<1e-8);
+  assert.ok(Math.abs(annual[30].annualNetTaxSaved-0.074)<1e-8);
   assert.equal(annual[30].cumulativeNetTaxSaved,months.reduce((sum,row)=>sum+row.netTaxSaved,0));
   assert.ok(annual[30].cumulativeNetTaxSaved > 0);
 });
@@ -1405,4 +1406,25 @@ test("NZ ESCT uses last April–March earnings and only changes on April 1",()=>
       }
     }
   }
+});
+
+test("statutory employer super uses quarterly maxima before July 2026 and rounded annual maximum afterwards",()=>{
+ const p={...defaults,start:2025,years:3,fx:1,base:400000,bonus:0,auuplift:0,ks:0,ausuper:600000,auRent:0,auLife:0,investmentTax:0};
+ for(const route of routeDefs.slice(2)) for(const move of [0,1,2,3,4,5,6,9]){
+  const rows=simulateModel({...p,move,sellAU:move},route).months;
+  let key=null,used=0;
+  for(let m=move;m<rows.length;m++){
+   const fy=2026+Math.floor(m/12)-(m%12<6?1:0);
+   const period=fy<2026?Math.floor(m/3):fy;
+   if(key!==period){key=period;used=0;}
+   const max=fy<2026?62500:270830;
+   const earnings=Math.min(rows[m].gross,Math.max(0,max-used));
+   used+=earnings;
+   assert.ok(Math.abs(rows[m].employer-earnings*.12)<1e-6);
+   assert.ok(rows[m].ccUsed<=rows[m].ccFiscalCap+1e-6);
+  }
+ }
+ assert.equal(taxPolicy(p,5).sgQuarterly,true);
+ assert.equal(taxPolicy(p,6).sgQuarterly,false);
+ assert.equal(taxPolicy(p,6).sgBase,270830);
 });

@@ -55,8 +55,10 @@ export function taxPolicy(p, month) {
     auFiscalYear: au,
     nccCap: au >= 2026 ? 130000 : 120000,
     nccBalanceCap: au >= 2026 ? 2100000 : au >= 2025 ? 2000000 : 1900000,
-    // Statutory SG ceiling from July 2026 is tied to the CC cap; contract may exceed it.
-    sgBase: au >= 2026 ? (auto ? forYear(rules.cap,au) : p.auCap * auIndex) / 0.12 : au>=2025 ? 250000 : 260280,
+    // Payday Super uses an annual maximum from July 2026, rounded down to the nearest $10.
+    // Earlier financial years use separate quarterly maxima.
+    sgBase: au >= 2026 ? Math.floor((auto ? forYear(rules.cap,au) : p.auCap * auIndex) / 1.2)*10 : au>=2025 ? 250000 : 260280,
+    sgQuarterly: au < 2026,
     cap: auto ? forYear(rules.cap,au) : p.auCap * auIndex,
     contribRate: auto ? rules.contrib : p.auContribTax,
     divThreshold, divRate,
