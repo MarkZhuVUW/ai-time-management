@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createDiagnostics,startDiagnostics,diagnosticKey} from './site/diagnostics.mjs';
+import {createDiagnostics,startDiagnostics,diagnosticStorageName} from './site/diagnostics.mjs';
 const DAY=86400000;
 function storage(){
  const data=new Map();
@@ -14,15 +14,15 @@ test('retains only last fifteen UTC calendar days with bounded fixed codes, neve
  const data=log.read();assert.equal(Object.keys(data).length,15);
  assert.equal(Object.keys(data).sort()[0],'2026-12-16');
  assert.deepEqual(data['2026-12-30'].error,{count:1,last:now});
- assert.ok(!s.getItem(diagnosticKey).includes('secret'));
+ assert.ok(!s.getItem(diagnosticStorageName).includes('secret'));
  for(let i=0;i<10001;i++)log.record('error');
  assert.equal(log.read()['2026-12-30'].error.count,9999);
 });
 test('does not retain unknown fields, invalid records, future timestamps or raw data in corrupted stored state',()=>{
  const s=storage(),now=Date.UTC(2026,11,26,12);
- s.setItem(diagnosticKey,JSON.stringify({'2026-12-26':{error:{count:2,last:now,stack:'private'},resource:{count:1,last:1e100},unknown:{count:1,last:now},rejection:{count:1,last:now+1}}, '2026-11-01':{error:{count:1,last:now}},'2026-12-27':{error:{count:1,last:now+DAY}}}));
+ s.setItem(diagnosticStorageName,JSON.stringify({'2026-12-26':{error:{count:2,last:now,stack:'private'},resource:{count:1,last:1e100},unknown:{count:1,last:now},rejection:{count:1,last:now+1}}, '2026-11-01':{error:{count:1,last:now}},'2026-12-27':{error:{count:1,last:now+DAY}}}));
  const log=createDiagnostics({storage:()=>s,clock:()=>now});assert.deepEqual(log.read(),{'2026-12-26':{error:{count:2,last:now}}});
- s.setItem(diagnosticKey,'not a json document');assert.equal(log.record('error'),true);assert.equal(JSON.parse(s.getItem(diagnosticKey))['2026-12-26'].error.count,3);
+ s.setItem(diagnosticStorageName,'not a json document');assert.equal(log.record('error'),true);assert.equal(JSON.parse(s.getItem(diagnosticStorageName))['2026-12-26'].error.count,3);
 });
 test('storage write or read failure retains session memory, warns once, and never throws',()=>{
  let warns=0;const now=Date.UTC(2026,11,26);const s={getItem:()=>null,setItem:()=>{throw Error('private')}};

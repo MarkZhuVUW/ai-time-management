@@ -55,8 +55,11 @@ jobs:
           python tools/ferry-dashboard/tests/browser.py
           python tools/ferry-dashboard/tests/browser.py --live
 
+  privacy:
+    uses: ./.github/workflows/privacy-ci.yml
+
   deploy:
-    needs: check
+    needs: [check, privacy]
     if: >-
       github.repository_id == '1493607562' && vars.PRODUCTION_MIGRATED == 'true' && github.ref == 'refs/heads/master' && needs.check.outputs.publish == 'true'
     environment: ferry-operator

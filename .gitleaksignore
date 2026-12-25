@@ -1,3 +1,7 @@
 # Historical false positive: chained assignment of two boolean recovery flags to True.
 # Only this immutable commit/path/rule/line is exempt; current and other history remain scanned.
 4634281bc1659714311b2cd9fc9edc15a031d28d:tools/ibkr-trader/rad/tenant.py:generic-api-key:147
+
+# Historical false positive: fixed non-secret browser localStorage label ferry-diagnostics-v1.
+# Only this immutable introduced line is excluded; all other contents and history remain scanned.
+895898fd97cbcf3ee68c207efabac4a2583ff4ee:tools/ferry-dashboard/site/diagnostics.mjs:generic-api-key:3
