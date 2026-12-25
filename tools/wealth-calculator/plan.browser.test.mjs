@@ -41,21 +41,65 @@ test("real SQLite persistence: first-device migration, annual actuals, cross-dev
   let doc=await read();assert.equal(doc.settings.parameters.start,2025);assert.equal(doc.settings.parameters.stock,10000);assert.equal(doc.settings.views.theme,"wuxia");
   assert.deepEqual(await p.locator(".roadmap-point").evaluateAll(ns=>ns.map(n=>n.dataset.year)),["2025","2026","2027","2028","2029"]);
   assert.equal(await p.locator("#themeToggle,.pip-startup").count(),0);
+  assert.equal(await p.locator("#roadmap").isVisible(),true);
+  assert.equal(await p.locator("#annual").isVisible(),false);
+  await p.locator("#goalRoute").selectOption("1");
+  await p.getByRole("link",{name:"财务自由"}).click();
+  assert.equal(await p.locator("#detailRoute").inputValue(),"1");
+  assert.equal(await p.locator("#roadmap").isVisible(),false);
+  await p.locator("#detailRoute").selectOption("0");
+  await p.getByRole("link",{name:"目标",exact:true}).click();
+  assert.equal(await p.locator("#goalRoute").inputValue(),"0");
+  await p.locator('#planSyncStatus[data-sync="saved"]').waitFor();
   const point=p.locator('[data-year="2025"]');
   await point.click();await p.locator("#roadmapAmount").fill("12000");await p.locator("#roadmapSave").click();
   await p.locator('#planSyncStatus[data-sync="saved"]').waitFor();
-  doc=await read();assert.equal(doc.actuals["2025"],12000);assert.equal(await point.getAttribute("data-status"),"reached");
+  doc=await read();assert.deepEqual(doc.actuals["2025"],{amount:12000,currency:"NZD"});assert.equal(await point.getAttribute("data-status"),"reached");
   assert.match(await point.innerText(),/2,000\.00 NZD/);
   // Actuals never use inflation: toggle and currency only change formatting.
-  await p.locator("#real").check();await p.locator("#currency").selectOption("RMB");
+  await p.getByRole("link",{name:"财务自由"}).click();await p.locator("#real").check();await p.locator("#currency").selectOption("RMB");
+  await p.getByRole("link",{name:"目标",exact:true}).click();
   await p.locator('#planSyncStatus[data-sync="saved"]').waitFor();
-  assert.equal((await read()).actuals["2025"],12000);assert.equal(await point.getAttribute("data-status"),"reached");
-  await p.locator("#currency").selectOption("NZD");await p.locator("#real").uncheck();
+  assert.deepEqual((await read()).actuals["2025"],{amount:12000,currency:"NZD"});assert.equal(await point.getAttribute("data-status"),"reached");
+  await p.locator("#currency").selectOption("NZD");await p.getByRole("link",{name:"财务自由"}).click();await p.locator("#real").uncheck();
+  await p.getByRole("link",{name:"目标",exact:true}).click();
   await p.locator('#planSyncStatus[data-sync="saved"]').waitFor();
+  // A different input currency and a different global display currency must
+  // not reinterpret old actuals or store the new record as the display currency.
+  await p.getByRole("link",{name:"参数修改"}).click();
+  await p.locator("#baseCurrency").selectOption("AUD");
+  await p.locator('#storageStatus[data-sync="saved"]').waitFor();
+  await p.getByRole("link",{name:"目标",exact:true}).click();
+  await p.locator("#currency").selectOption("RMB");
+  await p.locator('[data-year="2027"]').click();
+  assert.match(await p.locator("#roadmapAmountLabel").innerText(),/AUD/);
+  await p.locator("#roadmapAmount").fill("25000");await p.locator("#roadmapSave").click();
+  await p.locator('#planSyncStatus[data-sync="saved"]').waitFor();
+  assert.deepEqual((await read()).actuals["2027"],{amount:25000,currency:"AUD"});
+  await p.getByRole("link",{name:"参数修改"}).click();
+  await p.locator("#baseCurrency").selectOption("NZD");
+  await p.locator('#storageStatus[data-sync="saved"]').waitFor();
+  await p.getByRole("link",{name:"目标",exact:true}).click();
+  await p.locator("#currency").selectOption("NZD");
+  await p.locator('#planSyncStatus[data-sync="saved"]').waitFor();
+  assert.deepEqual((await read()).actuals["2027"],{amount:25000,currency:"AUD"});
+  await p.locator('[data-year="2027"]').click();
+  assert.match(await p.locator("#roadmapAmountLabel").innerText(),/AUD/);
+  assert.equal(await p.locator("#roadmapAmount").inputValue(),"25000");
+  await p.locator("#roadmapCancel").click();
+  const thisYear=await p.evaluate(()=>new Date().getFullYear());
+  assert.equal(await p.locator("#roadmapCurrentYear").innerText(),thisYear+" 年目标");
+  if(thisYear===2026){
+   assert.match(await p.locator("#roadmapCurrentSource").innerText(),/2025 年，非实时资产/);
+   assert.match(await p.locator("#roadmapCurrentGap").innerText(),/已达标|还差/);
+   await p.locator("#roadmapCurrentEdit").click();
+   assert.match(await p.locator("#roadmapAmountLabel").innerText(),/NZD/);
+   await p.locator("#roadmapCancel").click();
+  }
   // Another isolated device starts with no browser storage and reads the same DB.
   const b=await context("WealthFixtureB"),q=await b.newPage();q.on("pageerror",e=>errors.push(e.message));
   await q.goto(origin);await q.locator("#startup").waitFor({state:"hidden"});await q.locator('[data-year="2025"][data-status="reached"]').waitFor();
-  await q.getByRole("link",{name:"参数调整"}).click();
+  await q.getByRole("link",{name:"参数修改"}).click();
   const stock=q.locator('[data-key="stock"]');await stock.fill("13000");
   await q.locator("#saveDatabase").click();await q.locator('#storageStatus[data-sync="saved"]').waitFor();
   assert.equal((await read()).settings.parameters.stock,13000);
@@ -71,7 +115,7 @@ test("real SQLite persistence: first-device migration, annual actuals, cross-dev
   await q.locator("#saveDatabase").click();
   await q.locator('#storageStatus[data-sync="saved"]').waitFor();
   assert.equal((await read()).settings.parameters.stock,15000);
-  await p.getByRole("link",{name:"参数调整"}).click();await p.locator('[data-key="stock"]').fill("14000");
+  await p.getByRole("link",{name:"参数修改"}).click();await p.locator('[data-key="stock"]').fill("14000");
   await p.locator('#storageStatus[data-sync="pending"]').filter({hasText:"尚未同步"}).waitFor();
   await offline(false);await p.evaluate(()=>window.dispatchEvent(new Event("online")));
   await p.locator('#storageStatus[data-sync="conflict"]').waitFor();
@@ -89,13 +133,13 @@ test("real SQLite persistence: first-device migration, annual actuals, cross-dev
   await offline(false);await p.evaluate(()=>window.dispatchEvent(new Event("online")));
   await p.locator('#storageStatus[data-sync="saved"]').waitFor();
   assert.equal((await read()).settings.parameters.stock,16000);
-  await p.getByRole("link",{name:"财务自由"}).click();
+  await p.getByRole("link",{name:"目标",exact:true}).click();
   await p.locator('[data-year="2026"]').click();await p.locator("#roadmapAmount").fill("0");await p.locator("#roadmapSave").click();
-  await p.locator('#planSyncStatus[data-sync="saved"]').waitFor();assert.equal((await read()).actuals["2026"],0);
+  await p.locator('#planSyncStatus[data-sync="saved"]').waitFor();assert.deepEqual((await read()).actuals["2026"],{amount:0,currency:"NZD"});
   await q.evaluate(()=>window.dispatchEvent(new Event("focus")));
   await q.locator('[data-key="stock"]').evaluate(el=>el.value); // same tab keeps its parameter panel.
   await q.waitForFunction(()=>document.querySelector('[data-key="stock"]').value==="16000");
-  await q.getByRole("link",{name:"财务自由"}).click();
+  await q.getByRole("link",{name:"目标",exact:true}).click();
   await q.locator('[data-year="2026"][data-status="behind"]').waitFor();
   await p.setViewportSize({width:320,height:730});
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));

@@ -25,10 +25,10 @@ const dismissBoot=async page=>{assert.equal(await page.locator(".pip-startup,#pi
 const ready=async page=>{await page.locator("#startup").waitFor({state:"hidden"});await dismissBoot(page);};
 const selectView=async(page,view)=>{
  await page.locator(`nav [data-view="${view}"]`).click();
- const panel=view==="compare"?"#parameters":view==="annual"?"#annual":"#actualExpenses";
+ const panel=view==="compare"?"#parameters":view==="annual"?"#annual":view==="goal"?"#roadmap":"#actualExpenses";
  await page.locator(panel).waitFor({state:"visible"});
  assert.equal(await page.locator(`nav [data-view="${view}"]`).getAttribute("aria-current"),"page");
- for(const other of ["#parameters","#annual","#actualExpenses"].filter(v=>v!==panel))assert.equal(await page.locator(other).isVisible(),false);
+ for(const other of ["#parameters","#annual","#roadmap","#actualExpenses"].filter(v=>v!==panel))assert.equal(await page.locator(other).isVisible(),false);
 };
 async function slideTo(slider,year){
  await slider.press("Home");for(let i=0;i<year;i++)await slider.press("ArrowRight");
@@ -94,8 +94,8 @@ async function openField(page,field){
 }
 
 test("automatic assumptions and unified financial-freedom details survive editing, legacy import, navigation and reload",{timeout:120000},async()=>fixture(async({page})=>{
- assert.deepEqual(await page.locator("nav.page-tabs a").allTextContents(),["财务自由","参数调整","现金流"]);
- assert.equal(await page.locator("#annual").isVisible(),true);assert.equal(await page.locator("#roadmap").isVisible(),true);
+ assert.deepEqual(await page.locator("nav.page-tabs a").allTextContents(),["目标","财务自由","现金流","参数修改"]);
+ assert.equal(await page.locator("#annual").isVisible(),false);assert.equal(await page.locator("#roadmap").isVisible(),true);assert.equal(await page.locator("nav [data-view=goal]").getAttribute("aria-current"),"page");
  assert.equal(await page.locator("html").getAttribute("data-theme"),"wuxia");
  assert.equal(await page.locator(".ios-status-edge").getAttribute("aria-hidden"),"true");
  assert.equal(await page.locator("#taxComparison svg").count(),0);
@@ -217,7 +217,7 @@ test("automatic assumptions and unified financial-freedom details survive editin
  await superYield.fill("");assert.equal((await saved(page)).parameters.superDividendYield,null);
  const bonus=await openField(page,"bonus");await bonus.fill("300");assert.equal((await saved(page)).parameters.nzBonusBasis,100);
  const start=await openField(page,"start");await start.fill("2024");
- await selectView(page,"annual");assert.equal(await page.locator(".roadmap-point").first().getAttribute("data-year"),"2024");
+ await selectView(page,"goal");assert.equal(await page.locator(".roadmap-point").first().getAttribute("data-year"),"2024");
  await page.reload();await ready(page);assert.equal((await saved(page)).parameters.start,2024);
 }));
 
@@ -232,7 +232,7 @@ test("staged UI: cross-tab state, complete JSON export/import, personal defaults
  await page.locator("#reset").click();assert.equal((await saved(page)).parameters.stock,before.parameters.stock);
  await upload(page,backup);assert.deepEqual((await saved(page)).parameters,before.parameters);
  const other=await context.newPage();await other.goto(base+"retirement.html");await ready(other);
- assert.deepEqual(await other.locator("nav.page-tabs a").allTextContents(),["财务自由","参数调整","现金流"]);
+ assert.deepEqual(await other.locator("nav.page-tabs a").allTextContents(),["目标","财务自由","现金流","参数修改"]);
  await other.locator("#currency").selectOption("USD");
  await page.waitForFunction(k=>JSON.parse(localStorage.getItem(k))?.views?.currency==="USD",key);
  await selectView(page,"annual");assert.equal(await page.locator("#currency").inputValue(),"USD");
@@ -262,7 +262,7 @@ test("offline: first online visit caches the unified FI page and parameter editi
  assert.equal(await page.locator("#kpis .kpi strong").first().innerText(),first);
  assert.equal(await page.locator("#currency").inputValue(),"USD");
  await selectView(page,"compare");const f=await openField(page,"start");await f.fill("2025");
- await selectView(page,"annual");assert.equal(await page.locator(".roadmap-point").first().getAttribute("data-year"),"2025");
+ await selectView(page,"goal");assert.equal(await page.locator(".roadmap-point").first().getAttribute("data-year"),"2025");
  await page.goBack();await page.locator("#parameters").waitFor();await page.goForward();await page.locator("#roadmap").waitFor();
  const reopened=await context.newPage();await reopened.goto(base+"retirement.html");await ready(reopened);
  assert.equal(await reopened.locator("#currency").inputValue(),"USD");
@@ -375,7 +375,7 @@ test("automatic update popup defers safely and upgrades after approval without c
   assert.equal(await nextPage.locator(".controls #baseCurrency").count(),0);
   assert.equal(await nextPage.locator("#currency").count(),1);
   await selectView(nextPage,"annual");assert.equal(await nextPage.locator("#currency").count(),1);assert.equal(await nextPage.locator("#baseCurrency").isVisible(),false);
-  await nextPage.locator("#roadmapList .roadmap-point").first().waitFor();
+  await selectView(nextPage,"goal");await nextPage.locator("#roadmapList .roadmap-point").first().waitFor();
   assert.equal(await nextPage.locator("#currency").count(),1);
   assert.equal(await nextPage.locator("#baseCurrency").isVisible(),false);
   assert.deepEqual(errors,[]);

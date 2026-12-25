@@ -38,6 +38,21 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
         self.assertLess(self.path.stat().st_size, 1024 * 1024)
 
+    def test_mixed_native_and_legacy_records_survive_base_currency_change(self):
+        actuals = {"2025": 12000, "2026": {"amount": 10000, "currency": "AUD"},
+                   "2027": {"amount": -3000, "currency": "RMB"}, "2028": {"amount": 0, "currency": "USD"}}
+        settings = fixture()
+        self.assertEqual(self.plan.write(0, settings, actuals), 1)
+        settings["views"]["baseCurrency"] = "AUD"
+        self.assertEqual(self.plan.write(1, settings, actuals), 2)
+        self.assertEqual(PlanStore(self.path).read()["actuals"], actuals)
+        for invalid in [{"amount": "1", "currency": "NZD"}, {"amount": 1, "currency": "JPY"},
+                        {"amount": True, "currency": "NZD"}, {"amount": 1, "currency": []},
+                        {"amount": 1, "currency": "AUD", "unexpected": 2}]:
+            with self.assertRaises(ValueError):
+                self.plan.write(2, settings, {"2025": invalid})
+        self.assertEqual(self.plan.read()["revision"], 2)
+
     def test_simultaneous_edits_never_overwrite_unseen_revision(self):
         with concurrent.futures.ThreadPoolExecutor(2) as pool:
             values = list(pool.map(lambda y: self.plan.write(0, fixture(y), {}), (2025, 2026)))

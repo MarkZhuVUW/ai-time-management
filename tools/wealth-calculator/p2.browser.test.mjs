@@ -184,7 +184,7 @@ test("P2 financial projections with independent synthetic UI oracles",{timeout:1
       }))});
       await page.waitForFunction(([key,years,route])=>{const data=JSON.parse(localStorage.getItem(key));return data?.parameters.fiWorkYears===years&&data.parameters.fiRoute===route;},[storageKey,p.fiWorkYears,p.fiRoute]);
       await page.locator('nav [data-view="annual"]').click();await routeCards(page).last().waitFor();
-      assert.equal(await page.locator("nav.page-tabs a").count(),3);
+      assert.equal(await page.locator("nav.page-tabs a").count(),4);
       assert.equal(await page.locator(".roadmap-point").count(),fi.fullAnnual.length);
       await inView(page);
       assert.match(await page.locator("#inflationLabel").innerText(),new RegExp(`${p.inflation}%`));

@@ -1,5 +1,5 @@
 import {connectFx} from "./fx.mjs";
-import {connectPlan,roadmapPoints,validActuals} from "./plan.mjs";
+import {connectPlan,roadmapPoints,validActuals,roadmapFx,currentRoadmapSummary} from "./plan.mjs";
 import { snapshot } from "./tax.mjs";
 import { routeDefs, simulateRetirement, auGross, growth } from "./model.mjs";
 import {
@@ -59,17 +59,19 @@ function showBaseline() {
 
 function showView(){
  const hash=location.hash.slice(1);
- const active=hash==="cash"?"actual":hash==="parameters"||hash==="compare"?"compare":"annual";
+ const active=hash==="cash"?"actual":hash==="parameters"||hash==="compare"?"compare":["fi","annual","overview","retirement"].includes(hash)?"annual":"goal";
  const actual=active==="actual",host=elements.actualExpenses;
  document.body.classList.toggle("show-actual-expenses",actual);host.hidden=!actual;
  if(actual)import("./expenses.mjs").then(m=>m.openExpensePanel(host)).catch(error=>{host.textContent=error.message||"现金流暂不可用，联网后切换重试。";});
- elements.annual.hidden=elements.roadmap.hidden=active!=="annual";
+ elements.annual.hidden=active!=="annual";elements.roadmap.hidden=active!=="goal";
+ elements.real.closest("label").hidden=active!=="annual";
  elements.parameters.hidden=elements.modelNotes.hidden=active!=="compare";
  document.querySelector(".fx-panel").hidden=active==="compare";
  for(const link of document.querySelectorAll("nav [data-view]")){
   if(link.dataset.view===active)link.setAttribute("aria-current","page");else link.removeAttribute("aria-current");
  }
- if(active==="annual"&&results.length){renderChart(elements.summaryChart,results,calculated,renderOptions());drawRoadmap();}
+ if(active==="annual"&&results.length)renderChart(elements.summaryChart,results,calculated,renderOptions());
+ if(active==="goal")drawRoadmap();
 }
 function renderOptions() {
   return {
@@ -129,10 +131,10 @@ function recalculate() {
   if(readiness.missing.some(key=>!inputs.has(key)))elements.draftStatus.textContent+=" 汇率尚未就绪，请联网重新打开或导入备份。";
   const horizon=effective.fiWorkYears+effective.fiYears;
   setYearSlider(elements.snapshotYear,{...parameters,years:horizon},views.snapshotYear,readiness.ready);
-  for(const control of ["real","detailRoute","exportCsv"])elements[control].disabled=!readiness.ready;
+  for(const control of ["real","detailRoute","goalRoute","exportCsv"])elements[control].disabled=!readiness.ready;
   if(!readiness.ready){
     results=[];calculated=null;lastSimulationKey=null;
-    for(const key of ["kpis","summaryChart","summaryChartLegend","summaryUnit","taxComparison","assetVisuals","detailRoute"])elements[key].replaceChildren();
+    for(const key of ["kpis","summaryChart","summaryChartLegend","summaryUnit","taxComparison","assetVisuals","detailRoute","goalRoute"])elements[key].replaceChildren();
     document.getElementById("nzAutoTaxHelp").textContent="";
     elements.horizon.textContent="所选年份资产快照";elements.fiPeriod.textContent="请先填写财务自由参数";elements.fiStatus.textContent="";drawRoadmap();report(elements.modelStatus,"");return;
   }
@@ -148,7 +150,7 @@ function recalculate() {
   const nz=results[0].months[0];
   document.getElementById("nzAutoTaxHelp").textContent=`自动估算：首月 PIR ${nz.nzPir}% · IBKR ${nz.nzMethod}；后续按财年和资产变化更新。`;
   const selectedRoute = String(parameters.fiRoute);
-  for(const select of [elements.detailRoute]){
+  for(const select of [elements.detailRoute,elements.goalRoute]){
     select.innerHTML=options(results.map((route,index)=>[index,`${route.id} · ${route.name}`]));
     select.value=selectedRoute;
   }
@@ -247,50 +249,66 @@ function drawRetirementStatus(){
 }
 function drawRoadmap(){
  const r=results[parameters.fiRoute],actuals=plan?.actuals()??{},cur=views.currency;
- const points=roadmapPoints(r,calculated?.start,actuals),factor=calculated?currencyFactor(calculated,cur):null;
- const key=JSON.stringify([points,cur,factor,parameters.fiRoute]);
+ const points=roadmapPoints(r,calculated?.start,actuals,calculated),factor=roadmapFx(calculated,cur);
+ const summary=currentRoadmapSummary(points,actuals,calculated);
+ const key=JSON.stringify([points,cur,factor,parameters.fiRoute,summary]);
  if(key===roadmapKey)return;roadmapKey=key;
  const host=elements.roadmapList,top=host.scrollTop;
  const label=new Intl.NumberFormat("zh-CN",{maximumFractionDigits:1});
  const format=v=>label.format(v*factor/10000)+" 万 "+cur;
  const exact=v=>new Intl.NumberFormat("zh-CN",{maximumFractionDigits:2,minimumFractionDigits:2}).format(v*factor)+" "+cur;
- if(!points.length||!Number.isFinite(factor)||factor<=0){host.textContent="填写起始年份与财务自由参数后，将显示每年可记录的目标。";return;}
+ const native=record=>new Intl.NumberFormat("zh-CN",{maximumFractionDigits:2}).format(record.amount)+" "+record.currency;
+ const available=Number.isFinite(factor)&&factor>0;
+ elements.roadmapCurrentYear.textContent=summary.year+" 年目标";
+ elements.roadmapCurrentTarget.textContent=summary.target===null?"不在模拟期内":available?exact(summary.target):"等待汇率";
+ elements.roadmapCurrentActual.textContent=summary.record?(available&&summary.actual!==null?exact(summary.actual):native(summary.record)):"尚未记录";
+ elements.roadmapCurrentSource.textContent=summary.latest===null?"记录今年实际净资产后计算差额":summary.latest===summary.year?"今年已记录的实际净资产":`最近记录：${summary.latest} 年，非实时资产`;
+ elements.roadmapCurrentGap.textContent=summary.difference===null||!available?"暂不可计算":summary.difference<0?"还差 "+exact(-summary.difference):"已达标 · 超出 "+exact(summary.difference);
+ elements.roadmapCurrentGap.dataset.status=summary.difference===null||!available?"unrecorded":summary.difference<0?"behind":"reached";
+ elements.roadmapCurrentEdit.disabled=!points.some(point=>point.year===summary.year);
+ if(!points.length||!available){host.textContent="填写起始年份与财务自由参数并取得有效汇率后，将显示每年可记录的目标。";return;}
  const nodes=points.map(point=>{
   const button=document.createElement("button");
   button.type="button";button.className="roadmap-point";button.dataset.year=point.year;button.dataset.status=point.status;
   const year=document.createElement("strong");year.className="roadmap-year";year.textContent=point.year+" 年底";
   const amounts=document.createElement("span");amounts.className="roadmap-amounts";
   const target=document.createElement("span");target.textContent="目标 "+format(point.target);
-  const actual=document.createElement("b");actual.textContent=point.actual===null?"点击记录实际净资产":"实际 "+format(point.actual);
+  const actual=document.createElement("b");actual.textContent=!point.record?"点击记录实际净资产":point.actual===null?"实际 "+native(point.record):"实际 "+format(point.actual);
   amounts.append(target,actual);
   const state=document.createElement("span");state.className="roadmap-badge";
-  state.textContent=point.status==="unrecorded"?"待记录":point.status==="reached"?"已达标 · 超出 "+exact(point.difference):"未达标 · 差 "+exact(-point.difference);
+  state.textContent=point.status==="unrecorded"?"待记录":point.status==="rate-unavailable"?"等待汇率":point.status==="reached"?"已达标 · 超出 "+exact(point.difference):"未达标 · 差 "+exact(-point.difference);
   button.append(year,amounts,state);return button;
  });
  host.replaceChildren(...nodes);host.scrollTop=top;
 }
 function setupRoadmap(){
  const dialog=elements.roadmapEditor,amount=elements.roadmapAmount;
- let editFactor=1;
- elements.roadmapList.addEventListener("click",e=>{
-  const button=e.target.closest("button[data-year]");if(!button||!calculated)return;
-  editYear=Number(button.dataset.year);
-  const r=results[parameters.fiRoute],point=roadmapPoints(r,calculated.start,plan.actuals()).find(p=>p.year===editYear);
+ let editCurrency="NZD",returnFocus=null;
+ function open(year,focus){
+  if(!calculated)return;
+  const r=results[parameters.fiRoute],point=roadmapPoints(r,calculated.start,plan.actuals(),calculated).find(p=>p.year===year);
   if(!point)return;
-  const cur=views.currency;editFactor=currencyFactor(calculated,cur);
-  if(!Number.isFinite(editFactor)||editFactor<=0)return;
-  elements.roadmapEditTitle.textContent=editYear+" 年底 · 实际净资产";
-  elements.roadmapEditTarget.textContent="该年目标："+new Intl.NumberFormat("zh-CN",{maximumFractionDigits:2}).format(point.target*editFactor)+" "+cur;
-  elements.roadmapAmountLabel.textContent="实际净资产（"+cur+"）";
-  amount.value=point.actual===null?"":String(Math.round(point.actual*editFactor*100)/100);
+  editYear=year;returnFocus=focus;
+  // Existing records retain their own denomination even when the configured
+  // base currency changes; new records use the configured base currency.
+  editCurrency=point.record?.currency??views.baseCurrency;
+  const factor=roadmapFx(calculated,editCurrency);
+  elements.roadmapEditTitle.textContent=editYear+" 年 · 实际净资产";
+  elements.roadmapEditTarget.textContent="该年年底目标："+(factor?new Intl.NumberFormat("zh-CN",{maximumFractionDigits:2}).format(point.target*factor)+" "+editCurrency:"暂无该币种汇率");
+  elements.roadmapAmountLabel.textContent="实际净资产（"+editCurrency+"）";
+  amount.value=point.record?String(point.record.amount):"";
   elements.roadmapEditError.hidden=true;dialog.showModal();amount.focus();
+ }
+ elements.roadmapList.addEventListener("click",e=>{
+  const button=e.target.closest("button[data-year]");if(button)open(Number(button.dataset.year),button);
  });
+ elements.roadmapCurrentEdit.addEventListener("click",()=>open(new Date().getFullYear(),elements.roadmapCurrentEdit));
  elements.roadmapCancel.addEventListener("click",()=>dialog.close());
  elements.roadmapForm.addEventListener("submit",e=>{
   e.preventDefault();const value=amount.valueAsNumber;
-  if(!Number.isFinite(value)||Math.abs(value/editFactor)>1e15){elements.roadmapEditError.textContent="请输入有效金额";elements.roadmapEditError.hidden=false;return;}
-  plan.record(editYear,Math.round(value/editFactor*100)/100);dialog.close();
-  elements.roadmapList.querySelector(`[data-year="${editYear}"]`)?.focus();
+  if(!Number.isFinite(value)||Math.abs(value)>1e15){elements.roadmapEditError.textContent="请输入有效金额";elements.roadmapEditError.hidden=false;return;}
+  plan.record(editYear,value,editCurrency);dialog.close();
+  (returnFocus===elements.roadmapCurrentEdit?returnFocus:elements.roadmapList.querySelector(`[data-year="${editYear}"]`))?.focus();
  });
 }
 
@@ -368,10 +386,10 @@ function init() {
     renderAssetAnalytics(elements.assetVisuals,results[parameters.fiRoute],calculated,views);
   drawRoadmap();drawRetirementStatus();
   }, showSaveStatus);
-  for(const select of [elements.detailRoute])select.addEventListener("change",()=>{
+  for(const select of [elements.detailRoute,elements.goalRoute])select.addEventListener("change",()=>{
     parameters.fiRoute=Number(select.value);
     views=normalizeViews({detailRoute:parameters.fiRoute},parameters,views);
-    elements.detailRoute.value=String(parameters.fiRoute);
+    for(const routeSelect of [elements.detailRoute,elements.goalRoute])routeSelect.value=String(parameters.fiRoute);
     showSaveStatus();if(results.length){
       renderOverview(elements,results,calculated,renderOptions());
       renderAssetAnalytics(elements.assetVisuals,results[parameters.fiRoute],calculated,views);

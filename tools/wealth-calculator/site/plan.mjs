@@ -5,7 +5,22 @@ let directChallenge=null;
 const endpoint=new URL("./api/plan",typeof location==="undefined"?"https://example.test/":location.href);
 const ordered=x=>x&&typeof x==="object"&&!Array.isArray(x)?Object.fromEntries(Object.keys(x).sort().map(k=>[k,ordered(x[k])])):x;
 const same=(a,b)=>JSON.stringify(ordered(a))===JSON.stringify(ordered(b));
-export const validActuals=x=>x&&typeof x==="object"&&!Array.isArray(x)&&Object.entries(x).every(([year,amount])=>/^\d{4}$/.test(year)&&+year>=2000&&+year<=2300&&typeof amount==="number"&&Number.isFinite(amount)&&Math.abs(amount)<=1e15);
+const currencies=["NZD","AUD","RMB","USD"];
+const validAmount=x=>typeof x==="number"&&Number.isFinite(x)&&Math.abs(x)<=1e15;
+export const validActual=x=>validAmount(x)||!!(x&&typeof x==="object"&&!Array.isArray(x)&&Object.keys(x).length===2&&Object.hasOwn(x,"amount")&&Object.hasOwn(x,"currency")&&validAmount(x.amount)&&currencies.includes(x.currency));
+export const validActuals=x=>!!(x&&typeof x==="object"&&!Array.isArray(x)&&Object.entries(x).every(([year,amount])=>/^\d{4}$/.test(year)&&+year>=2000&&+year<=2300&&validActual(amount)));
+// Numeric v1 values are always NZD, irrespective of current base currency.
+export const actualRecord=value=>validAmount(value)?{amount:value,currency:"NZD"}:validActual(value)?{...value}:null;
+export function roadmapFx(p,currency){
+ const rate={NZD:1,AUD:1/p?.fx,RMB:p?.rmbfx,USD:p?.usdfx}[currency];
+ return Number.isFinite(rate)&&rate>0?rate:null;
+}
+export function actualInNzd(value,p){
+ const record=actualRecord(value),factor=record&&roadmapFx(p,record.currency);
+ const converted=factor?record.amount/factor:null;
+ return Number.isFinite(converted)?converted:null;
+}
+
 const normalized=x=>serializeSettings(importSettings(x,loadSettings()));
 
 // The controlled PWA uses a worker message rather than a page fetch. Mobile
@@ -160,8 +175,8 @@ export function connectPlan({onChange=()=>{},status=()=>{},hadLocal=false}={}){
    if(!validActuals(values))throw Error("Invalid roadmap backup");
    actuals={...values};pending=true;remember();onChange();notify("等待同步…","pending");schedule();
   },
-  record(year,amount){
-   const next={...actuals,[String(year)]:amount};
+  record(year,amount,currency){
+   const next={...actuals,[String(year)]:{amount,currency}};
    if(!validActuals(next))throw Error("Invalid year or amount");
    actuals=next;pending=true;remember();onChange();notify("等待同步…","pending");schedule();
   }};
@@ -169,10 +184,19 @@ export function connectPlan({onChange=()=>{},status=()=>{},hadLocal=false}={}){
 
 // The roadmap compares nominal values on the same calendar-year basis, even
 // when other charts are switched to real purchasing power.
-export function roadmapPoints(route,start,actuals={}){
+export function roadmapPoints(route,start,actuals={},p){
  return (route?.annual??[]).map(row=>{
-  const year=start+row.year,actual=Object.hasOwn(actuals,year)?actuals[year]:null;
+  const year=start+row.year,record=actualRecord(actuals[year]),actual=actualInNzd(actuals[year],p);
   const target=row.total,difference=actual===null?null:actual-target;
-  return {year,target,actual,difference,status:actual===null?"unrecorded":difference>=0?"reached":"behind"};
+  return {year,target,actual,record,difference,status:!record?"unrecorded":actual===null?"rate-unavailable":difference>=0?"reached":"behind"};
  });
+}
+
+// No model projection or previous year's target can masquerade as actual net assets.
+export function currentRoadmapSummary(points,actuals,p,year=new Date().getFullYear()){
+ const target=points.find(point=>point.year===year)?.target??null;
+ const latest=Object.keys(actuals).map(Number).filter(y=>y<=year).sort((a,b)=>b-a)[0]??null;
+ const record=latest===null?null:actualRecord(actuals[latest]);
+ const actual=record?actualInNzd(record,p):null;
+ return {year,target,latest,record,actual,difference:actual===null||target===null?null:actual-target};
 }

@@ -229,7 +229,7 @@
         </p>
         <h1>澳新复利计算器</h1>
         <p>以起始年底为基准，比较四条财务自由路线，记录逐年实际净资产。</p>
-        <nav class="page-tabs" aria-label="页面导航"><a class="button secondary" href="#fi" data-view="annual" aria-current="page">财务自由</a><a class="button secondary" href="#compare" data-view="compare">参数调整</a><a class="button secondary" href="#cash" data-view="actual">现金流</a></nav>
+        <nav class="page-tabs" aria-label="页面导航"><a class="button secondary" href="#goal" data-view="goal" aria-current="page">目标</a><a class="button secondary" href="#fi" data-view="annual">财务自由</a><a class="button secondary" href="#cash" data-view="actual">现金流</a><a class="button secondary" href="#compare" data-view="compare">参数修改</a></nav>
         <p class="release"><span id="offlineStatus" role="status">正在检查离线缓存…</span> <span id="planSyncStatus" role="status">正在连接数据库…</span></p>
       </div>
     </header>
@@ -252,13 +252,19 @@
             <label class="toggle" data-sim-only><input type="checkbox" id="real" /><span id="inflationLabel">以起始年底购买力显示（2% 通胀）</span></label></div>
 </section>
       <section class="panel roadmap-panel" id="roadmap" aria-labelledby="roadmapHeading">
-        <div class="section-heading"><div><p class="eyebrow">山河长卷 · 年度行迹</p><h2 id="roadmapHeading">财务自由 Roadmap</h2></div><label class="control roadmap-route" for="detailRoute">目标路线<select id="detailRoute"></select></label></div>
+        <div class="section-heading"><div><p class="eyebrow">山河长卷 · 年度行迹</p><h2 id="roadmapHeading">目标 · 年度净资产</h2></div><label class="control roadmap-route" for="goalRoute">目标路线<select id="goalRoute"></select></label></div>
         <p class="muted" id="roadmapExplain">按所选路线比较每年年底目标与实际净资产。金额为名义金额，不作通胀折现。</p>
+        <div class="roadmap-current" aria-labelledby="roadmapCurrentYear">
+          <div class="roadmap-current-metric"><span id="roadmapCurrentYear">今年目标</span><strong id="roadmapCurrentTarget">—</strong></div>
+          <div class="roadmap-current-metric"><span>最近实际净资产</span><strong id="roadmapCurrentActual">尚未记录</strong><small id="roadmapCurrentSource"></small></div>
+          <div class="roadmap-current-metric"><span>距今年目标</span><strong id="roadmapCurrentGap" data-status="unrecorded">—</strong></div>
+          <button type="button" id="roadmapCurrentEdit" class="secondary" disabled>记录 / 更新今年资产</button>
+        </div>
         <div id="roadmapList" class="roadmap-list" role="region" aria-label="年度净资产里程碑，向下滚动查看各年" tabindex="0"></div>
         <dialog id="roadmapEditor" aria-labelledby="roadmapEditTitle" class="roadmap-editor">
           <form id="roadmapForm"><h3 id="roadmapEditTitle"></h3><p id="roadmapEditTarget" class="muted"></p>
           <label class="field"><span id="roadmapAmountLabel">实际净资产</span><input id="roadmapAmount" type="number" inputmode="decimal" step="0.01" required></label>
-          <p class="muted">年底净资产（资产减负债），名义金额。以当前参考汇率一次性换算为 NZD 保存，不折现、不改变模拟参数。</p><p id="roadmapEditError" role="status" class="notice" hidden></p>
+          <p class="muted">净资产（资产减负债），不作通胀折现。新记录按设置的本币保存，旧记录保留原币；比较时按当前参考汇率换算。</p><p id="roadmapEditError" role="status" class="notice" hidden></p>
           <div class="actions"><button type="submit" id="roadmapSave" class="primary">保存记录</button><button type="button" id="roadmapCancel">取消</button></div></form>
         </dialog>
       </section>
@@ -270,13 +276,14 @@
         ><p class="notice">请启用 JavaScript 以运行计算器。</p></noscript
       >
 
-      <section class="panel" id="annual" aria-labelledby="details-heading">
+      <section class="panel" id="annual" aria-labelledby="details-heading" hidden>
         <div class="section-heading">
           <div>
             <p class="eyebrow">财务自由 · 逐年资产</p>
             <h2 id="details-heading">财务自由资产构成</h2>
             <p class="muted" id="fiPeriod"></p>
           </div>
+          <label class="control roadmap-route" for="detailRoute">模拟路线<select id="detailRoute"></select></label>
 
         </div>
         <div id="snapshotYearSlot">
@@ -331,7 +338,7 @@
         </details>
         <div class="base-currency-setting">
           <label class="control" for="baseCurrency">本币 · 锁定输入<select id="baseCurrency" aria-describedby="baseCurrencyHelp"><option>NZD</option><option>AUD</option><option>RMB</option><option>USD</option></select></label>
-          <p id="baseCurrencyHelp" class="muted">切换本币保留输入数值及精度，按新币种重算（100000 NZD → 100000 AUD）。财务自由支出同步，百分比和年份不变；显示币种仅换算结果。</p>
+          <p id="baseCurrencyHelp" class="muted">切换本币保留输入数值及精度，按新币种重算（100000 NZD → 100000 AUD）。财务自由支出同步，百分比和年份不变；已有实际净资产记录保留其原币金额；显示币种仅换算结果。</p>
         </div>
         <div id="fields" class="parameter-groups"></div>
         <details class="property-note" id="apartmentNote" aria-label="墨尔本公寓自动假设">

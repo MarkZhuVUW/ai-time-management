@@ -66,7 +66,7 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
   await p.locator("#startup").waitFor({state:"hidden"});
   const animation=p.locator(".pip-startup .pip-skip");
   if(await animation.isVisible())await animation.click();
-  assert.deepEqual(await p.locator("nav.page-tabs a").allTextContents(),["财务自由","参数调整","现金流"]);
+  assert.deepEqual(await p.locator("nav.page-tabs a").allTextContents(),["目标","财务自由","现金流","参数修改"]);
   // Simulation fixture intentionally starts with USD and real purchasing-power display.
   assert.equal(await p.locator("#real").isChecked(),true);
   assert.equal(await p.locator("#currency").inputValue(),"USD");

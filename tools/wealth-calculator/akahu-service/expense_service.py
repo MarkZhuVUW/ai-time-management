@@ -1211,9 +1211,13 @@ def validate_plan_document(settings, actuals):
         validate_plan_parameters(settings["baseline"])
     if settings["baselineViews"] is not None:
         validate_plan_views(settings["baselineViews"])
-    # Actuals are year-end nominal NZD, signed, not inflation-adjusted.
+    # Legacy numeric records are nominal NZD; new entries retain their denomination.
+    def valid_actual(value):
+        return finite_amount(value) or (isinstance(value, dict) and set(value) == {"amount", "currency"}
+                and finite_amount(value["amount"]) and isinstance(value["currency"], str)
+                and value["currency"] in PLAN_CURRENCIES)
     if (not isinstance(actuals, dict) or len(actuals) > 301
-            or any(not re.fullmatch(r"\d{4}", y) or not 2000 <= int(y) <= 2300 or not finite_amount(v)
+            or any(not re.fullmatch(r"\d{4}", y) or not 2000 <= int(y) <= 2300 or not valid_actual(v)
                    for y, v in actuals.items())):
         raise ValueError("Invalid roadmap")
     return json.dumps({"settings": settings, "actuals": actuals}, ensure_ascii=False, allow_nan=False,

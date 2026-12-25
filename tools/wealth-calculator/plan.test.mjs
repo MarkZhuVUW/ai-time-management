@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {roadmapPoints,validActuals} from "./site/plan.mjs";
+import {roadmapPoints,validActuals,actualRecord,currentRoadmapSummary,actualInNzd} from "./site/plan.mjs";
 import {simulateRetirement} from "./site/model.mjs";
 import {calculationReadiness} from "./site/parameters.mjs";
 import {simple} from "./financial.mock.mjs";
@@ -18,4 +18,31 @@ test("roadmap calendar years use nominal net assets, including exact zero and ne
 test("roadmap backup accepts signed finite nominal values only, without prototype or arbitrary keys",()=>{
  for(const x of [{2025:0,2026:-1,2300:1e15},{}])assert.equal(validActuals(x),true);
  for(const x of [[],{2025:"100"},{2025:Infinity},{2025:NaN},{2025:true},{1999:1},{2301:1},{x:0},JSON.parse('{"__proto__":100}')])assert.equal(validActuals(x),false);
+});
+
+test("mixed legacy and native-currency actuals retain denominations and compare using verified reference FX",()=>{
+ const p={fx:1.2,rmbfx:4.5,usdfx:.6};
+ const actuals={2025:12000,2026:{amount:10000,currency:"AUD"},2027:{amount:-4500,currency:"RMB"},2028:{amount:0,currency:"USD"}};
+ assert.deepEqual(actualRecord(actuals[2025]),{amount:12000,currency:"NZD"});
+ assert.equal(validActuals(actuals),true);
+ const route={annual:[0,1,2,3].map(year=>({year,total:10000}))};
+ const points=roadmapPoints(route,2025,actuals,p);
+ assert.deepEqual(points.map(x=>x.actual),[12000,12000,-1000,0]);
+ assert.deepEqual(points.map(x=>x.difference),[2000,2000,-11000,-10000]);
+ assert.equal(roadmapPoints(route,2025,actuals,{fx:1.2})[2].status,"rate-unavailable");
+ assert.equal(actualInNzd({amount:600,currency:"USD"},{}),null);
+ assert.equal(actuals[2026].currency,"AUD");assert.equal(actuals[2026].amount,10000);
+ for(const record of [{amount:1,currency:"JPY"},{amount:1,currency:[]},{amount:NaN,currency:"NZD"},{amount:true,currency:"AUD"},{amount:1,currency:"RMB",extra:1}])
+  assert.equal(validActuals({2025:record}),false);
+});
+test("current-year goal uses actual or explicitly dated last record, never a projection or future entry",()=>{
+ const p={fx:1.2,rmbfx:4.5,usdfx:.6},route={annual:[0,1,2].map(year=>({year,total:10000+year*5000}))};
+ const actuals={2025:12000,2027:{amount:20000,currency:"AUD"}};
+ const points=roadmapPoints(route,2025,actuals,p);
+ assert.deepEqual(currentRoadmapSummary(points,actuals,p,2026),{year:2026,target:15000,latest:2025,record:{amount:12000,currency:"NZD"},actual:12000,difference:-3000});
+ const current={...actuals,2026:{amount:0,currency:"AUD"}};
+ assert.equal(currentRoadmapSummary(points,current,p,2026).difference,-15000);
+ assert.equal(currentRoadmapSummary(points,actuals,p,2028).target,null);
+ const absent=currentRoadmapSummary(points,{},p,2026);
+ assert.equal(absent.actual,null);assert.equal(absent.difference,null);
 });

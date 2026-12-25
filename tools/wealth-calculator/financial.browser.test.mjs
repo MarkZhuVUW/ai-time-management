@@ -142,7 +142,7 @@ test("each independent mock profile through unified FI UI: route cards, asset/ta
     if(Object.keys(positive).length){assert.deepEqual(ring.points.map(x=>x[1]).sort(),Object.keys(positive).sort());for(const x of ring.points)close(Object.fromEntries(x[2])["金额"],positive[x[1]],name+" ring allocation");}
    }
    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),"responsive without horizontal overflow");
-   assert.deepEqual(await page.locator("nav.page-tabs a").allTextContents(),["财务自由","参数调整","现金流"]);
+   assert.deepEqual(await page.locator("nav.page-tabs a").allTextContents(),["目标","财务自由","现金流","参数修改"]);
    assert.equal(await page.locator("#fiStatus").isVisible(),true);
    assert.deepEqual(errors,[]);
    if(capture)await page.locator("#assetVisuals").screenshot({path:resolve(capture,String(index).padStart(2,"0")+"-assets.png"),animations:"disabled"});
