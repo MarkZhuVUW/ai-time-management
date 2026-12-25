@@ -1,14 +1,16 @@
+import {diagnostics} from './diagnostics.mjs';
 import {localParts,addDate,byDay,routes} from './model.mjs';
 import {tripStatus,liveUpcoming,alertsFor,displayTime,fresh} from './realtime.mjs';
 import {endpoint} from './realtime-config.mjs';
 import {holiday,holidayCoverage,monthCells,shiftMonth,emptyFerrySchedule} from './holidays.mjs';
+const log=code=>diagnostics.record(code);
 let rt=null,rtAlerts=null,rtBusy=false,rtMessage=endpoint?'Checking live status…':'Live API not configured';
 const $=id=>document.getElementById(id);
 let data=null,direction='city',selectedDate=localParts().date,refreshState='Checking AT…',inflight=null;
 const SCHEDULE_STORAGE_NAME='ferry-schedule-v3';
-try{data=JSON.parse(localStorage.getItem(SCHEDULE_STORAGE_NAME)||'null')}catch{}
-function persist(){try{if(data)localStorage.setItem(SCHEDULE_STORAGE_NAME,JSON.stringify(data))}catch{}}
-try{direction=localStorage.getItem('ferry-direction')==='home'?'home':'city'}catch{}
+try{data=JSON.parse(localStorage.getItem(SCHEDULE_STORAGE_NAME)||'null')}catch{log('storage-read')}
+function persist(){try{if(data)localStorage.setItem(SCHEDULE_STORAGE_NAME,JSON.stringify(data))}catch{log('storage-write')}}
+try{direction=localStorage.getItem('ferry-direction')==='home'?'home':'city'}catch{log('storage-read')}
 let minDate=localParts().date,maxDate=addDate(minDate,35);
 function el(tag,cls,text){const x=document.createElement(tag);if(cls)x.className=cls;if(text!==undefined)x.textContent=text;return x}
 let calendarMonth=selectedDate.slice(0,7), calendarKey='';
@@ -30,7 +32,7 @@ function renderCalendar(){
  const name=holiday(selectedDate),notice=$('selectedHoliday');notice.hidden=!name;notice.textContent=name?name+' · Check holiday ferry timetable.':'';
 }
 $('prevMonth').onclick=()=>{calendarMonth=shiftMonth(calendarMonth,-1);renderCalendar()};$('nextMonth').onclick=()=>{calendarMonth=shiftMonth(calendarMonth,1);renderCalendar()};
-function choose(d){direction=d;try{localStorage.setItem('ferry-direction',d)}catch{}render()}
+function choose(d){direction=d;try{localStorage.setItem('ferry-direction',d)}catch{log('storage-write')}render()}
 function trip(r,next=false){
  const status=r.rt??tripStatus(r,r.date??selectedDate,rt),card=el('article','trip '+r.direction+' '+status.status);
  const left=el('div'),dep=displayTime(status.depMinute,r.departure),arr=displayTime(status.arrMinute,r.arrival);
@@ -65,7 +67,7 @@ function render(){
 $('city').onclick=()=>choose('city');$('home').onclick=()=>choose('home');
 async function snapshot(){
  const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),5000);
- try{const r=await fetch('./schedule.json',{cache:'no-cache',signal:controller.signal});if(!r.ok)return;const j=await r.json();if(j.days&&typeof j.generated==='string'&&(!data||Date.parse(j.generated)>Date.parse(data.generated))){data=j;persist();render()}}catch{}finally{clearTimeout(timeout)}
+ try{const r=await fetch('./schedule.json',{cache:'no-cache',signal:controller.signal});if(!r.ok){if(r.status!==404&&navigator.onLine)log('snapshot-http');return}const j=await r.json();if(!j?.days||typeof j.generated!=='string'){log('snapshot-invalid');return}if((!data||Date.parse(j.generated)>Date.parse(data.generated))){data=j;persist();render()}}catch(error){if(navigator.onLine)log(error?.name==='AbortError'?'snapshot-timeout':error?.name==='SyntaxError'?'snapshot-invalid':'snapshot-network')}finally{clearTimeout(timeout)}
 }
 async function load(force=false){
  if(inflight)return inflight;
@@ -82,22 +84,22 @@ async function load(force=false){
      if(m.kind==='fresh'){data=m.schedule;persist();refreshState=m.label==='AT mirror'?'AT mirror downloaded · daily mirror, not live':'Downloaded from AT just now'}
      else if(m.kind==='unchanged'){data={...data,checkedAt:m.checked};persist();refreshState=m.label+' version checked · unchanged'}
      else if(m.kind==='throttled'){refreshState='Recently downloaded · next full check within 1 hour'}
-     else {refreshState='AT and mirror refresh unavailable · cached/snapshot data';console.warn('Ferry refresh:',m.message)}
+     else {refreshState='AT and mirror refresh unavailable · cached/snapshot data';log('gtfs-unavailable')}
      finish();
     };
-    worker.onerror=()=>{refreshState='AT refresh unavailable · cached/snapshot data';finish()};
-    timeout=setTimeout(()=>{refreshState='AT refresh timed out · cached/snapshot data';finish()},150000);
+    worker.onerror=()=>{log('gtfs-worker');refreshState='AT refresh unavailable · cached/snapshot data';finish()};
+    timeout=setTimeout(()=>{log('gtfs-timeout');refreshState='AT refresh timed out · cached/snapshot data';finish()},150000);
     worker.postMessage({cached:data,today:localParts().date,force});
-   }catch{refreshState='AT refresh unavailable · cached/snapshot data';finish()}
+   }catch{log('gtfs-worker');refreshState='AT refresh unavailable · cached/snapshot data';finish()}
   });
  })().finally(()=>{inflight=null;$('refresh').disabled=false;render()});return inflight;
 }
 async function loadRealtime(){
  if(!endpoint||rtBusy||document.hidden||!navigator.onLine)return;
  rtBusy=true;const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),25000);
- try{const response=await fetch(endpoint,{cache:'no-store',signal:controller.signal});if(!response.ok)throw Error('HTTP '+response.status);const payload=await response.json();if(!navigator.onLine)return;rt=payload.trips;rtAlerts=payload.alerts;rtMessage=fresh(rt)?'Live feed received':'Live feed stale or unavailable';}catch{rt=null;rtAlerts=null;rtMessage='Live status unavailable · check AT';}finally{clearTimeout(timer);rtBusy=false;render()}
+ try{const response=await fetch(endpoint,{cache:'no-store',signal:controller.signal});if(!response.ok){log('realtime-http');rt=null;rtAlerts=null;rtMessage='Live status unavailable · check AT';return}const payload=await response.json();if(!payload||typeof payload!=='object'||!Object.hasOwn(payload,'trips')){log('realtime-invalid');rt=null;rtAlerts=null;rtMessage='Live status unavailable · check AT';return}if(!navigator.onLine)return;rt=payload.trips;rtAlerts=payload.alerts;rtMessage=fresh(rt)?'Live feed received':'Live feed stale or unavailable';}catch(error){if(navigator.onLine)log(error?.name==='AbortError'?'realtime-timeout':error?.name==='SyntaxError'?'realtime-invalid':'realtime-network');rt=null;rtAlerts=null;rtMessage='Live status unavailable · check AT';}finally{clearTimeout(timer);rtBusy=false;render()}
 }
 $('refresh').onclick=()=>{load(true);loadRealtime()};
 loadRealtime();setInterval(loadRealtime,30000);window.addEventListener('online',loadRealtime);document.addEventListener('visibilitychange',()=>{if(!document.hidden)loadRealtime()});
 render();load();setInterval(()=>{const today=localParts().date;if(minDate!==today){if(selectedDate<=minDate||selectedDate<today){selectedDate=today;calendarMonth=today.slice(0,7)}minDate=today;maxDate=addDate(today,35)}render()},15000);window.addEventListener('online',()=>load());document.addEventListener('visibilitychange',()=>{if(!document.hidden){load();render()}});window.addEventListener('offline',()=>{rt=null;rtAlerts=null;rtMessage='Live status unavailable offline';refreshState='Offline · cached data';render()});
-import('./pwa.mjs').then(({setupPwa})=>setupPwa()).catch(console.warn);
+import('./pwa.mjs').then(({setupPwa})=>setupPwa()).catch(()=>log('pwa'));

@@ -1,6 +1,6 @@
 const PREFIX='ferry-express:'+self.registration.scope+':';
 const CACHE=PREFIX+'ferry-dev-v11';
-const FILES=['./','./index.html','./style.css','./model.mjs','./holidays.mjs','./app.mjs','./pwa.mjs','./gtfs.mjs','./gtfs-worker.mjs','./realtime.mjs','./realtime-config.mjs','./manifest.webmanifest','./icon.svg'];
+const FILES=['./','./index.html','./style.css','./model.mjs','./holidays.mjs','./app.mjs','./diagnostics.mjs','./pwa.mjs','./gtfs.mjs','./gtfs-worker.mjs','./realtime.mjs','./realtime-config.mjs','./manifest.webmanifest','./icon.svg'];
 const scoped=name=>new URL(name,self.registration.scope).href;
 const bridge=scoped('.ferry-upgrade-bridge');
 const urls=new Set(FILES.map(scoped));

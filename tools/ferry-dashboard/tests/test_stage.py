@@ -28,7 +28,7 @@ class StageTests(unittest.TestCase):
             names = {item.name for item in a.iterdir()}
             install.verify_site_assets(names)
             install.verify_site_assets(names | {"schedule.json"})
-            for broken in [names - {"pwa.mjs"}, names | {"private.env"}]:
+            for broken in [names - {"pwa.mjs"}, names - {"diagnostics.mjs"}, names | {"private.env"}]:
                 with self.assertRaisesRegex(ValueError, "Unexpected Ferry staged assets"):
                     install.verify_site_assets(broken)
             worker=(a/"sw.js").read_text()
@@ -83,7 +83,7 @@ class StageTests(unittest.TestCase):
                 self.assertEqual(done.exception.code,0)
                 run.assert_not_called()
                 self.assertTrue(all(call.args[0] == ("127.0.0.1",443) for call in connect.call_args_list))
-                self.assertEqual(connect.call_count,5)
+                self.assertEqual(connect.call_count,6)
                 self.assertEqual(tls_factory.return_value.wrap_socket.call_args.kwargs["server_hostname"],
                                  "ferry-192-0-2-1.sslip.io")
             for p,data in runtime.items():

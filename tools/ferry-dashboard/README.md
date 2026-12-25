@@ -13,3 +13,5 @@ Mobile-first PWA for West Harbour (WSTH) and Hobsonville Point (HOBS) ↔ Downto
 - This app does not access Outlook calendar. No user location or personal calendar data is published.
 
 - Auckland calendar: Monday-first date grid, red actual/observed public holidays, names and selected-day notice, with verified Employment NZ 2026–2027 dates. Later years explicitly unverified until updated. Holidays do not override official GTFS. Unverified holiday PDF fallback does not invent sailings.
+
+- Device-local diagnostics: fixed error codes and bounded per-day counts with last UTC timestamp, retained for the latest 15 UTC days on startup/foreground. Storage is limited to this browser; do not upload it or log URLs, raw exception messages, or API contents. The existing cached timetable and live-status fallback remain independent.

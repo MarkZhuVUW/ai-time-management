@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 
 URL = "https://gtfs.at.govt.nz/gtfs.zip"
 ROUTES = {"HOBS", "WSTH"}
-FILES = ("index.html", "style.css", "model.mjs", "holidays.mjs", "app.mjs", "pwa.mjs", "gtfs.mjs", "gtfs-worker.mjs", "realtime.mjs", "realtime-config.mjs", "manifest.webmanifest", "icon.svg", "sw.js")
+FILES = ("index.html", "style.css", "model.mjs", "holidays.mjs", "app.mjs", "diagnostics.mjs", "pwa.mjs", "gtfs.mjs", "gtfs-worker.mjs", "realtime.mjs", "realtime-config.mjs", "manifest.webmanifest", "icon.svg", "sw.js")
 
 def read(z, name):
     if name not in z.namelist():

@@ -7,7 +7,7 @@ from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 
 REQUIRED_SITE_FILES = frozenset({
-    "index.html", "style.css", "model.mjs", "holidays.mjs", "app.mjs", "pwa.mjs",
+    "index.html", "style.css", "model.mjs", "holidays.mjs", "app.mjs", "diagnostics.mjs", "pwa.mjs",
     "gtfs.mjs", "gtfs-worker.mjs", "realtime.mjs", "realtime-config.mjs",
     "manifest.webmanifest", "icon.svg", "sw.js",
 })
@@ -41,7 +41,7 @@ def write(path,raw,mode):
 def verify_frontend(host,assets):
     # Read through the actual HTTPS virtual host using its original certificate
     # and Host header, without ever needing a public inbound connection.
-    for name in ("index.html","app.mjs","model.mjs","pwa.mjs","sw.js"):
+    for name in ("index.html","app.mjs","model.mjs","diagnostics.mjs","pwa.mjs","sw.js"):
         path="/" if name=="index.html" else "/"+name
         expected=assets[name]
         with socket.create_connection(("127.0.0.1",443),timeout=8) as origin:
@@ -195,7 +195,7 @@ def main():
         return
     for _ in range(18):
         try:
-            for name in ("index.html","app.mjs","model.mjs","pwa.mjs","sw.js"):
+            for name in ("index.html","app.mjs","model.mjs","diagnostics.mjs","pwa.mjs","sw.js"):
                 route="" if name=="index.html" else name
                 with urlopen("https://"+host+"/"+route,timeout=10) as r:
                     expected=(stage/name).read_bytes()

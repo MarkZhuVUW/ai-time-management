@@ -170,6 +170,12 @@ def run(engine, live=False):
                     expect(status).to_contain_text("AT and mirror refresh unavailable", timeout=165000)
                     expect(page.locator("#table")).to_contain_text("08:15")
                     expect(button).to_be_enabled()
+                    # A real double feed failure records only a bounded fixed code, never URLs.
+                    diagnostic = page.evaluate("JSON.parse(localStorage.getItem('ferry-diagnostics-v1'))")
+                    day = FIXTURE_NOW.astimezone(dt.timezone.utc).date().isoformat()
+                    assert diagnostic[day]["gtfs-unavailable"]["count"] >= 1
+                    assert "fixture-realtime" not in json.dumps(diagnostic)
+                    assert "http://" not in json.dumps(diagnostic)
                     context.set_offline(True)
                     expect(status).to_contain_text("Live status unavailable offline")
                     button.click()
