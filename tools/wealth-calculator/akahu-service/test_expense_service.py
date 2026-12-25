@@ -630,6 +630,25 @@ class Tests(unittest.TestCase):
         self.assertEqual({r["merchant"] for r in transfers},{"WBC BILL PAYMENT","Example payee WBC INTERNET BILL PAYMENT"})
         self.assertEqual(sum(r["amount"] for r in transfers),170)
 
+    def test_auckland_council_rate_is_spending_even_with_generic_bank_label(self):
+        aa=[account("wbc",connection={"name":"Westpac"}),
+            account("own",formatted_account="12-4567-1234567-00")]
+        data=[
+            txn("single","wbc",-70,"Tax",description="AUCKLAND COUNCIL RATE",type="TAX"),
+            txn("bill","wbc",-80,"Internet",description="AUCKLAND COUNCIL RATE WBC INTERNET BILL PAYMENT",type="PAYMENT"),
+            txn("merchant","wbc",-90,None,description="WBC BILL PAYMENT",merchant={"name":"Auckland Council Rate"},type="PAYMENT"),
+            txn("tax","wbc",-25,"Tax",description="Mock IRD income tax",type="TAX"),
+            txn("parking","wbc",-15,"Transport",description="Auckland Council Parking",type="EFTPOS"),
+            txn("own","wbc",-60,"Transfers",description="Auckland Council Rate budget",meta={"other_account":"12-4567-1234567-00"},type="TRANSFER"),
+            txn("mirror","own",60,"Transfers",description="Own account transfer",type="TRANSFER"),
+        ]
+        result=normalized_expenses(aa,data,YEAR)
+        rates=[(r["merchant"],r["amount"]) for r in result["items"] if r["category"]=="Rates"]
+        self.assertCountEqual(rates,[("AUCKLAND COUNCIL RATE",70),("AUCKLAND COUNCIL RATE WBC INTERNET BILL PAYMENT",80),("WBC BILL PAYMENT",90)])
+        self.assertEqual({r["category"]:r["amount"] for r in result["cashFlows"]},{"spend":-255,"tax":-25})
+        self.assertEqual(next(r["category"] for r in result["items"] if r["merchant"]=="Auckland Council Parking"),"Transport")
+        self.assertTrue(any(r["category"]=="内部转账（已剔除）" and r["amount"]==60 for r in result["items"]))
+
     def test_explicit_dining_merchants_fix_unclassified_but_keep_other_transactions(self):
         aa=[account("wbc",connection={"name":"Westpac"})]
         data=[

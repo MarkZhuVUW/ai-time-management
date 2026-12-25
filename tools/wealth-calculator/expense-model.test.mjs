@@ -212,6 +212,23 @@ test("household rates and insurance join consumption without changing loan, tax 
  assert.deepEqual(rows,before);
 });
 
+test("Auckland Council Rate is property rates without misclassifying parking, IRD or transfers",async()=>{
+ const {filterExpenseDetails}=await import("./site/expense-model.mjs");
+ const rows=[
+  ["未分类","AUCKLAND COUNCIL RATE",70],
+  ["税费","Auckland Council Rate WBC INTERNET BILL PAYMENT",80],
+  ["Rates","WBC BILL PAYMENT",90],
+  ["税费","IRD tax",25],
+  ["Transport","Auckland Council Parking",15],
+  ["银行转账（已剔除）","Auckland Council Rate budget",60]
+ ].map(([category,merchant,displayAmount])=>({category,merchant,displayAmount,date:"2025-03-01"}));
+ const {groups}=filterExpenseDetails(rows,{groupConsumption:true});
+ assert.deepEqual(groups.find(g=>g.name==="住房固定开支").children.map(g=>[g.name,g.total]),[["地税",240]]);
+ assert.equal(groups.find(g=>g.name==="税费").total,25);
+ assert.equal(groups.find(g=>g.name==="Transport").total,15);
+ assert.equal(groups.reduce((sum,g)=>sum+g.total,0),280);
+});
+
 test("Westpac internet bill payment channel is not broadband merchant evidence",async()=>{
  const {filterExpenseDetails,summarizeExpenses,summarizeCashFlows}=await import("./site/expense-model.mjs");
  const report={year:2025,items:[

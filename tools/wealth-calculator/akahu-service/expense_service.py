@@ -47,8 +47,8 @@ RENT_BOND = re.compile(r"\b(?:room|flat|rental|tenancy|housing|property)\s+bond\
 LOAN = re.compile(r"\b(?:mortgage|home loan|loan repayments?)\b", re.I)
 FINANCING = re.compile(r"\b(?:loan\s+(?:drawdowns?|draw[ -]downs?|advances?|disbursements?|settlements?|discharge|payout)|mortgage\s+(?:drawdowns?|advances?|settlements?|discharge|payout)|home\s+loan\s+(?:drawdowns?|advances?|settlements?)|refinanc(?:e|ed|ing)|loan\s+settlement|settlement\s+of\s+(?:loan|mortgage))\b|再融资|转贷|房贷放款", re.I)
 TAX = re.compile(r"\b(?:tax(?:es)?|rates|ird)\b", re.I)
-PROPERTY_RATES_CATEGORY = re.compile(r"^(?:rates|property rates|council rates|local authority rates|municipal rates)$", re.I)
-PROPERTY_RATES_LABEL = re.compile(r"\b(?:property rates|council rates|local authority rates|municipal rates)\b|地税|市政费", re.I)
+PROPERTY_RATES_CATEGORY = re.compile(r"^(?:rates|property rates?|(?:auckland\s+)?council rates?|local authority rates?|municipal rates?)$", re.I)
+PROPERTY_RATES_LABEL = re.compile(r"\b(?:property rates?|council rates?|local authority rates?|municipal rates?)\b|地税|市政费", re.I)
 CARD_CREDIT = re.compile(r"\b(?:cashback|statement credit|reward(?:s)? credit|rebate)\b",re.I)
 REFUND = re.compile(r"\b(?:refund(?:ed)?|reversal|returned purchase|chargeback)\b", re.I)
 DRAW_LABEL = re.compile(r"\bloan\s*draw[ -]*dow[ -]*n(?:s)?\b",re.I)
@@ -734,9 +734,12 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=(), rent_rul
         # outgoing payment as an unresolved bank transfer; known broker,
         # mortgage and financing classifications still take precedence.
         # An explicitly identified household bill remains a real expense.
+        property_rate = bool(PROPERTY_RATES_CATEGORY.fullmatch(name.strip()) or
+                             PROPERTY_RATES_LABEL.search(" ".join((description, merchant))))
         wbc_payment = (a < 0 and providers[t["_account"]] == "westpac" and
+                       not property_rate and
                        bool(WBC_BILL_PAYMENT.search(description)) and
-                       not re.search(r"\b(?:skinny|broadband|watercare|powershop|electricity|property rates|council rates|insurance|ird|tax payment)\b",
+                       not re.search(r"\b(?:skinny|broadband|watercare|powershop|electricity|insurance|ird|tax payment)\b",
                                      WBC_BILL_PAYMENT.sub("", description), re.I))
         transfer = (internal or wbc_payment or bool(TRANSFER.fullmatch(name)) or (loan_signal and a < 0) or cash_access or wise_topup) and not mortgage and not broker
         if a<0 and not loan_ledger and name=="未分类" and (kind=="INTEREST" or
@@ -750,6 +753,11 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=(), rent_rul
                               if aid!=t["_account"] and p!=providers[t["_account"]])
         if provider_transfer and not ordinary and not mortgage and not broker and (transferish or kind in {"PAYMENT","DIRECT CREDIT","DIRECT DEBIT","CREDIT","DEBIT","STANDING ORDER"}):
             transfer=True
+        # Explicit property rates may arrive as Tax or as an enriched merchant
+        # with generic bank text; keep the original statement label and only
+        # normalize the report category. Matched/known transfers still win.
+        if a < 0 and property_rate and not (loan_ledger or financing or mortgage or transfer or broker):
+            name = "Rates"
         # Reclassify only a clearly identifiable purchase whose category is
         # missing. Keep existing categories and transfer/loan/refund decisions.
         if (a < 0 and not (loan_ledger or financing or mortgage or transfer or broker or ordinary)

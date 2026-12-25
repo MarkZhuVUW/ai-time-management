@@ -41,11 +41,12 @@ const HOUSEHOLD_GROUP="住房固定开支";
 // records are never reclassified. Explicit provider labels may disambiguate
 // a generic or uncategorised utility transaction.
 export function consumptionSubcategory(row){
- if(isExcluded(row)||["投资","房贷及贷款还款","税费","银行费用及利息"].includes(row.category))return null;
+ if(isExcluded(row)||["投资","房贷及贷款还款","银行费用及利息"].includes(row.category))return null;
  const category=String(row.category??"").trim(),group=String(row.group??"").trim();
  const merchant=String(row.merchant??"");
  const evidence=category+" "+merchant;
- if(/^(?:rates|property rates|council rates|local authority rates|municipal rates)$/i.test(category)||/地税|市政费|\b(?:property rates|council rates|local authority rates|municipal rates)\b/i.test(evidence))return "地税";
+ if(/^(?:rates|property rates?|(?:auckland\s+)?council rates?|local authority rates?|municipal rates?)$/i.test(category)||/地税|市政费|\b(?:property rates?|council rates?|local authority rates?|municipal rates?)\b/i.test(evidence))return "地税";
+ if(category==="税费")return null;
  if(/保险|保费|\b(?:insurance|insurance premiums?)\b/i.test(evidence)||/^southern cro(?:ss)?(?:\s+(?:health society|card number|insurance)|$)/i.test(merchant)||/^tower(?:\s+card number|$)/i.test(merchant))return "保险";
 
  if(/水费|水务|水账单|\b(?:watercare|water bills?|water supply|water sewerage|water utilities|water and wastewater)\b/i.test(evidence)||/^water$/i.test(category))return "水费";
