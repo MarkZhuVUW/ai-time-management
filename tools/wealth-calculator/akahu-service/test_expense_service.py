@@ -649,6 +649,22 @@ class Tests(unittest.TestCase):
         self.assertEqual(next(r["category"] for r in result["items"] if r["merchant"]=="Auckland Council Parking"),"Transport")
         self.assertTrue(any(r["category"]=="内部转账（已剔除）" and r["amount"]==60 for r in result["items"]))
 
+    def test_local_government_category_is_council_rates_without_merchant_keyword(self):
+        aa=[account("wbc",connection={"name":"Westpac"}),
+            account("own",formatted_account="12-4567-1234567-00")]
+        data=[
+            txn("local","wbc",-100,"Local Government",description="AUCKLAND COUNCIL",type="PAYMENT"),
+            txn("bill","wbc",-90,"LOCAL GOVERNMENT",description="WBC BILL PAYMENT",type="PAYMENT"),
+            txn("tax","wbc",-25,"Tax",description="Mock IRD income tax",type="TAX"),
+            txn("own","wbc",-60,"Local Government",description="Own account transfer",meta={"other_account":"12-4567-1234567-00"},type="TRANSFER"),
+            txn("mirror","own",60,"Transfers",description="Own account transfer",type="TRANSFER"),
+        ]
+        result=normalized_expenses(aa,data,YEAR)
+        rates=[(r["merchant"],r["amount"]) for r in result["items"] if r["category"]=="Rates"]
+        self.assertCountEqual(rates,[("AUCKLAND COUNCIL",100),("WBC BILL PAYMENT",90)])
+        self.assertEqual({r["category"]:r["amount"] for r in result["cashFlows"]},{"spend":-190,"tax":-25})
+        self.assertTrue(any(r["category"]=="内部转账（已剔除）" and r["amount"]==60 for r in result["items"]))
+
     def test_explicit_dining_merchants_fix_unclassified_but_keep_other_transactions(self):
         aa=[account("wbc",connection={"name":"Westpac"})]
         data=[

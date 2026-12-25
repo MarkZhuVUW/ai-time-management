@@ -45,7 +45,9 @@ export function consumptionSubcategory(row){
  const category=String(row.category??"").trim(),group=String(row.group??"").trim();
  const merchant=String(row.merchant??"");
  const evidence=category+" "+merchant;
- if(/^(?:rates|property rates?|(?:auckland\s+)?council rates?|local authority rates?|municipal rates?)$/i.test(category)||/地税|市政费|\b(?:property rates?|council rates?|local authority rates?|municipal rates?)\b/i.test(evidence))return "地税";
+ // The owner groups the Local Government category as council rates, even
+ // where the bank description does not contain the word rates.
+ if(/^(?:local\s+government|rates|property rates?|(?:auckland\s+)?council rates?|local authority rates?|municipal rates?)$/i.test(category)||/地税|市政费|\b(?:property rates?|council rates?|local authority rates?|municipal rates?)\b/i.test(evidence))return "地税";
  if(category==="税费")return null;
  if(/保险|保费|\b(?:insurance|insurance premiums?)\b/i.test(evidence)||/^southern cro(?:ss)?(?:\s+(?:health society|card number|insurance)|$)/i.test(merchant)||/^tower(?:\s+card number|$)/i.test(merchant))return "保险";
 

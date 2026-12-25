@@ -28,7 +28,7 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
     {date:year+"-01-03",category:"未分类",merchant:"Powershop synthetic bill",amount:30,currency:"NZD"},
     {date:year+"-01-04",category:"Internet and phone",merchant:"Skinny Broadband synthetic bill",amount:40,currency:"NZD"},
     {date:year+"-01-05",category:"未分类",merchant:"Unknown synthetic bill",amount:10,currency:"NZD"},
-    {date:year+"-01-06",category:"未分类",merchant:"AUCKLAND COUNCIL RATE",amount:50,currency:"NZD"},
+    {date:year+"-01-06",category:"Local Government",merchant:"AUCKLAND COUNCIL",amount:50,currency:"NZD"},
     {date:year+"-01-07",category:"Insurance",merchant:"Mock home insurance",amount:60,currency:"NZD"}]:[];
    if(diningCategorized)extra.push(
     {date:year+"-01-08",category:"Dining",merchant:"DOORDASH mock order",amount:30,currency:"NZD"},
@@ -325,6 +325,7 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
   assert.equal(await consumption.count(),1);
   assert.match(await consumption.locator(":scope > summary").innerText(),/住房固定开支.*200\.00/s);
   assert.equal(await p.locator('#expenseFilter option[value="消费"]').count(),0);
+  assert.equal(await p.locator('#expenseFilter option[value="Local Government"]').count(),0);
   assert.equal(await consumption.locator(".expense-subcategory").count(),0);
   await consumption.locator(":scope > summary").click();
   await consumption.locator(".expense-subcategory").first().waitFor();
@@ -333,7 +334,7 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
   const rates=consumption.locator('.expense-subcategory[data-detail-key="住房固定开支 / 地税"]');
   await rates.locator(":scope > summary").click();
   await rates.locator(".expense-transaction").first().waitFor();
-  assert.match(await rates.locator(".expense-transaction").innerText(),/AUCKLAND COUNCIL RATE.*50\.00/s);
+  assert.match(await rates.locator(".expense-transaction").innerText(),/AUCKLAND COUNCIL.*50\.00/s);
   const unknown=p.locator('.expense-category[data-detail-key="未分类支出"]');
   assert.equal(await unknown.count(),1);
   assert.match(await unknown.locator(":scope > summary").innerText(),/未分类支出.*10\.00/s);

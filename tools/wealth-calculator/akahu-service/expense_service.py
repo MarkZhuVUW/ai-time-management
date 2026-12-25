@@ -47,7 +47,7 @@ RENT_BOND = re.compile(r"\b(?:room|flat|rental|tenancy|housing|property)\s+bond\
 LOAN = re.compile(r"\b(?:mortgage|home loan|loan repayments?)\b", re.I)
 FINANCING = re.compile(r"\b(?:loan\s+(?:drawdowns?|draw[ -]downs?|advances?|disbursements?|settlements?|discharge|payout)|mortgage\s+(?:drawdowns?|advances?|settlements?|discharge|payout)|home\s+loan\s+(?:drawdowns?|advances?|settlements?)|refinanc(?:e|ed|ing)|loan\s+settlement|settlement\s+of\s+(?:loan|mortgage))\b|再融资|转贷|房贷放款", re.I)
 TAX = re.compile(r"\b(?:tax(?:es)?|rates|ird)\b", re.I)
-PROPERTY_RATES_CATEGORY = re.compile(r"^(?:rates|property rates?|(?:auckland\s+)?council rates?|local authority rates?|municipal rates?)$", re.I)
+PROPERTY_RATES_CATEGORY = re.compile(r"^(?:local\s+government|rates|property rates?|(?:auckland\s+)?council rates?|local authority rates?|municipal rates?)$", re.I)
 PROPERTY_RATES_LABEL = re.compile(r"\b(?:property rates?|council rates?|local authority rates?|municipal rates?)\b|地税|市政费", re.I)
 CARD_CREDIT = re.compile(r"\b(?:cashback|statement credit|reward(?:s)? credit|rebate)\b",re.I)
 REFUND = re.compile(r"\b(?:refund(?:ed)?|reversal|returned purchase|chargeback)\b", re.I)
@@ -436,7 +436,8 @@ def cash_category(record, refund=False):
         return "other_in"
     if record["type"] == "LOAN" or LOAN.search(hint):
         return "loan"
-    # Council property rates are a household cost in this report, not the
+    # The owner explicitly groups the entire Local Government bank category
+    # with council rates. Council property rates are a household cost, not the
     # separate tax bucket. Only explicit property-rate evidence qualifies;
     # ordinary IRD/tax transactions, investments and transfers stay distinct.
     if PROPERTY_RATES_CATEGORY.fullmatch(category.strip()) or PROPERTY_RATES_LABEL.search(" ".join((category,record["description"],record["merchant"]))):

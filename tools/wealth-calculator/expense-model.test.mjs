@@ -229,6 +229,22 @@ test("Auckland Council Rate is property rates without misclassifying parking, IR
  assert.equal(groups.reduce((sum,g)=>sum+g.total,0),280);
 });
 
+test("Local Government category rolls up as rates without a rate merchant keyword",async()=>{
+ const {filterExpenseDetails,expenseCategoryNames}=await import("./site/expense-model.mjs");
+ const rows=[
+  ["Local Government","Auckland Council",100],
+  ["LOCAL GOVERNMENT","WBC BILL PAYMENT",90],
+  ["Tax","IRD",25],
+  ["银行转账（已剔除）","Own account transfer",60]
+ ].map(([category,merchant,displayAmount])=>({category,merchant,displayAmount,date:"2025-03-01"}));
+ const groups=filterExpenseDetails(rows,{groupConsumption:true}).groups;
+ assert.deepEqual(groups.find(g=>g.name==="住房固定开支").children.map(g=>[g.name,g.total]),[["地税",190]]);
+ assert.equal(groups.find(g=>g.name==="Tax").total,25);
+ assert.ok(!expenseCategoryNames(rows).includes("Local Government"));
+ assert.equal(filterExpenseDetails(rows,{category:"地税",groupConsumption:true}).count,2);
+ assert.equal(groups.reduce((sum,g)=>sum+g.total,0),215);
+});
+
 test("Westpac internet bill payment channel is not broadband merchant evidence",async()=>{
  const {filterExpenseDetails,summarizeExpenses,summarizeCashFlows}=await import("./site/expense-model.mjs");
  const report={year:2025,items:[
