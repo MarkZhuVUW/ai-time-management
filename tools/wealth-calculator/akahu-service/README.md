@@ -43,8 +43,8 @@ The same existing private 127.0.0.1:8098 Python process exposes `GET /api/plan` 
 The service writes allowlisted structured failure events and an hourly
 heartbeat under its existing private state directory, independent of the
 plan and expense databases. Daily UTC JSONL files are compressed after the
-day ends and removed only after the 90-day retention window. A 128 KiB
-daily ceiling bounds the raw footprint to about 12 MiB; capacity or sink
+day ends and removed only after the 15 UTC calendar-day retention window (including today). A 128 KiB
+daily ceiling bounds the raw footprint to 1.875 MiB; capacity or sink
 failures emit a safe explicit journal warning and overflow counts rather
 than retrying any business request. The existing deployment checks the
 directory/file privacy and disk headroom. Raw requests, responses,

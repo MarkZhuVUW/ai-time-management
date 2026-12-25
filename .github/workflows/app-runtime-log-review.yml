@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       since_epoch:
-        description: Previous successful audit cursor in UTC Unix seconds (blank for 90-day initial review)
+        description: Previous successful audit cursor in UTC Unix seconds (blank for 15-day initial review)
         type: string
         default: ''
       until_epoch:

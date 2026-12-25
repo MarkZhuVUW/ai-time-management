@@ -1,6 +1,6 @@
 import json
 import unittest
-from app_log_review import audit, summarize, journal_category
+from app_log_review import audit, audit_window, summarize, journal_category, LOG_DAYS, UNITS
 from run_app_log_review import validate_unit, validate_wealth
 
 class ReviewTests(unittest.TestCase):
@@ -40,6 +40,21 @@ class ReviewTests(unittest.TestCase):
         self.assertIsNone(validate_wealth(None))
         with self.assertRaises(ValueError):
             validate_wealth({"days":["private"],"groups":[],"invalid":0,"unavailable":0})
+    def test_review_window_is_bounded_to_last_15_days(self):
+        now=1798203448
+        start=now-15*86400
+        self.assertEqual(LOG_DAYS,15)
+        self.assertEqual(audit_window(now),(start,now))
+        self.assertEqual(audit_window(now,until=now-10),(start,now-10))
+        self.assertEqual(audit_window(now,start+1,now-1),(start+1,now-1))
+        self.assertEqual(audit_window(now+5,start,now,skew=60),(start,now))
+        for bounds in ((start-1,now),(now,now),(start,now+1),(False,now),(start,True)):
+            with self.assertRaises(ValueError):
+                audit_window(now,*bounds)
+        self.assertIn("ferry-express.service",UNITS["edge"])
+        with self.assertRaises(ValueError):
+            validate_wealth({"days":["2026-12-01"]*16,"groups":[],"invalid":0,"unavailable":0})
+
     def test_status_only_when_appropriate(self):
         self.assertIsNone(journal_category({"MESSAGE":'RAD_EVENT {"event":"http_response","status":200}'}))
         self.assertIsNone(journal_category({"MESSAGE":"normal forecast","PRIORITY":"6"}))

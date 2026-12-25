@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 UNITS = {
     "arm": ("rad-trader.service", "rad-gateway-app.service", "rad-gateway-desktop.service",
             "rad-gateway-window.service", "rad-tenant-reset.service", "ferry-express.service"),
-    "edge": ("wealth-akahu.service",),
+    "edge": ("wealth-akahu.service", "ferry-express.service"),
 }
 LOG_EVENTS = frozenset({"http_response","http_exception","bridge_error","sdk_error","sdk_timeout",
     "sdk_thread_failed","account_read_failed","account_selection_failed","nav_missing","cash_missing",
@@ -31,6 +31,9 @@ OUTCOMES = frozenset({"pending","unavailable","failed","denied","error","pressur
 BROKER_INFO = frozenset({2104,2106,2158})
 MAX_LINE = 65536
 MAX_ROWS = 150000
+LOG_DAYS = 15
+DAY_SECONDS = 86400
+CLOCK_SKEW_SECONDS = 60
 
 def safe_int(value,lo,hi):
     if type(value) is int and lo<=value<=hi:
@@ -174,14 +177,22 @@ def wealth_file_review():
     except (OSError,ValueError,subprocess.SubprocessError):
         return None
 
+def audit_window(now,since=None,until=None,skew=0):
+    until=now if until is None else until
+    if type(until) is not int:
+        raise ValueError("Invalid read-only audit window")
+    floor=now-LOG_DAYS*DAY_SECONDS
+    since=max(floor,until-LOG_DAYS*DAY_SECONDS) if since is None else since
+    if (type(since) is not int or not floor-skew<=since<until<=now+skew
+            or until-since>LOG_DAYS*DAY_SECONDS):
+        raise ValueError("Invalid read-only audit window")
+    return since,until
+
 def audit(role,since=None,until=None):
     if role not in UNITS:
         raise ValueError("Unknown fixed role")
     now=int(datetime.now(timezone.utc).timestamp())
-    until=now if until is None else until
-    since=until-90*86400 if since is None else since
-    if type(since) is not int or type(until) is not int or not now-91*86400<=since<until<=now+60:
-        raise ValueError("Invalid read-only audit window")
+    since,until=audit_window(now,since,until,skew=CLOCK_SKEW_SECONDS)
     volume=os.statvfs("/")
     return {"role":role,"since":since,"until":until,
             "free_mib":volume.f_bavail*volume.f_frsize//(1024*1024),

@@ -10,7 +10,7 @@ import ssl
 import subprocess
 import tempfile
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.request import build_opener, ProxyHandler, Request
 from zoneinfo import ZoneInfo
@@ -375,7 +375,7 @@ def deploy(data):
             if newer is None:break
             revision=newer
         else:raise ValueError("Private plan revision changed during acceptance")
-        # The private diagnostics cap is ~12 MiB raw over 90 days, plus
+        # The private diagnostics cap is 1.875 MiB raw over 15 days, plus
         # the capped plan database and rollback journal. No paid storage.
         volume=os.statvfs("/var/lib/wealth-akahu")
         if volume.f_bavail*volume.f_frsize < 32*1024*1024:
@@ -391,6 +391,11 @@ def deploy(data):
             raise ValueError("Private diagnostic file missing or unsafe")
         if any(not 0<p.stat().st_size<=128*1024 for p in current):
             raise ValueError("Private diagnostic storage outside daily budget")
+        cutoff=(datetime.now(timezone.utc).date()-timedelta(days=14)).isoformat()
+        for p in logs.iterdir():
+            match=re.fullmatch(r"events-(\d{4}-\d{2}-\d{2})\.jsonl(?:\.gz)?",p.name)
+            if match and (p.is_symlink() or not p.is_file() or match.group(1)<cutoff):
+                raise ValueError("Private diagnostic retention or file safety check failed")
         memory=run("systemctl","show",SERVICE,"--property=MemoryCurrent","--value").strip()
         if not memory.isdigit() or int(memory)>152*1024*1024:
             raise ValueError("Insufficient existing service memory headroom")

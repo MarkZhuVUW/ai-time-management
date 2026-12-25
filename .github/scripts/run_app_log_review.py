@@ -7,7 +7,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from app_log_review import UNITS, LOG_EVENTS, LOG_CODES, OUTCOMES, safe_int
+from app_log_review import UNITS, LOG_EVENTS, LOG_CODES, OUTCOMES, LOG_DAYS, safe_int, audit_window
 
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/"tools/ibkr-trader/deploy"))
@@ -56,7 +56,7 @@ def validate_wealth(value):
     if value is None:
         return None
     days=value["days"]
-    if not isinstance(days,list) or len(days)>90 or any(not isinstance(day,str) or not DAY.fullmatch(day) for day in days):
+    if not isinstance(days,list) or len(days)>LOG_DAYS or any(not isinstance(day,str) or not DAY.fullmatch(day) for day in days):
         raise ValueError()
     groups=[]
     for e in value["groups"]:
@@ -87,10 +87,8 @@ def main():
     now=int(time.time())
     until_raw=os.environ.get("AUDIT_UNTIL","")
     since_raw=os.environ.get("AUDIT_SINCE","")
-    until=int(until_raw) if until_raw else now
-    since=int(since_raw) if since_raw else until-90*86400
-    if not now-91*86400<=since<until<=now+60:
-        raise ValueError()
+    since,until=audit_window(now,int(since_raw) if since_raw else None,
+                             int(until_raw) if until_raw else None)
     target,jump=private_target(os.environ["RAD_DEPLOY_HOST"],os.environ["RAD_DEPLOY_JUMP_HOST"])
     if not jump:
         raise ValueError()

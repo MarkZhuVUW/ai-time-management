@@ -57,7 +57,7 @@ class FeedError(Exception):
 # Diagnostic records are independent of the plan/history databases. Only
 # fixed operation names, exception categories and this module's line numbers
 # are stored, never arguments, URLs, account IDs, financial values or messages.
-LOG_DAYS = 90
+LOG_DAYS = 15
 LOG_DAY_BYTES = 128 * 1024
 _LOG_FILE = re.compile(r"^events-(\d{4}-\d{2}-\d{2})\.jsonl(?:\.gz)?$")
 _LOG_ROUTES = frozenset({"plan", "expenses", "static", "request", "service", "storage"})
@@ -79,9 +79,9 @@ def diagnostic_kind(error):
     return "unexpected"
 
 class Diagnostics:
-    """Private daily JSONL, gzip completed days, retain a rolling 90 days.
+    """Private daily JSONL, gzip completed days, retain a rolling 15 UTC calendar days.
 
-    The fixed daily ceiling bounds 90 raw files to roughly 12 MiB; if
+    The fixed daily ceiling bounds 15 raw files to 1.875 MiB; if
     exhausted, emit a distinct storage warning to the inherited journal.
     Logging failure must never alter a request result or replay a write.
     """

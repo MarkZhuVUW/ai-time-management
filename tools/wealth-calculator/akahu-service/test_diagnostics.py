@@ -16,6 +16,7 @@ from expense_service import Akahu, Diagnostics, FeedError, diagnostic_kind, LOG_
 
 class DiagnosticsTests(unittest.TestCase):
     def test_rotation_expiry_and_private_exception(self):
+        self.assertEqual(LOG_DAYS,15)
         with tempfile.TemporaryDirectory() as folder:
             now=[datetime(2026,12,25,10,tzinfo=timezone.utc)]
             log=Diagnostics(folder,now=lambda:now[0])
@@ -49,6 +50,24 @@ class DiagnosticsTests(unittest.TestCase):
             self.assertTrue(summary["days"])
             self.assertFalse(any(g["kind"]=="upstream_timeout" for g in summary["groups"]))
 
+
+    def test_existing_90_day_archives_pruned_to_15_on_service_start(self):
+        with tempfile.TemporaryDirectory() as folder:
+            today=datetime(2026,12,25,10,tzinfo=timezone.utc)
+            log=Diagnostics(folder,now=lambda:today)
+            log.root.mkdir(mode=0o700)
+            old=log.root/"events-2026-12-10.jsonl.gz"
+            keep=log.root/"events-2026-12-11.jsonl.gz"
+            for path in (old,keep):
+                with gzip.open(path,"wt") as archive:
+                    archive.write('{"level":"WARN","operation":"request","status":400}\n')
+            business=log.root/"plan-v1.sqlite3"
+            business.write_bytes(b"preserved")
+            log.heartbeat()
+            self.assertFalse(old.exists())
+            self.assertTrue(keep.exists())
+            self.assertEqual(business.read_bytes(),b"preserved")
+            self.assertEqual(review_diagnostics(folder,today.date())["days"],["2026-12-11","2026-12-25"])
 
     def test_log_sink_failure_does_not_raise_or_leak(self):
         with tempfile.TemporaryDirectory() as folder, redirect_stderr(io.StringIO()) as err:
