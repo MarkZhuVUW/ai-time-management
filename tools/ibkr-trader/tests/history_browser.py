@@ -393,7 +393,15 @@ def run():
                         requestAnimationFrame(sample);
                     })();""")
                     page.reload(wait_until="domcontentloaded")
-                    page.wait_for_function("window.radColdScrollSamples?.length===8")
+                    # Poll the same predicate by direct evaluation; Playwright's
+                    # wait_for_function internally evaluates a string, which the
+                    # production CSP correctly rejects. Do not relax the CSP.
+                    deadline=time.monotonic()+15
+                    while time.monotonic()<deadline:
+                        if page.evaluate("() => window.radColdScrollSamples?.length===8"):
+                            break
+                        page.wait_for_timeout(50)
+                    assert page.evaluate("() => window.radColdScrollSamples?.length===8"), "Cold-start scroll frames missing"
                     samples=page.evaluate("window.radColdScrollSamples")
                     assert samples[1]["top"]>0 and samples[-1]["top"]==0, samples
                     assert all(s["root"]==0 and abs(s["nav"]-s["viewport"])<=2 and
