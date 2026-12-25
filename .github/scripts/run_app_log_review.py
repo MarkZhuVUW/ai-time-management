@@ -7,13 +7,13 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from app_log_review import UNITS, LOG_EVENTS, LOG_CODES, OUTCOMES, LOG_DAYS, safe_int, audit_window
+from app_log_review import UNITS, LOG_EVENTS, LOG_CODES, OUTCOMES, LOG_DAYS, safe_int, audit_window, FERRY_EVENTS, FERRY_FEEDS, FERRY_REASONS
 
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/"tools/ibkr-trader/deploy"))
 
 CATEGORIES=LOG_EVENTS|{"broker_info","broker_callback","http_status","wealth_journal","exception",
-                       "journal_warning_or_error","malformed_message","invalid_structured_event"}
+                       "journal_warning_or_error","malformed_message","invalid_structured_event","ferry_journal"}
 EXCEPTION_CODES={"TimeoutError","ConnectionError","ConnectionResetError","BrokenPipeError","OperationalError",
                  "PermissionError","OSError","ValueError","RuntimeError"}
 STAMP=re.compile(r"^20\d{2}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00$")
@@ -42,7 +42,7 @@ def validate_unit(value,unit):
         status=group.get("status");code=group.get("code");outcome=group.get("outcome")
         if status is not None and safe_int(status,100,599) is None:
             raise ValueError()
-        if code is not None and not (isinstance(code,str) and code in LOG_CODES|EXCEPTION_CODES or
+        if code is not None and not (isinstance(code,str) and code in LOG_CODES|EXCEPTION_CODES|FERRY_EVENTS or
                                      name in ("broker_info","broker_callback") and safe_int(code,0,99999) is not None):
             raise ValueError()
         if outcome is not None and outcome not in OUTCOMES:
@@ -70,6 +70,24 @@ def validate_wealth(value):
         groups.append({"level":level,"operation":op,"status":status,"kind":kind,"count":require_int(e["count"])})
     return {"days":days,"groups":groups,"invalid":require_int(value["invalid"]),"unavailable":require_int(value["unavailable"])}
 
+def validate_ferry(value):
+    if value is None:
+        return None
+    days=value["days"]
+    if not isinstance(days,list) or len(days)>LOG_DAYS+1 or any(not isinstance(day,str) or not DAY.fullmatch(day) for day in days):
+        raise ValueError()
+    groups=[]
+    for row in value["groups"]:
+        name,level,feed,status,reason=(row.get(k) for k in ("event","level","feed","status","reason"))
+        if (name not in FERRY_EVENTS or level not in ("INFO","WARN","ERROR") or
+                (feed is not None and feed not in FERRY_FEEDS) or (status is not None and safe_int(status,400,599) is None) or
+                (reason is not None and reason not in FERRY_REASONS)):
+            raise ValueError()
+        groups.append({"event":name,"level":level,"feed":feed,"status":status,"reason":reason,"count":require_int(row["count"])})
+    return {"days":days,"rows":require_int(value["rows"]),"invalid":require_int(value["invalid"]),
+            "unavailable":require_int(value["unavailable"]),"oldest":optional_stamp(value.get("oldest")),
+            "latest":optional_stamp(value.get("latest")),"groups":groups}
+
 def validate_result(value,role,since,until):
     if value.get("role")!=role or value.get("since")!=since or value.get("until")!=until:
         raise ValueError()
@@ -78,7 +96,8 @@ def validate_result(value,role,since,until):
         raise ValueError()
     return {"role":role,"since":since,"until":until,"free_mib":require_int(value["free_mib"]),
             "units":[validate_unit(v,u) for v,u in zip(units,UNITS[role])],
-            "wealth_file":validate_wealth(value.get("wealth_file")) if role=="edge" else None}
+            "wealth_file":validate_wealth(value.get("wealth_file")) if role=="edge" else None,
+            "ferry_file":validate_ferry(value.get("ferry_file")) if role=="edge" else None}
 
 def main():
     from ssh_transport import private_target, proxy_options

@@ -4,12 +4,14 @@ Run remotely using the existing private operator transport. Never print a
 journal MESSAGE, URL, request identifier, path, credential or broker/account
 data. A failure or truncation is explicit, not evidence of a clean log.
 """
+import gzip
 import json
 import os
 import re
 import subprocess
 from collections import Counter
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 UNITS = {
     "arm": ("rad-trader.service", "rad-gateway-app.service", "rad-gateway-desktop.service",
@@ -28,6 +30,11 @@ LOG_CODES = frozenset({"handshake_timeout","broker_disconnected","website_auth_r
     "diagnostic_write_failed","daily_log_capacity_reached","diagnostic_overflow_count"})
 OUTCOMES = frozenset({"pending","unavailable","failed","denied","error","pressure","partial","timeout",
                       "background_read_failed","resident_check_failed","restore_pending"})
+FERRY_EVENTS = frozenset({"startup","startup_failed","heartbeat","feed_failed","feed_recovered","request_rejected",
+                          "client_disconnected","handler_failed","log_cap_reached","log_sink_failed"})
+FERRY_REASONS = frozenset({"http_error","network_error","timeout","oversized","invalid_json","invalid_shape",
+                           "unexpected","origin","route","client_closed","configuration"})
+FERRY_FEEDS = frozenset({"tripupdates","servicealerts"})
 BROKER_INFO = frozenset({2104,2106,2158})
 MAX_LINE = 65536
 MAX_ROWS = 150000
@@ -80,6 +87,9 @@ def journal_category(entry):
             if isinstance(event,dict) and event.get("component")=="wealth" and event.get("level") in ("WARN","ERROR"):
                 kind=event.get("kind")
                 return ("wealth_journal",None,kind if isinstance(kind,str) and kind in LOG_CODES else None,None)
+            if isinstance(event,dict) and event.get("component")=="ferry_proxy" and event.get("event") in FERRY_EVENTS and event.get("level") in ("WARN","ERROR"):
+                return ("ferry_journal",safe_int(event.get("status"),400,599),
+                        event["event"],None)
         except (ValueError,TypeError):
             pass
     # Plain exception text may contain sensitive values, so only fixed
@@ -177,6 +187,67 @@ def wealth_file_review():
     except (OSError,ValueError,subprocess.SubprocessError):
         return None
 
+def ferry_file_review(since,until,state=Path("/var/lib/private/ferry-express-diagnostics")):
+    """Read only fixed capped daily Ferry diagnostic files, aggregate safe fields."""
+    if not state.is_dir() or state.is_symlink():
+        return None
+    counts=Counter()
+    days=set()
+    invalid=unavailable=rows=0
+    oldest=latest=None
+    first=datetime.fromtimestamp(since,timezone.utc).date()
+    last=datetime.fromtimestamp(until,timezone.utc).date()
+    for day_index in range(min(LOG_DAYS+1,(last-first).days+1)):
+        day=(first+timedelta(days=day_index)).isoformat()
+        raw=state/(day+".jsonl")
+        compressed=state/(day+".jsonl.gz")
+        if raw.is_symlink() or compressed.is_symlink():
+            unavailable+=1
+            continue
+        # A raw file and compressed counterpart after an interrupted rotation
+        # describe the same day; never double count. The raw copy wins.
+        path=raw if raw.is_file() else compressed if compressed.is_file() else None
+        if path is None:
+            continue
+        try:
+            opener=gzip.open if path.suffix==".gz" else open
+            with opener(path,"rb") as stream:
+                content=stream.read(128*1024+1)
+            if len(content)>128*1024:
+                unavailable+=1
+                continue
+            days.add(day)
+            for line in content.splitlines():
+                try:
+                    entry=json.loads(line)
+                    stamp=datetime.fromisoformat(entry["at"])
+                    if stamp.tzinfo is None or entry.get("component")!="ferry_proxy":
+                        raise ValueError()
+                    timestamp=stamp.timestamp()
+                    if not since<=timestamp<=until:
+                        continue
+                    name,level=entry.get("event"),entry.get("level")
+                    if name not in FERRY_EVENTS or level not in ("INFO","WARN","ERROR"):
+                        raise ValueError()
+                    feed=entry.get("feed")
+                    feed=feed if isinstance(feed,str) and feed in FERRY_FEEDS else None
+                    reason=entry.get("reason")
+                    reason=reason if isinstance(reason,str) and reason in FERRY_REASONS else None
+                    status=safe_int(entry.get("status"),400,599)
+                    counts[(name,level,feed,status,reason)]+=1
+                    rows+=1
+                    iso=stamp.astimezone(timezone.utc).isoformat(timespec="seconds")
+                    oldest=min(oldest,iso) if oldest else iso
+                    latest=max(latest,iso) if latest else iso
+                except (TypeError,ValueError,AttributeError,KeyError,OverflowError):
+                    invalid+=1
+        except (OSError,EOFError,ValueError):
+            unavailable+=1
+    return {"days":sorted(days),"rows":rows,"invalid":invalid,"unavailable":unavailable,
+            "oldest":oldest,"latest":latest,
+            "groups":[{"event":e,"level":l,"feed":f,"status":s,"reason":r,"count":c}
+                      for (e,l,f,s,r),c in sorted(counts.items(),key=lambda v:str(v[0]))]}
+
 def audit_window(now,since=None,until=None,skew=0):
     until=now if until is None else until
     if type(until) is not int:
@@ -197,4 +268,5 @@ def audit(role,since=None,until=None):
     return {"role":role,"since":since,"until":until,
             "free_mib":volume.f_bavail*volume.f_frsize//(1024*1024),
             "units":[journal_review(unit,since,until) for unit in UNITS[role]],
-            "wealth_file":wealth_file_review() if role=="edge" else None}
+            "wealth_file":wealth_file_review() if role=="edge" else None,
+            "ferry_file":ferry_file_review(since,until) if role=="edge" else None}

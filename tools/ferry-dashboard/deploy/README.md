@@ -9,3 +9,17 @@
 Ferry frontend changes on master publish after the independent Ferry CI job passes; a manual rerun is also available. Pull requests and test-only edits never publish. The deployment environment is restricted to master. The workflow uses the existing private SSH transport and existing Ferry site, and checks the served asset bytes after the update. It does not receive the AT API key, restart either service, change Caddy or the realtime endpoint, refresh the stored snapshot, or create OCI resources.
 
 Full installation and service repair are separate operator actions. Do not enable them in automated frontend deployment.
+
+## Backend-only diagnostics maintenance
+The separate manual Ferry private proxy maintenance workflow requires explicit
+`backend_only=true` on the reviewed master revision, runs the same full Ferry
+tests and privacy gate, and uses the existing Ferry operator environment
+and concurrency group. It updates only the existing proxy and fixed
+service diagnostic drop-in; no AT credentials, Caddy config, site assets,
+routes, network, or other service are touched. It checks existing service
+isolation and private HTTPS feed before changes, verifies the new runtime and
+private log, and restores the old proxy/drop-in if acceptance fails.
+The service's private state directory retains rolling 15 UTC days of
+allowlisted JSONL diagnostics, gzip after the day closes, at most
+128 KiB raw per day. A safe cap or sink issue is reported to the service
+journal. It never stores upstream payloads, request paths, addresses or credentials.

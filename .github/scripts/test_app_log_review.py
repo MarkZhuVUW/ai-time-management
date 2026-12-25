@@ -1,7 +1,7 @@
 import json
 import unittest
-from app_log_review import audit, audit_window, summarize, journal_category, LOG_DAYS, UNITS
-from run_app_log_review import validate_unit, validate_wealth
+from app_log_review import audit, audit_window, summarize, journal_category, LOG_DAYS, UNITS, ferry_file_review
+from run_app_log_review import validate_unit, validate_wealth, validate_ferry
 
 class ReviewTests(unittest.TestCase):
     def test_redacted_rad_and_legacy_logs(self):
@@ -54,6 +54,30 @@ class ReviewTests(unittest.TestCase):
         self.assertIn("ferry-express.service",UNITS["edge"])
         with self.assertRaises(ValueError):
             validate_wealth({"days":["2026-12-01"]*16,"groups":[],"invalid":0,"unavailable":0})
+
+    def test_ferry_private_logs_are_windowed_bounded_and_redacted(self):
+        import tempfile
+        import gzip
+        from datetime import datetime, timezone
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as directory:
+            state=Path(directory)
+            old=datetime(2026,12,24,12,tzinfo=timezone.utc)
+            now=datetime(2026,12,25,12,tzinfo=timezone.utc)
+            def record(stamp,event="feed_failed",reason="http_error"):
+                return json.dumps({"at":stamp.isoformat(),"component":"ferry_proxy","event":event,"level":"WARN",
+                                   "feed":"tripupdates","status":503,"reason":reason,"raw":"private payload"})+"\n"
+            with gzip.open(state/"2026-12-24.jsonl.gz","wt") as output:
+                output.write(record(old))
+            (state/"2026-12-25.jsonl").write_text(record(now)+record(now,reason="private credential"))
+            result=ferry_file_review(int(now.timestamp())-30,int(now.timestamp())+30,state)
+            self.assertEqual(result["rows"],2)
+            self.assertEqual(result["days"],["2026-12-25"])
+            self.assertNotIn("private",json.dumps(validate_ferry(result)))
+            self.assertEqual(sum(row["count"] for row in result["groups"]),2)
+            result["groups"][0]["reason"]="private"
+            with self.assertRaises(ValueError):
+                validate_ferry(result)
 
     def test_status_only_when_appropriate(self):
         self.assertIsNone(journal_category({"MESSAGE":'RAD_EVENT {"event":"http_response","status":200}'}))
