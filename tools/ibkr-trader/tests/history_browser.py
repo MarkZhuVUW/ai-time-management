@@ -328,6 +328,35 @@ def run():
                     box=page.locator("#chart").bounding_box()
                     page.touchscreen.tap(box["x"]+box["width"]*.95,box["y"]+box["height"]*.4)
                     expect(page.locator("#chart-tooltip")).to_contain_text("2026-01-04")
+                    # In the mobile scroll container, a live update must not
+                    # clear/reinsert already-painted values or the active chart cursor.
+                    page.locator("#theme-toggle").click()
+                    expect(page.locator("html")).to_have_attribute("data-theme","wuxia")
+                    assert page.locator(".ink-landscape").evaluate("el => getComputedStyle(el).position") == "absolute"
+                    assert page.locator(".shell>aside").evaluate("el => getComputedStyle(el).backdropFilter") == "none"
+                    page.evaluate("""() => {
+                        const flow=document.querySelector('#profit-flow'), cursor=document.querySelector('#crosshair');
+                        window.scrollPaintFixture={flow:flow.firstChild, cursor, mutations:[]};
+                        const observer=new MutationObserver(entries=>window.scrollPaintFixture.mutations.push(...entries.map(e=>e.attributeName||e.type)));
+                        observer.observe(flow,{childList:true,subtree:true,characterData:true});
+                        observer.observe(cursor,{attributes:true,attributeFilter:['hidden']});
+                        window.scrollPaintFixture.observer=observer;
+                        document.querySelector('.shell>main').scrollTop=0;
+                    }""")
+                    broker.nav="262.00"
+                    expect(page.locator("#profit")).to_have_text("NZ$ 62.00",timeout=15000)
+                    page.evaluate("""() => {const main=document.querySelector('.shell>main');main.scrollTop=main.scrollHeight;}""")
+                    broker.nav="260.00"
+                    expect(page.locator("#profit")).to_have_text("NZ$ 60.00",timeout=15000)
+                    page.locator("#chart").scroll_into_view_if_needed()
+                    expect(page.locator("#chart-tooltip")).to_contain_text("2026-01-04")
+                    assert page.evaluate("""() => {
+                        const f=window.scrollPaintFixture;
+                        f.observer.disconnect();
+                        return f.mutations.length===0 && f.flow===document.querySelector('#profit-flow').firstChild &&
+                            f.cursor===document.querySelector('#crosshair') && !f.cursor.hasAttribute('hidden');
+                    }"""), "Live polling re-painted an unchanged cash flow or cleared the selected chart cursor while scrolling"
+                    page.locator("#theme-toggle").click()
                     # Failed next sync must preserve existing history and expose error code.
                     reports.append(FlexFailure("flex_1012"));now[0]+=86401
                     wait_worker(sync,"failed")

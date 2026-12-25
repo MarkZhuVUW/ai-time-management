@@ -85,6 +85,10 @@ function renderTradeHistory(history,connected){
 
 import {strategyFigures,releaseChange,accountValuation,displayQuoteSessions,benchmarkNames,finite,range,gain,twr,twrCurve,comparison,benchmarkNzd,indexCurve,benchmarkSummary,benchmarkHeadline,liveHistory,nearest,path,displayPositions,netLiqPercent,positionValue,dailyPnlFigure,shouldApplySnapshot,positionCostReturn,calendarPeriods,calendarMonth,calendarSelection,topMover,rankLatestPnl,rankOpenPositions,reconcilePnl,rankAccountPnl} from './model.js';
 const $=id=>document.getElementById(id);
+// Preserve painted text nodes and SVG layers when a poll reports unchanged output.
+function patchText(el,value){const text=String(value??'');if(el.textContent===text)return;if(el.childNodes.length===1&&el.firstChild.nodeType===Node.TEXT_NODE)el.firstChild.nodeValue=text;else el.textContent=text;}
+function patchAttr(el,name,value){const text=String(value);if(el.getAttribute(name)!==text)el.setAttribute(name,text);}
+function patchHidden(el,hidden){if(el.hasAttribute('hidden')!==Boolean(hidden))el.toggleAttribute('hidden',Boolean(hidden));}
 // Persist only explicitly chosen UI preferences, never credentials, account data,
 // broker identity, session tokens, or automatically inferred account history.
 const preferenceKey='rad-trader-ui-v1';
@@ -245,7 +249,7 @@ function reveal(el,delay=0){
 let rankingSignature='',calendarSignature='',calendarPoints=null;
 function paintValue(el,key,value,formatted){
   const next=value==null?null:finite(value),prev=previousValues.get(key);
-  if(el.textContent!==formatted)el.textContent=formatted;
+  patchText(el,formatted);
   previousValues.set(key,{number:next,text:formatted});
   if(next==null||prev?.text===formatted||prev?.number===next)return;
   if(prev==null||prev.number==null){motion(el,[{opacity:.65},{opacity:1}]);return;}
@@ -1067,7 +1071,7 @@ function performancePoints(){
 }
 function renderChart(keepSelection=false) {
   const selectedDate=keepSelection?(selectedChartDate||(!$('crosshair').hasAttribute('hidden')?plotted[selectedPoint]?.date:null)):null;
-  renderDailyPnl();renderCalendar();
+  renderDailyPnl();if(!keepSelection||!document.querySelector('[data-view="calendar"]').hidden)renderCalendar();
   if(!document.querySelector('[data-view="ranking"]').hidden)renderRanking();
   const selector=$('benchmark');
   // Preserve option nodes and selection while polling; replacing the select's
@@ -1089,69 +1093,69 @@ function renderChart(keepSelection=false) {
   const desired=preferences.benchmark??selector.value;
   selector.value=Array.from(selector.options).some(o=>o.value===desired&&!o.disabled)?desired:'';
   const selected=selector.value;
-  $('flex-form').hidden=!history.sync_enabled||!history.flex_sync;
+  patchHidden($('flex-form'),!history.sync_enabled||!history.flex_sync);
   const sync=history.flex_sync||{},labels={not_configured:'尚未配置自动同步',configured:'等待同步',syncing:'正在同步',ready:'自动同步正常',failed:'同步失败'};
   const saved=Boolean(sync.query_id),token=$('flex-token'),query=$('flex-query');
   token.required=!saved;token.placeholder=saved?'已保存，无需重填':'Flex Token';
   if(saved&&!query.value)query.value=sync.query_id;
   $('flex-form').querySelector('button[type=submit]').textContent=saved?'立即同步 / 更新授权':'启用自动同步';
   const failures={flex_1012:'Token 已过期',flex_1015:'Token 或 Query ID 无效',report_validation:'IBKR 报表缺少所需数据或校验失败',network_or_storage:'连接或存储错误'};
-  $('flex-status').textContent=(labels[sync.status]||'')+(saved?' · 设置已保存':'')+(sync.last_success?' · 最近成功 '+new Date(sync.last_success*1000).toLocaleString('en-NZ'):'')+(sync.error_code?' · '+(failures[sync.error_code]||'IBKR 返回错误')+' ('+sync.error_code+')':'');
-  $('flex-guide').textContent=history.mode==='PAPER'?
+  patchText($('flex-status'),(labels[sync.status]||'')+(saved?' · 设置已保存':'')+(sync.last_success?' · 最近成功 '+new Date(sync.last_success*1000).toLocaleString('en-NZ'):'')+(sync.error_code?' · '+(failures[sync.error_code]||'IBKR 返回错误')+' ('+sync.error_code+')':''));
+  patchText($('flex-guide'),history.mode==='PAPER'?
     'Paper 账户需要自己的 Flex Token 与 Query ID：在 Paper Client Portal 的 Performance & Reports → Flex Queries 创建 Activity Flex Query（包含 Change in NAV 全部字段及其余历史 section），再生成 Token 填在这里。实盘的 Token 不能用于 Paper。P&L Calendar 与 Ranking 按全部历史计算并每日自动更新。':
-    '设置只需填写一次。Activity Flex Query 需包含 Change in NAV 全部字段，P&L Calendar 与 Ranking 才能按全部历史对账。历史每日自动更新，失败时可立即重试；关闭同步会删除授权。';
+    '设置只需填写一次。Activity Flex Query 需包含 Change in NAV 全部字段，P&L Calendar 与 Ranking 才能按全部历史对账。历史每日自动更新，失败时可立即重试；关闭同步会删除授权。');
   const {all}=performancePoints(),points=range(all,currentRange),inception=currentRange==='ALL'&&history.inception===true,profit=gain(points,inception),officialTwr=history.twr_intervals||[],twrResult=twr(points,inception,officialTwr);
   const provisional=points.at(-1)?.provisional===true;
   const statementOnly=Boolean(history.portfolio.length&&!provisional);
   const partialAll=currentRange==='ALL'&&!inception&&points.length>0;
-  $('performance-title').textContent=inception?'Investment P&L — Since Inception':partialAll?'Investment P&L — Available History':'Investment P&L';
-  updateValue('profit',profit?.amount,profit?money(profit.amount):'—');$('profit').className='profit'+(profit?profit.amount>=0?' positive':' negative':'');
+  patchText($('performance-title'),inception?'Investment P&L — Since Inception':partialAll?'Investment P&L — Available History':'Investment P&L');
+  updateValue('profit',profit?.amount,profit?money(profit.amount):'—');patchAttr($('profit'),'class','profit'+(profit?profit.amount>=0?' positive':' negative':''));
   const percent=profit?.percent??null;
   updateValue('profit-return',percent,pnlPercent(percent));
-  $('profit-return').className='profit-return'+(percent==null?'':percent>=0?' positive':' negative');
+  patchAttr($('profit-return'),'class','profit-return'+(percent==null?'':percent>=0?' positive':' negative'));
   const twrSourceLabel=source=>source==='official'?'IBKR confirmed TWR':source==='mixed'?'TWR (IBKR + estimated links)':'TWR (estimated)';
-  $('profit-summary').textContent='Capital return · Details';
-  $('profit-flow-label').textContent=inception?'Net deposits':partialAll?'Partial net flows':'Net flows';
-  $('profit-flow').textContent=profit?money(profit.deposits):'—';
+  patchText($('profit-summary'),'Capital return · Details');
+  patchText($('profit-flow-label'),inception?'Net deposits':partialAll?'Partial net flows':'Net flows');
+  patchText($('profit-flow'),profit?money(profit.deposits):'—');
   const profitFreshness=!profit?'Unavailable':partialAll?(provisional?'Partial · Estimate':'Partial history'):provisional?'Intraday estimate':'Confirmed';
-  if($('profit-freshness').textContent!==profitFreshness)$('profit-freshness').textContent=profitFreshness;
-  $('profit-detail').textContent=profit?`${partialAll?'Observed net cash flows (not lifetime net deposits)':'Net Deposits & Withdrawals'} ${money(profit.deposits)} · ${profit.start} — ${profit.end}${provisional?' · Intraday (cash flows pending)':''}${partialAll?' · Lifetime net deposits unverified':''}${statementOnly?' · Last confirmed statement':''} · Capital return = Investment P&L / (opening NAV + net cash flows)${twrResult?' · '+twrSourceLabel(twrResult.source)+' '+pnlPercent(twrResult.percent)+' through '+twrResult.end+(twrResult.provisional?' (intraday estimate)':''):''}${twrResult?.confirmedPercent!=null&&twrResult.provisional?' · '+twrSourceLabel(twrResult.confirmedSource)+' through '+twrResult.confirmedEnd+': '+pnlPercent(twrResult.confirmedPercent):''}${twrResult?.approximate?' · Estimated multi-day cash flow timing':''}${twrResult?.restarted?' · TWR restarted after invalid capital':''}`:'No performance data';
+  if($('profit-freshness').textContent!==profitFreshness)patchText($('profit-freshness'),profitFreshness);
+  patchText($('profit-detail'),profit?`${partialAll?'Observed net cash flows (not lifetime net deposits)':'Net Deposits & Withdrawals'} ${money(profit.deposits)} · ${profit.start} — ${profit.end}${provisional?' · Intraday (cash flows pending)':''}${partialAll?' · Lifetime net deposits unverified':''}${statementOnly?' · Last confirmed statement':''} · Capital return = Investment P&L / (opening NAV + net cash flows)${twrResult?' · '+twrSourceLabel(twrResult.source)+' '+pnlPercent(twrResult.percent)+' through '+twrResult.end+(twrResult.provisional?' (intraday estimate)':''):''}${twrResult?.confirmedPercent!=null&&twrResult.provisional?' · '+twrSourceLabel(twrResult.confirmedSource)+' through '+twrResult.confirmedEnd+': '+pnlPercent(twrResult.confirmedPercent):''}${twrResult?.approximate?' · Estimated multi-day cash flow timing':''}${twrResult?.restarted?' · TWR restarted after invalid capital':''}`:'No performance data');
   const benchmark=history.benchmarks.find(b=>b.id===selected),levels=benchmark?benchmarkNzd(benchmark):[],shared=benchmark?comparison(points,levels,officialTwr):[];
   indexOnly=Boolean(benchmark&&points.length<2);
   plotted=indexOnly?indexCurve(range(levels,currentRange)):shared.length?shared:twrCurve(points,inception,officialTwr);selectedPoint=0;
   const comparisonReturn=benchmark?benchmarkSummary(indexOnly?plotted:shared,indexOnly,provisional?points.at(-1).date:null):null;
   const signedPercent=n=>pnlPercent(n);
-  $('benchmark-summary').hidden=!benchmark;
-  $('benchmark-summary-name').textContent=benchmark?benchmarkNames[selected]:'Benchmark';
-  $('benchmark-return').textContent=signedPercent(comparisonReturn?.benchmark);
+  patchHidden($('benchmark-summary'),!benchmark);
+  patchText($('benchmark-summary-name'),benchmark?benchmarkNames[selected]:'Benchmark');
+  patchText($('benchmark-return'),signedPercent(comparisonReturn?.benchmark));
   const headline=!indexOnly?benchmarkHeadline(shared,comparisonReturn):null;
-  $('matched-portfolio-return').textContent=signedPercent(headline?.portfolio);
-  $('benchmark-portfolio-name').textContent=headline?.provisional?'Portfolio · live TWR (est.)':'Portfolio · TWR';
-  $('matched-portfolio-metric').hidden=indexOnly;
-  $('benchmark-summary-period').textContent=headline?.extendsMatched
+  patchText($('matched-portfolio-return'),signedPercent(headline?.portfolio));
+  patchText($('benchmark-portfolio-name'),headline?.provisional?'Portfolio · live TWR (est.)':'Portfolio · TWR');
+  patchHidden($('matched-portfolio-metric'),indexOnly);
+  patchText($('benchmark-summary-period'),headline?.extendsMatched
     ?`Portfolio through ${headline.date}${headline.provisional?' · Intraday estimate (cash flows pending)':''} · NZD TWR. ${comparisonReturn?`Matched ${comparisonReturn.start} — ${comparisonReturn.end}: Portfolio ${signedPercent(comparisonReturn.portfolio)} · ${twrSourceLabel(comparisonReturn.portfolioSource)}; benchmark ${signedPercent(comparisonReturn.benchmark)}.`:'No matched benchmark data.'}`
     :comparisonReturn
     ?`${comparisonReturn.start} — ${comparisonReturn.end} · ${indexOnly?'Index only · no portfolio history':'Matched dates · NZD time-weighted return (TWR) · '+twrSourceLabel(comparisonReturn.portfolioSource)}${comparisonReturn.restarted?' · Restarted after invalid capital':''}`
-    :(levels.length?'Insufficient matched data':'NZD benchmark data unavailable');
-  $('benchmark-freshness').textContent=!benchmark?'':headline?.extendsMatched
+    :(levels.length?'Insufficient matched data':'NZD benchmark data unavailable'));
+  patchText($('benchmark-freshness'),!benchmark?'':headline?.extendsMatched
     ?(headline.provisional?'Portfolio estimate':'Portfolio newer')+' · Benchmark '+(comparisonReturn?.end||'unavailable')
-    :comparisonReturn?(indexOnly?'Index only':'Matched · NZD TWR'):'No matched data';
-  $('benchmark-summary-period').hidden=!benchmark;
-  $('portfolio-label').textContent='Portfolio · TWR';
-  $('benchmark-label').textContent=benchmark?'Benchmark · NZD TWR':'Benchmark';
-  $('benchmark-label').parentElement.hidden=!benchmark;
+    :comparisonReturn?(indexOnly?'Index only':'Matched · NZD TWR'):'No matched data');
+  patchHidden($('benchmark-summary-period'),!benchmark);
+  patchText($('portfolio-label'),'Portfolio · TWR');
+  patchText($('benchmark-label'),benchmark?'Benchmark · NZD TWR':'Benchmark');
+  patchHidden($('benchmark-label').parentElement,!benchmark);
   const values=plotted.flatMap(p=>[p.value,p.benchmark]).filter(Number.isFinite),bounds=[Math.min(0,...values),Math.max(0,...values)];
-  $('portfolio-path').setAttribute('d',indexOnly?'':path(plotted,'value',900,300,bounds));
-  $('benchmark-path').setAttribute('d',indexOnly?path(plotted,'value',900,300,bounds):shared.length?path(plotted,'benchmark',900,300,bounds):'');
-  $('chart-empty').hidden=plotted.filter(p=>p.value!==undefined||p.benchmark!==undefined).length>1;$('crosshair').setAttribute('hidden','');
+  patchAttr($('portfolio-path'),'d',indexOnly?'':path(plotted,'value',900,300,bounds));
+  patchAttr($('benchmark-path'),'d',indexOnly?path(plotted,'value',900,300,bounds):shared.length?path(plotted,'benchmark',900,300,bounds):'');
+  patchHidden($('chart-empty'),plotted.filter(p=>p.value!==undefined||p.benchmark!==undefined).length>1);
   const cursor=selectedDate?plotted.findIndex(p=>p.date===selectedDate):-1;
   if(cursor>=0)showPoint(cursor/Math.max(1,plotted.length-1));
-  else $('chart-tooltip').textContent='Touch chart to view returns';
-  $('chart-dates').textContent=plotted.length?`${plotted[0].date} — ${plotted.at(-1).date}${benchmark&&!shared.length&&!indexOnly?' · Benchmark unavailable':shared.at(-1)?.provisional?' · Portfolio estimate (cash flows pending)':''}${benchmark?' · '+benchmark.source+' · '+(benchmark.method==='TOTAL_RETURN_NZD'||['dax','nzx50'].includes(benchmark.id)?'Published return index (includes dividends)':'Price index (excludes dividends)')+(benchmark.fx_source?' · FX: '+benchmark.fx_source:''):''}`:'';
-  $('chart-period').textContent=plotted.length?`${plotted[0].date} – ${plotted.at(-1).date}${benchmark&&!shared.length&&!indexOnly?' · Benchmark unavailable':shared.at(-1)?.provisional?' · Estimate':''}`:'';
-  $('chart').setAttribute('tabindex','0');
+  else{patchHidden($('crosshair'),true);patchText($('chart-tooltip'),'Touch chart to view returns');}
+  patchText($('chart-dates'),plotted.length?`${plotted[0].date} — ${plotted.at(-1).date}${benchmark&&!shared.length&&!indexOnly?' · Benchmark unavailable':shared.at(-1)?.provisional?' · Portfolio estimate (cash flows pending)':''}${benchmark?' · '+benchmark.source+' · '+(benchmark.method==='TOTAL_RETURN_NZD'||['dax','nzx50'].includes(benchmark.id)?'Published return index (includes dividends)':'Price index (excludes dividends)')+(benchmark.fx_source?' · FX: '+benchmark.fx_source:''):''}`:'');
+  patchText($('chart-period'),plotted.length?`${plotted[0].date} – ${plotted.at(-1).date}${benchmark&&!shared.length&&!indexOnly?' · Benchmark unavailable':shared.at(-1)?.provisional?' · Estimate':''}`:'');
+  patchAttr($('chart'),'tabindex','0');
 }
-function showPoint(fraction){const p=nearest(plotted,fraction);if(!p)return;selectedPoint=plotted.indexOf(p);selectedChartDate=p.date;$('chart-tooltip').textContent=`${p.date} · ${indexOnly?'Benchmark':'Portfolio'} ${p.value===undefined?'—':fmt.format(p.value)+'%'}${p.benchmark===undefined?'':` · Benchmark ${fmt.format(p.benchmark)}%`}`;const x=20+selectedPoint*860/Math.max(1,plotted.length-1);$('crosshair').setAttribute('x1',x);$('crosshair').setAttribute('x2',x);$('crosshair').removeAttribute('hidden');}
+function showPoint(fraction){const p=nearest(plotted,fraction);if(!p)return;selectedPoint=plotted.indexOf(p);selectedChartDate=p.date;patchText($('chart-tooltip'),`${p.date} · ${indexOnly?'Benchmark':'Portfolio'} ${p.value===undefined?'—':fmt.format(p.value)+'%'}${p.benchmark===undefined?'':` · Benchmark ${fmt.format(p.benchmark)}%`}`);const x=20+selectedPoint*860/Math.max(1,plotted.length-1);patchAttr($('crosshair'),'x1',x);patchAttr($('crosshair'),'x2',x);patchHidden($('crosshair'),false);}
 $('chart').addEventListener('pointerdown',event=>{keyboardChartNav=false;$('chart').setPointerCapture(event.pointerId);const r=$('chart').getBoundingClientRect();showPoint(((event.clientX-r.left)/r.width*900-20)/860);});
 let lastPointer=null,keyboardChartNav=false;
 $('chart').addEventListener('pointermove',event=>{if(keyboardChartNav){if(!lastPointer){lastPointer=[event.clientX,event.clientY];return;}if(Math.abs(lastPointer[0]-event.clientX)<=10&&Math.abs(lastPointer[1]-event.clientY)<=10)return;keyboardChartNav=false;}lastPointer=[event.clientX,event.clientY];if(event.pointerType==='mouse'||event.buttons){const r=$('chart').getBoundingClientRect();showPoint(((event.clientX-r.left)/r.width*900-20)/860);}});
