@@ -36,7 +36,7 @@ Prefer many inexpensive focused assertions; only cross-component risks need inte
 | Global FX, real display, native currency | conversions/rounding | engine-to-view and CSV | switch currencies, cross-page sync, reload |
 | Cash flow & annual charts | existing finance calculations | signed annual income/expense allocation reconciles monthly cash ledgers using independent fictional cases; zero year, tax, mortgage, asset-transfer, FX/CPI boundaries | non-menu model-cash diagnostic: two charts only, route/currency/year/CPI, invalid inputs, chart scrubbing, persistence, offline navigation |
 | Sensitivity | bounded levels, immutable patches, ties, cache, matrix orientation | real-engine baseline and stressed matrix, converted display | navigate dedicated tab, inspect, change currency/year, refresh/history/offline, saved-input integrity |
-| FI | retirement rules | cash shortfall, pension lock, monthly taxable withdrawals | change FI controls and share display settings |
+| FI | retirement rules, calendar year/work-years conversion and input bounds | cash shortfall, pension lock, monthly taxable withdrawals | first parameter group, edit retirement year and monthly spending, observe SQLite automatic sync without manual save, verify rendered retirement date and shared display settings |
 | Storage/import/export | validation and migrations | roundtrip contracts | invalid import, backup restore, personal defaults |
 | Offline/release | routing and manifest logic | cache install/activate/failure, byte budget and privacy | physical origin shutdown, history, reopen, update |
 

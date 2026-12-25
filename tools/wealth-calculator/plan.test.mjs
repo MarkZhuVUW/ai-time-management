@@ -2,7 +2,7 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {roadmapPoints,validActuals,actualRecord,currentRoadmapSummary,actualInNzd,planCacheSignature} from "./site/plan.mjs";
 import {simulateRetirement} from "./site/model.mjs";
-import {calculationReadiness} from "./site/parameters.mjs";
+import {calculationReadiness,retirementCalendarYear,retirementWorkYears,retirementYearBounds} from "./site/parameters.mjs";
 import {simple} from "./financial.mock.mjs";
 
 test("roadmap calendar years use nominal net assets, including exact zero and negative actuals",()=>{
@@ -54,4 +54,18 @@ test("cache signature is deterministic and detects repaired settings or missing 
  assert.equal(sig,planCacheSignature({parameters:{stock:100,start:2025},views:{baseCurrency:"AUD"}},{2025:{currency:"AUD",amount:120}}));
  assert.notEqual(sig,planCacheSignature({...settings,parameters:{start:2025,stock:101}},actuals));
  assert.notEqual(sig,planCacheSignature(settings,{}));
+});
+
+test("calendar retirement input preserves the persisted work-years model and rejects incomplete years",()=>{
+ const p={...simple,start:2025,fiWorkYears:1};
+ assert.deepEqual(retirementYearBounds(p),{min:2026,max:2126});
+ assert.equal(retirementCalendarYear(p),2027);
+ assert.equal(retirementWorkYears("2026",p),0);
+ assert.equal(retirementWorkYears("2126",p),100);
+ for(const invalid of ["","2","202","2025","2127","2027.5","2e3"])assert.ok(Number.isNaN(retirementWorkYears(invalid,p)));
+ const edited={...p,fiWorkYears:retirementWorkYears("2032",p)};
+ assert.equal(edited.fiWorkYears,6);
+ const model=simulateRetirement(calculationReadiness(edited,{retirement:true}).parameters);
+ assert.equal(model.retirementStartYear,2032);
+ assert.equal(retirementCalendarYear({...edited,start:2026}),2033);
 });

@@ -10,7 +10,7 @@ import {
   loadSettings,
   storeSettings,
   serializeSettings, normalizeViews, storageKey, viewDefaults,
-  validValue, calculationReadiness, monetaryInputs, refreshMoneyInput, parseInputValue, recordMoneyEdit, reconcileFxSettings, displayInputValue, oneDecimal,
+  validValue, calculationReadiness, monetaryInputs, refreshMoneyInput, parseInputValue, recordMoneyEdit, reconcileFxSettings, displayInputValue, oneDecimal, retirementYearBounds, retirementCalendarYear, retirementWorkYears,
 } from "./parameters.mjs";
 import {
   bindYearSlider,
@@ -169,12 +169,19 @@ function recalculate() {
   drawRoadmap();drawRetirementStatus();
 }
 
+function syncRetirementYear(input=inputs.get("fiWorkYears")){
+ const {min,max}=retirementYearBounds(parameters);
+ input.min=String(min);input.max=String(max);input.step="1";
+ input.value=String(retirementCalendarYear(parameters));
+ input.removeAttribute("aria-invalid");
+}
 function syncInputs() {
   for (const [key, input] of inputs) {
     if (parameters[key]!==null && ["freq","aptFreq"].includes(key) && !Array.from(input.options).some(o => Number(o.value) === parameters[key])) {
       input.add(new Option("原设置 · 每年 " + parameters[key] + " 次", parameters[key]));
     }
-    if(monetaryInputs[key])refreshMoneyInput(input,key,parameters,views.baseCurrency);
+    if(key==="fiWorkYears")syncRetirementYear(input);
+    else if(monetaryInputs[key])refreshMoneyInput(input,key,parameters,views.baseCurrency);
     else {input.value=numericInput(input)?displayInputValue(key,parameters[key],parameters,views.baseCurrency):parameters[key]??"";input.removeAttribute("aria-invalid");}
   }
 }
@@ -188,7 +195,7 @@ function onParameterInput({ target }) {
   const key = target.dataset.key ?? target.dataset.range;
   if (!inputs.has(key)) return;
   const input=inputs.get(key);
-  const value=parseInputValue(key,target.value,parameters,views.baseCurrency);
+  const value=key==="fiWorkYears"?retirementWorkYears(target.value,parameters):parseInputValue(key,target.value,parameters,views.baseCurrency);
   const valid = value===null||validValue(key, value);
   if (valid) target.removeAttribute("aria-invalid");
   else target.setAttribute("aria-invalid", "true");
@@ -201,6 +208,7 @@ function onParameterInput({ target }) {
   );
   if (!valid) return;
   recordMoneyEdit(parameters,key,value,target.value,views.baseCurrency,views.baseCurrency);
+  if(key==="start")syncRetirementYear();
   if(monetaryInputs[key]){const hint=target.closest("label").querySelector(".money-input-help");if(hint){const draft=target.value;refreshMoneyInput(target,key,parameters,views.baseCurrency);target.value=draft;}}
   if(target.dataset.range)input.value=value??"";
   saveAndRecalculate();
@@ -338,7 +346,7 @@ function setupRoadmap(){
 }
 
 function init() {
-  const formGroups=[["财务自由参数","工作年数从起始年底算起。退休支出按起始年底购买力输入；留空随所在国生活费。",retirementFields.filter(f=>f[0]!=="fiRoute")],...groups.map(([name,description,fields])=>[name,description,fields.filter(f=>f[0]!=="years")])];
+  const formGroups=[["财务自由","辞职从所选年份1月开始；修改起始年时保留工作年数。",["fiWorkYears","fiLife","fiYears"].map(key=>retirementFields.find(f=>f[0]===key))],...groups.map(([name,description,fields])=>[name,description,fields.filter(f=>f[0]!=="years")])];
   elements.fields.innerHTML = formGroups
     .map(
       ([label, description, fields], index) => `
@@ -368,6 +376,8 @@ function init() {
   for (const input of elements.fields.querySelectorAll("[data-key]")) {
     inputs.set(input.dataset.key, input);
   }
+  // The highest-priority settings are above the currency and other assumptions.
+  elements.fiFields.append(elements.fields.firstElementChild);
   const sourceLabels = {
     nzIncome: "NZ 所得税", acc: "ACC", esct: "ESCT", auIncome: "AU 所得税 / Medicare",
     auCuts: "已立法减税", mls: "Medicare 附加税", medLow: "低收入减免",
@@ -389,9 +399,9 @@ function init() {
     const input=inputs.get(calculationReadiness(parameters,{retirement:true}).missing.find(key=>inputs.has(key)));
     if(input){if(elements.parameters.hidden){location.hash="parameters";showView();}input.closest("details").open=true;input.focus();}
   });
-  for(const fields of [elements.fields]){
+  for(const fields of [elements.fields,elements.fiFields]){
     fields.addEventListener("input",onParameterInput);
-    fields.addEventListener("focusout",e=>{const input=e.target,key=input.dataset.key;if(numericInput(input)&&inputs.has(key)&&input.getAttribute("aria-invalid")!=="true")input.value=displayInputValue(key,parameters[key],parameters,views.baseCurrency);});
+    fields.addEventListener("focusout",e=>{const input=e.target,key=input.dataset.key;if(numericInput(input)&&inputs.has(key)&&input.getAttribute("aria-invalid")!=="true"){if(key==="fiWorkYears")syncRetirementYear(input);else input.value=displayInputValue(key,parameters[key],parameters,views.baseCurrency);}});
   }
   for(const control of ["currency","real"]){
     elements[control].addEventListener("change",()=>{
@@ -465,8 +475,9 @@ function init() {
   plan=connectPlan({hadLocal,onChange:reload,status:(message,kind)=>{
     for(const el of [elements.storageStatus,elements.planSyncStatus]){el.textContent=message;el.dataset.sync=kind;}
     elements.useServerPlan.hidden=elements.overwritePlan.hidden=kind!=="conflict";
+    elements.saveDatabase.hidden=!(kind==="cached"||(kind==="pending"&&message.startsWith("尚未同步")));
   }});
-  elements.saveDatabase.addEventListener("click",()=>plan.save());
+  elements.saveDatabase.addEventListener("click",()=>plan.retry());
   elements.useServerPlan.addEventListener("click",()=>{if(confirm("读取服务器版本并放弃尚未同步的本机修改？"))plan.useServer();});
   elements.overwritePlan.addEventListener("click",()=>{if(confirm("以本机参数和年度记录覆盖服务器当前版本？"))plan.overwrite();});
   setupRoadmap();

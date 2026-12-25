@@ -43,6 +43,32 @@ test("real SQLite persistence: first-device migration, annual actuals, cross-dev
   assert.equal(await p.locator("#themeToggle,.pip-startup").count(),0);
   assert.equal(await p.locator("#roadmap").isVisible(),true);
   assert.equal(await p.locator("#annual").isVisible(),false);
+  assert.equal(await p.title(),"财务自由计算器");
+  await p.getByRole("link",{name:"参数修改"}).click();
+  assert.equal(await p.locator("#fiFields summary span").last().innerText(),"财务自由");
+  const retirement=p.locator('#fiFields [data-key="fiWorkYears"]'),life=p.locator('#fiFields [data-key="fiLife"]');
+  assert.equal(await retirement.inputValue(),"2027");
+  assert.equal(await life.inputValue(),"0");
+  assert.equal(await p.locator("#saveDatabase").isVisible(),false);
+  assert.deepEqual(await p.locator("#fiFields [data-key]").evaluateAll(els=>els.map(el=>el.dataset.key)),["fiWorkYears","fiLife","fiYears"]);
+  await retirement.fill("2030");
+  await p.locator('#storageStatus[data-sync="saved"]').waitFor();
+  assert.equal((await read()).settings.parameters.fiWorkYears,4,"calendar year automatically saved as existing work-years field");
+  await life.fill("1234");
+  await p.locator('#storageStatus[data-sync="saved"]').waitFor();
+  assert.equal((await read()).settings.parameters.fiLife,1234,"monthly spending saved without button or blur");
+  await retirement.fill("2025");
+  assert.equal(await retirement.getAttribute("aria-invalid"),"true");
+  assert.equal((await read()).settings.parameters.fiWorkYears,4);
+  await p.getByRole("link",{name:"财务自由",exact:true}).click();
+  assert.match(await p.locator("#fiPeriod").innerText(),/2030 年1月辞职/);
+  await p.getByRole("link",{name:"参数修改"}).click();
+  await retirement.fill("2027");await life.fill("0");
+  await p.locator('#storageStatus[data-sync="saved"]').waitFor();
+  assert.equal((await read()).settings.parameters.fiWorkYears,1);
+  assert.equal((await read()).settings.parameters.fiLife,0);
+  await p.getByRole("link",{name:"目标",exact:true}).click();
+
   await p.locator("#goalRoute").selectOption("1");
   await p.getByRole("link",{name:"财务自由"}).click();
   assert.equal(await p.locator("#detailRoute").inputValue(),"1");
@@ -109,7 +135,7 @@ test("real SQLite persistence: first-device migration, annual actuals, cross-dev
   await q.goto(origin);await q.locator("#startup").waitFor({state:"hidden"});await q.locator('[data-year="2025"][data-status="reached"]').waitFor();
   await q.getByRole("link",{name:"参数修改"}).click();
   const stock=q.locator('[data-key="stock"]');await stock.fill("13000");
-  await q.locator("#saveDatabase").click();await q.locator('#storageStatus[data-sync="saved"]').waitFor();
+  await q.locator('#storageStatus[data-sync="saved"]').waitFor();
   assert.equal((await read()).settings.parameters.stock,13000);
   const beforeMismatch=await requests("WealthFixtureA");
   await p.evaluate(()=>window.dispatchEvent(new Event("focus")));
@@ -122,7 +148,6 @@ test("real SQLite persistence: first-device migration, annual actuals, cross-dev
   // the numerical parameter; an inconsistent handcrafted document is not a
   // possible edit from the UI.
   await q.locator('[data-key="stock"]').fill("15000");
-  await q.locator("#saveDatabase").click();
   await q.locator('#storageStatus[data-sync="saved"]').waitFor();
   assert.equal((await read()).settings.parameters.stock,15000);
   await p.getByRole("link",{name:"参数修改"}).click();await p.locator('[data-key="stock"]').fill("14000");

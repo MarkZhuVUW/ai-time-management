@@ -95,9 +95,9 @@ export const groups = [
 
 export const retirementFields = [
   ["fiRoute","基础路线",2,0,1,3],
-  ["fiWorkYears","从起始年底起继续工作（年）",10,0,1,100],
+  ["fiWorkYears","计划辞职年份（1月）",10,0,1,100],
   ["fiYears","辞职后模拟年限（年）",30,1,1,100],
-  ["fiLife","辞职后每月非住房支出（起始年底 NZD 等值）",null,0,100],
+  ["fiLife","辞职后每月开支（NZD 等值）",null,0,100],
 ];
 
 const integerFields = new Set([
@@ -144,6 +144,20 @@ export const defaults = Object.fromEntries(
   Object.values(fields).map(([key, , value]) => [key, automaticKeys.has(key)?automaticParameters[key]:value]),
 );
 
+// Calendar-year presentation only. The saved model retains the existing
+// work-years value so old databases/backups and all calculation rules remain compatible.
+export function retirementYearBounds(p){
+ const first=(validValue("start",p.start)?p.start:defaults.start)+1;
+ return {min:first,max:first+100};
+}
+export function retirementCalendarYear(p){
+ return retirementYearBounds(p).min+(validValue("fiWorkYears",p.fiWorkYears)?p.fiWorkYears:defaults.fiWorkYears);
+}
+export function retirementWorkYears(text,p){
+ if(!/^\d{4}$/.test(String(text)))return NaN;
+ const n=Number(text)-retirementYearBounds(p).min;
+ return validValue("fiWorkYears",n)?n:NaN;
+}
 export function calculationReadiness(parameters,{retirement=false}={}){
  const active=groups.flatMap(([, ,defs])=>defs.map(d=>d[0])).concat(rateFields.map(d=>d[0]));
  if(retirement)active.push(...retirementFields.map(d=>d[0]));
@@ -248,7 +262,7 @@ export function refreshMoneyInput(input,key,p,cur) {
     const value=p[key];
     hint.textContent=factor===null?"等待有效汇率；请联网关闭并重新打开网页，或导入含汇率的旧备份。原有金额仍保留。":
       key==="aptDutyOverride"&&value===-1?"−1 = 自动采用维州印花税税表，不参与换算。":
-      key==="fiLife"?"以起始年底购买力输入，不含住房。":"";
+      key==="fiLife"?"不含住房，按起始年底购买力；留空跟随所在国生活费。":"";
     hint.hidden=!hint.textContent;
   }
 }

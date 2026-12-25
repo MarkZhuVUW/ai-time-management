@@ -12,7 +12,8 @@
       content="比较留在奥克兰、卖房或移居澳洲的长期净资产与现金流。"
     />
     <meta name="release" content="dev" />
-    <title>澳新复利计算器</title>
+    <title>财务自由计算器</title>
+    <meta name="apple-mobile-web-app-title" content="财务自由计算器" />
     <link rel="stylesheet" href="./styles.css" />
     <script type="module" src="./app.mjs"></script>
     <script>
@@ -227,7 +228,7 @@
         <p class="eyebrow">
           财务规划 <span aria-hidden="true">/</span> NZ · AU
         </p>
-        <h1>澳新复利计算器</h1>
+        <h1>财务自由计算器</h1>
         <p>以起始年底为基准，比较四条财务自由路线，记录逐年实际净资产。</p>
         <nav class="page-tabs" aria-label="页面导航"><a class="button secondary" href="#goal" data-view="goal" aria-current="page">目标</a><a class="button secondary" href="#fi" data-view="annual">财务自由</a><a class="button secondary" href="#cash" data-view="actual">现金流</a><a class="button secondary" href="#compare" data-view="compare">参数修改</a></nav>
         <p class="release"><span id="offlineStatus" role="status">正在检查离线缓存…</span> <span id="planSyncStatus" role="status">正在连接数据库…</span></p>
@@ -324,12 +325,10 @@
             正在连接数据库…
           </p>
         </div>
-        <div class="actions plan-actions"><button type="button" id="saveDatabase" class="primary">立即保存全部参数到数据库</button><button type="button" id="useServerPlan" hidden>读取服务器版本</button><button type="button" id="overwritePlan" hidden>保留本机版本并保存</button></div>
-        <p class="muted">数据库为准；浏览器缓存用于离线查看和待同步修改。每次有效编辑自动保存，不必手动点击。</p>
-        <p class="muted">
-          填写个人资产、收入、住房预算和移居计划即可比较四条路线。空框中的浅色数字是本次计算采用的默认值。「可选 · 单独调整情景」可分别修改卖房月份、退休金收益率和供款假设。
-        </p>
+        <div class="actions plan-actions"><button type="button" id="saveDatabase" class="secondary" hidden>重试同步</button><button type="button" id="useServerPlan" hidden>读取服务器版本</button><button type="button" id="overwritePlan" hidden>保留本机版本并保存</button></div>
+        <p class="muted">自动保存 · 离线修改会在恢复联网后同步。</p>
         <p id="inputStatus" class="notice" role="status" hidden></p>
+        <div id="fiFields" class="parameter-groups"></div>
         <details class="data-disclosure">
           <summary>查看税表来源及更新日期</summary>
           <p id="taxStatus" class="muted"></p>

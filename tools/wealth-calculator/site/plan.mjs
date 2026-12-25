@@ -190,7 +190,7 @@ export function connectPlan({onChange=()=>{},status=()=>{},hadLocal=false}={}){
  window.addEventListener("pageshow",e=>{if(e.persisted){startPolling();sync();}});
 
  const ready=sync();
- return {ready,actuals:get,save:()=>sync({force:true}),useServer:()=>sync({server:true}),overwrite:()=>sync({overwrite:true}),
+ return {ready,actuals:get,retry:()=>sync(),save:()=>sync({force:true}),useServer:()=>sync({server:true}),overwrite:()=>sync({overwrite:true}),
   replaceActuals(values){
    if(!validActuals(values))throw Error("Invalid roadmap backup");
    actuals={...values};pending=true;remember();onChange();notify("等待同步…","pending");schedule();
