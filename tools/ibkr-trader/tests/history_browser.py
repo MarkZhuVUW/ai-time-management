@@ -356,6 +356,55 @@ def run():
                         return f.mutations.length===0 && f.flow===document.querySelector('#profit-flow').firstChild &&
                             f.cursor===document.querySelector('#crosshair') && !f.cursor.hasAttribute('hidden');
                     }"""), "Live polling re-painted an unchanged cash flow or cleared the selected chart cursor while scrolling"
+                    # Cold authenticated reload: sample the first scrollable
+                    # frames, rather than waiting for entrance animations to settle.
+                    # Playwright WebKit is not a physical iPhone raster test.
+                    page.evaluate("sessionStorage.setItem('radColdScrollTest','1')")
+                    page.add_init_script("""(() => {
+                        if(sessionStorage.getItem('radColdScrollTest')!=='1')return;
+                        sessionStorage.removeItem('radColdScrollTest');
+                        const samples=[];
+                        window.radColdScrollSamples=samples;
+                        const fractions=[0, .8, .2, 1, .4, 0, 1, 0];
+                        function sample(){
+                            const main=document.querySelector('.shell>main');
+                            const nav=document.querySelector('.shell>aside');
+                            const view=document.querySelector('[data-view="overview"]');
+                            const workspace=document.querySelector('#workspace');
+                            if(!main||!nav||!view||!workspace||workspace.hidden||view.hidden||
+                                main.scrollHeight<=main.clientHeight){requestAnimationFrame(sample);return;}
+                            const max=main.scrollHeight-main.clientHeight;
+                            main.scrollTop=max*fractions[samples.length];
+                            const style=getComputedStyle(view);
+                            const cards=[...view.querySelectorAll('.card')];
+                            samples.push({
+                                top:main.scrollTop,max,nav:nav.getBoundingClientRect().bottom,
+                                viewport:innerHeight,root:scrollY,opacity:Number(style.opacity),
+                                transform:style.transform,animation:style.animationName,
+                                cardMotion:cards.some(el=>el.getAnimations().some(a=>a.playState==='running')),
+                                visibleCards:cards.filter(el=>{
+                                    const rect=el.getBoundingClientRect();
+                                    return rect.height>0&&rect.bottom>0&&rect.top<main.clientHeight&&
+                                        Number(getComputedStyle(el).opacity)===1;
+                                }).length
+                            });
+                            if(samples.length<fractions.length)requestAnimationFrame(sample);
+                        }
+                        requestAnimationFrame(sample);
+                    })();""")
+                    page.reload(wait_until="domcontentloaded")
+                    page.wait_for_function("window.radColdScrollSamples?.length===8")
+                    samples=page.evaluate("window.radColdScrollSamples")
+                    assert samples[1]["top"]>0 and samples[-1]["top"]==0, samples
+                    assert all(s["root"]==0 and abs(s["nav"]-s["viewport"])<=2 and
+                        s["opacity"]==1 and s["transform"]=="none" and s["animation"]=="none" and
+                        not s["cardMotion"] for s in samples), samples
+                    assert any(s["visibleCards"]>0 for s in samples), samples
+                    for selector in (".ink-far-ridge",".ink-near-ridge",".ink-wind"):
+                        assert page.locator(selector).evaluate(
+                            "el => getComputedStyle(el).filter==='none' && getComputedStyle(el).animationName==='none'")
+                    expect(page.locator("#nav")).to_have_text("260.00")
+                    expect(page.locator("#holdings .position")).to_have_count(3)
                     page.locator("#theme-toggle").click()
                     # Failed next sync must preserve existing history and expose error code.
                     reports.append(FlexFailure("flex_1012"));now[0]+=86401

@@ -613,6 +613,19 @@ footer{align-items:center;gap:8px;flex-wrap:wrap;padding-top:12px}
      Avoid fixed masked/animated SVG and translucent backdrop recompositing on
      every scroll tile in mobile WebKit. Preserve the artwork and theme. */
   :root[data-theme="wuxia"] .ink-landscape{position:absolute;animation:none;mask-image:none;-webkit-mask-image:none;opacity:.38}
+  /* Never animate a whole scrollable view or card into existence. On iOS
+     those surfaces can become separate tiled layers on the first fast swipe.
+     Keep the small stationary status animations, but render all content at
+     full opacity from its first frame. The original artwork stays in the
+     header area without expensive turbulence/displacement filters. */
+  section[data-view],.login-card{animation:none;transform:none}
+  :root[data-theme="wuxia"] .card::before{animation:none}
+  :root[data-theme="wuxia"] .ink-landscape{height:220px}
+  :root[data-theme="wuxia"] .ink-landscape :is(.ink-far-ridge,.ink-near-ridge,.ink-wind){animation:none;filter:none;transform:none}
+  :root[data-theme="wuxia"] .card{background:linear-gradient(145deg,#29303a,#1b2029 65%);box-shadow:0 2px 6px #06090e40}
+  :root[data-theme="wuxia"] .nav-card{background:linear-gradient(121deg,#303844,#1b2029 66%)}
+  :root[data-theme="wuxia"] .cash-card{background:linear-gradient(112deg,#2b303a,#1a1f28)}
+  :root[data-theme="wuxia"] .positions-card{background:#1b2028}
 }
 .trade-date-box{position:relative;display:block;min-width:0}
 .trade-date-placeholder{display:none;position:absolute;inset:0 36px 0 13px;align-items:center;pointer-events:none;color:var(--muted);font-size:inherit}

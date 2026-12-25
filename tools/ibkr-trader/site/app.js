@@ -229,10 +229,14 @@ addEventListener('pagehide',()=>{pageLeaving=true;++viewGeneration;if(displayAcc
 addEventListener('pageshow',event=>{if(event.persisted){pageLeaving=false;resetRecovery();if(csrf&&!document.hidden){if($('gateway-dialog').open)resumeBrokerDialog();else refresh(false);}}});
 const previousValues=new Map();
 const motionPreference=matchMedia('(prefers-reduced-motion: reduce)');
+const narrowViewport=matchMedia('(max-width:650px)');
 const activeMotion=new Set();
-const motionAllowed=()=>!document.hidden&&!motionPreference.matches;
+// Mobile WebKit can allocate large composited tiles for transformed cards and
+// re-rasterize them during the first scroll. Keep data immediately visible there.
+const motionAllowed=()=>!document.hidden&&!motionPreference.matches&&!narrowViewport.matches;
 function cancelMotion(){for(const animation of activeMotion)animation.cancel();activeMotion.clear();}
 motionPreference.addEventListener('change',()=>{if(motionPreference.matches)cancelMotion();});
+narrowViewport.addEventListener('change',()=>{if(narrowViewport.matches)cancelMotion();});
 document.addEventListener('visibilitychange',()=>{if(document.hidden)cancelMotion();});
 function motion(el,frames,options){
   if(!el||!motionAllowed()||!el.getClientRects().length||typeof el.animate!=='function')return;
@@ -553,7 +557,7 @@ function renderAccount(data){
   const wanted=new Set(positions.map(p=>String(p.conid)));
   for(const [key,row] of rows)if(!wanted.has(key)){row.remove();rows.delete(key);}
   let cursor=table.firstElementChild.nextElementSibling;
-  const setText=(element,value)=>{if(element.textContent!==value)element.textContent=value;};
+  const setText=patchText;
   for(const p of positions){
     const key=String(p.conid);
     const {value:raw,estimated:estimatedPosition}=positionValue(p);
@@ -611,9 +615,8 @@ function renderAccount(data){
     setText(amount,'Qty '+fmt.format(finite(p.quantity)));
     setText(avgCost,'IBKR avg '+formatTradeAmount(p.broker_avg_cost,p.currency));
     const effective=effectivePositionCost(p,history.trade_history);
-    setText(effectiveCost,'Effective '+formatTradeAmount(effective?.amount,p.currency));
+    setText(effectiveCost,'Effective '+formatTradeAmount(effective?.amount,p.currency)+(effective?' · '+effective.through:''));
     effectiveCost.title=effective?'As of '+effective.through+' · (buys + fees − net sale proceeds) / remaining shares, current open cycle.':'Effective cost unavailable: complete matching execution history is required.';
-    if(effective) setText(effectiveCost,effectiveCost.textContent+' · '+effective.through);
     const percent=netLiqPercent(p,displayedNav);setText(weight,percent===null?'—':fmt.format(percent)+'%');
     const costReturn=positionCostReturn(p);setText(returnLabel,p.currency+' return');setText(positionReturn,pnlPercent(costReturn));positionReturn.className='position-return '+(costReturn==null?'pnl-neutral':pnlTone(costReturn));positionReturn.title='Unrealized price return vs average cost in '+p.currency+'; excludes FX, dividends and realized P&L · '+(p.return_source||'Source unavailable');
     paintValue(value,value.id,raw,(p.lastReported?'Last ':estimatedPosition?'Est. ':'')+money(raw));
