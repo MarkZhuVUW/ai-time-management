@@ -231,12 +231,9 @@ const previousValues=new Map();
 const motionPreference=matchMedia('(prefers-reduced-motion: reduce)');
 const narrowViewport=matchMedia('(max-width:650px)');
 const activeMotion=new Set();
-// Mobile WebKit can allocate large composited tiles for transformed cards and
-// re-rasterize them during the first scroll. Keep data immediately visible there.
-const motionAllowed=()=>!document.hidden&&!motionPreference.matches&&!narrowViewport.matches;
+const motionAllowed=()=>!document.hidden&&!motionPreference.matches;
 function cancelMotion(){for(const animation of activeMotion)animation.cancel();activeMotion.clear();}
 motionPreference.addEventListener('change',()=>{if(motionPreference.matches)cancelMotion();});
-narrowViewport.addEventListener('change',()=>{if(narrowViewport.matches)cancelMotion();});
 document.addEventListener('visibilitychange',()=>{if(document.hidden)cancelMotion();});
 function motion(el,frames,options){
   if(!el||!motionAllowed()||!el.getClientRects().length||typeof el.animate!=='function')return;
@@ -248,6 +245,9 @@ function motion(el,frames,options){
   animation.finished.then(cleanup,cleanup);
 }
 function reveal(el,delay=0){
+  // A mobile full-card or chart reveal can allocate large composited tiles.
+  // Keep it immediately visible; small live quote-change feedback remains.
+  if(narrowViewport.matches)return;
   motion(el,[{opacity:.25,transform:'translateY(12px)'},{opacity:1,transform:'none'}],{delay,duration:520});
 }
 let rankingSignature='',calendarSignature='',calendarPoints=null;
@@ -256,7 +256,7 @@ function paintValue(el,key,value,formatted){
   patchText(el,formatted);
   previousValues.set(key,{number:next,text:formatted});
   if(next==null||prev?.text===formatted||prev?.number===next)return;
-  if(prev==null||prev.number==null){motion(el,[{opacity:.65},{opacity:1}]);return;}
+  if(prev==null||prev.number==null){if(!narrowViewport.matches)motion(el,[{opacity:.65},{opacity:1}]);return;}
   const up=next>prev.number;
   const resting=getComputedStyle(el);
   const flash=up?'rgba(80,220,130,.34)':'rgba(255,100,100,.32)';
