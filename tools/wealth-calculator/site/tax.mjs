@@ -21,6 +21,13 @@ function marginal(income, bands) {
   }
   return total;
 }
+// ATO resident low income tax offset (non-refundable); it cannot offset Medicare.
+// https://www.ato.gov.au/individuals-and-families/income-deductions-offsets-and-records/tax-offsets/low-income-tax-offset
+function lowIncomeTaxOffset(income) {
+  if(income<=37500)return 700;
+  if(income<=45000)return 700-(income-37500)*0.05;
+  return Math.max(0,325-(income-45000)*0.015);
+}
 function tier(income, bands) {
   return bands.find(([limit]) => income <= limit)[1];
 }
@@ -49,7 +56,8 @@ export function taxPolicy(p, month) {
           Math.max(0, gross - forYear(rules.medLow,au)) * 0.1);
         surcharge = p.hospitalCover ? 0 : gross * tier(surchargeIncome,scaled(forYear(rules.mls,au),1));
       }
-      return marginal(gross,scaled(auBands,auIndex)) + health + surcharge;
+      const ordinary=marginal(gross,scaled(auBands,auIndex));
+      return (auto ? Math.max(0,ordinary-lowIncomeTaxOffset(gross)) : ordinary) + health + surcharge;
     },
     nzFiscalYear: nz,
     auFiscalYear: au,

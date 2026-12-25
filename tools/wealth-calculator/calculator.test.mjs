@@ -274,9 +274,9 @@ test("published fiscal-year changes apply in April and July, including the legis
   assert.equal(march.nzIncome(15601), 15600 * 0.105 + 0.175);
   assert.equal(march.esct(216001), 0.39);
   assert.equal(march.auIncome(10000), 0);
-  assert.equal(march.auIncome(45000), (45000 - 18200) * 0.15 + 900);
+  assert.equal(march.auIncome(45000), (45000 - 18200) * 0.15 + 900 - 325);
   const july = taxPolicy(p, 6);
-  assert.equal(july.auIncome(45000), (45000 - 18200) * 0.14 + 900);
+  assert.equal(july.auIncome(45000), (45000 - 18200) * 0.14 + 900 - 325);
   assert.equal(march.cap, 32500);
   const uninsured = taxPolicy({ ...p, hospitalCover: 0 }, 0);
   assert.equal(uninsured.auIncome(150000) - march.auIncome(150000), 1875);
@@ -1427,4 +1427,23 @@ test("statutory employer super uses quarterly maxima before July 2026 and rounde
  assert.equal(taxPolicy(p,5).sgQuarterly,true);
  assert.equal(taxPolicy(p,6).sgQuarterly,false);
  assert.equal(taxPolicy(p,6).sgBase,270830);
+});
+
+test("Australian resident LITO offsets income tax only and historical Medicare thresholds follow fiscal years",()=>{
+  const expected=(income,low,med)=>{
+    const ordinary=low*Math.max(0,Math.min(income,45000)-18200)+.3*Math.max(0,Math.min(income,135000)-45000)+.37*Math.max(0,Math.min(income,190000)-135000)+.45*Math.max(0,income-190000);
+    const rebate=income<=37500?700:income<=45000?700-.05*(income-37500):Math.max(0,325-.015*(income-45000));
+    return Math.max(0,ordinary-rebate)+Math.min(income*.02,Math.max(0,income-med)*.1);
+  };
+  for(const [start,low,med] of [[2024,.16,27222],[2025,.16,28011],[2026,.15,28011],[2027,.14,28011]]){
+    const p=taxPolicy({...defaults,start:start-1,officialTax:1,hospitalCover:1},6);
+    for(const income of [0,10000,18200,18201,med-1,med,med+1,med*1.25,37500,37501,45000,45001,66666,66667,66668,70000,200000]){
+      assert.ok(Math.abs(p.auIncome(income)-expected(income,low,med))<1e-7);
+    }
+  }
+  for(const route of routeDefs.slice(2)){
+    const p={...defaults,base:45000,bonus:0,fx:1,auuplift:0,move:0,sellAU:0,years:2,start:2026,auSacrifice:0,hospitalCover:1,investmentTax:0};
+    const rows=simulateModel(p,route).months;
+    for(const row of rows.slice(0,6))assert.ok(Math.abs(row.tax-(4020-325+900)/12)<1e-7);
+  }
 });
