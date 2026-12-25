@@ -37,3 +37,18 @@ Confirmed accommodation platform payouts explicitly labeled Airbnb payout are re
 ## Personal plan persistence
 
 The same existing private 127.0.0.1:8098 Python process exposes `GET /api/plan` and exact same-origin JSON `PUT /api/plan` with a RAM-only anti-CSRF challenge; no bank writes, new network listeners, OCI service, managed database, firewall rule, or public route. The separate `plan-v1.sqlite3` lives in the existing systemd StateDirectory, mode 0600. One revisioned JSON document is atomically replaced in a SQLite transaction (64 KiB request ceiling, 256 database pages, 301 possible calendar-year values). Identical retries are idempotent; a stale revision yields HTTP 409, never overwrites unseen edits. Responses are private/no-store and never logged. Every write requires the challenge issued only on a permitted no-store read. Explicit cross-origin and cross-site requests are denied. For mobile WebKit worker requests that omit or null the Origin header, browser-provided same-origin Fetch Metadata plus the challenge is mandatory; no CORS or cookie authentication is introduced. Worker messaging is scoped to the calculator and never caches plan data. The private deployment guard verifies local health, existing service memory and disk headroom, denial outside the existing owner tunnel, and an actual authenticated private-route read without printing any values. Synthetic tests prove writes; production acceptance reads only so it cannot replace an owner's record. The existing 160 MiB service cap is unchanged.
+
+### Private operational diagnostics
+
+The service writes allowlisted structured failure events and an hourly
+heartbeat under its existing private state directory, independent of the
+plan and expense databases. Daily UTC JSONL files are compressed after the
+day ends and removed only after the 90-day retention window. A 128 KiB
+daily ceiling bounds the raw footprint to about 12 MiB; capacity or sink
+failures emit a safe explicit journal warning and overflow counts rather
+than retrying any business request. The existing deployment checks the
+directory/file privacy and disk headroom. Raw requests, responses,
+exception messages, identifiers and financial amounts are never logged.
+The private operator can use `--review-diagnostics` with the service's
+existing state directory to read a bounded category rollup without
+request IDs, raw event data or new HTTP endpoints.

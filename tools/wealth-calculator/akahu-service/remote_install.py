@@ -375,11 +375,22 @@ def deploy(data):
             if newer is None:break
             revision=newer
         else:raise ValueError("Private plan revision changed during acceptance")
-        # The capped database plus rollback journal needs at most a few MiB.
-        # Reject publication if the existing filesystem cannot safely hold it.
+        # The private diagnostics cap is ~12 MiB raw over 90 days, plus
+        # the capped plan database and rollback journal. No paid storage.
         volume=os.statvfs("/var/lib/wealth-akahu")
-        if volume.f_bavail*volume.f_frsize < 16*1024*1024:
-            raise ValueError("Insufficient existing disk headroom for plan")
+        if volume.f_bavail*volume.f_frsize < 32*1024*1024:
+            raise ValueError("Insufficient existing disk headroom for plan and diagnostics")
+        logs=Path("/var/lib/wealth-akahu/diagnostics")
+        if logs.is_symlink() or not logs.is_dir() or logs.stat().st_mode & 0o077:
+            raise ValueError("Unsafe private diagnostic directory")
+        # Verify a recent startup log even if UTC midnight fell during the
+        # deploy. Never read real requests or transaction data for acceptance.
+        current=[p for p in logs.glob("events-*.jsonl") if re.fullmatch(r"events-\d{4}-\d{2}-\d{2}\.jsonl",p.name)
+                 and not p.is_symlink() and p.is_file() and time.time()-p.stat().st_mtime<180]
+        if not current or any(p.stat().st_mode & 0o077 for p in current):
+            raise ValueError("Private diagnostic file missing or unsafe")
+        if any(not 0<p.stat().st_size<=128*1024 for p in current):
+            raise ValueError("Private diagnostic storage outside daily budget")
         memory=run("systemctl","show",SERVICE,"--property=MemoryCurrent","--value").strip()
         if not memory.isdigit() or int(memory)>152*1024*1024:
             raise ValueError("Insufficient existing service memory headroom")

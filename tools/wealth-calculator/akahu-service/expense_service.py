@@ -1,5 +1,8 @@
 """Owner-only, read-only Akahu expense feed. Never serve this behind public ingress."""
 import json
+import gzip
+import sys
+import traceback
 import math
 import base64
 import hashlib
@@ -10,12 +13,13 @@ import os
 import re
 import threading
 import time
+from collections import Counter
 from contextlib import closing
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone, date
 from decimal import Decimal, InvalidOperation
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import Request, urlopen, HTTPRedirectHandler, build_opener
 from zoneinfo import ZoneInfo
@@ -45,7 +49,215 @@ ADVANCE_COST = re.compile(r"\b(?:interest|fee|fees|charge|charges)\b",re.I)
 
 
 class FeedError(Exception):
-    pass
+    def __init__(self, message, code="feed_invalid"):
+        super().__init__(message)
+        self.code = code
+
+
+# Diagnostic records are independent of the plan/history databases. Only
+# fixed operation names, exception categories and this module's line numbers
+# are stored, never arguments, URLs, account IDs, financial values or messages.
+LOG_DAYS = 90
+LOG_DAY_BYTES = 128 * 1024
+_LOG_FILE = re.compile(r"^events-(\d{4}-\d{2}-\d{2})\.jsonl(?:\.gz)?$")
+_LOG_ROUTES = frozenset({"plan", "expenses", "static", "request", "service", "storage"})
+_LOG_ERRORS = {FeedError: "feed_error", ValueError: "validation", TypeError: "type_error",
+               AttributeError: "attribute_error", sqlite3.Error: "sqlite_error",
+               OSError: "io_error", TimeoutError: "timeout", ConnectionError: "connection_error"}
+_LOG_FEED_CODES = frozenset({"feed_invalid", "upstream_auth", "upstream_http", "upstream_io",
+                            "upstream_parse", "upstream_timeout", "upstream_size", "upstream_shape"})
+
+def diagnostic_kind(error):
+    if error is None:
+        return None
+    if isinstance(error, FeedError):
+        return error.code if error.code in _LOG_FEED_CODES else "feed_error"
+    # Specific OSError subclasses precede the generic classification.
+    for typ in (TimeoutError, ConnectionError, sqlite3.Error, ValueError, TypeError, AttributeError, OSError):
+        if isinstance(error, typ):
+            return _LOG_ERRORS[typ]
+    return "unexpected"
+
+class Diagnostics:
+    """Private daily JSONL, gzip completed days, retain a rolling 90 days.
+
+    The fixed daily ceiling bounds 90 raw files to roughly 12 MiB; if
+    exhausted, emit a distinct storage warning to the inherited journal.
+    Logging failure must never alter a request result or replay a write.
+    """
+    def __init__(self, state, now=lambda: datetime.now(timezone.utc), daily_bytes=LOG_DAY_BYTES):
+        self.root = Path(state) / "diagnostics"
+        self.now = now
+        self.daily_bytes = daily_bytes
+        self.lock = threading.Lock()
+        self.day = None
+        self.warning_day = None
+        self.warned = set()
+        self.dropped = 0
+
+    def _fallback(self, kind, count=None):
+        if kind in self.warned:
+            return
+        self.warned.add(kind)
+        try:
+            event={"time":self.now().isoformat(timespec="seconds"),"component":"wealth","level":"ERROR","operation":"storage","kind":kind}
+            if type(count) is int:
+                event["count"]=count
+            print(json.dumps(event),file=sys.stderr,flush=True)
+        except (OSError, ValueError):
+            pass
+
+    def _maintain(self, today):
+        self.root.mkdir(mode=0o700, exist_ok=True)
+        if not self.root.is_dir() or self.root.is_symlink():
+            raise OSError("unsafe diagnostic directory")
+        cutoff = today - timedelta(days=LOG_DAYS-1)
+        for item in sorted(self.root.iterdir()):
+            match = _LOG_FILE.fullmatch(item.name)
+            if not match or item.is_symlink() or not item.is_file():
+                continue
+            try:
+                day = date.fromisoformat(match.group(1))
+            except ValueError:
+                continue
+            if day < cutoff:
+                item.unlink()
+            elif day < today and item.suffix == ".jsonl":
+                target = item.with_suffix(".jsonl.gz")
+                if target.exists() or target.is_symlink():
+                    # Do not overwrite an ambiguous archive; keep the old file.
+                    self._fallback("rotation_conflict")
+                    continue
+                temp = item.with_suffix(".jsonl.gz.next")
+                if temp.exists() or temp.is_symlink():
+                    self._fallback("rotation_conflict")
+                    continue
+                try:
+                    with item.open("rb") as source, temp.open("xb") as raw:
+                        os.chmod(temp, 0o600)
+                        with gzip.GzipFile(fileobj=raw, mode="wb", mtime=0) as archive:
+                            while block := source.read(64*1024):
+                                archive.write(block)
+                    os.replace(temp, target)
+                    item.unlink()
+                finally:
+                    temp.unlink(missing_ok=True)
+        self.day = today
+
+    def record(self, operation, status=None, error=None, request_id=None, method=None, level=None):
+        if operation not in _LOG_ROUTES:
+            operation = "request"
+        now = self.now()
+        event = {"time":now.isoformat(timespec="seconds"), "component":"wealth",
+                 "level":level or ("ERROR" if status is None or status >= 500 else "WARN"),
+                 "operation":operation}
+        if type(status) is int and 100 <= status <= 599:
+            event["status"] = status
+        if method in ("GET","PUT","HEAD"):
+            event["method"] = method
+        if isinstance(request_id,str) and re.fullmatch(r"[a-f0-9]{16}",request_id):
+            event["request_id"] = request_id
+        if error is not None:
+            event["kind"] = diagnostic_kind(error)
+            # Traceback frame line numbers local to this code are sufficient for
+            # root-cause review without exception text, source lines or paths.
+            event["lines"] = [line for frame,line in traceback.walk_tb(error.__traceback__)
+                              if Path(frame.f_code.co_filename).name == "expense_service.py"][-6:]
+        line = (json.dumps(event,separators=(",",":"))+"\n").encode()
+        with self.lock:
+            try:
+                today = now.date()
+                if self.warning_day != today:
+                    self.warning_day = today
+                    self.warned.clear()
+                if self.day != today:
+                    self._maintain(today)
+                path = self.root / f"events-{today.isoformat()}.jsonl"
+                if path.is_symlink():
+                    raise OSError("unsafe diagnostic file")
+                size = path.stat().st_size if path.exists() else 0
+                if size + len(line) > self.daily_bytes:
+                    self.dropped+=1
+                    self._fallback("daily_log_capacity_reached")
+                    return
+                fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os,"O_NOFOLLOW",0), 0o600)
+                with os.fdopen(fd,"ab") as stream:
+                    stream.write(line)
+            except OSError:
+                self._fallback("diagnostic_write_failed")
+
+    def heartbeat(self):
+        with self.lock:
+            if self.dropped:
+                self.warned.discard("diagnostic_overflow_count")
+                self._fallback("diagnostic_overflow_count",self.dropped)
+                self.dropped=0
+        self.record("service",200,level="INFO")
+
+def maintain_diagnostics(log):
+    while True:
+        time.sleep(3600)
+        log.heartbeat()
+
+def review_diagnostics(state,today=None):
+    """Read-only, bounded rollup of retained private diagnostics.
+
+    This command is only for the existing private operator, never an HTTP
+    endpoint. The result contains allowlisted categories and counts, not any
+    stored raw lines, request IDs or financial values.
+    """
+    today=today or datetime.now(timezone.utc).date()
+    root=Path(state)/"diagnostics"
+    cutoff=today-timedelta(days=LOG_DAYS-1)
+    counts=Counter()
+    seen=set()
+    invalid=0
+    unavailable=0
+    if root.is_symlink() or not root.is_dir():
+        return {"days":[],"groups":[],"invalid":0,"unavailable":1}
+    try:
+        items=sorted(root.iterdir())
+    except OSError:
+        return {"days":[],"groups":[],"invalid":0,"unavailable":1}
+    for item in items:
+        match=_LOG_FILE.fullmatch(item.name)
+        if not match or item.is_symlink() or not item.is_file():
+            continue
+        try:
+            day=date.fromisoformat(match.group(1))
+        except ValueError:
+            invalid+=1
+            continue
+        if not cutoff<=day<=today:
+            continue
+        if day in seen:
+            unavailable+=1
+            continue
+        try:
+            opener=gzip.open if item.suffix==".gz" else open
+            with opener(item,"rb") as stream:
+                raw=stream.read(LOG_DAY_BYTES+1)
+            if len(raw)>LOG_DAY_BYTES:
+                unavailable+=1
+                continue
+            seen.add(day)
+            for line in raw.splitlines():
+                try:
+                    e=json.loads(line)
+                    level=e["level"];operation=e["operation"];status=e.get("status");kind=e.get("kind")
+                    if (e.get("component")!="wealth" or level not in ("INFO","WARN","ERROR")
+                            or operation not in _LOG_ROUTES or (status is not None and
+                                (type(status) is not int or not 100<=status<=599))
+                            or (kind is not None and kind not in _LOG_FEED_CODES|frozenset(_LOG_ERRORS.values())|{"unexpected"})):
+                        raise ValueError("invalid entry")
+                    counts[(level,operation,status,kind)]+=1
+                except (KeyError,TypeError,ValueError,AttributeError):
+                    invalid+=1
+        except (OSError,EOFError):
+            unavailable+=1
+    groups=[{"level":level,"operation":op,"status":status,"kind":kind,"count":count}
+            for (level,op,status,kind),count in sorted(counts.items(),key=lambda pair:str(pair[0]))]
+    return {"days":[d.isoformat() for d in sorted(seen)],"groups":groups,"invalid":invalid,"unavailable":unavailable}
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -978,15 +1190,22 @@ class Akahu:
             with self.opener.open(request, timeout=15) as response:
                 raw = response.read(2_000_001)
             if len(raw) > 2_000_000:
-                raise FeedError("Upstream page too large")
+                raise FeedError("Upstream page too large","upstream_size")
             data = json.loads(raw)
             if not isinstance(data, dict) or data.get("success") is not True:
-                raise FeedError("Invalid Akahu response")
+                raise FeedError("Invalid Akahu response","upstream_shape")
             return data
         except HTTPError as exc:
-            raise FeedError("Akahu authentication or permissions" if exc.code in (401, 403) else "Akahu unavailable") from None
-        except (OSError, ValueError):
-            raise FeedError("Akahu unavailable") from None
+            raise FeedError("Akahu authentication or permissions" if exc.code in (401, 403) else "Akahu unavailable",
+                            "upstream_auth" if exc.code in (401,403) else "upstream_http") from None
+        except TimeoutError:
+            raise FeedError("Akahu unavailable","upstream_timeout") from None
+        except URLError as exc:
+            raise FeedError("Akahu unavailable","upstream_timeout" if isinstance(exc.reason,TimeoutError) else "upstream_io") from None
+        except OSError:
+            raise FeedError("Akahu unavailable","upstream_io") from None
+        except ValueError:
+            raise FeedError("Akahu unavailable","upstream_parse") from None
 
     def get_accounts(self):
         accounts = self.get("accounts").get("items")
@@ -1266,7 +1485,7 @@ class PlanStore:
             return current + 1
 
 
-def handler_for(reports, site, origin, plan=None):
+def handler_for(reports, site, origin, plan=None, diagnostics=None):
     from http.server import SimpleHTTPRequestHandler
     from functools import partial
     # Process-local anti-CSRF challenge, issued only on a permitted no-store
@@ -1277,12 +1496,51 @@ def handler_for(reports, site, origin, plan=None):
             # Never log transaction details, URLs, tokens or raw upstream errors.
             pass
 
+        def log_error(self, format, *args):
+            # http.server handles read timeouts internally. All HTTP status
+            # failures are already recorded in send_response.
+            if diagnostics is not None and format.startswith("Request timed out"):
+                diagnostics.record(self.diagnostic_operation(),error=TimeoutError(),
+                                   request_id=getattr(self,"request_id",None),
+                                   method=getattr(self,"command",None),level="WARN")
+
         def translate_path(self, path):
             retained = retained_asset(site, path)
             return str(retained) if retained is not None else super().translate_path(path)
 
+        def diagnostic_operation(self):
+            path=getattr(self,"path","").partition("?")[0]
+            return {"/api/plan":"plan","/api/expenses":"expenses"}.get(path,"static")
+
+        def handle_one_request(self):
+            self.request_id = secrets.token_hex(8)
+            self.diagnostic_error = None
+            self.response_status = None
+            try:
+                super().handle_one_request()
+            except Exception as error:
+                if diagnostics is None:
+                    raise
+                self.diagnostic_error=error
+                # No replay of PUTs. A write may have succeeded before a
+                # disconnect. Emit a generic 500 only before any response.
+                self.close_connection=True
+                if self.response_status is None and not isinstance(error,(ConnectionError,TimeoutError)):
+                    try:
+                        self._json(500,{"error":"unavailable"})
+                        return
+                    except Exception:
+                        pass
+                diagnostics.record(self.diagnostic_operation(),error=error,request_id=self.request_id,
+                                   method=getattr(self,"command",None),
+                                   level="WARN" if isinstance(error,(ConnectionError,TimeoutError)) else "ERROR")
+
         def send_response(self, code, message=None):
             self.response_status = code
+            if diagnostics is not None and code >= 400:
+                diagnostics.record(self.diagnostic_operation(),code,getattr(self,"diagnostic_error",None),
+                                   getattr(self,"request_id",None),getattr(self,"command",None),
+                                   level="INFO" if code == 409 else None)
             super().send_response(code, message)
 
         def send_head(self):
@@ -1332,7 +1590,8 @@ def handler_for(reports, site, origin, plan=None):
                         if plan.revision() == int(known):
                             return self._json(200, {"revision": int(known), "unchanged": True}, plan_challenge=True)
                     return self._json(200, plan.read(), plan_challenge=True)
-                except (sqlite3.Error, ValueError):
+                except (sqlite3.Error, ValueError) as error:
+                    self.diagnostic_error=error
                     return self._json(503, {"error": "unavailable"})
             if u.path != "/api/expenses":
                 return super().do_GET()
@@ -1359,7 +1618,8 @@ def handler_for(reports, site, origin, plan=None):
                 if review is not None:
                     return self._json(200,reports.loan_review(int(values[0]),int(review[0]),amex_only,all_rows))
                 return self._json(200, reports.year(int(values[0]),force="refresh" in query))
-            except (FeedError, ValueError, TypeError, AttributeError, sqlite3.Error):
+            except (FeedError, ValueError, TypeError, AttributeError, sqlite3.Error) as error:
+                self.diagnostic_error=error
                 return self._json(503, {"error": "交易数据暂不可用，请检查 Akahu 连接后重试"})
 
         def do_PUT(self):
@@ -1392,9 +1652,11 @@ def handler_for(reports, site, origin, plan=None):
                 if revision is None:
                     return self._json(409, {"error": "revision conflict"})
                 return self._json(200, {"revision": revision})
-            except (ValueError, TypeError, OverflowError, RecursionError):
+            except (ValueError, TypeError, OverflowError, RecursionError) as error:
+                self.diagnostic_error=error
                 return self._json(400, {"error": "invalid plan"})
-            except (sqlite3.Error, OSError):
+            except (sqlite3.Error, OSError) as error:
+                self.diagnostic_error=error
                 return self._json(503, {"error": "unavailable"})
 
         def do_HEAD(self):
@@ -1409,13 +1671,34 @@ def handler_for(reports, site, origin, plan=None):
     return partial(Handler, directory=str(site))
 
 
-if __name__ == "__main__":
+def serve(diagnostics):
     origin = os.environ["WEALTH_PRIVATE_ORIGIN"]
     if not origin.startswith("https://") or urlsplit(origin).path not in ("", "/"):
-        raise SystemExit("Require HTTPS origin")
+        raise ValueError("Require HTTPS origin")
     site = Path(os.environ["WEALTH_SITE"]).resolve(strict=True)
     if not (site / "release.json").is_file():
-        raise SystemExit("Require staged Wealth site")
+        raise ValueError("Require staged Wealth site")
     client = Akahu(os.environ["AKAHU_APP_TOKEN"], os.environ["AKAHU_USER_TOKEN"], mortgage_refs=configured_refs(os.environ.get("AKAHU_MORTGAGE_REFS","")), history_path=Path(os.environ["STATE_DIRECTORY"])/"history-v1.sqlite3", rent_rules=configured_rents(os.environ.get("AKAHU_RENT_RULES","")))
-    ThreadingHTTPServer(("127.0.0.1", int(os.environ.get("WEALTH_PORT", "8098"))),
-                        handler_for(Reports(client), site, origin, PlanStore(Path(os.environ["STATE_DIRECTORY"])/"plan-v1.sqlite3"))).serve_forever()
+    diagnostics.heartbeat()
+    threading.Thread(target=maintain_diagnostics,args=(diagnostics,),name="wealth-diagnostics",daemon=True).start()
+    class DiagnosticServer(ThreadingHTTPServer):
+        def handle_error(self, request, client_address):
+            diagnostics.record("request",error=sys.exc_info()[1])
+    DiagnosticServer(("127.0.0.1", int(os.environ.get("WEALTH_PORT", "8098"))),
+                     handler_for(Reports(client), site, origin, PlanStore(Path(os.environ["STATE_DIRECTORY"])/"plan-v1.sqlite3"),diagnostics)).serve_forever()
+
+if __name__ == "__main__":
+    try:
+        diagnostics=Diagnostics(os.environ["STATE_DIRECTORY"])
+    except KeyError:
+        print('{"component":"wealth","level":"ERROR","operation":"service","kind":"state_directory_missing"}',file=sys.stderr,flush=True)
+        raise SystemExit(1) from None
+    if sys.argv[1:] == ["--review-diagnostics"]:
+        print(json.dumps(review_diagnostics(os.environ["STATE_DIRECTORY"]),separators=(",",":")))
+        raise SystemExit(0)
+    threading.excepthook=lambda args:diagnostics.record("service",error=args.exc_value)
+    try:
+        serve(diagnostics)
+    except Exception as error:
+        diagnostics.record("service",error=error)
+        raise SystemExit(1) from None
