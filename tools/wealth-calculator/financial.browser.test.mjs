@@ -42,7 +42,8 @@ const referenceCases=[
   {...simple,base:40000,bonus:0,auuplift:0,ksEmp:0,ksEmployer:0,fx:1,years:1,fiYears:1},
   Array.from({length:4},(_,i)=>{
     const nzTax=15600*.105+(40000-15600)*.175+40000*(.0167/4+.0175*3/4);
-    const auTax=(40000-18200)*(.16+.15)/2+40000*.02;
+    // $40,000 resident LITO: $700 less 5c per dollar above $37,500.
+    const auTax=(40000-18200)*(.16+.15)/2+40000*.02-(700-(40000-37500)*.05);
     const stock=i<2?40000-nzTax:0,pension=i<2?0:40000-auTax+40000*.12*.85;
     return {total:stock+pension,stock,pension,property:0,short:0,tax:0,wage:i<2?nzTax:auTax,fund:i<2?0:40000*.12*.15};
   })],
