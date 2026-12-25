@@ -30,7 +30,7 @@ const elements = Object.fromEntries(
 );
 let hadLocal=false;try{hadLocal=!!localStorage.getItem(storageKey)}catch{}
 let { parameters, baseline, views, baselineViews } = loadSettings();
-let plan=null,editYear=null,roadmapKey=null;
+let plan=null,editYear=null,roadmapKey=null,currentGoalKey=null,currentGoalYear=null;
 let results = [], calculated=null, lastSimulationKey=null;
 const inputs = new Map();
 const numericInput = input => input.matches('input[type="number"], input[data-signed]');
@@ -251,21 +251,26 @@ function drawRoadmap(){
  const r=results[parameters.fiRoute],actuals=plan?.actuals()??{},cur=views.currency;
  const points=roadmapPoints(r,calculated?.start,actuals,calculated),factor=roadmapFx(calculated,cur);
  const summary=currentRoadmapSummary(points,actuals,calculated);
- const key=JSON.stringify([points,cur,factor,parameters.fiRoute,summary]);
- if(key===roadmapKey)return;roadmapKey=key;
+ const key=JSON.stringify([points,cur,factor,parameters.fiRoute]);
+ const summaryKey=JSON.stringify([summary,cur,factor,points.some(point=>point.year===summary.year)]);
  const host=elements.roadmapList,top=host.scrollTop;
  const label=new Intl.NumberFormat("zh-CN",{maximumFractionDigits:1});
  const format=v=>label.format(v*factor/10000)+" 万 "+cur;
  const exact=v=>new Intl.NumberFormat("zh-CN",{maximumFractionDigits:2,minimumFractionDigits:2}).format(v*factor)+" "+cur;
  const native=record=>new Intl.NumberFormat("zh-CN",{maximumFractionDigits:2}).format(record.amount)+" "+record.currency;
  const available=Number.isFinite(factor)&&factor>0;
- elements.roadmapCurrentYear.textContent=summary.year+" 年目标";
- elements.roadmapCurrentTarget.textContent=summary.target===null?"不在模拟期内":available?exact(summary.target):"等待汇率";
- elements.roadmapCurrentActual.textContent=summary.record?(available&&summary.actual!==null?exact(summary.actual):native(summary.record)):"尚未记录";
- elements.roadmapCurrentSource.textContent=summary.latest===null?"记录今年实际净资产后计算差额":summary.latest===summary.year?"今年已记录的实际净资产":`最近记录：${summary.latest} 年，非实时资产`;
- elements.roadmapCurrentGap.textContent=summary.difference===null||!available?"暂不可计算":summary.difference<0?"还差 "+exact(-summary.difference):"已达标 · 超出 "+exact(summary.difference);
- elements.roadmapCurrentGap.dataset.status=summary.difference===null||!available?"unrecorded":summary.difference<0?"behind":"reached";
- elements.roadmapCurrentEdit.disabled=!points.some(point=>point.year===summary.year);
+ if(summaryKey!==currentGoalKey){
+  currentGoalKey=summaryKey;currentGoalYear=summary.year;
+  elements.roadmapCurrentYear.textContent=summary.year+" 年目标";
+  elements.roadmapCurrentTarget.textContent=summary.target===null?"不在模拟期内":available?exact(summary.target):"等待汇率";
+  elements.roadmapCurrentActual.textContent=summary.record?(available&&summary.actual!==null?exact(summary.actual):native(summary.record)):"尚未记录";
+  elements.roadmapCurrentSource.textContent=summary.latest===null?"记录今年实际净资产后计算差额":summary.latest===summary.year?"今年已记录的实际净资产":`最近记录：${summary.latest} 年，非实时资产`;
+  elements.roadmapCurrentGap.textContent=summary.difference===null||!available?"暂不可计算":summary.difference<0?"还差 "+exact(-summary.difference):"已达标 · 超出 "+exact(summary.difference);
+  elements.roadmapCurrentGap.dataset.status=summary.difference===null||!available?"unrecorded":summary.difference<0?"behind":"reached";
+  elements.roadmapCurrentEdit.disabled=!points.some(point=>point.year===summary.year);
+ }
+ // Updating the current-year summary alone must preserve the roadmap DOM.
+ if(key===roadmapKey)return;roadmapKey=key;
  if(!points.length||!available){host.textContent="填写起始年份与财务自由参数并取得有效汇率后，将显示每年可记录的目标。";return;}
  const nodes=points.map(point=>{
   const button=document.createElement("button");
@@ -280,6 +285,23 @@ function drawRoadmap(){
   button.append(year,amounts,state);return button;
  });
  host.replaceChildren(...nodes);host.scrollTop=top;
+}
+// Calendar changes are independent of DB revisions. Recheck on local
+// midnight, foreground/resume and before editing. No plan request or write.
+function refreshGoalYear(){
+ if(currentGoalYear!==new Date().getFullYear())drawRoadmap();
+}
+function watchGoalYear(){
+ let timer;
+ function refresh(){
+  clearTimeout(timer);refreshGoalYear();
+  const now=new Date(),tomorrow=new Date(now.getFullYear(),now.getMonth(),now.getDate()+1);
+  timer=setTimeout(refresh,Math.max(1,tomorrow-now+50));
+ }
+ window.addEventListener("focus",refresh);
+ window.addEventListener("pageshow",refresh);
+ document.addEventListener("visibilitychange",()=>{if(!document.hidden)refresh();});
+ refresh();
 }
 function setupRoadmap(){
  const dialog=elements.roadmapEditor,amount=elements.roadmapAmount;
@@ -302,7 +324,10 @@ function setupRoadmap(){
  elements.roadmapList.addEventListener("click",e=>{
   const button=e.target.closest("button[data-year]");if(button)open(Number(button.dataset.year),button);
  });
- elements.roadmapCurrentEdit.addEventListener("click",()=>open(new Date().getFullYear(),elements.roadmapCurrentEdit));
+ elements.roadmapCurrentEdit.addEventListener("click",()=>{
+  refreshGoalYear();
+  open(currentGoalYear,elements.roadmapCurrentEdit);
+ });
  elements.roadmapCancel.addEventListener("click",()=>dialog.close());
  elements.roadmapForm.addEventListener("submit",e=>{
   e.preventDefault();const value=amount.valueAsNumber;
@@ -445,7 +470,7 @@ function init() {
   elements.useServerPlan.addEventListener("click",()=>{if(confirm("读取服务器版本并放弃尚未同步的本机修改？"))plan.useServer();});
   elements.overwritePlan.addEventListener("click",()=>{if(confirm("以本机参数和年度记录覆盖服务器当前版本？"))plan.overwrite();});
   setupRoadmap();
-  drawRoadmap();
+  drawRoadmap();watchGoalYear();
   plan.ready.finally(()=>connectFx(reload));
 }
 

@@ -25,9 +25,9 @@ test("real SQLite persistence: first-device migration, annual actuals, cross-dev
   const read=async()=>{const response=await fetch(origin+"/api/plan");assert.equal(response.status,200);assert.match(response.headers.get("Cache-Control"),/no-store/);return response.json();};
   const offline=async on=>{const response=await fetch(origin+"/_fixture/offline",{method:"PUT",headers:{"X-Fixture-Device":"WealthFixtureA","X-Fixture-Offline":on?"1":"0"}});assert.equal(response.status,200);};
   browser=await engine.launch({headless:true,...(engine===chromium&&process.env.WEALTH_CHROMIUM_EXECUTABLE?{executablePath:process.env.WEALTH_CHROMIUM_EXECUTABLE,args:["--no-sandbox"]}:{})});
-  const context=async tag=>{
+  const context=async (tag,options={})=>{
    const device=process.env.WEALTH_MOBILE==="1"?iphone:{};
-   const c=await browser.newContext(device);
+   const c=await browser.newContext({...device,...options});
    await c.addCookies([{name:"wealth-fixture-device",value:tag,url:origin}]);
    await c.addInitScript(()=>{const f=window.fetch.bind(window);window.fetch=(input,...args)=>String(input).startsWith("https://api.frankfurter.dev/")?Promise.reject(Error("isolated network failure")):f(input,...args);});
    return c;
@@ -154,5 +154,54 @@ test("real SQLite persistence: first-device migration, annual actuals, cross-dev
   await p.setViewportSize({width:320,height:730});
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
   assert.deepEqual(errors,[]);
+  // The calendar year is independent of the database revision. Use a real
+  // SQLite read and browser clock, not a simulated production account write.
+  const rolloverContext=await context("WealthFixtureYear",{timezoneId:"Pacific/Auckland"});
+  const y=await rolloverContext.newPage();y.on("pageerror",e=>errors.push(e.message));
+  await y.clock.install({time:new Date("2026-12-31T10:59:00Z")});
+  await y.goto(origin);await y.locator("#startup").waitFor({state:"hidden"});
+  await y.locator('#planSyncStatus[data-sync="saved"]').waitFor();
+  const title=y.locator("#roadmapCurrentYear"),source=y.locator("#roadmapCurrentSource");
+  assert.equal(await title.innerText(),"2026 年目标");
+  assert.match(await source.innerText(),/今年已记录/);
+  const previous=await read(),oldListNode=await y.locator('[data-year="2026"]').elementHandle();
+  const beforeYearCheck=await requests("WealthFixtureYear");
+  await y.clock.fastForward(65000);
+  assert.equal(await title.innerText(),"2027 年目标");
+  assert.match(await source.innerText(),/今年已记录/); // 2027 AUD record already exists.
+  const point2027=y.locator('[data-year="2027"]'),gap=y.locator("#roadmapCurrentGap");
+  assert.equal(await gap.getAttribute("data-status"),await point2027.getAttribute("data-status"));
+  const amountText=text=>Number(text.match(/[\d,]+\.\d{2}(?= NZD)/)?.[0].replaceAll(",",""));
+  const currentTarget=amountText(await y.locator("#roadmapCurrentTarget").innerText());
+  const currentActual=amountText(await y.locator("#roadmapCurrentActual").innerText());
+  assert.ok(Number.isFinite(currentTarget)&&Number.isFinite(currentActual));
+  assert.ok(Math.abs(amountText(await gap.innerText())-Math.abs(currentActual-currentTarget))<=0.02);
+  assert.equal(await oldListNode.evaluate(el=>el.isConnected),true,"calendar-only refresh preserves roadmap nodes");
+  await y.locator("#roadmapCurrentEdit").click();
+  assert.match(await y.locator("#roadmapEditTitle").innerText(),/^2027 年/);
+  assert.match(await y.locator("#roadmapAmountLabel").innerText(),/AUD/);
+  assert.equal(await y.locator("#roadmapAmount").inputValue(),"25000");
+  await y.locator("#roadmapCancel").click();
+  // Simulate a sleeping/backgrounded page whose timers did not run: a
+  // wall-clock jump followed by visibility/focus must refresh immediately.
+  await y.clock.setSystemTime(new Date("2026-12-31T10:59:55Z"));
+  await y.evaluate(()=>window.dispatchEvent(new Event("focus")));
+  assert.equal(await title.innerText(),"2026 年目标");
+  await y.clock.setSystemTime(new Date("2026-12-31T11:00:05Z"));
+  await y.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
+  assert.equal(await title.innerText(),"2027 年目标");
+  // The edit action itself also synchronizes the display year before using it.
+  await y.clock.setSystemTime(new Date("2026-12-31T10:59:55Z"));
+  await y.evaluate(()=>window.dispatchEvent(new Event("focus")));
+  assert.equal(await title.innerText(),"2026 年目标");
+  await y.clock.setSystemTime(new Date("2026-12-31T11:00:05Z"));
+  await y.locator("#roadmapCurrentEdit").click();
+  assert.equal(await title.innerText(),"2027 年目标");
+  assert.match(await y.locator("#roadmapEditTitle").innerText(),/^2027 年/);
+  await y.locator("#roadmapCancel").click();
+  assert.deepEqual(await read(),previous,"rollover and opening/cancelling an editor cannot write the plan");
+  assert.equal((await requests("WealthFixtureYear")).full,beforeYearCheck.full,"calendar changes must not reload the full JSON");
+  assert.deepEqual(errors,[]);
+  await rolloverContext.close();
  }catch(error){console.log(trace);if(p&&!p.isClosed())console.log("PLAN_FIXTURE_STATUS",await p.locator("#planSyncStatus").textContent().catch(()=>""),await p.evaluate(()=>({controlled:!!navigator.serviceWorker?.controller,online:navigator.onLine})).catch(()=>({})));throw error;}finally{await browser?.close();if(child.exitCode===null){child.kill();await once(child,"exit");}await rm(tmp,{recursive:true,force:true});}
 });

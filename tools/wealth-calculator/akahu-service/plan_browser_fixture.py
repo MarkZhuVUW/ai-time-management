@@ -27,7 +27,7 @@ class Fixture(base.func):
     def _json(self, status, value, **kwargs):
         if self.path == "/api/plan" and self.command == "GET" and status == 200:
             cookie = self.headers.get("Cookie", "")
-            for tag in ("WealthFixtureA", "WealthFixtureB"):
+            for tag in ("WealthFixtureA", "WealthFixtureB", "WealthFixtureYear"):
                 if "wealth-fixture-device="+tag in cookie:
                     count = counts.setdefault(tag, {"full": 0, "unchanged": 0})
                     count["unchanged" if value.get("unchanged") else "full"] += 1
