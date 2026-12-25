@@ -28,6 +28,7 @@ NZ = ZoneInfo("Pacific/Auckland")
 BASE = "https://api.akahu.io/v1/"
 CURRENCIES = {"NZD", "AUD", "USD", "CNY"}
 TRANSFER = re.compile(r"^(?:internal |inter-account )?transfers?$|^credit card (?:payments?|repayments?)$|^(?:savings|investment) transfers?$", re.I)
+WBC_BILL_PAYMENT = re.compile(r"\bWBC\s+(?:INTERNET\s+)?BILL\s+PAYMENT\b", re.I)
 TRANSFER_HINT = re.compile(r"\b(?:transfers?|top[ -]?ups?|add(?:ed)? money|own account|internal movement|between accounts)\b", re.I)
 WISE_CREDIT_TOPUP = re.compile(r"^(?:topped\s+up\s+(?:your\s+)?account|added\s+money(?:\s+to\s+(?:your\s+)?account)?|top[ -]?up(?:\s+(?:your\s+)?account)?)$", re.I)
 CARD_PAYMENT = re.compile(r"credit card (?:payment|repayment)|card repayment|payment received|thank you for (?:your )?payment|\b(?:amex|american express)\b|westpac\s+platinum|platinum\s+(?:card\s+)?(?:payment|repayment)", re.I)
@@ -720,7 +721,16 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=(), rent_rul
         # corresponding funding debit has not synced yet. Scope to the
         # provider's explicit funding label, never arbitrary incoming credits.
         wise_topup = a > 0 and providers[t["_account"]] == "wise" and bool(WISE_CREDIT_TOPUP.fullmatch(description.strip()))
-        transfer = (internal or bool(TRANSFER.fullmatch(name)) or (loan_signal and a < 0) or cash_access or wise_topup) and not mortgage and not broker
+        # Westpac's generic internet bill-payment label describes the
+        # banking channel, not a broadband purchase. Treat the generic
+        # outgoing payment as an unresolved bank transfer; known broker,
+        # mortgage and financing classifications still take precedence.
+        # An explicitly identified household bill remains a real expense.
+        wbc_payment = (a < 0 and providers[t["_account"]] == "westpac" and
+                       bool(WBC_BILL_PAYMENT.search(description)) and
+                       not re.search(r"\b(?:skinny|broadband|watercare|powershop|electricity|property rates|council rates|insurance|ird|tax payment)\b",
+                                     WBC_BILL_PAYMENT.sub("", description), re.I))
+        transfer = (internal or wbc_payment or bool(TRANSFER.fullmatch(name)) or (loan_signal and a < 0) or cash_access or wise_topup) and not mortgage and not broker
         if a<0 and not loan_ledger and name=="未分类" and (kind=="INTEREST" or
                 (CASH_ADVANCE.search(description) and ADVANCE_COST.search(description))):
             name="银行费用及利息"
@@ -734,7 +744,7 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=(), rent_rul
             transfer=True
         records.append(dict(id=t["_id"], migrated=t.get("_migrated"), account=t["_account"], day=day,
                             amount=a, currency=currency, category=name, group=group,
-                            merchant=merchant, description=description, type=kind, transfer=transfer, internal=internal, broker=broker, mortgage=mortgage, financing=financing, loan_ledger=loan_ledger, ref_match=ref_match, targets=targets, provider=providers[t["_account"]], hint=hint, refs=transfer_reference(meta), conversion=conversion_key(meta), transferish=transferish, ordinary=ordinary, card=card, loan_evidence=loan_evidence))
+                            merchant=merchant, description=description, type=kind, transfer=transfer, internal=internal, broker=broker, mortgage=mortgage, financing=financing, loan_ledger=loan_ledger, ref_match=ref_match, targets=targets, provider=providers[t["_account"]], hint=hint, refs=transfer_reference(meta), conversion=conversion_key(meta), transferish=transferish, ordinary=ordinary, card=card, loan_evidence=loan_evidence, wbc_payment=wbc_payment))
     # Dedup migration irrespective of source order, while retaining the new record.
     migrated = {r["migrated"] for r in records if isinstance(r["migrated"], str)}
     records = [r for r in records if r["id"] not in migrated]
@@ -974,7 +984,7 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=(), rent_rul
         if r["transfer"]:
             if r["amount"] < 0:
                 excluded += 1
-                expenses.append({"date": r["day"], "category": "内部转账（已剔除）", "group": r["group"],
+                expenses.append({"date": r["day"], "category": "银行转账（已剔除）" if r["wbc_payment"] else "内部转账（已剔除）", "group": r["group"],
                                  "merchant": label, "amount": float(-r["amount"]),
                                   "currency": r["currency"], "refund": False, **trace})
             continue

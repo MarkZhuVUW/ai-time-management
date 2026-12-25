@@ -49,7 +49,9 @@ export function consumptionSubcategory(row){
 
  if(/水费|水务|水账单|\b(?:watercare|water bills?|water supply|water sewerage|water utilities|water and wastewater)\b/i.test(evidence)||/^water$/i.test(category))return "水费";
  if(/电费|电力|\b(?:powershop|electricity|power bills?|electric power|electric utilities|mercury energy|contact energy|genesis energy|meridian energy)\b/i.test(evidence)||/^power$/i.test(category))return "电费";
- if(/网费|宽带|网络服务|互联网|\b(?:skinny|broadband|internet|fibre broadband|fiber broadband)\b/i.test(evidence))return "网费";
+ // INTERNET in the Westpac transaction channel is not merchant evidence.
+ const utilityEvidence=category+" "+merchant.replace(/\bWBC\s+(?:INTERNET\s+)?BILL\s+PAYMENT\b/gi,"");
+ if(/网费|宽带|网络服务|互联网|\b(?:skinny|broadband|internet|fibre broadband|fiber broadband)\b/i.test(utilityEvidence))return "网费";
  if(/水电网|公用事业|\butilities\b/i.test(category+" "+group))return "水电网（待细分）";
  if(!category||/^(?:未分类(?:支出)?|unclassifi(?:ed|able)|uncategori[sz]ed|unknown expense)$/i.test(category))return "未分类支出";
  if(category==="消费")return "其他消费";

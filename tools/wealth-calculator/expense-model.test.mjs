@@ -203,3 +203,18 @@ test("household rates and insurance join consumption without changing loan, tax 
  assert.equal(groups.find(g=>g.name==="房贷及贷款还款").total,100);
  assert.deepEqual(rows,before);
 });
+
+test("Westpac internet bill payment channel is not broadband merchant evidence",async()=>{
+ const {filterExpenseDetails,summarizeExpenses,summarizeCashFlows}=await import("./site/expense-model.mjs");
+ const report={year:2025,items:[
+  {date:"2025-03-01",category:"银行转账（已剔除）",merchant:"Example WBC INTERNET BILL PAYMENT",amount:100,currency:"NZD"},
+  {date:"2025-03-01",category:"Internet",merchant:"Skinny WBC INTERNET BILL PAYMENT",amount:83,currency:"NZD"},
+  {date:"2025-03-01",category:"未分类",merchant:"Example WBC INTERNET BILL PAYMENT",amount:20,currency:"NZD"}
+ ],cashFlows:[{date:"2025-03-01",currency:"NZD",category:"spend",amount:-103},{date:"2025-03-01",currency:"NZD",category:"transfer_out",amount:-100}]};
+ const x=summarizeExpenses(report,settings,{currency:"NZD"},today);
+ assert.equal(x.total,103);
+ const children=filterExpenseDetails(x.rows,{groupConsumption:true}).groups[0].children;
+ assert.deepEqual(children.map(g=>[g.name,g.total]),[["网费",83],["未分类支出",20]]);
+ const flows=summarizeCashFlows(report,settings,{currency:"NZD"},null,today);
+ assert.equal(flows.outflow,103);assert.equal(flows.unresolved[0].value,100);
+});

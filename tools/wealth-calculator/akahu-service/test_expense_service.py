@@ -613,6 +613,23 @@ class Tests(unittest.TestCase):
         self.assertEqual(totals,{"spend":-86,"invest":-540,"broker_out":20,"transfer_out":-28})
         self.assertEqual(sum(r["amount"] for r in report["items"] if r.get("card")=="platinum"),86)
 
+    def test_wbc_generic_bill_payment_is_bank_transfer_not_internet_expense(self):
+        aa=[account("wbc",connection={"name":"Westpac"})]
+        data=[
+            txn("generic","wbc",-60,"未分类",description="WBC BILL PAYMENT",type="PAYMENT"),
+            txn("internet","wbc",-110,"Internet",description="Example payee WBC INTERNET BILL PAYMENT",type="PAYMENT"),
+            txn("provider","wbc",-83,"Internet",description="Skinny WBC INTERNET BILL PAYMENT",type="PAYMENT"),
+            txn("invest","wbc",-500,"Internet",description="IBKR WBC INTERNET BILL PAYMENT",type="PAYMENT"),
+            txn("rates","wbc",-100,"Rates",description="Council rates WBC INTERNET BILL PAYMENT",type="PAYMENT"),
+            txn("salary","wbc",900,"Salary",description="Salary WBC BILL PAYMENT",type="CREDIT"),
+        ]
+        result=normalized_expenses(aa,data,YEAR)
+        totals={row["category"]:row["amount"] for row in result["cashFlows"]}
+        self.assertEqual(totals,{"transfer_out":-170,"spend":-183,"invest":-500,"salary":900})
+        transfers=[r for r in result["items"] if r["category"]=="银行转账（已剔除）"]
+        self.assertEqual({r["merchant"] for r in transfers},{"WBC BILL PAYMENT","Example payee WBC INTERNET BILL PAYMENT"})
+        self.assertEqual(sum(r["amount"] for r in transfers),170)
+
     def test_atm_and_card_advance_principal_are_not_consumption_but_fee_is(self):
         aa=[account("cash",connection={"name":"Example Bank"}),
             account("card",connection={"name":"Westpac"},name="Westpac Platinum",type="CREDITCARD")]
