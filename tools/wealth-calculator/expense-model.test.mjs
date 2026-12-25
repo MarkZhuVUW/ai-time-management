@@ -162,24 +162,30 @@ test("refund and refunded purchase audit rows stay out of every cash-flow and ca
 });
 
 
-test("consumption rollup preserves utility, unclassified, original records and other expense identities",async()=>{
+test("household bills and unclassified expenses stay separate in details while consumption totals are unchanged",async()=>{
  const {filterExpenseDetails,expenseCategoryNames,summarizeCashFlows}=await import("./site/expense-model.mjs");
  const make=(category,merchant,amount,group="")=>({date:"2025-03-01",category,merchant,group,amount,currency:"NZD",displayAmount:amount});
  const rows=[make("Utilities","Watercare original text",20),make("未分类","Powershop prepaid",30),make("Internet and phone","Skinny Broadband",40),make("未分类","Unknown statement",10),make("Utilities","Unknown utility",5),make("Groceries","Original shop",35),make("房贷及贷款还款","Watercare mortgage note",80),make("投资","Broker",100),make("内部转账（已剔除）","Own account",999)];
  const before=structuredClone(rows),all=filterExpenseDetails(rows,{groupConsumption:true});
  assert.equal(all.count,8);
- assert.deepEqual(all.groups.map(g=>[g.name,g.total]),[["生活支出",105],["投资",100],["房贷及贷款还款",80],["Groceries",35]]);
- const children=all.groups[0].children;
- assert.deepEqual(children.map(g=>[g.name,g.total]),[["网费",40],["电费",30],["水费",20],["未分类支出",10],["水电网（待细分）",5]]);
- assert.deepEqual(children.flatMap(g=>g.rows).map(r=>r.merchant).sort(),rows.slice(0,5).map(r=>r.merchant).sort());
- assert.equal(filterExpenseDetails(rows,{category:"生活支出",groupConsumption:true}).count,5);
+ assert.deepEqual(all.groups.map(g=>[g.name,g.total]),[["投资",100],["生活支出",95],["房贷及贷款还款",80],["Groceries",35],["未分类支出",10]]);
+ const children=all.groups.find(g=>g.name==="生活支出").children;
+ assert.deepEqual(children.map(g=>[g.name,g.total]),[["网费",40],["电费",30],["水费",20],["水电网（待细分）",5]]);
+ assert.deepEqual(children.flatMap(g=>g.rows).map(r=>r.merchant).sort(),rows.filter((_,i)=>[0,1,2,4].includes(i)).map(r=>r.merchant).sort());
+ assert.equal(filterExpenseDetails(rows,{category:"生活支出",groupConsumption:true}).count,4);
  assert.equal(filterExpenseDetails(rows,{category:"水费",groupConsumption:true}).groups[0].children[0].rows[0].merchant,"Watercare original text");
  assert.equal(filterExpenseDetails(rows,{query:"Powershop",groupConsumption:true}).groups[0].total,30);
- assert.deepEqual(filterExpenseDetails(rows,{category:"生活支出",sort:"amount-asc",groupConsumption:true}).groups[0].children.map(g=>g.total),[5,10,20,30,40]);
+ assert.deepEqual(filterExpenseDetails(rows,{category:"生活支出",sort:"amount-asc",groupConsumption:true}).groups[0].children.map(g=>g.total),[5,20,30,40]);
  assert.ok(expenseCategoryNames(rows).includes("生活支出"));assert.ok(expenseCategoryNames(rows).includes("未分类支出"));
  assert.ok(!expenseCategoryNames(rows).some(n=>n.includes("已剔除")));
  assert.ok(!expenseCategoryNames(rows).includes("消费"));
- assert.equal(filterExpenseDetails(rows,{query:"生活支出",groupConsumption:true}).count,5);
+ assert.equal(filterExpenseDetails(rows,{query:"生活支出",groupConsumption:true}).count,4);
+ const unknown=filterExpenseDetails(rows,{category:"未分类支出",groupConsumption:true});
+ assert.equal(unknown.count,1);
+ assert.equal(unknown.groups[0].name,"未分类支出");
+ assert.equal(unknown.groups[0].rows[0].merchant,"Unknown statement");
+ assert.equal(filterExpenseDetails(rows,{query:"未分类支出",groupConsumption:true}).count,1);
+ assert.equal(all.groups.reduce((sum,g)=>sum+g.total,0),rows.slice(0,8).reduce((sum,row)=>sum+row.displayAmount,0));
  assert.deepEqual(rows,before);
  const cashFlows=[{date:"2025-03-01",category:"spend",amount:-90,currency:"NZD"},{date:"2025-03-01",category:"unknown_out",amount:-10,currency:"NZD"},{date:"2025-03-01",category:"transfer_out",amount:-999,currency:"NZD"}];
  const summary=summarizeCashFlows({year:2025,cashFlows},settings,{currency:"NZD"},null,today);
@@ -215,8 +221,9 @@ test("Westpac internet bill payment channel is not broadband merchant evidence",
  ],cashFlows:[{date:"2025-03-01",currency:"NZD",category:"spend",amount:-103},{date:"2025-03-01",currency:"NZD",category:"transfer_out",amount:-100}]};
  const x=summarizeExpenses(report,settings,{currency:"NZD"},today);
  assert.equal(x.total,103);
- const children=filterExpenseDetails(x.rows,{groupConsumption:true}).groups[0].children;
- assert.deepEqual(children.map(g=>[g.name,g.total]),[["网费",83],["未分类支出",20]]);
+ const groups=filterExpenseDetails(x.rows,{groupConsumption:true}).groups;
+ assert.deepEqual(groups[0].children.map(g=>[g.name,g.total]),[["网费",83]]);
+ assert.equal(groups.find(g=>g.name==="未分类支出").total,20);
  const flows=summarizeCashFlows(report,settings,{currency:"NZD"},null,today);
  assert.equal(flows.outflow,103);assert.equal(flows.unresolved[0].value,100);
 });

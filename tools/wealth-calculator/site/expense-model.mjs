@@ -36,7 +36,7 @@ export function summarizeExpenses(report,p,views,today=nzToday()){
  return {total:months.reduce((n,m)=>n+m.total,0),months,rows,missingFx};
 }
 const HOUSEHOLD_GROUP="生活支出";
-// Present only the requested utility/unknown categories under 生活支出. Preserve
+// Present only identifiable household bills under 生活支出. Preserve
 // the bank's original category and merchant; matched transfers, loan and investment
 // records are never reclassified. Explicit provider labels may disambiguate
 // a generic or uncategorised utility transaction.
@@ -54,16 +54,20 @@ export function consumptionSubcategory(row){
  const utilityEvidence=category+" "+merchant.replace(/\bWBC\s+(?:INTERNET\s+)?BILL\s+PAYMENT\b/gi,"");
  if(/网费|宽带|网络服务|互联网|\b(?:skinny|broadband|internet|fibre broadband|fiber broadband)\b/i.test(utilityEvidence))return "网费";
  if(/水电网|公用事业|\butilities\b/i.test(category+" "+group))return "水电网（待细分）";
- if(!category||/^(?:未分类(?:支出)?|unclassifi(?:ed|able)|uncategori[sz]ed|unknown expense)$/i.test(category))return "未分类支出";
- if(category==="消费"||category===HOUSEHOLD_GROUP)return "其他生活支出";
  return null;
+}
+// Unknown expenses remain part of overall consumption, but are a
+// standalone detail category, not an assumed household bill.
+function detailCategoryName(row){
+ const category=String(row.category??"").trim();
+ return !category||/^(?:未分类(?:支出)?|unclassifi(?:ed|able)|uncategori[sz]ed|unknown expense)$/i.test(category)?"未分类支出":row.category;
 }
 export function expenseCategoryNames(rows){
  const names=new Set();
  for(const row of rows){
   if(isExcluded(row))continue;
   const sub=consumptionSubcategory(row);
-  if(sub){names.add(HOUSEHOLD_GROUP);names.add(sub);}else names.add(row.category);
+  if(sub){names.add(HOUSEHOLD_GROUP);names.add(sub);}else names.add(detailCategoryName(row));
  }
  return [...names].sort((a,b)=>a.localeCompare(b));
 }
@@ -80,7 +84,7 @@ export function groupExpenses(rows){return groupBy(rows,row=>row.category||"未�
 function groupConsumptionExpenses(rows){
  const consumption=[],rest=[];
  for(const row of rows){if(isExcluded(row))continue;(consumptionSubcategory(row)!==null?consumption:rest).push(row);}
- const groups=groupExpenses(rest);
+ const groups=groupBy(rest,detailCategoryName);
  if(consumption.length){
   const children=groupBy(consumption,consumptionSubcategory);
   groups.push({name:HOUSEHOLD_GROUP,total:children.reduce((sum,g)=>sum+g.total,0),rows:consumption,children});
@@ -143,9 +147,9 @@ export function summarizeCashFlows(report,p,views,month=null,today=nzToday()){
 export function filterExpenseDetails(rows,{category="",query="",sort="amount-desc",groupConsumption=false}={}){
  const needle=String(query).trim().toLocaleLowerCase();
  const filtered=rows.filter(row=>{
-  const sub=groupConsumption?consumptionSubcategory(row):null;
-  return !isExcluded(row)&&(!category||(sub!==null?(category===HOUSEHOLD_GROUP||sub===category):row.category===category))&&(!needle||
-   [row.merchant,row.category,row.group,row.date,sub,sub!==null?HOUSEHOLD_GROUP:null].some(value=>String(value??"").toLocaleLowerCase().includes(needle)));
+  const sub=groupConsumption?consumptionSubcategory(row):null,detailName=groupConsumption?(sub??detailCategoryName(row)):row.category;
+  return !isExcluded(row)&&(!category||(sub!==null?(category===HOUSEHOLD_GROUP||sub===category):detailName===category))&&(!needle||
+   [row.merchant,row.category,row.group,row.date,detailName,sub,sub!==null?HOUSEHOLD_GROUP:null].some(value=>String(value??"").toLocaleLowerCase().includes(needle)));
  });
  const groups=groupConsumption?groupConsumptionExpenses(filtered):groupExpenses(filtered),sortRows=(a,b)=>{
   if(sort==="date-asc")return a.date.localeCompare(b.date)||b.displayAmount-a.displayAmount;
