@@ -54,13 +54,16 @@
 :is(.expense-category,.income-category) summary b{font-variant-numeric:tabular-nums;text-align:right;overflow-wrap:anywhere}
 :is(.expense-category,.income-category) summary small{grid-column:1/-1;color:var(--muted);display:block;font-size:.75rem;line-height:1.3;padding-left:1rem}
 .expense-share{height:3px;background:var(--line);grid-column:1/-1;border-radius:3px;overflow:hidden;margin-left:1rem}
-.expense-share i{display:block;height:100%;background:#b9473a;border-radius:3px}
+.expense-share i{display:block;height:100%;border-radius:3px}
+.expense-category .expense-share i{background:#b9473a}
+.income-category .expense-share i{background:#147652}
 .expense-transaction{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,auto);gap:2px 8px;padding:8px 2px 8px 1rem;border-top:1px solid var(--line)}
 .expense-transaction span{overflow-wrap:anywhere;font-size:.86rem}
 .expense-transaction small{grid-row:2;grid-column:1;color:var(--muted);font-size:.74rem;overflow-wrap:anywhere}
 .expense-transaction b{grid-column:2;grid-row:1/3;align-self:center;overflow-wrap:anywhere;text-align:right;font-size:.84rem;font-variant-numeric:tabular-nums}
 .expense-refund{color:#137a65}
-[data-night] .expense-bar,[data-night] .expense-share i{background:#ef8878}
+[data-night] .expense-bar,[data-night] .expense-category .expense-share i{background:#ef8878}
+[data-night] .income-category .expense-share i{background:#87dcae}
 [data-night] .expense-month[aria-pressed=true] .expense-bar{background:#ffb0a3}
 [data-night] .expense-refund{color:#8fe0c6}
 [data-night] .expense-month[data-negative=true] .expense-bar{background:#8fe0c6}

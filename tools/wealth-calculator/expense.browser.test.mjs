@@ -113,9 +113,15 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
   assert.match(await p.locator("#expenseAnnual").textContent(),/45.00/);
   assert.equal(await p.locator(".expense-category").count(),3);
   assert.equal(await p.locator(".income-category").count(),2);
+  // Income/expense category bars share markup, not semantic colors.
+  const barColors=async selector=>p.locator(selector).evaluateAll(els=>els.map(el=>getComputedStyle(el).backgroundColor));
+  assert.deepEqual(await barColors(".income-category .expense-share i"),["rgb(135, 220, 174)","rgb(135, 220, 174)"]);
+  assert.deepEqual(await barColors(".expense-category .expense-share i"),["rgb(239, 136, 120)","rgb(239, 136, 120)"]);
+  assert.equal(await p.locator(".expense-category summary").filter({hasText:"投资"}).locator(".expense-share").count(),0);
   assert.match(await p.locator(".income-category summary").first().innerText(),/1000|1,000/);
   await p.locator("#expenseSort").selectOption("amount-asc");
   assert.match(await p.locator(".income-category summary").first().innerText(),/150.00/);
+  assert.deepEqual(await barColors(".income-category .expense-share i"),["rgb(135, 220, 174)","rgb(135, 220, 174)"]);
   await p.locator(".income-category summary").first().click();
   assert.match(await p.locator(".income-transaction").first().innerText(),/Mock tenant/);
   await p.locator("#expenseSort").selectOption("amount-desc");
