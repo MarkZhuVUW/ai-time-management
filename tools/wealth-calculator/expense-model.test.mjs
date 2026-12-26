@@ -274,3 +274,14 @@ test("dining detail category groups known dining labels, not unrelated spending"
  const summary=summarizeCashFlows({year:2025,cashFlows:[{date:"2025-03-01",category:"spend",amount:-120,currency:"NZD"},{date:"2025-03-01",category:"unknown_out",amount:-10,currency:"NZD"}]},settings,{currency:"NZD"},null,today);
  assert.equal(summary.outflow,130);
 });
+
+test("third-party home repair is consumption detail, not fixed housing or excluded transfer",async()=>{
+ const {filterExpenseDetails,summarizeCashFlows}=await import("./site/expense-model.mjs");
+ const row={date:"2025-03-01",currency:"NZD"};
+ const report={year:2025,firstDate:row.date,items:[{...row,category:"房屋维修",merchant:"Example Builders WBC INTERNET BILL PAYMENT",amount:912.34},{...row,category:"Rates",merchant:"Council rates",amount:50},{...row,category:"银行转账（已剔除）",merchant:"WBC BILL PAYMENT",amount:100}],cashFlows:[{...row,category:"spend",amount:-962.34},{...row,category:"transfer_out",amount:-100}]};
+ const summary=summarizeExpenses(report,settings,{currency:"NZD"},today),details=filterExpenseDetails(summary.rows,{groupConsumption:true});
+ assert.equal(summary.total,962.34);assert.equal(summary.rows.length,2);
+ assert.equal(details.groups.find(g=>g.name==="房屋维修").rows[0].merchant,"Example Builders WBC INTERNET BILL PAYMENT");
+ assert.deepEqual(details.groups.find(g=>g.name==="住房固定开支").children.map(g=>[g.name,g.total]),[["地税",50]]);
+ assert.equal(summarizeCashFlows(report,settings,{currency:"NZD"},null,today).outflow,962.34);
+});

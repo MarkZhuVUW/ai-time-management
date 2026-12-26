@@ -9,6 +9,11 @@ on:
       - '.github/workflows/wealth-narrow-record-audit.yml'
   workflow_dispatch:
     inputs:
+      mode:
+        description: Source Akahu read on edge or actual app read over authorized ARM route
+        type: choice
+        options: [source, application]
+        default: source
       start_date:
         description: Start calendar date inclusive (YYYY-MM-DD)
         type: string
@@ -58,12 +63,15 @@ jobs:
           tags: tag:rad-deploy
           log-mode: quiet
           use-cache: false
-      - name: Compare original Akahu scoped dates against private application report and encrypt on service host
+      - name: Read selected source over its authorized route and encrypt at source
         env:
           RAD_DEPLOY_HOST: ${{ secrets.RAD_DEPLOY_HOST }}
           RAD_DEPLOY_JUMP_HOST: ${{ secrets.RAD_DEPLOY_JUMP_HOST }}
+          RAD_DEPLOY_SSH_KEY: ${{ secrets.RAD_DEPLOY_SSH_KEY }}
+          RAD_OCI_PUBLIC_HOST: ${{ secrets.RAD_OCI_PUBLIC_HOST }}
           RAD_DEPLOY_KNOWN_HOSTS: ${{ secrets.RAD_DEPLOY_KNOWN_HOSTS }}
           RAD_OCI_ADMIN_SSH_KEY: ${{ secrets.RAD_OCI_ADMIN_SSH_KEY }}
+          AUDIT_MODE: ${{ inputs.mode }}
           AUDIT_START: ${{ inputs.start_date }}
           AUDIT_END: ${{ inputs.end_date }}
           AUDIT_CERT: ${{ inputs.recipient_certificate }}

@@ -64,16 +64,15 @@ def only_days(rows,start,end,keys):
     return result
 
 
-def audit(start,end):
+def audit_source(start,end):
     a,b=bounds(start,end)
     if os.geteuid()!=0 or SOURCE.is_symlink() or not SOURCE.is_file():raise ValueError('invalid private host')
-    env,host=read_setup()
+    env,_=read_setup()
     spec=importlib.util.spec_from_file_location('wealth_installed',SOURCE)
     mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod)
     # Use existing owner credentials in memory on the service host; never write or export them.
     client=mod.Akahu(env['AKAHU_APP_TOKEN'],env['AKAHU_USER_TOKEN'])
     record_keys=('date','bank','kind','description','category','amount','currency','merchant','group','targets','references','record')
-    expense_keys=('date','category','group','merchant','amount','currency','refund','sourceBank')
     output={}
     try:
         accounts=client.get_accounts()
@@ -83,8 +82,17 @@ def audit(start,end):
         output['direct_akahu']=only_days(trace['rows'],start,end,record_keys)
     except Exception:
         output['direct_akahu']=None
-    # Compare with the actual application report over the existing private TLS route,
-    # not a receipt or a standalone classifier. Each independently useful read is kept.
+    # Edge cannot access the owner-only report route. Do not retry this route
+    # from the edge. Application verification is a separate authorized ARM read.
+    return output
+
+
+def audit_application(host,start,end):
+    a,b=bounds(start,end)
+    if not re.fullmatch(r'rad-trader\.[0-9-]+\.sslip\.io',host):raise ValueError('invalid private origin')
+    record_keys=('date','bank','kind','description','category','amount','currency','merchant','group','targets','references','record')
+    expense_keys=('date','category','group','merchant','amount','currency','refund','sourceBank')
+    output={}
     for name,path,field,keys in (
         ('application_raw',f'/wealth-calculator/api/expenses?year={a.year}&record_review={a.month}','rows',record_keys),
         ('application_display',f'/wealth-calculator/api/expenses?year={a.year}','items',expense_keys),

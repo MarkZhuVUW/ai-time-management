@@ -630,6 +630,26 @@ class Tests(unittest.TestCase):
         self.assertEqual({r["merchant"] for r in transfers},{"WBC BILL PAYMENT","Example payee WBC INTERNET BILL PAYMENT"})
         self.assertEqual(sum(r["amount"] for r in transfers),170)
 
+    def test_named_wbc_trade_invoice_is_consumption_not_generic_transfer(self):
+        aa=[account("wbc",connection={"name":"Westpac"}),account("own",formatted_account="12-3456-1234567-00")]
+        data=[
+            txn("building","wbc",-912.34,None,description="4021Example Builders WBC INTERNET BILL PAYMENT 10:12-12345",type="PAYMENT"),
+            txn("plumbing","wbc",-120,None,description="Mock Plumbers Limited WBC BILL PAYMENT",type="PAYMENT"),
+            txn("classified","wbc",-30,"Home Improvement",description="Sample Electricians WBC BILL PAYMENT",type="PAYMENT"),
+            txn("generic","wbc",-10,None,description="WBC BILL PAYMENT",type="PAYMENT"),
+            txn("ambiguous","wbc",-20,None,description="Own savings builders WBC BILL PAYMENT",type="PAYMENT"),
+            txn("transfer","wbc",-40,None,description="Example Builders WBC BILL PAYMENT",type="TRANSFER"),
+            txn("linked","wbc",-50,None,description="Example Builders WBC BILL PAYMENT",type="PAYMENT",meta={"other_account":"12-3456-1234567-00"}),
+            txn("mirror","own",50,"Transfers",description="Own account transfer",type="TRANSFER"),
+        ]
+        report=normalized_expenses(aa,data,YEAR)
+        repair=[r for r in report["items"] if r["category"]=="房屋维修"]
+        self.assertCountEqual([(r["merchant"],r["amount"]) for r in repair],[
+            ("4021Example Builders WBC INTERNET BILL PAYMENT 10:12-12345",912.34),("Mock Plumbers Limited WBC BILL PAYMENT",120)])
+        self.assertEqual(next(r["category"] for r in report["items"] if r["merchant"]=="Sample Electricians WBC BILL PAYMENT"),"Home Improvement")
+        self.assertEqual(sum(r["amount"] for r in report["items"] if "已剔除" in r["category"]),120)
+        self.assertEqual({r["category"]:r["amount"] for r in report["cashFlows"]},{"spend":-1062.34,"transfer_out":-30})
+
     def test_auckland_council_rate_is_spending_even_with_generic_bank_label(self):
         aa=[account("wbc",connection={"name":"Westpac"}),
             account("own",formatted_account="12-4567-1234567-00")]

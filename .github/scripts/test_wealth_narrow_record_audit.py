@@ -1,4 +1,5 @@
 import importlib.util,json,subprocess,tempfile,unittest
+from unittest.mock import patch
 from pathlib import Path
 
 spec=importlib.util.spec_from_file_location('audit',Path(__file__).with_name('wealth-narrow-record-audit.py'))
@@ -12,6 +13,10 @@ class AuditTest(unittest.TestCase):
         rows=[{'date':'2025-06-08','amount':42,'_account':'SYNTHETIC_PRIVATE_ACCOUNT','merchant':'fixture'}, {'date':'2025-06-11','amount':1}]
         self.assertEqual(audit.only_days(rows,'2025-06-08','2025-06-11',('date','amount','merchant')),[{'date':'2025-06-08','amount':42,'merchant':'fixture'}])
         with self.assertRaises(ValueError):audit.only_days(rows[:1]*501,'2025-06-08','2025-06-11',('date','amount'))
+    def test_application_only_uses_private_report_and_no_credentials(self):
+        with patch.object(audit,'app_get',side_effect=[{'rows':[{'date':'2025-06-09','amount':-42,'_account':'private'}]},{'items':[{'date':'2025-06-09','amount':42,'category':'fixture'}]}]) as request,patch.object(audit,'read_setup',side_effect=AssertionError('no credentials')):
+            out=audit.audit_application('rad-trader.192-0-2-1.sslip.io','2025-06-08','2025-06-11')
+            self.assertEqual(out['application_raw'],[{'date':'2025-06-09','amount':-42}]);self.assertEqual(out['application_display'],[{'date':'2025-06-09','amount':42,'category':'fixture'}]);self.assertEqual(request.call_count,2)
     def test_ciphertext_only_and_decrypt_fixture(self):
         with tempfile.TemporaryDirectory() as folder:
             cert=Path(folder)/'public.pem';key=Path(folder)/'private.pem'

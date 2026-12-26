@@ -37,6 +37,23 @@ DINING_MERCHANT = re.compile(
     r"nando['’]?s|starbucks|duck island ice crea(?:m)?)\b|餐厅|餐馆|外卖|咖啡店", re.I)
 DINING_AMBIGUOUS = re.compile(r"\b(?:internet caf[eé]|restaurant equipment|restaurant suppl(?:y|ies))\b", re.I)
 WBC_BILL_PAYMENT = re.compile(r"\bWBC\s+(?:INTERNET\s+)?BILL\s+PAYMENT\b", re.I)
+# A named trade-service business before the generic Westpac channel marker
+# is evidence of an external invoice, not a named bank-account transfer.
+TRADE_BILL_PAYEE = re.compile(
+    r"^(?:[0-9]{1,12}\s*)?[A-Za-z][A-Za-z0-9&.'’ -]{1,64}\s+"
+    r"(?:builders?|plumbers?|electricians?|roofers?|painters?|tilers?|glaziers?|carpenters?|"
+    r"building services|electrical services|plumbing services|roofing services)"
+    r"(?:\s+(?:ltd\.?|limited))?$", re.I)
+TRADE_BILL_AMBIGUOUS = re.compile(r"\b(?:own|internal|transfer|savings?|loan|mortgage|top[ -]?up|credit card|investment|refund|reversal|budget)\b", re.I)
+
+
+def named_trade_bill(description):
+    channel = WBC_BILL_PAYMENT.search(description)
+    if not channel:
+        return False
+    payee=description[:channel.start()].strip()
+    return bool(TRADE_BILL_PAYEE.fullmatch(payee) and not TRADE_BILL_AMBIGUOUS.search(payee))
+
 TRANSFER_HINT = re.compile(r"\b(?:transfers?|top[ -]?ups?|add(?:ed)? money|own account|internal movement|between accounts)\b", re.I)
 WISE_CREDIT_TOPUP = re.compile(r"^(?:topped\s+up\s+(?:your\s+)?account|added\s+money(?:\s+to\s+(?:your\s+)?account)?|top[ -]?up(?:\s+(?:your\s+)?account)?)$", re.I)
 CARD_PAYMENT = re.compile(r"credit card (?:payment|repayment)|card repayment|payment received|thank you for (?:your )?payment|\b(?:amex|american express)\b|westpac\s+platinum|platinum\s+(?:card\s+)?(?:payment|repayment)", re.I)
@@ -737,8 +754,16 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=(), rent_rul
         # An explicitly identified household bill remains a real expense.
         property_rate = bool(PROPERTY_RATES_CATEGORY.fullmatch(name.strip()) or
                              PROPERTY_RATES_LABEL.search(" ".join((description, merchant))))
+        # A positive match is restricted to an actual outgoing PAYMENT, not
+        # TRANSFER, and cannot override an own-account route, mortgage, broker,
+        # financing or cash principal. A generic channel label remains excluded.
+        trade_bill=(a<0 and kind=="PAYMENT" and providers[t["_account"]]=="westpac"
+                    and not (internal or targets or mortgage or loan_signal or loan_ledger or financing or broker or cash_access or property_rate)
+                    and named_trade_bill(description))
+        if trade_bill and UNCLASSIFIED_CATEGORY.fullmatch(name.strip()):
+            name="房屋维修"
         wbc_payment = (a < 0 and providers[t["_account"]] == "westpac" and
-                       not property_rate and
+                       not (property_rate or trade_bill) and
                        bool(WBC_BILL_PAYMENT.search(description)) and
                        not re.search(r"\b(?:skinny|broadband|watercare|powershop|electricity|insurance|ird|tax payment)\b",
                                      WBC_BILL_PAYMENT.sub("", description), re.I))
