@@ -2,59 +2,26 @@
 
 Imported from `MarkZhuVUW/SEC4-Insider-cronjob` at `05c178ff8c225c366eccef12c5564ad5ffa63ac7`. Java/Maven source and tests are independent from the wealth calculator. Run `mvn -B -ntp package -DskipTests` and `java -cp target/classes:target/test-classes com.example.DiscordMessageFormatterTest` from this folder.
 
-## Production cutover
+## Run and verify
 
-The new [scheduled workflow](../../.github/workflows/insider-daily.yml) is gated by repository variable `INSIDER_ENABLED=true`. Keep the old repository's schedule active until this configuration is ready. In the monorepo Actions settings, configure `TICKERS`, `THRESHOLD`, `LOOKBACK` with the old values, secret `DISCORD_WEBHOOK_URL`, and optionally `PAT` with Variables read/write permissions for this repository. Disable the old scheduled workflow before enabling the new one; run a manual check and verify Discord. Never put secrets into source files. The daily cron runs once at 11:30 UTC, 2–3 hours before the regular US market open (Auckland local time shifts with daylight saving). The manual input is named `update_vars`, not `update_secrets`.
+The bot checks SEC Form 4 non-derivative purchases and sales against a USD threshold. Awards and option exercises are excluded. The default threshold is USD 500,000 and the default lookback is one day.
 
-The [independent CI](../../.github/workflows/insider-ci.yml) runs only on Insider code/workflow changes. GitHub Pages does not publish this directory.
+- For a safe test use [Insider / Discord Format CI](../../.github/workflows/insider-ci.yml). It exercises formatting, diagnostics, parsing and delivery failures with offline fixtures. It sends no production messages.
+- For a real notification open **Actions → Insider / Daily Check → Run workflow** and select `master`. This [scheduled workflow](../../.github/workflows/insider-daily.yml) also runs at **11:30 UTC** daily. Manual dispatch has no custom inputs and uses the same configuration as the schedule. **It can send a real Discord message.** Check previous deliveries before running it again.
+- A skipped job is not an empty report. Check that the canonical repository runs on `master` with both `PRODUCTION_MIGRATED` and `INSIDER_ENABLED` set to `true`. Keep only one schedule active across repositories.
 
-# SEC4-Insider-cronjob
+## Configuration
 
-A Java bot that runs on GitHub Actions to check for large insider transactions (>500k USD by default) for specified US stock tickers, and posts grouped alerts to Discord.
+The `insider-production` job reads existing Actions secrets and has only `contents: read` repository permission. It never updates settings. Keep values out of source control and logs.
 
-## Features
-
-<img width="1206" height="2622" alt="124c8c6a6c8b33514828527908d2c2d4" src="https://github.com/user-attachments/assets/07e4b9ec-45d8-4c35-ae86-306cd23f52ad" />
-
-- Checks SEC Form 4 filings within a configurable lookback window
-- Filters non-derivative purchase (P) and sale (S) transactions over a configurable threshold
-- Excludes awards (A) and option exercises (M) to avoid RSU-related noise
-- Sends grouped, color-coded notifications via Discord webhook
-- Runs **once daily** at 11:30 UTC (06:30 EST / 07:30 EDT), or manually via workflow dispatch
-- edit and save `TICKERS` / `THRESHOLD` / `LOOKBACK` directly from the "Run workflow" button
-
-## Setup
-
-1. Fork this repository.
-2. Create a Discord webhook:
-   - In Discord: `Server Settings` → `Integrations` → `Webhooks` → `New Webhook`.
-   - Pick the channel for alerts and copy the webhook URL.
-3. Add repository secrets under `Settings` → `Secrets and variables` → `Actions`:
-   - `DISCORD_WEBHOOK_URL` — your Discord webhook URL.
-   - `PAT` — a **Personal Access Token** with `repo` scope (Fine-grained: `Secrets: read & write` on this repository). Required only if you want to update the three secrets above from the workflow UI.
-
-## Usage
-
-### Scheduled runs
-
-Runs automatically at **11:30 UTC** every day (23:30 NZST / 00:30 NZDT the next day), using the values in `TICKERS`, `THRESHOLD`, and `LOOKBACK` variables.
-
-### Manual run
-
-Go to the `Actions` tab → `Daily Insider Check` → `Run workflow`. You'll see four inputs:
-
-| Input | Purpose |
+| Secret | Purpose |
 |---|---|
-| `update_secrets` (checkbox) | If **checked**, the workflow first overwrites the `TICKERS` / `THRESHOLD` / `LOOKBACK` secrets with whatever you typed below (blank fields keep their existing secret value), then runs the check using the new values. If **unchecked**, secrets are not modified — any value you type is used **only for this one run**. |
-| `tickers` | Tickers to check (comma-separated). |
-| `threshold` | USD threshold for this run or for the new secret value. |
-| `lookback` | Lookback days for this run or for the new secret value. |
+| `TICKERS` | Required comma-separated symbols. Case and surrounding spaces are ignored. Identical symbols are checked once, in first-seen order. |
+| `DISCORD_WEBHOOK_URL` | Required delivery destination. |
+| `THRESHOLD` | Minimum USD value passed to Java as `THRESHOLD_USD`. |
+| `LOOKBACK` | Days to check, passed to Java as `LOOKBACK_DAYS`. |
 
-Secret update only proceeds if `PAT` is set. The main check job runs only after the secret-update step succeeds (or is skipped), so a partial update never leaves you in a broken state.
-
-### Ticker format
-
-`BRKB` or `BRK-B` are supported; `BRK.B` is not. Input is case-insensitive.
+An empty result distinguishes a search with no filings from a search with filings but no qualifying trades. A failed run can indicate incomplete coverage. See the recovery guidance below.
 
 ## Notification format
 

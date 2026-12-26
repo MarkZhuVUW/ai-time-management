@@ -48,6 +48,17 @@ class ReleaseRouting(unittest.TestCase):
                 with self.subTest(event=event, path=path):
                     self.assertEqual((selected([path], p), selected([path], w)), expected)
 
+    def test_insider_operator_guide_matches_real_dispatch_and_permissions(self):
+        daily = (WORKFLOWS / "insider-daily.yml").read_text()
+        guide = (WORKFLOWS.parents[1] / "tools/insider-cronjob/README.md").read_text()
+        self.assertIn(daily.splitlines()[0].removeprefix("name: "), guide)
+        self.assertRegex(daily, r"(?m)^  workflow_dispatch:\s*\npermissions:\s*\n  contents: read$")
+        self.assertIn("no custom inputs", guide)
+        self.assertIn("real Discord message", guide)
+        for key in re.findall(r"(?:secrets|vars)\.([A-Z_]+)", daily):
+            self.assertIn(f"`{key}`", guide)
+        self.assertNotRegex(guide, r"\b(?:PAT|update_vars|update_secrets)\b")
+
     def test_no_public_wealth_assets_or_pages_dependency(self):
         self.assertNotIn("wealth-calculator", self.pages)
         self.assertNotIn("download-artifact", self.pages)
