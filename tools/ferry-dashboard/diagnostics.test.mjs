@@ -38,3 +38,37 @@ test('global error and resource error and unhandled rejection use fixed event na
  events.pageshow();docEvents.visibilitychange();assert.equal(reads,3);
  assert.deepEqual(records,['error','resource','rejection']);
 });
+
+test('unreadable persistent store degrades safely into memory without repeated I/O',()=>{
+ const now=Date.UTC(2026,11,26,12);let reads=0,writes=0,warnings=0;
+ const s={getItem(){reads++;throw Error('private storage');},setItem(){writes++;}};
+ const log=createDiagnostics({storage:()=>s,clock:()=>now,warn:()=>warnings++});
+ assert.equal(log.record('snapshot-timeout'),false);
+ assert.equal(log.record('snapshot-timeout'),false);
+ assert.deepEqual(log.read(),{'2026-12-26':{'snapshot-timeout':{count:2,last:now}}});
+ assert.equal(reads,1);assert.equal(writes,0);assert.equal(warnings,1);
+});
+
+test('hidden visibility changes avoid storage writes; missing document is safe',()=>{
+ const events={},docEvents={};let reads=0;
+ const target={addEventListener:(k,cb)=>events[k]=cb};
+ const doc={hidden:true,addEventListener:(k,cb)=>docEvents[k]=cb};
+ const log={read:()=>reads++,record:()=>{throw Error('unexpected event');}};
+ startDiagnostics(target,doc,log);
+ docEvents.visibilitychange();assert.equal(reads,1);
+ doc.hidden=false;docEvents.visibilitychange();assert.equal(reads,2);
+ startDiagnostics(target,null,log);events.pageshow();assert.equal(reads,4);
+});
+
+test('malformed stored event counters and wrong UTC days are discarded before a valid event is written',()=>{
+ const s=storage(),now=Date.UTC(2026,11,26,12);
+ const log=createDiagnostics({storage:()=>s,clock:()=>now});
+ for(const value of [null,[],17,{'2026-12-26':null},{'2026-12-26':{
+  error:null,rejection:{count:0,last:now},resource:{count:1.5,last:now},
+  pwa:{count:1,last:now-DAY},'storage-read':{count:2,last:'not-time'}
+ }},{'bad-key':{error:{count:3,last:now}}}]){
+  s.setItem(diagnosticStorageName,JSON.stringify(value));
+  assert.equal(log.record('gtfs-timeout'),true);
+  assert.deepEqual(log.read(),{'2026-12-26':{'gtfs-timeout':{count:1,last:now}}});
+ }
+});

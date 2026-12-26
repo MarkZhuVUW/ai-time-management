@@ -122,3 +122,24 @@ Reproduce the updated local Wealth coverage (from repository root):
 node --experimental-test-coverage --test-coverage-include='tools/wealth-calculator/site/*.mjs' --test tools/wealth-calculator/{calculator,plan,expense-model,sensitivity.unit,financial.integration,p2.integration,sensitivity.integration}.test.mjs
 ```
 The full private release gate also executes the staged offline worker and both browser engines. For Ferry, use the preceding day's command. The overall 100% target remains incomplete; report coverage only for measured modules, and preserve every current regression and production gate.
+
+
+## 2026-12-27 review
+
+Source baseline `cdc0e19`. The exact 42 local JS source/test blobs and the Ferry HTML fixture matched repository master before measurement. This test-only coverage candidate is isolated on a branch while a RadTrader release awaits authorization and full acceptance. All added fixtures are synthetic. No production deploy has been performed for this test-only candidate.
+
+| Project | Current evidence and coverage | Remaining work |
+|---|---|---|
+| Ferry | 48 → **51** Node cases; loaded source lines/branches/functions **100/93.78/97.87% → 100/94.49/97.87%**. Diagnostics branches 92.86 → **98.18%**: read failure degrades to bounded memory and warns once, hidden pages avoid storage work, absent document and malformed counters/UTC days handled. First local attempt lacked the HTML file and failed one case; exact fixture restored, all 51 passed. | Full project browser/CI gate pending on candidate; browser app and service-worker source not instrumented. Prior deployed CI 51961875453 passed. |
+| Wealth calculator | **212/212** local non-browser JS tests passed on exact source/test files. Loaded 13 modules 81.21/90.20/84.08%; core model 100/94.42/100%, tax 100/98.73/100%, expense model 99.16/91.04/97.50%. Plan source lines only 26.46%; chart interaction 12.21%. Different test/module denominator from prior review; not a whole-site score. CI 51969676216 additionally passed deployed JS/Python (71) and Chromium/WebKit. | Plan online/offline integration and browser instrumentation, real-device and private transaction acceptance. |
+| Insider | CI 51985229979 verified amended complete SEC submission/ownership XML parsing and malformed browse-entry diagnostics. JaCoCo seven classes: 428/681 lines (62.85%), 253/576 branches (43.92%), 52/76 methods (68.42%), 2400/3949 instructions (60.77%). This improves the previous 57.75/39.96/60.00% line/branch/method slice. | Next natural run, error and recovery branches; no actual notification replay. |
+| RadTrader | Production source slice remains last full measured CI 51831164128 (102 JS and 558 Python; prior 91% combined Python). Real isolated Paper 51991256048 passed three WhatIf sessions and zero broker writes on unchanged Rad source. Separate same-ID edit candidate not yet accepted or published at this review. | Full candidate regression, exact Paper and protected production gates. No live orders or write tests. |
+| VPN | CI 51994759948: **114/114** Python, 1561 statements / 128 missed (91.80% statements), combined rounded 86%; 54 mobile browser cases, desktop and isolated gateway acceptance passed. Proxy 502/503 and non-JSON 401/cleared credentials-display regressions added. Privacy CI 51994759907 passed. Deploy skipped; existing publication may alter public ingress and was not run. | Safe private publication and physical native-client acceptance; branch/function instrumentation not newly measured. |
+| Shared audit/privacy | CI 51994759907 audit-tests **71/71**, privacy passed. Prior 86.20% combined measured scope not remeasured. | CLI/archives plus additional source coverage. |
+| Oracle free-resource guards | Prior 20/20 and combined 70.21% remain last verified measurement, no new provisioning. | Remaining apply-only and waiter failure paths. |
+| Portfolio | CI 51962817594 verified template and protected production stage, deployed successfully. | Real device/interaction coverage not newly measured. |
+| Airport SaaS | Documentation only, no standalone executable scope. | No applicable numerical coverage. |
+
+The 100% overall goal is not achieved. New tests have no runtime behavior changes; keep the full branch and browser gates before merging. Do not manufacture missing browser/source coverage or count a successful pipeline as complete coverage.
+
+Integration follow-up: the separately authorized RadTrader same-ID edit release `b50683f` then passed full CI 52000477217 (569 Python, 102 JS, combined Python coverage 91%, core 100%, both browsers), isolated Paper 52000477327 (three WhatIf previews and no broker order writes), privacy 52000477296, protected deploy and production read-only acceptance. The previous independent candidate measurements and order-write limitations remain as stated. This integration changes only these coverage notes and Ferry diagnostic tests.
