@@ -26,6 +26,22 @@ class ManualHTTPTests(unittest.TestCase):
     request=test_server.HTTPTests.request
     login=test_server.HTTPTests.login
 
+    def test_edit_and_separate_cancellation_preserve_auth_and_csrf(self):
+        self.b.manual_amend=Mock()
+        self.b.manual_cancel=Mock()
+        requests=[
+            ("/api/manual-order/amend-preview",{"order_id":"101","type":"MKT","price":None,"session":"REGULAR","tif":"GTC","quantity":"1"}),
+            ("/api/manual-order/amend",{"token":"a"*32,"confirmation":"AMEND PAPER ORDER"}),
+            ("/api/manual-order/cancel",{"order_id":"101","confirmation":"CANCEL PAPER ORDER","replacement_token":"b"*32})]
+        for path,data in requests:self.assertEqual(self.request(path,data)[0],401)
+        self.login()
+        for path,data in requests:
+            self.assertEqual(self.request(path,data,headers={"X-CSRF-Token":"bad"})[0],403)
+        for path,data in requests[1:]:self.assertEqual(self.request(path,data)[0],409)
+        self.b.manual_submit.assert_not_called()
+        self.b.manual_amend.assert_not_called()
+        self.b.manual_cancel.assert_not_called()
+
     def test_manual_routes(self):
         self.assertEqual(self.request('/api/manual-order/preview',raw())[0],401)
         self.login()

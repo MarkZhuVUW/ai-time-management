@@ -371,9 +371,10 @@ class BoundBroker:
     def manual_amend(self,original,order,contract):
         with self.lock:
             return self._strategy_broker().manual_amend(original,order,contract)
-    def manual_cancel(self,order_id,reference,perm_id=None):
+    def manual_cancel(self,order_id,reference,perm_id=None,original=None):
         with self.lock:
             broker=self._strategy_broker()
+            if original is not None:return broker.manual_cancel(order_id,reference,perm_id,original)
             return broker.manual_cancel(order_id,reference,perm_id) if perm_id is not None else broker.manual_cancel(order_id,reference)
     def login_info(self):
         # Only a tracked, attended LOGIN can start the phone approval clock.

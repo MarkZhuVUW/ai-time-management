@@ -443,13 +443,108 @@ class ManualTradeTests(unittest.TestCase):
         self.broker.manual_cancel.assert_called_once();self.broker.manual_submit.assert_called_once()
         self.broker.manual_amend.assert_not_called()
 
-    def test_unfilled_market_replacement_is_not_in_place_edit(self):
+    def test_unfilled_market_edit_requires_verified_unfilled_order(self):
         _,row=self._existing_edit()
         row.update(type="MKT",price="",session="REGULAR")
         projected=self.service.monitor()["orders"][0]
-        self.assertTrue(projected["replaceable"]);self.assertFalse(projected["editable"])
+        self.assertTrue(projected["replaceable"]);self.assertTrue(projected["editable"])
         row["filled"]="1"
+        self.assertFalse(self.service.monitor()["orders"][0]["editable"])
         self.assertFalse(self.service.monitor()["orders"][0]["replaceable"])
+        self.broker.manual_cancel.assert_not_called()
+
+    def edit_ticket(self,**changes):
+        return {"order_id":"123","quantity":"10","price":"20","type":"LMT","session":"REGULAR","tif":"GTC",**changes}
+
+    def test_duration_unknown_survives_restart_and_requires_every_field(self):
+        key,row=self._existing_edit()
+        row["session"]="REGULAR"
+        p=self.service.preview_amend(self.edit_ticket())
+        self.assertEqual(p["original"]["tif"],"DAY")
+        self.broker.manual_amend.side_effect=TimeoutError()
+        with self.assertRaisesRegex(Rejected,"unknown"):
+            self.service.amend(p["token"],"AMEND PAPER ORDER")
+        restarted=ManualTrade(self.broker,ManualJournal(self.journal.path),lambda:self.now)
+        for mismatch in ({"tif":"DAY"},{"price":"21"},{"session":"EXTENDED"},{"quantity":"9"},
+                         {"type":"MKT","price":None},{"terms_observed":False},{"perm_id":"457"}):
+            self.snapshot["orders"]=[dict(row,tif="GTC")|mismatch]
+            self.assertEqual(restarted.monitor()["monitor"]["unresolved"],1)
+            self.assertTrue(restarted.journal.data["requests"][key]["amend_pending"])
+            self.assertFalse(restarted.preview(raw())["allowed"])
+            with self.assertRaises(Rejected):restarted.cancel("123","CANCEL PAPER ORDER")
+        row["tif"]="GTC"
+        self.snapshot["orders"]=[row]
+        self.assertEqual(restarted.monitor()["monitor"]["unresolved"],0)
+        self.assertFalse(restarted.journal.data["requests"][key]["amend_pending"])
+        self.assertEqual(self.broker.manual_amend.call_count,1)
+        self.broker.manual_cancel.assert_not_called()
+
+    def test_verified_refusal_needs_fresh_zero_fill_then_separate_confirmation(self):
+        key,row=self._existing_edit();row["session"]="REGULAR"
+        self.broker.manual_amend.return_value={"order_id":"123","amend_rejected":True}
+        def decline():
+            token=self.service.preview_amend(self.edit_ticket())["token"]
+            result=self.service.amend(token,"AMEND PAPER ORDER")
+            with self.assertRaises(Rejected):self.service.amend(token,"AMEND PAPER ORDER")
+            return result["replacement_token"]
+        permit=decline()
+        with self.assertRaises(Rejected):self.service.cancel("123","CANCEL LIVE ORDER",permit)
+        row["filled"]="1"
+        with self.assertRaises(Rejected):self.service.cancel("123","CANCEL PAPER ORDER",permit)
+        row["filled"]="0"
+        with self.assertRaises(Rejected):self.service.cancel("123","CANCEL PAPER ORDER",permit)
+        self.broker.manual_cancel.assert_not_called()
+        permit=decline()
+        self.service.cancel("123","CANCEL PAPER ORDER",permit)
+        self.broker.manual_cancel.assert_called_once()
+        self.broker.manual_submit.assert_called_once()
+
+    def test_refusal_with_changed_identity_or_fill_never_unlocks_replacement(self):
+        key,row=self._existing_edit();row["session"]="REGULAR"
+        token=self.service.preview_amend(self.edit_ticket())["token"]
+        def reject(*args):
+            row["filled"]="1"
+            return {"order_id":"123","amend_rejected":True}
+        self.broker.manual_amend.side_effect=reject
+        with self.assertRaisesRegex(Rejected,"unknown"):self.service.amend(token,"AMEND PAPER ORDER")
+        self.assertTrue(self.journal.data["requests"][key]["amend_pending"])
+        self.assertFalse(self.service.replacements)
+        self.broker.manual_cancel.assert_not_called()
+
+    def test_type_edits_require_quote_and_reject_races_without_dispatch(self):
+        _,row=self._existing_edit();row["session"]="REGULAR"
+        ticket=self.edit_ticket(type="MKT",price=None)
+        for invalid in ({"session":"EXTENDED"},{"session":"ALL_DAY"},{"price":"20"},{"tif":"IOC"},{"side":"SELL"}):
+            with self.assertRaises(Rejected):self.service.preview_amend(ticket|invalid)
+        pending=self.service.preview_amend(ticket)
+        self.broker.manual_quote.return_value["ask"]="21"
+        with self.assertRaises(Rejected):self.service.amend(pending["token"],"AMEND PAPER ORDER")
+        self.broker.manual_quote.return_value["ask"]="20"
+        for change in ({"filled":"1"},{"filled_verified":False},{"perm_id":"457"},{"modifiable":False},
+                       {"type":"MKT","price":None},{"tif":"GTC"},{"status":"PendingCancel"}):
+            p=self.service.preview_amend(ticket)
+            self.snapshot["open_orders"]=[row|change]
+            with self.assertRaises(Rejected):self.service.amend(p["token"],"AMEND PAPER ORDER")
+            self.snapshot["open_orders"]=[row]
+        self.broker.manual_amend.assert_not_called()
+        self.broker.manual_cancel.assert_not_called()
+        self.broker.manual_submit.assert_called_once()
+
+    def test_double_confirmation_dispatches_once_and_market_has_no_price(self):
+        import concurrent.futures
+        key,row=self._existing_edit();row["session"]="REGULAR"
+        token=self.service.preview_amend(self.edit_ticket(type="MKT",price=None))["token"]
+        self.broker.manual_amend.return_value={"order_id":"123","status":"Edit acknowledged"}
+        def confirm():
+            try:return self.service.amend(token,"AMEND PAPER ORDER")["status"]
+            except Rejected:return "blocked"
+        with concurrent.futures.ThreadPoolExecutor(2) as executor:
+            self.assertCountEqual(list(executor.map(lambda _:confirm(),range(2))),["blocked","Edit acknowledged"])
+        self.assertEqual(self.service.monitor()["monitor"]["unresolved"],1)
+        row.update(type="MKT",price="",tif="GTC")
+        self.assertEqual(self.service.monitor()["monitor"]["unresolved"],0)
+        self.assertIsNone(self.journal.data["requests"][key]["terms"]["price"])
+        self.broker.manual_amend.assert_called_once()
         self.broker.manual_cancel.assert_not_called()
 
     def test_margin_amend_excludes_original_then_blocks_worsened_loan(self):

@@ -21,6 +21,21 @@ def unresolved(record):
 def requires_monitor(record):
     return unresolved(record) or bool(record.get("monitor_issue"))
 
+def order_terms(order):
+    return {field:order[field] for field in ("type","session","tif","quantity","price")}
+
+def same_terms(row, expected):
+    """Compare the whole edit, including the intentional absence of a market price."""
+    try:
+        if any(not expected[k] or row.get(k)!=expected[k] for k in ("type","session","tif")):
+            return False
+        if number(row["quantity"])!=number(expected["quantity"]):return False
+        if expected["type"]=="MKT":
+            return row.get("price") in (None,"") and expected["price"] in (None,"")
+        return expected["type"]=="LMT" and number(row["price"])==number(expected["price"])
+    except (Rejected,KeyError,TypeError):
+        return False
+
 def _match(record, rows):
     matches=[row for row in rows if row.get("ref")==record.get("ref") and row.get("observed") is not False]
     if not matches:return None,"not_observed"
@@ -41,7 +56,23 @@ def _match(record, rows):
     try:
         qty=number(row.get("quantity"))
         status=row.get("status")
-        if record.get("amend_pending"):
+        if record.get("amend_pending") and "amend_target" in record:
+            # A status-only observation may still contain cached order fields.
+            if (not recorded_perm or row.get("observed") is not True or
+                    row.get("terms_observed") is False or
+                    (status not in TERMINAL and (row.get("modifiable") is not True
+                      or order_id!=record.get("order_id")))):
+                return None,"amend_pending"
+            if same_terms(row,record["amend_target"]):
+                record={**record,"quantity":str(qty),"terms":record["amend_target"]}
+            elif not same_terms(row,record["terms"]):
+                return None,"amend_mismatch"
+            elif status not in TERMINAL:
+                return None,"amend_pending"
+            record={**record,"amend_pending":False}
+            record.pop("amend_target")
+        elif record.get("amend_pending"):
+            # Legacy price/size-only journals predate type and duration edits.
             price=number(row.get("price"))
             target=qty==number(record.get("amend_quantity")) and price==number(record.get("amend_price"))
             original=qty==number(record.get("quantity")) and price==number(record.get("amend_prior_price"))
@@ -52,6 +83,8 @@ def _match(record, rows):
                 return None,"amend_pending"
             else:
                 return None,"amend_mismatch"
+        if record.get("terms") and not same_terms(row,record["terms"]):
+            return None,"amend_mismatch"
         if qty<=0 or (record.get("quantity") is not None and qty!=number(record["quantity"])):
             return None,"quantity_mismatch"
         filled=number(row.get("filled")) if row.get("filled_verified") is not False else None

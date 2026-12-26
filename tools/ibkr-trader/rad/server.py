@@ -766,6 +766,10 @@ def handler(app):
                         if set(body)!={"token","confirmation"}:return self.output(400,{"error":"Invalid edit confirmation"})
                         return self.output(200,target.manual_service().amend(body["token"],body["confirmation"]))
                     if self.path == "/api/manual-order/cancel":
+                        if set(body)=={"order_id","confirmation","session_change"} and isinstance(body["session_change"],str):
+                            return self.output(200,target.manual_service().cancel(body["order_id"],body["confirmation"],session_change=body["session_change"]))
+                        if set(body)=={"order_id","confirmation","replacement_token"} and isinstance(body["replacement_token"],str):
+                            return self.output(200,target.manual_service().cancel(body["order_id"],body["confirmation"],body["replacement_token"]))
                         if set(body)!={"order_id","confirmation"}:return self.output(400,{"error":"Invalid cancellation"})
                         return self.output(200,target.manual_service().cancel(body["order_id"],body["confirmation"]))
                     if self.path == "/api/manual-order/submit":

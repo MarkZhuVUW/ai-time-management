@@ -470,6 +470,7 @@ class Session:
         # Restricted strategy order path state (in memory only).
         self.next_order_id = None
         self.order_state = {}
+        self.amend_watch = {}
         self.open_orders_end = threading.Event()
         self.completed_orders_end = threading.Event()
         self.order_window_pending = False
@@ -521,6 +522,10 @@ class Session:
             # Local heartbeat can succeed even after upstream connection fails.
             self.connectionClosed()
         with self.mutex:
+            # Only a scoped, order-specific modification rejection is actionable.
+            # A disconnect, timeout, or a warning is never consent to replace.
+            if req_id in self.amend_watch:
+                self.amend_watch[req_id].add(int(code))
             # In Read-Only mode Gateway can reject the order-window read
             # with 321 and omit the end markers. This is a permission error,
             # not a lost broker session; wake the waiter without publishing
@@ -820,7 +825,7 @@ class Session:
             if perm_id:row["perm_id"]=perm_id
             order_object=contract_object=None
             if (getattr(order,"clientId",None)==73
-                    and getattr(order,"orderType","")=="LMT"
+                    and getattr(order,"orderType","") in {"LMT","MKT"}
                     and re.fullmatch(r"rad-manual-[a-f0-9]{32}",incoming_ref)):
                 try:
                     order_object,contract_object=copy.deepcopy(order),copy.deepcopy(contract)
@@ -880,6 +885,7 @@ class Session:
                 if qty>=number(row.get("filled","0")):
                     row["filled"]=str(qty)
                     row["filled_verified"]=True
+                    if self.order_window_pending:row["_fill_generation"]=self.order_window_generation
             except Rejected:pass
             row.setdefault("filled", "0")
             row.setdefault("filled_verified",False)
@@ -952,6 +958,7 @@ class Session:
                 if qty<0 or qty<number(row.get("filled","0")):raise Rejected("Invalid fill count")
                 row["filled"]=str(qty)
                 row["filled_verified"]=True
+                if self.order_window_pending:row["_fill_generation"]=self.order_window_generation
             except Rejected:
                 row.setdefault("filled","0")
                 row["filled_verified"]=False
@@ -2060,7 +2067,9 @@ class TWSReader:
                     "type": row.get("type", ""), "currency": row.get("currency", ""),
                     "session": display_session, "tif": row.get("tif"),
                     "submitted_at":row.get("submitted_at") if not row.get("identity_conflict") else None,
+                    "terms_observed":row.get("_session_generation")==generation,
                     "modifiable": bool(observed and row.get("_session_generation")==generation
+                        and row.get("_fill_generation")==generation
                         and row.get("client_id")==getattr(session.client,"clientId",None)==73
                         and row.get("order_object") is not None and row.get("contract_object") is not None
                         and row.get("account")==self.account),
@@ -2644,21 +2653,25 @@ class TWSReader:
             raise Rejected("Broker acknowledgement uncertain")
 
     def manual_amend(self,original,order,info):
-        from .manual_trade import same_edit_order,normalize
+        from .manual_trade import unique_original,normalize,same_terms
         with self.lock:
             self._require_manual()
-            if normalize(order)!=order or any(order.get(k)!=original.get(k) for k in ("symbol","side","type","session","tif")):
-                raise Rejected("Edit may change only price and quantity")
+            if (normalize(order)!=order or same_terms(original,order)
+                    or any(order.get(k)!=original.get(k) for k in ("symbol","side","session"))):
+                raise Rejected("Edit must preserve symbol, side and trading session")
             self._validate_manual_contract(info)
             if str(info["conid"])!=str(original.get("conid")):
                 raise Rejected("Original order contract changed")
-            rows=[r for r in self.orders(force=True) if same_edit_order(r,original)]
-            if len(rows)!=1:raise Rejected("Original order changed; refresh and preview again")
+            unique_original(self.orders(force=True),original)
             session=self.session;oid=int(original["id"])
             with session.mutex:
                 key=session._order_key(oid,verified_perm_id(original["perm_id"]))
                 cached=session.order_state.get(key)
-                if not cached or cached.get("ref")!=original["ref"]:
+                if (not cached or cached.get("ref")!=original["ref"] or cached.get("id")!=original["id"]
+                        or cached.get("perm_id")!=original["perm_id"] or cached.get("identity_conflict")
+                        or cached.get("status") not in {"Submitted","PreSubmitted"}
+                        or cached.get("filled_verified") is not True or number(cached["filled"])!=0
+                        or not same_terms(cached,original) or not session.connected() or session.upstream_down):
                     raise Rejected("Broker order ownership unverified")
                 ticket=copy.deepcopy(cached.get("order_object"))
                 contract=copy.deepcopy(cached.get("contract_object"))
@@ -2666,31 +2679,59 @@ class TWSReader:
                         or getattr(ticket,"account",None)!=self.account
                         or getattr(ticket,"orderRef",None)!=original["ref"]
                         or getattr(ticket,"whatIf",None) is not False
-                        or getattr(ticket,"orderType",None)!="LMT"
+                        or getattr(ticket,"orderId",None)!=oid or session.client.clientId!=73
+                        or verified_perm_id(getattr(ticket,"permId",None))!=original["perm_id"]
+                        or getattr(ticket,"action",None)!=original["side"]
+                        or getattr(ticket,"orderType",None)!=original["type"]
+                        or getattr(ticket,"tif",None)!=original["tif"]
+                        or broker_order_session(contract,ticket)!=original["session"]
+                        or getattr(contract,"symbol",None)!=original["symbol"]
                         or str(getattr(contract,"conId",None))!=str(info["conid"])
                         or number(getattr(ticket,"totalQuantity",None))!=number(original["quantity"])
-                        or number(getattr(ticket,"lmtPrice",None))!=number(original["price"])):
+                        or (original["type"]=="LMT" and number(getattr(ticket,"lmtPrice",None))!=number(original["price"]))):
                     raise Rejected("Original broker ticket is unverified")
                 ticket.totalQuantity=order["quantity"]
-                ticket.lmtPrice=float(positive(order["price"]))
+                ticket.orderType=order["type"]
+                ticket.tif=order["tif"]
+                if order["type"]=="LMT":
+                    ticket.lmtPrice=float(positive(order["price"]))
+                else:
+                    from ibapi.const import UNSET_DOUBLE
+                    ticket.lmtPrice=UNSET_DOUBLE
                 ticket.transmit=True
-            self._orders_cache=(0.0,None)
-            session.client.placeOrder(oid,contract,ticket)
-            until=time.monotonic()+10
-            while time.monotonic()<until:
-                with session.mutex:
-                    row=dict(session.order_state.get(key,{}))
-                if (row.get("ref")==original["ref"] and row.get("perm_id")==original["perm_id"]
-                        and row.get("status") in {"Submitted","PreSubmitted","Filled"}):
-                    try:
-                        if number(row["quantity"])==number(order["quantity"]) and number(row["price"])==number(order["price"]):
-                            return {"order_id":original["id"],"status":"Edit acknowledged by broker"}
-                    except (Rejected,KeyError):pass
-                if row.get("status") in self._TERMINAL_ORDER_STATES or not session.connected():break
-                time.sleep(.05)
+                self._orders_cache=(0.0,None)
+                # Do not leave a callback gap between final checks and dispatch.
+                session.amend_watch[oid]=set()
+                try:
+                    session.client.placeOrder(oid,contract,ticket)
+                except Exception:
+                    session.amend_watch.pop(oid,None)
+                    raise
+            try:
+                until=time.monotonic()+10
+                while time.monotonic()<until:
+                    with session.mutex:
+                        row=dict(session.order_state.get(key,{}))
+                        errors=set(session.amend_watch[oid])
+                    if (not session.connected() or session.upstream_down or row.get("identity_conflict")
+                            or row.get("client_id")!=73 or row.get("account")!=self.account
+                            or any(row.get(k)!=original[k] for k in ("id","ref","perm_id","symbol","conid","side","currency"))):
+                        break
+                    if errors:
+                        if not errors.issubset({105,111,134,329}):break
+                        if (same_terms(row,original) and row.get("status") in {"Submitted","PreSubmitted"}
+                                and row.get("filled_verified") and number(row["filled"])==0):
+                            return {"order_id":original["id"],"amend_rejected":True}
+                        break
+                    if same_terms(row,order) and row.get("status") in {"Submitted","PreSubmitted","Filled"}:
+                        return {"order_id":original["id"],"status":"Edit acknowledged by broker"}
+                    if row.get("status") in self._TERMINAL_ORDER_STATES:break
+                    time.sleep(.05)
+            finally:
+                with session.mutex:session.amend_watch.pop(oid,None)
             raise Rejected("Broker edit acknowledgement uncertain")
 
-    def manual_cancel(self,order_id,reference,perm_id=None):
+    def manual_cancel(self,order_id,reference,perm_id=None,original=None):
         with self.lock:
             self._require_manual()
             if (not isinstance(order_id,str) or not re.fullmatch(r"[1-9][0-9]{0,19}",order_id)
@@ -2698,13 +2739,32 @@ class TWSReader:
                 raise Rejected("Invalid manual order")
             if perm_id is not None and not verified_perm_id(perm_id):
                 raise Rejected("Invalid broker Host order ID")
-            rows=[r for r in self.orders(force=True) if r["active"] and r.get("observed") is not False and r["id"]==order_id and r["ref"]==reference
+            fresh=self.orders(force=True)
+            if original is not None:
+                from .manual_trade import unique_original
+                unique_original(fresh,original)
+            rows=[r for r in fresh if r["active"] and r.get("observed") is not False and r["id"]==order_id and r["ref"]==reference
                   and (perm_id is None or r.get("perm_id")==verified_perm_id(perm_id))]
             if len(rows)!=1:
                 raise Rejected("The broker order is no longer active")
             cancel=self._sdk_object("ibapi.order_cancel","OrderCancel")
             self._orders_cache=(0.0,None)
-            self.session.client.cancelOrder(int(order_id),cancel)
+            session=self.session
+            with session.mutex:
+                if original is not None:
+                    from .manual_monitor import same_terms
+                    row=session.order_state.get(session._order_key(int(order_id),verified_perm_id(perm_id)),{})
+                    if (original["id"]!=order_id or original["ref"]!=reference or original["perm_id"]!=perm_id
+                            or row.get("account")!=self.account or row.get("client_id")!=73 or session.client.clientId!=73
+                            or row.get("_session_generation")!=session.order_window_generation
+                            or row.get("_fill_generation")!=session.order_window_generation
+                            or row.get("filled_verified") is not True or number(row["filled"])!=0
+                            or row.get("status") not in {"Submitted","PreSubmitted"}
+                            or any(row.get(k)!=original[k] for k in ("id","ref","perm_id","symbol","conid","side","currency"))
+                            or row.get("identity_conflict") or session.upstream_down or not session.connected()
+                            or not same_terms(row,original)):
+                        raise Rejected("Original order changed before cancellation")
+                session.client.cancelOrder(int(order_id),cancel)
             return {"status":"Cancel requested; broker confirmation pending"}
 
     def submit_strategy_order(self, order):

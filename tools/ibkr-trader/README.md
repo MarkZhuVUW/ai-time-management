@@ -137,12 +137,19 @@ remain subject to IBKR eligibility and permission. Commission is the broker
 estimate, not an invented fixed amount; the cash reserve is displayed
 separately. Unknown order acknowledgements are durably fenced rather than
 replayed. Orders and cancellations require the owner to click and confirm.
-An unfilled RadTrader limit order may be edited in place for price or size after
-fresh preview and owner confirmation; unknown edit acknowledgements remain fenced.
+For an active, verified, unfilled RadTrader order, **Edit Order** first
+previews a change on the original order ID. This covers share count, limit
+price, DAY/GTC and Market/Limit within the same trading session. Market
+requires regular hours and a fresh quote. All-day routing requires DAY.
+The owner must confirm each edit after WhatIf. A previous order can fill
+while an edit is in progress. The journal checks quantity, price (absent for
+Market), type, session and duration together. Uncertain results remain
+fenced and are never retried automatically.
 The [IBKR API modification guidance](https://www.interactivebrokers.com/docs/tws-api/doc/orders/modify-order)
-does not guarantee arbitrary order type or duration changes. For an eligible
-unfilled RadTrader order, the single **Edit Order** form allows type, session
-and duration changes. When replacement is necessary it explicitly requests owner
+does not guarantee arbitrary type or duration changes. A different trading
+session requires a replacement. For a same-session edit, a replacement is
+offered only after an explicit broker refusal and a new read confirming the
+same active, unchanged, zero-fill order. It explicitly requests owner
 confirmation to cancel the original. A replacement draft opens only after a
 fresh matching broker/journal cancellation receipt confirms zero fills. A
 partial or unverified fill count, ambiguous identity, or unresolved cancellation

@@ -26,6 +26,8 @@ class PaperFixture(FakeBroker):
     recent_release=None
     recent_started=None
     defer_cancel=False
+    decline_edit=False
+    cancel_calls=0
     def manual_api_state(self):return self.api_permission
     def history_identity(self):return self.account
     def snapshot(self):
@@ -74,10 +76,12 @@ class PaperFixture(FakeBroker):
         return {"order_id":order_id,"status":"Submitted","perm_id":perm_id}
     def manual_amend(self,original,order,contract):
         assert self.rows[0]["id"]==original["id"] and self.rows[0]["ref"]==original["ref"]
-        self.rows[0].update(quantity=str(order["quantity"]),price=order["price"])
         self.amend_calls=getattr(self,"amend_calls",0)+1
-        return {"order_id":"123","status":"Edit acknowledged by broker"}
-    def manual_cancel(self,oid,ref,perm_id=None):
+        if self.decline_edit:return {"order_id":original["id"],"amend_rejected":True}
+        self.rows[0].update(quantity=str(order["quantity"]),price=order["price"],type=order["type"],tif=order["tif"])
+        return {"order_id":original["id"],"status":"Edit acknowledged by broker"}
+    def manual_cancel(self,oid,ref,perm_id=None,original=None):
+        self.cancel_calls+=1
         assert self.rows[0]["id"]==oid and self.rows[0]["ref"]==ref
         if self.defer_cancel:self.rows[0].update(status="PendingCancel")
         else:self.rows[0].update(active=False,status="Cancelled")
@@ -574,8 +578,9 @@ def run():
                 expect(page.locator("#trade-orders-list")).to_have_text("No recent non-cancelled orders")
                 assert broker.rows[0]["status"]=="Cancelled", "Visual filter must not delete broker/journal history"
                 assert broker.submit_calls==1
-                # New synthetic unfilled order; switching type/duration is a
-                # separately confirmed cancellation followed by a new draft.
+                # Same order across duration and type changes. Only a fresh,
+                # explicit rejection can offer the separate cancellation.
+                if name=="chromium":page.set_viewport_size({"width":1280,"height":900})
                 page.locator("#trade-new").click()
                 page.locator("#trade-symbol").fill("TEST")
                 page.locator("#trade-price").fill("20")
@@ -593,14 +598,45 @@ def run():
                 expect(page.locator("#trade-dialog-title")).to_have_text("Edit order")
                 expect(page.locator("#trade-preview")).to_be_disabled()
                 page.locator("#trade-tif").select_option("GTC")
-                expect(page.locator("#trade-preview")).to_have_text("Cancel original & review replacement")
+                expect(page.locator("#trade-preview")).to_have_text("Preview changes")
                 page.locator("#trade-tif").select_option("DAY")
                 expect(page.locator("#trade-preview")).to_be_disabled()
+                page.locator("#trade-session").select_option("EXTENDED")
+                expect(page.locator("#trade-preview")).to_have_text("Cancel original & review replacement")
+                page.locator("#trade-session").select_option("REGULAR")
+                original_id=broker.rows[0]["id"]
+                for field,value in [("tif","GTC"),("tif","DAY"),("type","MKT"),("type","LMT")]:
+                    old=broker.amend_calls
+                    page.locator("#trade-"+field).select_option(value)
+                    if value=="LMT":page.locator("#trade-price").fill("20")
+                    expect(page.locator("#trade-preview")).to_have_text("Preview changes")
+                    page.locator("#trade-preview").click()
+                    expect(page.locator("#trade-submit")).to_be_enabled()
+                    expect(page.locator("#trade-preview-summary")).to_contain_text("Original:")
+                    assert broker.submit_calls==2 and broker.amend_calls==old and broker.cancel_calls==1
+                    page.once("dialog",lambda d:d.dismiss())
+                    page.locator("#trade-submit").click()
+                    assert broker.amend_calls==old
+                    page.once("dialog",lambda d:d.accept())
+                    page.locator("#trade-submit").click()
+                    expect(page.locator("#trade-dialog")).not_to_be_visible()
+                    assert broker.rows[0][field]==value and broker.rows[0]["id"]==original_id
+                    assert broker.amend_calls==old+1 and broker.cancel_calls==1 and broker.submit_calls==2
+                    expect(page.locator("#trade-monitor")).to_contain_text("Checked")
+                    page.locator(".manual-order-info").click()
+                    page.locator("#trade-edit").click()
+                broker.decline_edit=True
                 page.locator("#trade-type").select_option("MKT")
                 page.locator("#trade-quantity").fill("2")
                 expect(page.locator("#trade-price")).not_to_be_visible()
+                expect(page.locator("#trade-preview")).to_have_text("Preview changes")
+                page.locator("#trade-preview").click()
+                expect(page.locator("#trade-submit")).to_be_enabled()
+                page.once("dialog",lambda d:d.accept())
+                page.locator("#trade-submit").click()
+                expect(page.locator("#trade-message")).to_contain_text("declined")
                 expect(page.locator("#trade-preview")).to_have_text("Cancel original & review replacement")
-                assert broker.rows[0]["status"]=="Submitted" and broker.submit_calls==2 and broker.amend_calls==1
+                assert broker.rows[0]["status"]=="Submitted" and broker.submit_calls==2 and broker.amend_calls==6 and broker.cancel_calls==1
                 assert not page.locator("#trade-submit").is_enabled()
                 page.once("dialog",lambda dialog:dialog.dismiss())
                 page.locator("#trade-preview").click()
@@ -613,6 +649,8 @@ def run():
                 expect(page.locator("#trade-form")).not_to_be_visible()
                 expect(page.locator("#trade-submit")).to_be_disabled()
                 assert broker.rows[0]["status"]=="PendingCancel" and broker.submit_calls==2
+                assert broker.cancel_calls==2
+                page.set_viewport_size({"width":402,"height":874})
                 broker.rows[0].update(active=False,status="Cancelled")
                 page.locator("#trade-replace-check").click()
                 expect(page.locator("#trade-dialog-title")).to_have_text("Replacement order")
