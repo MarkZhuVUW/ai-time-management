@@ -20,7 +20,7 @@ on:
         type: boolean
         default: false
       diagnose_native_handoff:
-        description: Verify candidate disposable Paper service and inspect timer widget types without orders
+        description: Verify actual native timed restart on the isolated candidate Paper service without orders
         type: boolean
         default: false
       execute_simulated_order:
@@ -119,11 +119,12 @@ jobs:
             candidate=true
           fi
           echo "RAD_HANDOFF_CANDIDATE=$candidate" >> "$GITHUB_ENV"
+          echo "RAD_HANDOFF_TIMED=$candidate" >> "$GITHUB_ENV"
       - name: Build and test the exact native login bridge
         run: python deploy/build_gateway_agent.py "$RUNNER_TEMP/paper-agent" "$GITHUB_SHA"
       - name: Build separate disposable Paper timer layout probe
         if: env.RAD_HANDOFF_CANDIDATE == 'true'
-        run: python ../../.github/scripts/rad-paper-timer-layout.py "$RUNNER_TEMP/paper-layout-agent" "$GITHUB_SHA"
+        run: python ../../.github/scripts/rad-paper-timer-layout.py "$RUNNER_TEMP/paper-layout-agent" "$GITHUB_SHA" --timed
       - name: Install integrity-pinned official IB Gateway
         run: PYTHONPATH=.:deploy python tests/paper_credentialed_browser.py install "$RUNNER_TEMP/paper-isolated"
       - name: Prepare fixed native bridge socket on the disposable runner

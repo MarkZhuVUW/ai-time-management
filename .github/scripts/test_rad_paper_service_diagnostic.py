@@ -25,7 +25,7 @@ class FixtureRuntime:
     def close(self):self.closed=True
 
 with patch.dict(sys.modules,{"paper_credentialed_browser":types.SimpleNamespace(
-        LocalRuntime=FixtureRuntime,check=check,port_closed=lambda p: True,stage=lambda s:None)}):
+        LocalRuntime=FixtureRuntime,check=check,port_closed=lambda p: True,stage=lambda s:None,run_browser=lambda *a,**kw:None)}):
     candidate=import_file("candidate","rad-paper-service-diagnostic.py")
 timer=import_file("timer","rad-paper-timer-layout.py")
 
@@ -35,7 +35,7 @@ class CandidateTests(unittest.TestCase):
         # tested below, without any service or broker.
         runtime=object.__new__(candidate.IsolatedServiceRuntime)
         FixtureRuntime.__init__(runtime,root)
-        runtime.unit="rad-paper-handoff-fixture";runtime.unit_started=False;runtime.layout_reported=False
+        runtime.unit="rad-paper-handoff-fixture";runtime.unit_started=False;runtime.layout_reported=False;runtime.timed=False
         return runtime
     def test_refuses_nonhosted_and_credential_environment(self):
         with patch.dict(candidate.os.environ,{},clear=True):
@@ -63,7 +63,7 @@ class CandidateTests(unittest.TestCase):
     def test_close_own_unit_and_parent_cleanup(self):
         with tempfile.TemporaryDirectory() as d:
             rt=self.runtime(d);rt.unit_started=True
-            with patch.object(candidate,"run") as call,patch.object(candidate.time,"sleep"),patch.object(candidate.subprocess,"run",return_value=types.SimpleNamespace(returncode=3,stdout="inactive\n")):
+            with patch.object(candidate,"run") as call,patch.object(candidate.time,"sleep"),patch.object(rt,"stopped",return_value=True):
                 rt.close()
                 call.assert_called_once_with("sudo","systemctl","stop","rad-paper-handoff-fixture")
                 self.assertTrue(rt.closed)
@@ -86,5 +86,37 @@ class CandidateTests(unittest.TestCase):
         self.assertEqual(out.count(timer.ANCHOR),1)
         for broken in ("",base+base):
             with self.assertRaises(ValueError):timer.instrument(broken)
+
+
+# The timed bridge opt-in is a test-only flag; the normal fixture remains intact.
+class TimerOptInTests(unittest.TestCase):
+    def test_timed_instrumentation_keeps_paper_guard_and_requires_exact_anchors(self):
+        base=timer.FIELD_ANCHOR+"\n"+timer.ANCHOR+"\n"+timer.SET_ANCHOR
+        output=timer.instrument(base,timed=True)
+        self.assertIn('Boolean.getBoolean("rad.paper.timer.test") && lastSubmitPaper',output)
+        self.assertIn('timerFields.size()!=1',output)
+        self.assertIn('.rad-paper-timer-verified',output)
+        with self.assertRaises(ValueError):timer.instrument(timer.ANCHOR,timed=True)
+
+class TimedRecoveryTests(unittest.TestCase):
+    def test_one_login_then_same_verified_paper_identity_after_listener_recovery(self):
+        with tempfile.TemporaryDirectory() as d:
+            rt=types.SimpleNamespace(root=Path(d),unit="rad-paper-handoff-fixture",timed=True)
+            marker=rt.root/"home"/".rad-paper-timer-verified";marker.parent.mkdir();marker.write_text("verified")
+            paper_reads=iter([True,False,True])
+            rt.listener=lambda port: next(paper_reads) if port==4002 else False
+            broker=Mock();broker.history_identity.return_value="DU123";broker.snapshot.return_value={"authenticated":True}
+            target=types.SimpleNamespace(engine=types.SimpleNamespace(broker=broker))
+            with patch.dict(sys.modules,{"rad.account_identity":types.SimpleNamespace(paper_account_id=lambda a:a.startswith("DU"))}),patch.object(candidate,"ORIGINAL_BROWSER") as original,patch.object(candidate,"run",return_value="0"),patch.object(candidate.time,"sleep"):
+                candidate.timed_browser("http://127.0.0.1","owner","fixture",rt,[target])
+                original.assert_called_once()
+                broker.snapshot.assert_called_once()
+    def test_refuses_unverified_timer_before_probe(self):
+        with tempfile.TemporaryDirectory() as d:
+            rt=types.SimpleNamespace(root=Path(d),unit="rad-paper-handoff-fixture",timed=True,listener=Mock())
+            with patch.dict(sys.modules,{"rad.account_identity":types.SimpleNamespace(paper_account_id=lambda a:True)}),patch.object(candidate,"ORIGINAL_BROWSER"):
+                with self.assertRaisesRegex(RuntimeError,"timer was not re-read"):
+                    candidate.timed_browser("http://127.0.0.1","owner","fixture",rt,[])
+                rt.listener.assert_not_called()
 
 if __name__=="__main__":unittest.main()

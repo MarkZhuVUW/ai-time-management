@@ -1,9 +1,8 @@
 """Test-only candidate service policy on a disposable Paper acceptance VM.
 
-This is not a production deployment, and it does not trigger the timed restart.
-It verifies ordinary Paper login and no-write acceptance inside the candidate
-service, and a deliberate service stop. A later timer test must verify native
-session recovery without a second login.
+This is not a production deployment. An isolated test-only bridge may set a
+near-term native restart, and the test verifies actual Paper listener recovery
+and the same verified account without submitting credentials again.
 """
 import os
 import json
@@ -33,6 +32,10 @@ class IsolatedServiceRuntime(harness.LocalRuntime):
         self.unit="rad-paper-handoff-" + uuid.uuid4().hex
         self.unit_started=False
         self.layout_reported=False
+        self.timed=os.environ.get("RAD_HANDOFF_TIMED")=="true"
+        if self.timed:
+            options=self.installation/"ibgateway.vmoptions"
+            with options.open("a") as file:file.write("-Drad.paper.timer.test=true\n")
 
     def call(self, action, name):
         if name!="primary" or action not in {"prepare","ensure","release"}:
@@ -84,14 +87,33 @@ class IsolatedServiceRuntime(harness.LocalRuntime):
         print(json.dumps({"paper_timer_layout":dict(zip(("date_spinners","number_spinners","time_fields","meridiem"),values))}),flush=True)
         self.layout_reported=True
 
+    def listener(self,port):
+        if port not in (4001,4002):raise ValueError("Unexpected fixed test listener")
+        return bool(run("ss","-H","-ltn","sport = :"+str(port)))
+
+    def stopped(self):
+        # Transient units can disappear completely after successful stop.
+        # systemd considers a failed unit non-running, but require the exact
+        # unit cgroup to be empty and no broker listeners to remain.
+        state=subprocess.run(["systemctl","is-active",self.unit],capture_output=True,text=True,timeout=5)
+        category=state.stdout.strip()
+        if category not in {"inactive","unknown","failed","deactivating","active","activating"}:
+            category="unclassified"
+        events=Path("/sys/fs/cgroup/system.slice")/(self.unit+".service")/"cgroup.events"
+        try:
+            empty="populated 0" in events.read_text().splitlines()
+        except FileNotFoundError:
+            empty=True
+        print(json.dumps({"paper_candidate_stop_state":category,"cgroup_empty":empty}),flush=True)
+        return state.returncode!=0 and category in {"inactive","unknown","failed"} and empty and not self.listener(4002) and not self.listener(4001)
+
     def close(self):
         try:
             if self.unit_started:
                 run("sudo","systemctl","stop",self.unit)
-                time.sleep(1)
-                state=subprocess.run(["systemctl","is-active",self.unit],capture_output=True,text=True,timeout=5)
-                harness.check(state.returncode!=0 and state.stdout.strip() in {"inactive","unknown"},
-                              "Candidate test unit did not stop")
+                # Observe beyond the configured automatic restart delay.
+                time.sleep(17)
+                harness.check(self.stopped(),"Candidate test unit did not stop without a replacement")
                 self.unit_started=False
                 harness.stage("paper_candidate_service_stopped")
         finally:
@@ -100,6 +122,52 @@ class IsolatedServiceRuntime(harness.LocalRuntime):
             finally:
                 super().close()
 
+ORIGINAL_BROWSER=harness.run_browser
+
+def timed_browser(origin,owner,credentials,runtime,targets,manual=False):
+    ORIGINAL_BROWSER(origin,owner,credentials,runtime,targets,manual)
+    if not runtime.timed:return
+    from rad.account_identity import paper_account_id
+    marker=runtime.root/"home"/".rad-paper-timer-verified"
+    harness.check(marker.is_file() and not marker.is_symlink() and marker.read_text()=="verified",
+                  "Native Paper timer was not re-read")
+    broker=targets[-1].engine.broker
+    account=broker.history_identity()
+    harness.check(account is not None and paper_account_id(account),"Paper account identity not verified")
+    # Check only the known local listener; no additional credentials, order
+    # writes or active probing while the native restart is in progress.
+    harness.check(runtime.listener(4002) and not runtime.listener(4001),
+                  "Expected Paper listener unavailable before timer")
+    initial=run("systemctl","show","--property=NRestarts","--value",runtime.unit)
+    harness.stage("paper_native_timer_re_read_verified")
+    deadline=time.monotonic()+420
+    stopped=False
+    while time.monotonic()<deadline:
+        harness.check(not runtime.listener(4001),"Unexpected Live listener in Paper test")
+        listening=runtime.listener(4002)
+        if not listening and not stopped:
+            stopped=True
+            harness.stage("paper_native_timer_listener_closed")
+        if stopped and listening:break
+        time.sleep(.5)
+    else:raise RuntimeError("Native Paper timed listener recovery not observed")
+    harness.stage("paper_native_timer_listener_reopened")
+    harness.check(run("systemctl","show","--property=NRestarts","--value",runtime.unit)==initial,
+                  "Systemd launched a new service instead of native handoff")
+    # Same pinned resident; actual read-only API confirms authentication.
+    # No credential replay: original acceptance submitted exactly once.
+    for _ in range(8):
+        try:
+            result=broker.snapshot()
+            if result.get("authenticated") is True and broker.history_identity()==account:
+                harness.stage("paper_native_timer_same_account_recovered")
+                return
+        except Exception:
+            pass # Expected bounded restart-period failures; no raw error output.
+        time.sleep(5)
+    raise RuntimeError("Paper timed restart could not restore authenticated API")
+
 if __name__=="__main__":
     harness.LocalRuntime=IsolatedServiceRuntime
+    harness.run_browser=timed_browser
     harness.main()
