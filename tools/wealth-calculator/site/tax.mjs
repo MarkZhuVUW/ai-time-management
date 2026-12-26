@@ -59,6 +59,15 @@ export function taxPolicy(p, month) {
       const ordinary=marginal(gross,scaled(auBands,auIndex));
       return (auto ? Math.max(0,ordinary-lowIncomeTaxOffset(gross)) : ordinary) + health + surcharge;
     },
+    // Employment-only relief (no itemised deductions assumed). WATO cannot
+    // offset Medicare or create a refund; do not grant it on retirement income.
+    auLabourRelief(taxable,surcharge,labour=taxable){
+      const deduction=auto&&au>=2026?Math.min(1000,Math.max(0,labour)):0;
+      const net=Math.max(0,taxable-deduction);
+      const wato=auto&&au>=2027?Math.min(250,this.auOrdinaryIncome(Math.max(0,labour-deduction)),
+        Math.max(0,this.auOrdinaryIncome(net)-lowIncomeTaxOffset(net))):0;
+      return {deduction,wato,benefit:this.auIncome(taxable,surcharge)-this.auIncome(net,Math.max(0,surcharge-deduction))+wato};
+    },
     nzFiscalYear: nz,
     auFiscalYear: au,
     nccCap: au >= 2026 ? 130000 : 120000,

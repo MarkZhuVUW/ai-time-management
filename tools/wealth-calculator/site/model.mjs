@@ -294,7 +294,7 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
       if(nzMonths>0) nzHistory.push({taxable:(nzWages+nzAssessable)*12/nzMonths,pie:nzPie*12/nzMonths});
       nzYear=policy.nzFiscalYear;nzOpening=stock;nzPeakCost=stockBasis;nzReturns=0;nzDividends=0;nzMonths=0;nzPaid=0;nzAssessable=0;nzWages=0;nzPie=0;
     }
-    if (nccYear !== policy.auFiscalYear) { nccYear = policy.auFiscalYear; auFiscal.sg=0;auFiscal.sgPeriod=null;auFiscal.sgPeriodUsed=0;auFiscal.cc=0;auFiscal.gross=0;auFiscal.sacrifice=0;auFiscal.ccTracker.begin(policy.auFiscalYear,au/p.fx,policy.cap);nccTracker.begin(policy.auFiscalYear,au/p.fx,policy); superStartBalance = au; superEarnings = 0; }
+    if (nccYear !== policy.auFiscalYear) { nccYear = policy.auFiscalYear; auFiscal.sg=0;auFiscal.sgPeriod=null;auFiscal.sgPeriodUsed=0;auFiscal.cc=0;auFiscal.gross=0;auFiscal.sacrifice=0;auFiscal.relief=0;auFiscal.baseline=0;auFiscal.deduction=0;auFiscal.excess=0;auFiscal.ccTracker.begin(policy.auFiscalYear,au/p.fx,policy.cap);nccTracker.begin(policy.auFiscalYear,au/p.fx,policy); superStartBalance = au; superEarnings = 0; }
     const auTaxable=abroad && m>=citizenshipMonth;
     const auTaxBasisReset=auTaxable&&!lastAuTaxable?stock:0;
     // Deemed acquisition at market value when temporary residency ceases (non-TAP shares).
@@ -452,6 +452,23 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
       : abroad
         ? auPay(p, m, policy, auFiscal,stopWork,Math.max(0,propertyCost+ownRent+life+mortgage+special-housingFeesFunded+short-gift-rent)/p.fx)
         : nzPay(p, y, policy);
+    // Accrue actual Australian fiscal-year employment relief against the
+    // existing monthly withholding estimate. Never claim standard deductions
+    // or WATO for passive income. Keep the ordinary/pay-sacrifice comparison
+    // consistent and apply the deduction to Division 293 assessable income.
+    let labourDeductionDelta=0;
+    if(abroad&&!noWork&&p.officialTax===1){
+      const gross=auFiscal.gross,labour=gross-auFiscal.sacrifice;
+      auFiscal.excess+=Math.max(0,(pay.taxable??0)/p.fx-(pay.gross-pay.sacrifice)/p.fx)/12;
+      const relief=policy.auLabourRelief(labour+auFiscal.excess,gross+auFiscal.excess,labour);
+      const baseline=policy.auLabourRelief(gross,gross).benefit;
+      const credit=(relief.benefit-auFiscal.relief)*p.fx*12;
+      const saved=credit-(baseline-auFiscal.baseline)*p.fx*12;
+      labourDeductionDelta=relief.deduction-auFiscal.deduction;
+      auFiscal.relief=relief.benefit;auFiscal.baseline=baseline;auFiscal.deduction=relief.deduction;
+      pay.net+=credit;pay.tax-=credit;
+      pay.wageTaxSaved=(pay.wageTaxSaved??0)+saved;pay.netTaxSaved=(pay.netTaxSaved??0)+saved;
+    }
     const nzPir=abroad?28:prescribedRate(nzHistory);
     const nzPieIncome=ks*0.05/12;
     if(!abroad) nzPie+=nzPieIncome;
@@ -531,7 +548,7 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
       }
     }
     if(abroad){
-      const assessed=div293Tracker.add(policy.auFiscalYear,((pay.taxable??0)/p.fx+auInvestmentIncome)/12,
+      const assessed=div293Tracker.add(policy.auFiscalYear,((pay.taxable??0)/p.fx+auInvestmentIncome)/12-labourDeductionDelta,
         (pay.ccEligible??0)/p.fx/12,(pay.employerEligible??0)/p.fx/12,policy.divThreshold,policy.divRate);
       // The model funds this tax from super. Deduct from this month's fresh
       // contribution first, then the existing balance, including after work stops.

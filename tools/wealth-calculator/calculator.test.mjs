@@ -321,7 +321,7 @@ test("sacrificed pay stays in the MLS tier and Division 293 combined income", ()
   assert.equal(rows[0].netTaxSaved * 12, 4850 - 1500);
   assert.equal(rows.slice(0,6).reduce((sum,r)=>sum+r.division293,0),0);
   const fy=rows.slice(6,18),sum=key=>fy.reduce((total,row)=>total+row[key],0);
-  const expected=Math.min(sum("sacrifice"),Math.max(0,sum("gross")-250000))*.15;
+  const expected=Math.min(sum("sacrifice"),Math.max(0,sum("gross")-1000-250000))*.15;
   assert.ok(Math.abs(sum("division293")-expected)<1e-7);
   assert.ok(Math.abs(sum("netTaxSaved")-(sum("wageTaxSaved")-sum("sacrifice")*.15-expected))<1e-7);
   const threshold = simulate({...p, base: 106000},routeDefs[2]).months[0];
@@ -1523,5 +1523,58 @@ test("Division 293 fiscal ledger matches independent cumulative formula across u
    assert.ok(Math.abs(employerPaid-Math.min(employer,excess)*rate/100)<1e-7);
   }
   assert.equal(tracker.add(2027,1000,100,100,250000,rate).delta,0);
+ }
+});
+
+test("Australian standard labour deduction and WATO use effective fiscal years and cannot shelter passive income",()=>{
+ const p={...defaults,officialTax:1,hospitalCover:1,start:2025};
+ const earlier=taxPolicy(p,0), newDeduction=taxPolicy(p,6), newOffset=taxPolicy(p,18);
+ assert.deepEqual(earlier.auLabourRelief(100000,100000),{deduction:0,wato:0,benefit:0});
+ for(const gross of [70000,100000,134000,150000,189000,200000,500000]){
+   const ownRate=gross<=135000?.30:gross<=190000?.37:.45;
+   for(const [policy,wato] of [[newDeduction,0],[newOffset,250]]){
+     const actual=policy.auLabourRelief(gross,gross);
+     assert.equal(actual.deduction,1000);assert.equal(actual.wato,wato);
+     assert.ok(Math.abs(actual.benefit-1000*(ownRate+.02)-wato)<1e-7);
+   }
+ }
+ assert.equal(newOffset.auLabourRelief(500,500).deduction,500);
+ assert.equal(newOffset.auLabourRelief(19000,19000).wato,0);
+ assert.deepEqual(newOffset.auLabourRelief(100000,100000,0),{deduction:0,wato:0,benefit:0});
+ assert.deepEqual(taxPolicy({...p,officialTax:0},18).auLabourRelief(100000,100000),{deduction:0,wato:0,benefit:0});
+});
+test("labour tax relief accrues once per actual fiscal year, not per month, and none after retirement",()=>{
+ const p={...defaults,start:2026,years:3,base:100000,bonus:0,auuplift:0,move:3,gap:0,sellAU:0,
+   fx:1,auEmployer:0,auSacrifice:0,officialTax:1,hospitalCover:1,investmentTax:0,fiYear:2029};
+ const rows=simulate(p,routeDefs[2]).months;
+ for(const [from,to] of [[3,6],[6,18],[18,30]]){
+   let withholding=0,gross=0,paid=0;
+   for(let i=from;i<to;i++){
+     gross+=rows[i].gross;paid+=rows[i].tax;
+     withholding+=taxPolicy(p,i).auIncome(rows[i].gross*12)/12;
+   }
+   const fy=taxPolicy(p,from).auFiscalYear;
+   const benefit=taxPolicy(p,from).auLabourRelief(gross,gross).benefit;
+   assert.ok(Math.abs(withholding-paid-benefit)<1e-7);
+   assert.ok(benefit>=(fy>=2027?250:0));
+ }
+ const retired=simulate({...p,fiRoute:2},{id:"E",name:"retirement"}).months.filter(r=>r.retired);
+ assert.equal(retired.length,12);
+ assert.ok(retired.every(r=>r.gross===0&&r.tax===0));
+});
+
+test("employment relief against independent progressive tax, Medicare phase-in and offset reference",()=>{
+ const p={...defaults,start:2025,officialTax:1,hospitalCover:1};
+ const base=(x,rate)=>.01*rate*Math.max(0,Math.min(x,45000)-18200)+.30*Math.max(0,Math.min(x,135000)-45000)+.37*Math.max(0,Math.min(x,190000)-135000)+.45*Math.max(0,x-190000);
+ const lito=x=>x<=37500?700:x<=45000?700-.05*(x-37500):Math.max(0,325-.015*(x-45000));
+ const tax=(x,r)=>Math.max(0,base(x,r)-lito(x))+Math.min(.02*x,.1*Math.max(0,x-28011));
+ for(const [month,rate,offset] of [[6,15,0],[18,14,250]])
+ for(const income of [0,1,999,1000,18200,19000,22000,23000,28011,28012,30000,35013,37500,45000,46000,66667,135000,135001,190000,190001,250000,500000])
+ for(const fraction of [0,.1,.5,1]){
+   const labour=income*fraction,d=Math.min(1000,labour),n=income-d;
+   const w=Math.min(offset,base(labour-d,rate),Math.max(0,base(n,rate)-lito(n)));
+   const result=taxPolicy(p,month).auLabourRelief(income,income,labour);
+   assert.equal(result.deduction,d);assert.ok(Math.abs(result.wato-w)<1e-7);
+   assert.ok(Math.abs(result.benefit-(tax(income,rate)-tax(n,rate)+w))<1e-7);
  }
 });
