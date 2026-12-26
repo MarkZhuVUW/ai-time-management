@@ -876,6 +876,54 @@ class Tests(unittest.TestCase):
         self.assertTrue(any(r["refund"] and "已剔除" in r["category"] for r in rows))
         self.assertTrue(any(r["category"]=="未分类" and r["amount"]==5 for r in rows))
 
+    def test_verified_named_merchants_fix_generic_labels_without_touching_financial_flows(self):
+        aa=[account("card",connection={"name":"Westpac"},type="CREDITCARD"),
+            account("other",formatted_account="11-2222-3333333-01")]
+        purchases=[
+            ("YIMAI MART example terminal", "Shopping", "Groceries"),
+            ("Example EFTPOS", None, "Groceries", {"name":"YiMai Mart"}),
+            ("Jadetown Uyghur Cuis", None, "Dining"),
+            ("OODLES CBD", "Unclassified", "Dining"),
+            ("AROHA EATS", None, "Dining"),
+            ("SMZ*SUMO SUSHI", None, "Dining"),
+            ("GREENLANE MEDICAL SPEC", None, "Medical"),
+            ("EFS POST LIMITED", None, "邮寄快递"),
+            ("1234Chinz Logistics", "Transport services (not elsewhere classified)", "邮寄快递"),
+            ("VTNZ example branch", "Transport services (not elsewhere classified)", "车辆相关"),
+            ("PAYTR*OYUNFOR", None, "游戏"),
+            ("APPLE.COM/BILL", "Electronic and appliance stores", "数字订阅与软件"),
+            ("Village Green Seed Ltd", None, "园艺用品"),
+            ("1234Wasters Recyclin", None, "家政清洁"),
+            ("Auckland DutyFree", None, "日常购物"),
+            ("TAOBAO", None, "日常购物"),
+            ("TOURISM HOLDINGS", None, "旅游"),
+        ]
+        data=[txn(str(i),"card",-10,upstream,description=label,type="CREDIT CARD",**({"merchant":extra[0]} if extra else {}))
+              for i,(label,upstream,_,*extra) in enumerate(purchases)]
+        data.extend([
+            txn("unknown","card",-11,None,description="Unknown company",type="CREDIT CARD"),
+            txn("fuel","card",-12,"Fuel",description="YIMAI MART FUEL",type="CREDIT CARD"),
+            txn("equipment","card",-13,None,description="Sumo Sushi equipment",type="EFTPOS"),
+            txn("existing","card",-14," Medical services",description="VTNZ example",type="EFTPOS"),
+            txn("ambiguous","card",-15,None,description="CHINZ LOGISTICS reimbursement",type="EFTPOS"),
+            txn("own","card",-16,None,description="EFS POST transfer",type="TRANSFER",meta={"other_account":"11-2222-3333333-01"}),
+            txn("mirror","other",16,"Transfers",description="Own account transfer",type="TRANSFER"),
+            txn("refund","card",4,None,description="Oyunfor refund",type="CREDIT CARD",date="2026-01-05T10:00:00+13:00"),
+            txn("broker","card",-17,None,description="IBKR payment",type="TRANSFER"),
+        ])
+        rows=normalized_expenses(aa,data,YEAR)["items"]
+        categories={r["merchant"]:r["category"] for r in rows}
+        for label,_,expected,*extra in purchases:
+            self.assertEqual(categories[label],expected,label)
+        self.assertEqual(categories["Unknown company"],"未分类")
+        self.assertEqual(categories["YIMAI MART FUEL"],"Fuel")
+        self.assertEqual(categories["Sumo Sushi equipment"],"未分类")
+        self.assertEqual(categories["VTNZ example"]," Medical services")
+        self.assertEqual(categories["CHINZ LOGISTICS reimbursement"],"未分类")
+        self.assertIn("已剔除",categories["EFS POST transfer"])
+        self.assertIn("已剔除",categories["Oyunfor refund"])
+        self.assertEqual(categories["IBKR payment"],"投资")
+
     def test_atm_and_card_advance_principal_are_not_consumption_but_fee_is(self):
         aa=[account("cash",connection={"name":"Example Bank"}),
             account("card",connection={"name":"Westpac"},name="Westpac Platinum",type="CREDITCARD")]
@@ -950,6 +998,32 @@ class Tests(unittest.TestCase):
         self.assertEqual(sum(r["amount"] for r in cash if r["date"].startswith("2026-04")),-70)
         self.assertEqual(result["incomeItems"],[])
         self.assertEqual(result,normalized_expenses(aa,data,YEAR))
+
+    def test_same_month_same_category_refund_nets_without_assigning_a_purchase(self):
+        aa=[account("card",name="Example card",type="CREDITCARD",connection={"name":"American Express"})]
+        def item(id_,amount,label,day,category="Travel"):
+            return txn(id_,"card",amount,category,description=label,type="CREDIT CARD",
+                       date=day+"T12:00:00+13:00")
+        data=[item("a",-120,"Synthetic hotel","2026-03-01"),
+              item("b",-90,"Synthetic hotel","2026-03-03"),
+              item("ref",50,"Synthetic hotel refund","2026-03-05",None),
+              item("c",-75,"Mixed merchant","2026-03-01","Shopping"),
+              item("d",-80,"Mixed merchant","2026-03-03","Travel"),
+              item("mix",30,"Mixed merchant refund","2026-03-05",None),
+              item("e",-90,"Competing merchant","2026-03-10"),
+              item("f",-80,"Competing merchant","2026-03-11"),
+              item("r1",30,"Competing merchant refund","2026-03-12",None),
+              item("r2",40,"Competing merchant refund","2026-03-13",None)]
+        result=normalized_expenses(aa,data,YEAR)
+        spending=[r for r in result["items"] if "已剔除" not in r["category"]]
+        refunds=[r for r in spending if r["refund"]]
+        self.assertEqual([(r["merchant"],r["amount"],r["category"]) for r in refunds],
+                         [("Synthetic hotel refund",-50,"Travel")])
+        self.assertCountEqual([r["amount"] for r in spending if r["merchant"]=="Synthetic hotel"],[120,90])
+        self.assertEqual(sum(r["amount"] for r in spending),485)
+        self.assertEqual(sum(r["amount"] for r in result["cashFlows"]),-485)
+        self.assertEqual(result["incomeItems"],[])
+        self.assertEqual(result,normalized_expenses(aa,list(reversed(data)),YEAR))
 
     def test_debit_card_positive_eftpos_is_refund_not_other_income(self):
         # Different synthetic account providers and no enriched merchant name.

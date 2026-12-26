@@ -334,3 +334,26 @@ test("official NZFCC compound labels and existing aliases merge across all repor
  assert.ok(!expenseCategoryNames(rows).includes("Supermarkets and grocery stores"));
  assert.deepEqual(rows,original);
 });
+
+test("a verified same-month category refund nets all views without allocating a particular purchase",async()=>{
+ const {summarizeCashFlows,summarizeCardSpend,filterExpenseDetails}=await import("./site/expense-model.mjs");
+ const report={year:2025,firstDate:"2025-03-01",items:[
+  {date:"2025-03-01",category:"Travel",merchant:"Synthetic vendor",amount:120,currency:"NZD",card:"amex"},
+  {date:"2025-03-03",category:"Travel",merchant:"Synthetic vendor",amount:90,currency:"NZD",card:"amex"},
+  {date:"2025-03-05",category:"Travel",merchant:"Synthetic vendor refund",amount:-50,currency:"NZD",card:"amex",refund:true},
+  {date:"2025-03-06",category:"退款（已剔除）",merchant:"Unmatched refund",amount:-30,currency:"NZD",card:"amex",refund:true}
+ ],cashFlows:[{date:"2025-03-01",category:"spend",amount:-120,currency:"NZD"},
+  {date:"2025-03-03",category:"spend",amount:-90,currency:"NZD"},
+  {date:"2025-03-05",category:"spend",amount:50,currency:"NZD"}]};
+ for(const month of [null,3]){
+  const x=summarizeExpenses(report,settings,{currency:"NZD"},today);
+  assert.equal(x.total,160);assert.equal(x.months[2].total,160);
+  assert.equal(summarizeCardSpend(x.rows).total,160);
+  const grouped=filterExpenseDetails(x.rows,{groupConsumption:true});
+  assert.equal(grouped.groups.length,1);assert.equal(grouped.groups[0].name,"旅游");
+  assert.equal(grouped.groups[0].total,160);assert.equal(grouped.count,3);
+  assert.deepEqual(grouped.groups[0].rows.map(r=>r.displayAmount),[120,90,-50]);
+  const cash=summarizeCashFlows(report,settings,{currency:"NZD"},month,today);
+  assert.equal(cash.outflow,160);assert.equal(cash.income,0);
+ }
+});

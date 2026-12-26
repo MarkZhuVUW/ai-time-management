@@ -34,21 +34,52 @@ UNCLASSIFIED_CATEGORY = re.compile(r"^(?:未分类(?:支出)?|unclassifi(?:ed|ab
 DINING_MERCHANT = re.compile(
     r"\b(?:door\s?dash|uber\s+eats|menulog|restaurants?|caf[eé]s?|takeaways?|fast food|"
     r"mc\s?donald(?:['’]?s)?|kfc|burger king|pizza hut|domino['’]?s|carl['’]?s\s*jr|"
-    r"nando['’]?s|starbucks|duck island ice crea(?:m)?)\b|餐厅|餐馆|外卖|咖啡店", re.I)
-DINING_AMBIGUOUS = re.compile(r"\b(?:internet caf[eé]|restaurant equipment|restaurant suppl(?:y|ies))\b", re.I)
+    r"nando['’]?s|starbucks|duck island ice crea(?:m)?|jadetown uyghur cuis(?:ine)?|"
+    r"oodles cbd|aroha eats|sumo sushi)\b|餐厅|餐馆|外卖|咖啡店", re.I)
+DINING_AMBIGUOUS = re.compile(r"\b(?:internet caf[eé]|restaurant equipment|restaurant suppl(?:y|ies)|(?:jadetown uyghur cuis(?:ine)?|oodles cbd|aroha eats|sumo sushi)\s+(?:equipment|suppl(?:y|ies)))\b", re.I)
 
 # Recognize merchant identity, not a payment processor or a generic card label.
 # Explicit grocery shops may have the wrong upstream category, not just an
 # absent category. Protect verified transfers, refunds and other special flows.
 GROCERY_CATEGORY = re.compile(r"^(?:groceries|grocery stores?|supermarkets?|supermarket shopping|超市(?:购物)?|生鲜超市)$", re.I)
 GROCERY_MERCHANT = re.compile(
-    r"\b(?:foodie asian(?: supermarket)?|yi cart|pak[\s'’\-]*n[\s'’\-]*save|"
+    r"\b(?:foodie asian(?: supermarket)?|yi cart|yi\s?mai mart|pak[\s'’\-]*n[\s'’\-]*save|"
     r"woolworths|countdown|new world|freshchoice|four square|supervalue|"
     r"supermarkets?|grocery stores?)\b|超市", re.I)
 GROCERY_AMBIGUOUS = re.compile(
     r"\b(?:fuel|petrol|service station|liquor|bottle store|pharmacy|chemist|hotel|motor inn|"
     r"restaurant|caf[eé]|wholesale equipment|software|gift card|door\s?dash|uber\s+eats)\b", re.I)
 PURCHASE_TYPES = {"EFTPOS","CREDIT CARD","DEBIT CARD","DEBIT","PAYMENT"}
+
+# Explicit public business/service names, only for known upstream omissions
+# or the specific coarse category they can safely disambiguate. Keep
+# unknown transfers and vague payment processors out of this mapping.
+KNOWN_PURCHASE_CATEGORIES = (
+    (re.compile(r"(?<![a-z])greenlane medical spec(?:ialists?)?\b", re.I), "Medical", frozenset()),
+    (re.compile(r"(?<![a-z])(?:efs\s*post|chinz logistics)\b", re.I), "邮寄快递",
+        frozenset({"transport services (not elsewhere classified)"})),
+    (re.compile(r"(?<![a-z])vtnz\b", re.I), "车辆相关",
+        frozenset({"transport services (not elsewhere classified)"})),
+    (re.compile(r"(?<![a-z])oyunfor\b", re.I), "游戏", frozenset()),
+    (re.compile(r"(?<![a-z])village green seeds?\b", re.I), "园艺用品", frozenset()),
+    (re.compile(r"(?<![a-z])wasters recyclin(?:g)?\b", re.I), "家政清洁", frozenset()),
+    (re.compile(r"(?<![a-z])(?:auckland duty\s?free|taobao)\b", re.I), "日常购物", frozenset()),
+    (re.compile(r"(?<![a-z])tourism holdings\b", re.I), "旅游", frozenset()),
+    (re.compile(r"(?<![a-z])(?:apple|itunes)\.com/bill\b", re.I), "数字订阅与软件",
+        frozenset({"electronics", "electronic and appliance stores", "computer equipment", "电子产品"})),
+)
+KNOWN_PURCHASE_AMBIGUOUS = re.compile(
+    r"\b(?:transfers?|loan|mortgage|repayments?|refunds?|reversals?|reimbursements?|salary|rent|bond|"
+    r"investment|budget|supplies|equipment|gift cards?)\b|转账|退款|贷款|投资", re.I)
+
+def known_purchase_category(name, evidence):
+    if any(KNOWN_PURCHASE_AMBIGUOUS.search(value) for value in evidence):
+        return None
+    candidates = {category for matcher, category, upstream in KNOWN_PURCHASE_CATEGORIES
+                  if (UNCLASSIFIED_CATEGORY.fullmatch(name.strip()) or name.strip().casefold() in upstream)
+                  and any(matcher.search(value) for value in evidence)}
+    return next(iter(candidates)) if len(candidates)==1 else None
+
 
 WBC_BILL_PAYMENT = re.compile(r"\bWBC\s+(?:INTERNET\s+)?BILL\s+PAYMENT\b", re.I)
 # A named trade-service business before the generic Westpac channel marker
@@ -715,14 +746,26 @@ def reconcile_purchase_refunds(records, merchant_refunds):
         possible=exact or possible
         candidates[row["id"]]=possible
         for charge_id in possible:reverse.setdefault(charge_id,[]).append(row["id"])
-    adjusted={}
+    adjusted,category_offsets={},{}
     for row in records:
         possible=candidates.get(row["id"],{})
-        if len(possible)!=1:continue
-        charge_id,charge=next(iter(possible.items()))
-        if len(reverse[charge_id])!=1:continue
-        adjusted[charge_id]=row["amount"]
-    return refunds,adjusted
+        if len(possible)==1:
+            charge_id,charge=next(iter(possible.items()))
+            if len(reverse[charge_id])!=1:continue
+            adjusted[charge_id]=row["amount"]
+        elif len(possible)>1:
+            # A unique original transaction may be unknown, while the
+            # *monthly category total* is still unambiguous. Preserve the
+            # original charges and show the credit as a negative adjustment
+            # rather than inventing which purchase was refunded. Do not
+            # allocate across months or competing refunds/categories.
+            labels={(charge["category"],charge["group"]) for charge in possible.values()}
+            if (len(labels)==1 and all(len(reverse[charge_id])==1 for charge_id in possible)
+                    and all(charge["day"][:7]==row["day"][:7] for charge in possible.values())):
+                category,group=next(iter(labels))
+                if not UNCLASSIFIED_CATEGORY.fullmatch(category.strip()):
+                    category_offsets[row["id"]]=(category,group)
+    return refunds,adjusted,category_offsets
 
 
 def normalized_expenses(accounts, transactions, year, mortgage_refs=(), rent_rules=()):
@@ -865,6 +908,10 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=(), rent_rul
                     not any(GROCERY_AMBIGUOUS.search(value) for value in purchase_evidence)
                     and any(GROCERY_MERCHANT.search(value) for value in purchase_evidence)))):
             name = "Groceries"
+        elif (a < 0 and kind in PURCHASE_TYPES
+                and not (loan_ledger or financing or mortgage or transfer or broker or ordinary or property_rate or cash_access or transferish)
+                and (known_category := known_purchase_category(name, purchase_evidence)) is not None):
+            name = known_category
         elif (a < 0 and not (loan_ledger or financing or mortgage or transfer or broker or ordinary)
                 and UNCLASSIFIED_CATEGORY.fullmatch(name.strip())
                 and not any(DINING_AMBIGUOUS.search(value) for value in (description, merchant))
@@ -1017,7 +1064,7 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=(), rent_rul
                 positive["transfer"]=True
                 positive["internal"]=True
                 matched.add(positive["id"])
-    refund_ids,refund_offsets=reconcile_purchase_refunds(records,merchant_refunds)
+    refund_ids,refund_offsets,refund_categories=reconcile_purchase_refunds(records,merchant_refunds)
     matched_internal = [(a,b) for a,b in matched_internal if int(a["day"][:4])==year or int(b["day"][:4])==year]
     records = [r for r in records if int(r["day"][:4])==year]
     expenses, income, excluded, excluded_financing = [], [], 0, 0
@@ -1064,6 +1111,14 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=(), rent_rul
                 expenses.append({"date": r["day"], "category": "内部转账（已剔除）", "group": r["group"],
                                  "merchant": label, "amount": float(-r["amount"]),
                                   "currency": r["currency"], "refund": False, **trace})
+            continue
+        if r["id"] in refund_categories:
+            category,group=refund_categories[r["id"]]
+            expenses.append({"date":r["day"],"category":category,"group":group,
+                             "merchant":label,"amount":float(-r["amount"]),"currency":r["currency"],
+                             "refund":True,"card":r["card"],**trace})
+            key=(r["day"],r["currency"],"spend")
+            cash[key]=cash.get(key,Decimal(0))+r["amount"]
             continue
         if r["id"] in refund_ids:
             refund_label="信用卡返现及抵扣" if CARD_CREDIT.search(r["description"]) else "退款"
