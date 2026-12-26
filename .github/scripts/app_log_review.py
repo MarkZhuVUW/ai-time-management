@@ -39,6 +39,17 @@ FERRY_FEEDS = frozenset({"tripupdates","servicealerts"})
 BROKER_INFO = frozenset({2104,2106,2158})
 NATIVE_STATES = frozenset({"login_ready","awaiting_confirmation","login_rejected","unsupported_layout","window_starting"})
 RESTART_STATES = frozenset({"session_restart_ready","session_restart_blocked","verified","unverified"})
+# Fixed systemd manager Message IDs, from systemd sd-messages.h.
+LIFECYCLE = {"7d4958e842da4a758f6c1cdc7b36dcc5":"starting",
+             "39f53479d3a045ac8e11786248231fbf":"started",
+             "be02cf6855d2428ba40df7e9d022f03d":"start_failed",
+             "de5b426a63be47a7b6ac3eaac82e2f6f":"stopping",
+             "9d1aaa27d60140bd96365438aad20286":"stopped",
+             "5eb03494b6584870a536b337290809b3":"restart_scheduled",
+             "7ad2d189f7e94e70a38c781354912448":"unit_success",
+             "d9b373ed55a64feb8242e02dbe79a49c":"unit_failure",
+             "98e322203f7a4ed290d09fe03c09fe15":"process_exit",
+             "fe6faa94e7774663a0da52717891d8ef":"out_of_memory"}
 MAX_LINE = 65536
 MAX_ROWS = 150000
 LOG_DAYS = 15
@@ -60,6 +71,10 @@ def safe_int(value,lo,hi):
 
 def journal_category(entry):
     """Return fixed category tuple or None; examine text only inside host."""
+    # Trusted manager metadata, not free-form message text or command lines.
+    message_id=entry.get("MESSAGE_ID")
+    if entry.get("_PID")=="1" and isinstance(message_id,str) and message_id in LIFECYCLE and entry.get("UNIT") in UNITS["arm"]+UNITS["edge"]:
+        return ("unit_lifecycle",None,LIFECYCLE[message_id],None)
     message=entry.get("MESSAGE")
     priority=entry.get("PRIORITY","6")
     if not isinstance(message,str):

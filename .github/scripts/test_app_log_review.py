@@ -153,6 +153,16 @@ class ReviewTests(unittest.TestCase):
         unit["groups"][0]["code"]="private"
         with self.assertRaises(ValueError):validate_unit(unit,"rad-trader.service")
 
+    def test_systemd_lifecycle_accepts_only_fixed_pid_unit_and_ids(self):
+        entry={"_PID":"1","UNIT":"rad-gateway-app.service","MESSAGE_ID":"5eb03494b6584870a536b337290809b3","MESSAGE":"private process details"}
+        self.assertEqual(journal_category(entry),("unit_lifecycle",None,"restart_scheduled",None))
+        for invalid in ({"_PID":"123"},{"UNIT":"unknown.service"},{"MESSAGE_ID":"private"}):
+            self.assertIsNone(journal_category({**entry,**invalid}))
+        result=summarize([json.dumps(entry)]);unit={**result,"unit":"rad-gateway-app.service","available":True}
+        self.assertNotIn("private",json.dumps(validate_unit(unit,"rad-gateway-app.service")))
+        unit["groups"][0]["code"]="private"
+        with self.assertRaises(ValueError):validate_unit(unit,"rad-gateway-app.service")
+
     def test_status_only_when_appropriate(self):
         self.assertIsNone(journal_category({"MESSAGE":'RAD_EVENT {"event":"http_response","status":200}'}))
         self.assertIsNone(journal_category({"MESSAGE":"normal forecast","PRIORITY":"6"}))
