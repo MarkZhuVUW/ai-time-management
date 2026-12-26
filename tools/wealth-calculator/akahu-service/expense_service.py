@@ -67,18 +67,35 @@ PLUMBING_PAYEE = re.compile(
     r"(?:\s+serv(?:ices?)?|\s*fitting)?)?|plumbers?)" + TRADE_SUFFIX, re.I)
 TRADE_BILL_AMBIGUOUS = re.compile(r"\b(?:own|internal|transfer|savings?|loan|mortgage|top[ -]?up|credit card|investment|refund|reversal|budget)\b", re.I)
 PLUMBING_AMBIGUOUS = re.compile(
-    r"\b(?:investments?|investing|loans?|refunds?|repayments?|for|to|my|funds?|supplies|insurance|fees?)\b"
+    r"\b(?:investments?|investing|loans?|refunds?|repayments?|my|funds?|supplies|insurance|fees?)\b"
     r"|投资|转账|房贷|贷款|退款|已剔除", re.I)
 
 
-def named_plumber(value):
+# A known, user-confirmed business name can occur inside a processor or
+# bank statement label. Match the merchant phrase, not the word "plumbing".
+# Keep full-name matching for unfamiliar businesses and all financial guards.
+KNOWN_PLUMBING_MERCHANT = re.compile(r"(?<![a-z])j\.?\s*g\.?\s*plumbing\b", re.I)
+PLUMBING_CONTEXT = re.compile(r"\b(?:for|to)\b", re.I)
+
+
+def plumbing_label(value):
     if isinstance(value, dict):
         value = value.get("name")
-    if not isinstance(value, str) or len(value)>160:
-        return False
-    label = " ".join(value.split())
-    return bool(PLUMBING_PAYEE.fullmatch(label) and not TRADE_BILL_AMBIGUOUS.search(label)
+    return " ".join(value.split()) if isinstance(value, str) and len(value)<=512 else ""
+
+
+def known_plumber(value):
+    label = plumbing_label(value)
+    return bool(KNOWN_PLUMBING_MERCHANT.search(label)
+                and not TRADE_BILL_AMBIGUOUS.search(label)
                 and not PLUMBING_AMBIGUOUS.search(label))
+
+
+def named_plumber(value):
+    label = plumbing_label(value)
+    return known_plumber(label) or bool(len(label)<=160 and PLUMBING_PAYEE.fullmatch(label)
+                and not TRADE_BILL_AMBIGUOUS.search(label)
+                and not PLUMBING_AMBIGUOUS.search(label) and not PLUMBING_CONTEXT.search(label))
 
 
 def plumbing_payee(t):
@@ -800,12 +817,15 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=(), rent_rul
                                      or financing or broker or cash_access or property_rate)
         # A full business name can correct an enriched purchase category.
         # Never infer a payee from free-form references or a channel alone.
+        plumbing_fields = (WBC_BILL_PAYMENT.split(description,1)[0],
+                           merchant if merchant!=description else "", meta.get("particulars"))
+        structured_plumber = meta.get("plumbing_payee") is True or plumbing_payee(t)
+        known_merchant = any(known_plumber(value) for value in plumbing_fields)
+        plumbing_context = " ".join((name,group,*match_fields))
         plumbing_bill = (external_bill and (kind in PURCHASE_TYPES or kind=="DIRECT DEBIT")
-                         and (named_plumber(WBC_BILL_PAYMENT.split(description,1)[0])
-                              or (merchant!=description and named_plumber(merchant))
-                              or named_plumber(meta.get("particulars"))
-                              or meta.get("plumbing_payee") is True or plumbing_payee(t))
-                         and not any(pattern.search(" ".join((name,group,*match_fields))) for pattern in (
+                         and (structured_plumber or any(named_plumber(value) for value in plumbing_fields))
+                         and (known_merchant or structured_plumber or not PLUMBING_CONTEXT.search(plumbing_context))
+                         and not any(pattern.search(plumbing_context) for pattern in (
                              TRADE_BILL_AMBIGUOUS, PLUMBING_AMBIGUOUS, TRANSFER_HINT, CARD_PAYMENT,
                              BROKER, REFUND, TAX, RENT, RENT_BOND, SALARY)))
         trade_bill=(external_bill and kind=="PAYMENT" and providers[t["_account"]]=="westpac"

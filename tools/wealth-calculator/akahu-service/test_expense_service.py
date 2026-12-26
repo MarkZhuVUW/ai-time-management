@@ -77,6 +77,19 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(saved["items"][0]["merchant"],old["items"][0]["merchant"])
         self.assertEqual(saved["cashFlows"],old["cashFlows"])
 
+    def test_known_merchant_contains_in_archived_structured_payee(self):
+        self.transactions=[txn("bill","a",-17,None,type="PAYMENT",
+                               description="Payment to external merchant",
+                               meta={"payee_name":"Card provider: JG Plumbing Ltd synthetic invoice"},
+                               date="2025-07-01T12:00:00+12:00")]
+        full=Reports(self.client(),ttl=0).year(2025)
+        self.failure=True
+        saved=Reports(self.client(),ttl=0).year(2025)
+        self.assertEqual(saved["cacheMode"],"archive")
+        self.assertEqual(full["items"],saved["items"])
+        self.assertEqual([(r["category"],r["amount"]) for r in saved["items"]],[("房屋维修",17)])
+        self.assertNotIn("JG Plumbing",json.dumps(self.client().history.read(2025)))
+
     def test_incremental_survives_restart_and_reconciles_boundary(self):
         full = Reports(self.client(),ttl=0).year(2026)
         self.assertEqual(full["historicalThrough"],"2026-11-30")
@@ -709,6 +722,38 @@ class Tests(unittest.TestCase):
         self.assertEqual([(r["category"],r["amount"]) for r in result["cashFlows"]],[("spend",-75)])
         self.assertEqual(result["excludedTransfers"],0)
 
+    def test_known_plumbing_merchant_uses_contains_not_statement_fullmatch(self):
+        # Public named merchant, fabricated statements and amounts only.
+        aa=[account("wbc",connection={"name":"Westpac"})]
+        data=[
+            txn("raw","wbc",-11,"Gas services",description="Payment to JG PLUMBING & GAS SERVICES LTD synthetic invoice WBC INTERNET BILL PAYMENT",type="PAYMENT"),
+            txn("card","wbc",-13,"Shopping",description="WINDCAVE*JG PLUMBING AUCKLAND synthetic reference"),
+            txn("merchant","wbc",-17,"Utilities",description="WBC BILL PAYMENT",type="PAYMENT",merchant={"name":"Card merchant: JG PLUMBING LIMITED AUCKLAND"}),
+            txn("payee","wbc",-23,None,description="Payment to external merchant WBC BILL PAYMENT",type="PAYMENT",meta={"payee_name":"JG Plumbing and Gas Services Ltd - synthetic invoice"}),
+        ]
+        report=normalized_expenses(aa,data,YEAR)
+        self.assertCountEqual([(r["category"],r["amount"]) for r in report["items"]],
+                              [("房屋维修",abs(t["amount"])) for t in data])
+        self.assertEqual([(r["category"],r["amount"]) for r in report["cashFlows"]],[("spend",-64)])
+        self.assertEqual(report["excludedTransfers"],0)
+
+    def test_known_merchant_contains_is_not_generic_plumbing_or_transfer_match(self):
+        aa=[account("wbc",connection={"name":"Westpac"}),account("own",formatted_account="12-3456-1234567-00")]
+        for name,kind,label,meta in [
+            (None,"PAYMENT","JG Plumbing budget WBC BILL PAYMENT",{}),
+            (None,"PAYMENT","JG Plumbing WBC BILL PAYMENT",{"other_account":"12-3456-1234567-00"}),
+            (None,"TRANSFER","JG Plumbing WBC BILL PAYMENT",{}),
+            (None,"PAYMENT","Internal transfer to JG Plumbing WBC BILL PAYMENT",{}),
+            (None,"PAYMENT","JG Plumbing refund WBC BILL PAYMENT",{}),
+            (None,"PAYMENT","JG Plumbing loan repayment WBC BILL PAYMENT",{}),
+            ("Investments","EFTPOS","JG Plumbing INVESTMENT",{}),
+            (None,"PAYMENT","WINDCAVE*Mock Plumbing AUCKLAND WBC BILL PAYMENT",{}),
+            (None,"PAYMENT","WINDCAVE*XXJG Plumbing AUCKLAND WBC BILL PAYMENT",{}),
+            (None,"PAYMENT","JG Plumbing Supplies WBC BILL PAYMENT",{}),
+        ]:
+            with self.subTest(label=label):
+                report=normalized_expenses(aa,[txn("x","wbc",-10,name,description=label,type=kind,meta=meta)],YEAR)
+                self.assertFalse(any(r["category"]=="房屋维修" for r in report["items"]))
     def test_combined_plumbing_name_does_not_override_gas_utilities_or_transfers(self):
         aa=[account("wbc",connection={"name":"Westpac"}),account("own",formatted_account="12-3456-1234567-00")]
         rows=[
