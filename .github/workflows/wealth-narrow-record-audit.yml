@@ -10,24 +10,26 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Source Akahu read, actual app via authorized ARM, or installed engine over stored snapshot
+        description: Source read, actual app, bounded stored snapshot, or aggregate inventory of all retained years
         type: choice
-        options: [source, application, stored]
+        options: [source, application, stored, inventory]
         default: source
       start_date:
-        description: Start calendar date inclusive (YYYY-MM-DD)
+        description: Start calendar date inclusive (YYYY-MM-DD); blank for inventory
         type: string
-        required: true
+        required: false
+        default: ''
       end_date:
-        description: End calendar date exclusive (maximum four days in a single month)
+        description: End calendar date exclusive (maximum four days); blank for inventory
         type: string
-        required: true
+        required: false
+        default: ''
       recipient_certificate:
         description: One-time public encryption certificate in base64 PEM
         type: string
         required: true
       owner_approved:
-        description: Owner explicitly requests this bounded original-transaction comparison
+        description: Owner explicitly requests this private original-transaction review
         type: boolean
         default: false
 permissions:

@@ -9,16 +9,20 @@ def main():
     from ssh_transport import private_target,proxy_options
     if os.environ.get('GITHUB_REF')!='refs/heads/master' or os.environ.get('GITHUB_EVENT_NAME')!='workflow_dispatch' or os.environ.get('AUDIT_APPROVED')!='true':raise ValueError()
     start,end=os.environ['AUDIT_START'],os.environ['AUDIT_END']
-    a,b=dt.date.fromisoformat(start),dt.date.fromisoformat(end)
-    if a.isoformat()!=start or b.isoformat()!=end or not 1<=(b-a).days<=4 or a.year!=b.year or a.month!=(b-dt.timedelta(days=1)).month:raise ValueError()
+    mode=os.environ['AUDIT_MODE']
+    if mode=='inventory':
+        if start or end:raise ValueError()
+    else:
+        a,b=dt.date.fromisoformat(start),dt.date.fromisoformat(end)
+        if a.isoformat()!=start or b.isoformat()!=end or not 1<=(b-a).days<=4 or a.year!=b.year or a.month!=(b-dt.timedelta(days=1)).month:raise ValueError()
     cert=base64.b64decode(os.environ['AUDIT_CERT'],validate=True)
     if not 100<=len(cert)<=5000:raise ValueError()
-    mode=os.environ['AUDIT_MODE']
-    if mode not in ('source','application','stored'):raise ValueError()
+    if mode not in ('source','application','stored','inventory'):raise ValueError()
     arm,edge=private_target(os.environ['RAD_DEPLOY_HOST'],os.environ['RAD_DEPLOY_JUMP_HOST'])
     if not edge:raise ValueError()
     source=Path(__file__).with_name('wealth-narrow-record-audit.py').read_text()
-    if mode in ('source','stored'):call=('audit_source' if mode=='source' else 'audit_stored')+'('+repr(start)+','+repr(end)+')'
+    if mode=='inventory':call='audit_inventory()'
+    elif mode in ('source','stored'):call=('audit_source' if mode=='source' else 'audit_stored')+'('+repr(start)+','+repr(end)+')'
     else:
         public=ipaddress.IPv4Address(os.environ['RAD_OCI_PUBLIC_HOST'])
         if not public.is_global:raise ValueError()

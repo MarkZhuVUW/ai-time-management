@@ -1,4 +1,6 @@
-import hashlib,importlib.util,json,sqlite3,subprocess,tempfile,unittest
+import gzip,hashlib,importlib.util,json,sqlite3,subprocess,tempfile,unittest
+from decimal import Decimal
+from types import SimpleNamespace
 from unittest.mock import patch
 from pathlib import Path
 
@@ -34,6 +36,47 @@ class AuditTest(unittest.TestCase):
             with patch.object(audit,'SOURCE',src),patch.object(audit,'SNAPSHOT_PATH',db),patch.object(audit,'PRIVATE_SNAPSHOT_PATH',db),patch.object(audit.os,'geteuid',return_value=0),patch.object(audit,'read_setup',return_value=({'AKAHU_APP_TOKEN':'fixture-app','AKAHU_USER_TOKEN':'fixture-user'},'fixture')),patch.object(audit,'app_get',side_effect=AssertionError('no network')):
                 out=audit.audit_stored('2025-06-08','2025-06-11')
             self.assertEqual(out['stored_status'],'complete');self.assertEqual(out['stored_display'][0]['category'],'fixture repair');self.assertEqual(db.read_bytes(),before)
+    def test_inventory_reviews_source_groups_and_preserves_only_merchant_evidence(self):
+        rows=[
+            {'_id':'fixture-one','date':'2026-12-21','type':'CREDIT CARD','amount':-170.72,'description':'WINDCAVE*FOODIE ASIAN S 263550001000','merchant':{'name':'FOODIE ASIAN SUPERMARKET'},'category':{'name':'Artisan goods'},'meta':{'reference':'Private reference 123456789 supermarket','other_account':'123-456-789'}},
+            {'_id':'fixture-two','date':'2026-12-21','type':'PAYMENT','amount':-40,'description':'private payee unknown','category':{'name':'Unknown expense'}},
+            {'_id':'fixture-three','date':'2026-12-21','type':'TRANSFER','amount':-60,'description':'PRIVATE TRANSFER 123456789'},
+            {'_id':'fixture-four','date':'2026-12-21','type':'CREDIT','amount':100,'description':'PRIVATE SALARY NAME'},
+            {'date':'2025-12-31','type':'PAYMENT','amount':-9,'description':'outside year'},
+        ]
+        report={'items':[
+            {'date':'2026-12-21','amount':170.72,'merchant':rows[0]['description'],'category':'Artisan goods','currency':'NZD'},
+            {'date':'2026-12-21','amount':40,'merchant':rows[1]['description'],'category':'Unknown expense','currency':'NZD'},
+            {'date':'2026-12-21','amount':60,'merchant':rows[2]['description'],'category':'内部转账（已剔除）','currency':'NZD'}
+        ],'cashFlows':[{'category':'spend'},{'category':'salary'}],'transactionAccounts':1}
+        mod=SimpleNamespace(as_date=lambda d:d,money=lambda a:Decimal(str(a)),original_text=lambda v:v,
+            safe_text=lambda v,default='':v or default,normalized_expenses=lambda *args:report)
+        result=audit.inventory_year(mod,2026,{'accounts':[{}],'transactions':rows,'cutoff':'2026-12-26'},[],[])
+        self.assertEqual(result['raw_count'],4);self.assertEqual(sum(result['raw_type_counts'].values()),4)
+        self.assertEqual(result['display_category_counts']['内部转账（已剔除）'],1)
+        self.assertEqual(result['source_field_counts']['meta_reference'],1)
+        self.assertEqual(result['focus_source'][0]['merchant'],'FOODIE ASIAN SUPERMARKET')
+        self.assertEqual(result['focus_display'][0]['category'],'Artisan goods')
+        group=next(x for x in result['purchase_groups'] if x['merchant']=='FOODIE ASIAN SUPERMARKET')
+        self.assertEqual(group['total'],170.72);self.assertEqual(group['meta_retail'],'supermarket')
+        self.assertEqual(next(x for x in result['purchase_groups'] if x['display_category']=='Unknown expense')['statement'],'')
+        exported=json.dumps(result)
+        for private in ('fixture-one','263550001000','private payee unknown','PRIVATE TRANSFER','PRIVATE SALARY NAME','Private reference','123-456-789'):
+            self.assertNotIn(private,exported)
+    def test_inventory_selects_all_years_for_exact_scope_readonly(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder);db=root/'history.sqlite3';src=root/'source.py'
+            src.write_text('def configured_refs(x): return []\ndef configured_rents(x): return []\n')
+            scope=hashlib.sha256(json.dumps(['fixture-app','fixture-user',[]]).encode()).hexdigest()
+            with sqlite3.connect(db) as con:
+                con.execute('CREATE TABLE history(year INTEGER PRIMARY KEY,scope TEXT,snapshot TEXT)')
+                for year,current in [(2023,False),(2024,True),(2025,True)]:
+                    con.execute('INSERT INTO history VALUES(?,?,?)',(year,scope if current else 'other',json.dumps({'cutoff':str(year+1)+'-01-01'})))
+            before=db.read_bytes()
+            with patch.object(audit,'SOURCE',src),patch.object(audit,'SNAPSHOT_PATH',db),patch.object(audit,'PRIVATE_SNAPSHOT_PATH',db),patch.object(audit.os,'geteuid',return_value=0),patch.object(audit,'read_setup',return_value=({'AKAHU_APP_TOKEN':'fixture-app','AKAHU_USER_TOKEN':'fixture-user'},'fixture')),patch.object(audit,'inventory_year',side_effect=lambda m,y,s,r,rr:{'year':y}),patch.object(audit,'app_get',side_effect=AssertionError('no network')):
+                result=audit.audit_inventory()
+            self.assertEqual(result['years'],[{'year':2024},{'year':2025}])
+            self.assertEqual(db.read_bytes(),before)
     def test_ciphertext_only_and_decrypt_fixture(self):
         with tempfile.TemporaryDirectory() as folder:
             cert=Path(folder)/'public.pem';key=Path(folder)/'private.pem'
@@ -42,4 +85,8 @@ class AuditTest(unittest.TestCase):
             ciphertext=audit.encrypt(fixture,cert.read_bytes());self.assertNotIn(b'SYNTHETIC_PRIVATE_FIXTURE',ciphertext)
             plain=subprocess.run(['openssl','cms','-decrypt','-binary','-inform','DER','-recip',str(cert),'-inkey',str(key)],input=ciphertext,capture_output=True,check=True).stdout
             self.assertEqual(json.loads(plain),fixture)
+            aggregate={'inventory_status':'complete','years':[{'merchant_groups':[{'merchant':'fixture'}]*100}]}
+            encrypted=audit.encrypt(aggregate,cert.read_bytes())
+            decoded=subprocess.run(['openssl','cms','-decrypt','-binary','-inform','DER','-recip',str(cert),'-inkey',str(key)],input=encrypted,capture_output=True,check=True).stdout
+            self.assertEqual(json.loads(gzip.decompress(decoded)),aggregate)
 if __name__=='__main__':unittest.main()
