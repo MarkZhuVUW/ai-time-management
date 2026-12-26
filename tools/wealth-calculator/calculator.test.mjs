@@ -2,7 +2,7 @@ import {testParameters as defaults} from "./test-fixtures.mjs";
 import { stampDuty, taxPolicy } from "./site/tax.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { routeDefs, simulate as simulateModel, auGross, growth } from "./site/model.mjs";
+import { routeDefs, simulate as simulateModel, auGross, growth, createDivision293Tracker } from "./site/model.mjs";
 import {
   defaults as blankDefaults, calculationReadiness, automaticParameters, groups,
   importSettings,
@@ -316,9 +316,14 @@ test("room income ends on departure even when the house has not sold", () => {
 test("sacrificed pay stays in the MLS tier and Division 293 combined income", () => {
   const p = {...defaults, base: 251000, bonus: 0, auEmployer: 0, auuplift: 0, move: 0,
     hospitalCover: 0, fx: 1, auSacrifice: 10000, dividendYield:0, return:0};
-  const row = simulate(p, routeDefs[2]).months[0];
-  assert.equal(row.division293 * 12, 150);
-  assert.equal(row.netTaxSaved * 12, 4850 - 1500 - 150);
+  const rows = simulate({...p,investmentTax:0}, routeDefs[2]).months;
+  assert.equal(rows[0].division293, 0); // first partial Australian fiscal year
+  assert.equal(rows[0].netTaxSaved * 12, 4850 - 1500);
+  assert.equal(rows.slice(0,6).reduce((sum,r)=>sum+r.division293,0),0);
+  const fy=rows.slice(6,18),sum=key=>fy.reduce((total,row)=>total+row[key],0);
+  const expected=Math.min(sum("sacrifice"),Math.max(0,sum("gross")-250000))*.15;
+  assert.ok(Math.abs(sum("division293")-expected)<1e-7);
+  assert.ok(Math.abs(sum("netTaxSaved")-(sum("wageTaxSaved")-sum("sacrifice")*.15-expected))<1e-7);
   const threshold = simulate({...p, base: 106000},routeDefs[2]).months[0];
   assert.equal(threshold.wageTaxSaved * 12, 3300);
 });
@@ -552,8 +557,9 @@ test("rent growth, vacancy and self-rent payment are symmetric except occupancy"
 });
 test("Division 293 includes assessable investment income",()=>{
  const p={...defaults,years:2,move:0,sellAU:0,base:220000,bonus:0,auuplift:0,fx:1,stock:2000000,dividendYield:2,ks:0};
- const taxed=simulate(p,routeDefs[2]).months[0],exempt=simulate({...p,auTemporary:1},routeDefs[2]).months[0];
- assert.ok(taxed.division293>exempt.division293);
+ const permanent={...p,auTemporary:0},total=rows=>rows.slice(6,18).reduce((sum,r)=>sum+r.division293,0);
+ const taxed=total(simulate(permanent,routeDefs[2]).months),exempt=total(simulate({...p,auTemporary:1},routeDefs[2]).months);
+ assert.ok(taxed>exempt);
 });
 test("randomized accounting invariants across all routes and durations",()=>{
  let seed=125;const rand=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296);
@@ -1486,4 +1492,36 @@ test("Division 296 follows the first-year closing balance, indexed thresholds an
  assert.ok(rows[5].au>3000000);
  assert.ok(rows[17].au<3000000);
  assert.equal(rows[17].div296,0);
+});
+
+test("Division 293 uses actual fiscal-year contributions and income, not monthly annualisation",()=>{
+ const p={...defaults, stock:0,cash:0,ks:0,ausuper:0,home:0,loan:0,base:300000,bonus:0,auuplift:0,auEmployer:12,auSacrifice:0,fx:1,move:3,years:2,investmentTax:0,officialTax:1};
+ const rows=simulate(p,routeDefs[2]).months;
+ assert.equal(rows.slice(3,6).reduce((s,r)=>s+r.division293,0),0);
+ for(const window of [rows.slice(6,18),rows.slice(18,24)]){
+  const eligible=window.reduce((s,r)=>s+r.employer,0), gross=window.reduce((s,r)=>s+r.gross,0);
+  assert.ok(Math.abs(window.reduce((s,r)=>s+r.division293,0)-.15*Math.min(eligible,Math.max(0,gross+eligible-250000)))<1e-7);
+ }
+});
+
+test("Division 293 fiscal ledger matches independent cumulative formula across uneven pay and investment income",()=>{
+ for(const wage of [0,180000,249000,251000,300000,500000])
+ for(const cc of [0,15000,32500,60000])
+ for(const employed of [0,1,3,6,9,12])
+ for(const investment of [0,10000,100000])
+ for(const rate of [10,15]){
+  const tracker=createDivision293Tracker();
+  let income=0,contribution=0,employer=0,paid=0,employerPaid=0;
+  for(let month=0;month<12;month++){
+   const w=month<employed?wage/12:0,c=month<employed?cc/12:0;
+   const inv=month===11?investment:0,e=c*.65;
+   income+=Math.max(0,w-c*.35)+inv;contribution+=c;employer+=e;
+   const actual=tracker.add(2026,Math.max(0,w-c*.35)+inv,c,e,250000,rate);
+   paid+=actual.delta;employerPaid+=actual.employerDelta;
+   const excess=Math.max(0,income+contribution-250000);
+   assert.ok(Math.abs(paid-Math.min(contribution,excess)*rate/100)<1e-7);
+   assert.ok(Math.abs(employerPaid-Math.min(employer,excess)*rate/100)<1e-7);
+  }
+  assert.equal(tracker.add(2027,1000,100,100,250000,rate).delta,0);
+ }
 });

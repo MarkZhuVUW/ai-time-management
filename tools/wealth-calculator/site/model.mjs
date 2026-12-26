@@ -131,29 +131,41 @@ function auPay(p, month, policy, fiscal, stopWork=Infinity, cashNeed=0) {
   const incomeTax = policy.auIncome(taxable, gross) + Math.max(0, policy.auIncome(taxable + excessCC, gross + excessCC) - policy.auIncome(taxable, gross) - excessCC * policy.contribRate / 100);
   // Salary sacrifice shifts income into super. Division 293 tests the combined amount.
   const eligible = Math.max(0,total-excessCC), employerEligible=Math.max(0,employer-excessCC);
-  const excess = Math.max(0, taxable + excessCC + eligible - policy.divThreshold);
-  const division293 = Math.min(eligible, excess) * policy.divRate / 100;
-  const employerOnly293 = Math.min(employerEligible, excess) * policy.divRate / 100;
   const fundTax = total * policy.contribRate / 100;
   const wageTaxSaved = policy.auIncome(gross) - incomeTax;
-  const netTaxSaved = wageTaxSaved - sacrifice * policy.contribRate / 100 - (division293 - employerOnly293);
+  const netTaxSaved = wageTaxSaved - sacrifice * policy.contribRate / 100;
   return {
     taxable: (taxable + excessCC) * p.fx,
     surchargeIncome:(gross+excessCC)*p.fx,
-    ccEligible:eligible*p.fx,
+    ccEligible:eligible*p.fx, employerEligible:employerEligible*p.fx,
     gross: grossNZ,
     net: (taxable - incomeTax) * p.fx,
     ks: 0,
-    au: (total - fundTax - division293) * p.fx,
+    au: (total - fundTax) * p.fx,
     tax: incomeTax * p.fx,
     emp: sacrifice * p.fx,
     employer: employer * p.fx,
     sacrifice: sacrifice * p.fx,
     fundTax: fundTax * p.fx,
-    division293: division293 * p.fx,
     wageTaxSaved: wageTaxSaved * p.fx,
     netTaxSaved: netTaxSaved * p.fx,
   };
+}
+// Division 293 is assessed on the actual income year's cumulative income and
+// eligible concessional contributions, not each monthly annualised salary.
+// Accrue incremental liability in the forecast; actual notices are later.
+export function createDivision293Tracker(){
+  let year=null,income=0,contributions=0,employer=0,paid=0,employerPaid=0,yearThreshold=0,yearRate=0;
+  return {add(fiscalYear,taxable,eligible,employerEligible,threshold,rate){
+    if(year!==fiscalYear){year=fiscalYear;income=contributions=employer=paid=employerPaid=0;yearThreshold=threshold;yearRate=rate;}
+    income+=taxable;contributions+=eligible;employer+=employerEligible;
+    const excess=Math.max(0,income+contributions-yearThreshold);
+    const due=Math.min(contributions,excess)*yearRate/100;
+    const employerDue=Math.min(employer,excess)*yearRate/100;
+    const delta=Math.max(0,due-paid),employerDelta=Math.max(0,employerDue-employerPaid);
+    paid=due;employerPaid=employerDue;
+    return {delta,employerDelta,due};
+  }};
 }
 // Historical general caps, by financial year starting 1 July. Before 2018–19 no carry-forward.
 export function historicalCcCap(fy){return fy<2018?0:fy<2021?25000:fy<2024?27500:fy<2026?30000:32500;}
@@ -220,6 +232,7 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
   let nccYear = null, nzYear = null, nzOpening = 0;
   const nccTracker=createNccTracker({bringForward:p.auNcc===undefined});
   const nccRoom=()=>nccTracker.remaining()*p.fx;
+  const div293Tracker=createDivision293Tracker();
   const auFiscal={sg:0,cc:0,gross:0,sacrifice:0,ccTracker:createCcTracker({seedHistory:p.ausuper===0,enabled:p.auSacrifice===undefined})};
   let nzPeakCost=0,nzReturns=0,nzDividends=0,nzMonths=0,nzPaid=0,nzAssessable=0,nzWages=0,nzPie=0,nzMethod="股息";
   const prior={taxable:p.base+p.bonus+(p.stock+p.cash>50000?(p.stock+p.cash)*0.05:(p.stock+p.cash)*p.dividendYield/100),pie:p.ks*0.05};
@@ -480,7 +493,7 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
     // by selling shares; retirement still covers the full net cash deficit.
     const cashSaleForTax=tax=>retired?Math.max(0,tax-preInvestmentTaxCash-availableSuper-availableKiwi):
       Math.max(0,tax-Math.max(0,preInvestmentTaxCash));
-    let ibkrTax=0, investmentDiv293=0, auInvestmentIncome=0;
+    let ibkrTax=0, balanceDiv293=0, auInvestmentIncome=0;
     if(p.investmentTax) {
       if(!abroad) {
         nzPeakCost=Math.max(nzPeakCost,stockBasis); // only acquired holdings, not uninvested pre-tax cash
@@ -515,14 +528,18 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
         const outcome=calc(ibkrTax);
         stockDeferred+=outcome.realized-outcome.gain;
         auInvestmentIncome=outcome.annualIncome;
-        // Include assessable investment income in the estimated Division 293 liability;
-        // excess CC is already included in taxable wages, not in taxable contributions.
-        if(pay.ccEligible>0){
-          const combined=(pay.taxable+pay.ccEligible)/p.fx;
-          const due=Math.min(pay.ccEligible/p.fx,Math.max(0,combined+auInvestmentIncome-policy.divThreshold))*policy.divRate/100*p.fx/12;
-          investmentDiv293=Math.max(0,due-(pay.division293??0)/12);
-        }
       }
+    }
+    if(abroad){
+      const assessed=div293Tracker.add(policy.auFiscalYear,((pay.taxable??0)/p.fx+auInvestmentIncome)/12,
+        (pay.ccEligible??0)/p.fx/12,(pay.employerEligible??0)/p.fx/12,policy.divThreshold,policy.divRate);
+      // The model funds this tax from super. Deduct from this month's fresh
+      // contribution first, then the existing balance, including after work stops.
+      const due=assessed.delta*p.fx, fundedFromContribution=Math.min(pay.au/12,due);
+      pay.au-=fundedFromContribution*12;
+      pay.division293=fundedFromContribution*12;
+      balanceDiv293=due-fundedFromContribution;
+      pay.netTaxSaved=(pay.netTaxSaved??0)-(assessed.delta-assessed.employerDelta)*p.fx*12;
     }
     dca -= ibkrTax;
     let accDraw=0,accDrawTax=0,accGain=0;
@@ -584,9 +601,9 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
     auDeferred=Math.min(0,auDeferred+accGain);
     const superTax=dividendTax+taxSaleCgt+accDrawTax;
     superEarnings+=Math.max(0,sr.dividends+taxRealizedGain+superGain-superTax+pensionDividend);
-    au=Math.max(0,accCash-accDraw+pensionBalance+pay.au/12+ncc-investmentDiv293);
+    au=Math.max(0,accCash-accDraw+pensionBalance+pay.au/12+ncc-balanceDiv293);
     pensionBalance=Math.min(au,pensionBalance);
-    auBasis=accBasis*(accCash>0?Math.max(0,1-(accDraw+investmentDiv293)/accCash):0)+pay.au/12+ncc;
+    auBasis=accBasis*(accCash>0?Math.max(0,1-(accDraw+balanceDiv293)/accCash):0)+pay.au/12+ncc;
     const div296 = p.investmentTax && policy.auFiscalYear>=2026 && m%12===5 ? division296(superEarnings,superStartBalance,au,p.fx,policy.auFiscalYear,inflation) : 0;
     auBasis *= au>0?Math.max(0,1-div296/au):0; au=Math.max(0,au-div296);
     pensionBalance=Math.min(au,pensionBalance);
@@ -642,7 +659,7 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
       tax: pay.tax / 12,
       sacrifice: (pay.sacrifice ?? 0) / 12,
       fundTax: (pay.fundTax ?? 0) / 12,
-      division293: (pay.division293 ?? 0) / 12 + investmentDiv293,
+      division293: (pay.division293 ?? 0) / 12 + balanceDiv293,
       wageTaxSaved: (pay.wageTaxSaved ?? 0) / 12,
       netTaxSaved: (pay.netTaxSaved ?? 0) / 12,
       superIn: (pay.ks + pay.au) / 12 + ncc,
