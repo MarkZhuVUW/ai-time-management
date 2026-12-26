@@ -1,0 +1,78 @@
+name: Wealth owner-approved bounded record comparison
+on:
+  push:
+    branches: [master]
+    paths:
+      - '.github/scripts/wealth-narrow-record-audit.py'
+      - '.github/scripts/run_wealth_narrow_record_audit.py'
+      - '.github/scripts/test_wealth_narrow_record_audit.py'
+      - '.github/workflows/wealth-narrow-record-audit.yml'
+  workflow_dispatch:
+    inputs:
+      start_date:
+        description: Start calendar date inclusive (YYYY-MM-DD)
+        type: string
+        required: true
+      end_date:
+        description: End calendar date exclusive (maximum four days in a single month)
+        type: string
+        required: true
+      recipient_certificate:
+        description: One-time public encryption certificate in base64 PEM
+        type: string
+        required: true
+      owner_approved:
+        description: Owner explicitly requests this bounded original-transaction comparison
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  test:
+    if: github.repository_id == '1493607562' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify date bounds, projection and encrypted fixture without personal data
+        run: PYTHONPATH=.github/scripts python3 -m unittest discover -s .github/scripts -p test_wealth_narrow_record_audit.py -v
+  compare:
+    needs: test
+    if: github.repository_id == '1493607562' && github.ref == 'refs/heads/master' && github.event_name == 'workflow_dispatch' && inputs.owner_approved
+    runs-on: ubuntu-latest
+    environment: rad-operator
+    timeout-minutes: 8
+    concurrency:
+      group: wealth-akahu-private-deploy
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c
+        with:
+          oauth-client-id: ${{ secrets.RAD_TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.RAD_TS_OAUTH_SECRET }}
+          tags: tag:rad-deploy
+          log-mode: quiet
+          use-cache: false
+      - name: Compare original Akahu scoped dates against private application report and encrypt on service host
+        env:
+          RAD_DEPLOY_HOST: ${{ secrets.RAD_DEPLOY_HOST }}
+          RAD_DEPLOY_JUMP_HOST: ${{ secrets.RAD_DEPLOY_JUMP_HOST }}
+          RAD_DEPLOY_KNOWN_HOSTS: ${{ secrets.RAD_DEPLOY_KNOWN_HOSTS }}
+          RAD_OCI_ADMIN_SSH_KEY: ${{ secrets.RAD_OCI_ADMIN_SSH_KEY }}
+          AUDIT_START: ${{ inputs.start_date }}
+          AUDIT_END: ${{ inputs.end_date }}
+          AUDIT_CERT: ${{ inputs.recipient_certificate }}
+          AUDIT_APPROVED: ${{ inputs.owner_approved }}
+        run: python3 .github/scripts/run_wealth_narrow_record_audit.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: wealth-narrow-record-audit
+          path: ${{ runner.temp }}/wealth-narrow-record-audit.cms
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
