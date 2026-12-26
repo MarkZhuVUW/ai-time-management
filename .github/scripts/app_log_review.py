@@ -181,6 +181,22 @@ def service_state(unit):
     except (OSError,ValueError,subprocess.SubprocessError):
         return None
 
+def gateway_listener_state():
+    """Inspect the fixed local Gateway API port, without opening a socket or returning addresses."""
+    try:
+        result=subprocess.run(["ss","-H","-ltn","sport = :4001"],capture_output=True,timeout=5)
+        if result.returncode or len(result.stdout)>8192:
+            return None
+        if not result.stdout.strip():
+            return "not_listening"
+        for row in result.stdout.decode("utf-8").splitlines():
+            fields=row.split()
+            if len(fields)<5 or fields[0]!="LISTEN" or not fields[3].endswith(":4001"):
+                return None
+        return "listening"
+    except (OSError,ValueError,subprocess.SubprocessError):
+        return None
+
 def journal_review(unit,since,until):
     cert={"unit":unit,"service_state":service_state(unit)}
     try:
@@ -303,5 +319,6 @@ def audit(role,since=None,until=None):
     return {"role":role,"since":since,"until":until,
             "free_mib":volume.f_bavail*volume.f_frsize//(1024*1024),
             "units":[journal_review(unit,since,until) for unit in UNITS[role]],
+            "gateway_listener":gateway_listener_state() if role=="arm" else None,
             "wealth_file":wealth_file_review() if role=="edge" else None,
             "ferry_file":ferry_file_review(since,until) if role=="edge" else None}

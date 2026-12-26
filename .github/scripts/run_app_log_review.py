@@ -110,6 +110,11 @@ def validate_ferry(value):
             "unavailable":require_int(value["unavailable"]),"oldest":oldest,
             "latest":latest,"groups":groups}
 
+def validate_gateway_listener(value):
+    if value is not None and value not in ("listening","not_listening"):
+        raise ValueError()
+    return value
+
 def validate_result(value,role,since,until):
     if value.get("role")!=role or value.get("since")!=since or value.get("until")!=until:
         raise ValueError()
@@ -118,6 +123,7 @@ def validate_result(value,role,since,until):
         raise ValueError()
     return {"role":role,"since":since,"until":until,"free_mib":require_int(value["free_mib"]),
             "units":[validate_unit(v,u) for v,u in zip(units,UNITS[role])],
+            "gateway_listener":validate_gateway_listener(value.get("gateway_listener")) if role=="arm" else None,
             "wealth_file":validate_wealth(value.get("wealth_file")) if role=="edge" else None,
             "ferry_file":validate_ferry(value.get("ferry_file")) if role=="edge" else None}
 

@@ -1,7 +1,7 @@
 import json
 import unittest
-from app_log_review import audit, audit_window, summarize, journal_category, LOG_DAYS, UNITS, ferry_file_review, service_state
-from run_app_log_review import validate_unit, validate_wealth, validate_ferry, validate_service_state
+from app_log_review import audit, audit_window, summarize, journal_category, LOG_DAYS, UNITS, ferry_file_review, service_state, gateway_listener_state
+from run_app_log_review import validate_unit, validate_wealth, validate_ferry, validate_service_state, validate_gateway_listener
 
 class ReviewTests(unittest.TestCase):
     def test_redacted_rad_and_legacy_logs(self):
@@ -117,6 +117,24 @@ class ReviewTests(unittest.TestCase):
             validate_service_state({"ActiveState":"private","SubState":"running"})
         self.assertEqual(validate_service_state({"ActiveState":"failed","SubState":"failed","Result":"exit-code","raw":"private"}),
             {"ActiveState":"failed","SubState":"failed","Result":"exit-code"})
+
+    def test_gateway_listener_is_fixed_read_only_and_redacted(self):
+        from unittest.mock import patch
+        from subprocess import CompletedProcess, TimeoutExpired
+        for stdout,returncode,expected in ((b"",0,"not_listening"),
+               (b"LISTEN 0 50 127.0.0.1:4001 0.0.0.0:*\n",0,"listening"),
+               (b"LISTEN 0 50 [::]:4001 [::]:*\n",0,"listening"),
+               (b"LISTEN 0 50 127.0.0.1:9999 0.0.0.0:*\n",0,None),
+               (b"private diagnostic",0,None),(b"",1,None),(b"a"*8193,0,None)):
+            with patch("app_log_review.subprocess.run",return_value=CompletedProcess([],returncode,stdout,b"private")) as run:
+                self.assertEqual(gateway_listener_state(),expected)
+                run.assert_called_once_with(["ss","-H","-ltn","sport = :4001"],capture_output=True,timeout=5)
+                self.assertEqual(validate_gateway_listener(expected),expected)
+        with patch("app_log_review.subprocess.run",side_effect=TimeoutExpired("ss",5)):
+            self.assertIsNone(gateway_listener_state())
+        for value in (True,42,"private address",{"raw":"private"}):
+            with self.assertRaises(ValueError):
+                validate_gateway_listener(value)
 
     def test_status_only_when_appropriate(self):
         self.assertIsNone(journal_category({"MESSAGE":'RAD_EVENT {"event":"http_response","status":200}'}))
