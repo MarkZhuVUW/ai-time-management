@@ -10,6 +10,43 @@ test('CUSTOMER-01 account isolation, admin denial and exact-token logout',async(
   await vpn.get('/api/customer/state',s.token,401);
 });
 
+test('CUSTOMER-02 proxy errors allow refresh and an expired session clears the displayed configuration',async({page,vpn})=>{
+  const s=await vpn.seed();
+  await vpn.customerLogin(page,s.token);
+  await vpn.enroll(page);
+  await expect(page.locator('#qrBox')).toBeVisible();
+  const proxy=status=>route=>route.fulfill({status,contentType:'text/html',body:'<html>synthetic error</html>'});
+  await page.route('**/api/customer/state',proxy(502),{times:1});
+  await page.locator('#refresh').click();
+  await expect(page.locator('#message')).toContainText('刷新重试');
+  await expect(page.locator('#workspace')).toBeVisible();
+  await expect(page.locator('#configForm button')).toBeDisabled();
+  await expect(page.locator('#qrBox')).toBeHidden();
+  await page.locator('#refresh').click();
+  await expect(page.locator('#configForm button')).toBeEnabled();
+  await vpn.submit(page,'#configForm','/api/customer/config');
+  await expect(page.locator('#qrBox')).toBeVisible();
+  await page.route('**/api/customer/export',proxy(401),{times:1});
+  await page.locator('#exportPersonal').click();
+  await expect(page.locator('#loginForm')).toBeVisible();
+  await expect(page.locator('#workspace')).toBeHidden();
+  await expect(page.locator('#message')).toContainText('重新登录');
+  await expect(page.locator('#config')).toHaveText('');
+  expect(await page.locator('#qrImage').getAttribute('src')).toBeNull();
+  await page.route('**/api/account/login',proxy(503),{times:1});
+  await page.locator('#passwordLogin [name=email]').fill(s.email);
+  await page.locator('#passwordLogin [name=password]').fill('synthetic login only');
+  await page.locator('#passwordLogin button').click();
+  await expect(page.locator('#message')).toContainText('稍后重新登录');
+  await expect(page.locator('#passwordLogin [name=password]')).toHaveValue('');
+  await page.locator('#token').fill(s.token);
+  await page.locator('#loginForm button').click();
+  await expect(page.locator('#workspace')).toBeVisible();
+  await vpn.submit(page,'#configForm','/api/customer/config');
+  await expect(page.locator('#configNotice')).toContainText('仅为模板');
+  await expect(page.locator('#downloadConfig')).toBeHidden();
+});
+
 test('ACCOUNT-01 invitation, single-use redemption, password login and reset invalidate old access',async({page,context,vpn})=>{
   const email='invited@fixture.example',password='fixture original password',newPassword='fixture replacement password';
   await vpn.adminLogin(page);const codeForm=page.locator('#accountCode');await codeForm.locator('[name=email]').fill(email);await codeForm.locator('[name=purpose]').selectOption('invite');

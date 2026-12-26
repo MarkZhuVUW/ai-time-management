@@ -14,7 +14,7 @@ function walk(suite){
   for(const child of suite.suites||[])walk(child);
 }
 for(const suite of report.suites)walk(suite);
-if(features.size!==26)throw Error('Expected 26 named feature tests; found '+features.size);
+if(features.size!==27||!features.has('CUSTOMER-02'))throw Error('Expected 27 named feature tests including CUSTOMER-02; found '+features.size);
 for(const row of features.values())for(const project of ['mobile-chromium','mobile-webkit'])if(row.projects[project]!=='passed')throw Error('Project result missing: '+row.title+' '+project);
 const event=process.env.GITHUB_EVENT_PATH?JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH,'utf8')):{};
 const source=event.pull_request?.head?.sha||process.env.GITHUB_SHA||'local';
@@ -24,4 +24,4 @@ const rows=['# Synthetic functional acceptance','',`Source: ${source}`,'',
   ...[...features.values()].map(row=>'| '+row.title+' | passed | passed |')];
 fs.writeFileSync('test-results/ACCEPTANCE.md',rows.join('\n')+'\n');
 if(process.env.GITHUB_STEP_SUMMARY)fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,rows.join('\n')+'\n');
-console.log('26 named features / 52 browser-project tests passed; source '+source);
+console.log('27 named features / 54 browser-project tests passed; source '+source);
