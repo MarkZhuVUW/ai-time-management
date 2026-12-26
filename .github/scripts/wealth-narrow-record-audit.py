@@ -4,6 +4,8 @@ Only encrypted output leaves the private host. No transaction or account values 
 import base64
 import datetime as dt
 import http.client
+import hashlib
+import sqlite3
 import importlib.util
 import json
 import os
@@ -18,6 +20,8 @@ from urllib.parse import urlsplit
 
 SOURCE=Path('/opt/wealth-akahu/expense_service.py')
 CREDENTIAL_FILE=Path('/etc/wealth-akahu/credentials.env')
+SNAPSHOT_PATH=Path('/var/lib/wealth-akahu/history-v1.sqlite3')
+PRIVATE_SNAPSHOT_PATH=Path('/var/lib/private/wealth-akahu/history-v1.sqlite3')
 PRIVATE_ADDRESS='10.250.251.1' # existing owner-only private reverse proxy route
 
 
@@ -116,6 +120,36 @@ def audit_application(host,start,end):
         except (ValueError,KeyError,TypeError):output[name]=None;output[name+'_status']='projection'
     return output
 
+
+
+def audit_stored(start,end):
+    """Read the deployed app's own historical snapshot and compute its report
+    with the installed version. No network, no direct Akahu request or cache write."""
+    a,b=bounds(start,end)
+    if os.geteuid()!=0 or SOURCE.is_symlink() or not SOURCE.is_file():raise ValueError('invalid service host')
+    env,_=read_setup()
+    raw_path=SNAPSHOT_PATH
+    path=raw_path.resolve(strict=True)
+    if path not in (raw_path,PRIVATE_SNAPSHOT_PATH) or not path.is_file() or raw_path.is_symlink():raise ValueError('unexpected private snapshot')
+    spec=importlib.util.spec_from_file_location('wealth_installed',SOURCE)
+    mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod)
+    refs=mod.configured_refs(env.get('AKAHU_MORTGAGE_REFS',''))
+    rules=mod.configured_rents(env.get('AKAHU_RENT_RULES',''))
+    scope=hashlib.sha256(json.dumps([env['AKAHU_APP_TOKEN'],env['AKAHU_USER_TOKEN'],sorted(refs)]).encode()).hexdigest()
+    with sqlite3.connect(path.as_uri()+'?mode=ro',uri=True,timeout=5) as db:
+        db.execute('PRAGMA query_only=ON')
+        row=db.execute('SELECT snapshot FROM history WHERE year=? AND scope=?',(a.year,scope)).fetchone()
+    if row is None:return {'stored_status':'snapshot_absent','stored_raw':None,'stored_display':None}
+    snap=json.loads(row[0]);cutoff=snap.get('cutoff','')
+    if not isinstance(cutoff,str) or cutoff<end:return {'stored_status':'snapshot_incomplete','stored_raw':None,'stored_display':None}
+    accounts,transactions=snap['accounts'],snap['transactions']
+    trace=mod.loan_review_payload(accounts,transactions,a.year,a.month,refs,False,True)
+    report=mod.normalized_expenses(accounts,transactions,a.year,refs,rules)
+    source_bytes=SOURCE.read_bytes()
+    source_blob=hashlib.sha1(b'blob '+str(len(source_bytes)).encode()+b'\0'+source_bytes).hexdigest()
+    return {'stored_status':'complete','installed_source_blob':source_blob,
+            'stored_raw':only_days(trace['rows'],start,end,('date','bank','kind','description','category','amount','currency','merchant','group','targets')),
+            'stored_display':only_days(report['items'],start,end,('date','category','group','merchant','amount','currency','refund','sourceBank'))}
 
 
 def encrypt(value,cert_pem):

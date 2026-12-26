@@ -1,4 +1,4 @@
-import importlib.util,json,subprocess,tempfile,unittest
+import hashlib,importlib.util,json,sqlite3,subprocess,tempfile,unittest
 from unittest.mock import patch
 from pathlib import Path
 
@@ -21,6 +21,19 @@ class AuditTest(unittest.TestCase):
         with patch.object(audit,'app_get',side_effect=[audit.ReportUnavailable('http_403'),{'items':[]}]):
             out=audit.audit_application('rad-trader.192-0-2-1.sslip.io','2025-06-08','2025-06-11')
             self.assertEqual(out,{'application_raw':None,'application_raw_status':'http_403','application_display':[]})
+    def test_installed_engine_readonly_snapshot_never_calls_network(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder);db=root/'history.sqlite3';src=root/'source.py'
+            src.write_text('def configured_refs(x): return []\ndef configured_rents(x): return []\ndef loan_review_payload(a,t,y,m,r,amex,all_rows): return {"rows":t}\ndef normalized_expenses(a,t,y,r,rr): return {"items":[dict(x,category="fixture repair") for x in t]}\n')
+            scope=hashlib.sha256(json.dumps(['fixture-app','fixture-user',[]]).encode()).hexdigest()
+            snap={'cutoff':'2025-07-01','accounts':[],'transactions':[{'date':'2025-06-09','amount':42,'merchant':'fixture'}]}
+            with sqlite3.connect(db) as con:
+                con.execute('CREATE TABLE history(year INTEGER PRIMARY KEY,scope TEXT,snapshot TEXT)')
+                con.execute('INSERT INTO history VALUES(?,?,?)',(2025,scope,json.dumps(snap)))
+            before=db.read_bytes()
+            with patch.object(audit,'SOURCE',src),patch.object(audit,'SNAPSHOT_PATH',db),patch.object(audit,'PRIVATE_SNAPSHOT_PATH',db),patch.object(audit.os,'geteuid',return_value=0),patch.object(audit,'read_setup',return_value=({'AKAHU_APP_TOKEN':'fixture-app','AKAHU_USER_TOKEN':'fixture-user'},'fixture')),patch.object(audit,'app_get',side_effect=AssertionError('no network')):
+                out=audit.audit_stored('2025-06-08','2025-06-11')
+            self.assertEqual(out['stored_status'],'complete');self.assertEqual(out['stored_display'][0]['category'],'fixture repair');self.assertEqual(db.read_bytes(),before)
     def test_ciphertext_only_and_decrypt_fixture(self):
         with tempfile.TemporaryDirectory() as folder:
             cert=Path(folder)/'public.pem';key=Path(folder)/'private.pem'

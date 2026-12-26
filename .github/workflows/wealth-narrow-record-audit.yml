@@ -10,9 +10,9 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Source Akahu read on edge or actual app read over authorized ARM route
+        description: Source Akahu read, actual app via authorized ARM, or installed engine over stored snapshot
         type: choice
-        options: [source, application]
+        options: [source, application, stored]
         default: source
       start_date:
         description: Start calendar date inclusive (YYYY-MM-DD)

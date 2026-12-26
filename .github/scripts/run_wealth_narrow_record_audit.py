@@ -14,11 +14,11 @@ def main():
     cert=base64.b64decode(os.environ['AUDIT_CERT'],validate=True)
     if not 100<=len(cert)<=5000:raise ValueError()
     mode=os.environ['AUDIT_MODE']
-    if mode not in ('source','application'):raise ValueError()
+    if mode not in ('source','application','stored'):raise ValueError()
     arm,edge=private_target(os.environ['RAD_DEPLOY_HOST'],os.environ['RAD_DEPLOY_JUMP_HOST'])
     if not edge:raise ValueError()
     source=Path(__file__).with_name('wealth-narrow-record-audit.py').read_text()
-    if mode=='source':call='audit_source('+repr(start)+','+repr(end)+')'
+    if mode in ('source','stored'):call=('audit_source' if mode=='source' else 'audit_stored')+'('+repr(start)+','+repr(end)+')'
     else:
         public=ipaddress.IPv4Address(os.environ['RAD_OCI_PUBLIC_HOST'])
         if not public.is_global:raise ValueError()
