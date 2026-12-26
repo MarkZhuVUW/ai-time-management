@@ -51,6 +51,17 @@ class HistoryTests(unittest.TestCase):
                 return {"items":[t for t in case.transactions if start<datetime.fromisoformat(t["date"])<=end],"cursor":{"next":None}}
         return Client("test-app",token,history_path=self.path,now=lambda:case.time)
 
+    def test_plumbing_payee_survives_archive_without_storing_new_raw_fields(self):
+        self.transactions=[txn("bill","a",-48,"Home",type="PAYMENT",meta={"payee":"Mock Coast Plumbing Ltd"},
+                               description="Synthetic invoice",date="2025-07-01T12:00:00+12:00")]
+        full=Reports(self.client(),ttl=0).year(2025)
+        self.failure=True
+        saved=Reports(self.client(),ttl=0).year(2025)
+        self.assertEqual(saved["cacheMode"],"archive")
+        self.assertEqual(full["items"],saved["items"])
+        self.assertEqual([(r["category"],r["amount"]) for r in saved["items"]],[("房屋维修",48)])
+        self.assertNotIn("Mock Coast",json.dumps(self.client().history.read(2025)))
+
     def test_incremental_survives_restart_and_reconciles_boundary(self):
         full = Reports(self.client(),ttl=0).year(2026)
         self.assertEqual(full["historicalThrough"],"2026-11-30")
@@ -649,6 +660,46 @@ class Tests(unittest.TestCase):
         self.assertEqual(next(r["category"] for r in report["items"] if r["merchant"]=="Sample Electricians WBC BILL PAYMENT"),"Home Improvement")
         self.assertEqual(sum(r["amount"] for r in report["items"] if "已剔除" in r["category"]),120)
         self.assertEqual({r["category"]:r["amount"] for r in report["cashFlows"]},{"spend":-1062.34,"transfer_out":-30})
+
+    def test_named_plumbing_purchases_correct_upstream_groups_once(self):
+        aa=[account("wbc",connection={"name":"Westpac"})]
+        data=[
+            txn("raw","wbc",-12,"Internet",description="4021AB Plumbing WBC INTERNET BILL PAYMENT 10:12-12345",type="PAYMENT"),
+            txn("merchant","wbc",-28,"Utilities",description="WBC BILL PAYMENT",type="PAYMENT",merchant={"name":"Mock Plumbing Limited"}),
+            txn("payee","wbc",-15,None,description="WBC BILL PAYMENT",type="PAYMENT",meta={"payee_name":"Mock Plumbing Ltd."}),
+            txn("card","wbc",-22,"Shopping",description="AB   PLUMBING"),
+            txn("direct","wbc",-10,"Groceries",type="DIRECT DEBIT",payee={"name":"Mock Plumbing Services"}),
+            txn("details","wbc",-13,None,meta={"particulars":"AB Plumbing"}),
+        ]
+        report=normalized_expenses(aa,data,YEAR)
+        self.assertCountEqual([(r["category"],r["amount"]) for r in report["items"]],
+                              [("房屋维修",abs(t["amount"])) for t in data])
+        self.assertEqual([(r["category"],r["amount"]) for r in report["cashFlows"]],[("spend",-100)])
+        self.assertEqual(report["excludedTransfers"],0)
+
+    def test_plumber_evidence_preserves_ambiguous_and_protected_flows(self):
+        aa=[account("wbc",connection={"name":"Westpac"}),account("own",formatted_account="12-3456-1234567-00")]
+        for name,kind,label,meta in [
+            ("Transfers","PAYMENT","WBC BILL PAYMENT",{}),("Home","TRANSFER","WBC BILL PAYMENT",{}),
+            ("Home","PAYMENT","WBC BILL PAYMENT",{"other_account":"12-3456-1234567-00"}),
+            ("Home","PAYMENT","WBC BILL PAYMENT",{"reference":"Internal transfer"}),
+            ("Home","PAYMENT","WBC BILL PAYMENT",{"code":"Refund"}),
+            ("Home","PAYMENT","Mortgage payment",{}),("Home","PAYMENT","IBKR WBC BILL PAYMENT",{}),
+            ("Home","PAYMENT","Card repayment",{}),("Home","PAYMENT","Payment reversal",{}),
+            ("Investments","EFTPOS","Mock investment",{}),("Rates","PAYMENT","WBC BILL PAYMENT",{}),
+            ("Home","PAYMENT","Own account transfer",{}),("Home","PAYMENT","Loan drawdown",{})]:
+            with self.subTest(label=label,kind=kind,name=name):
+                row=txn("p","wbc",-18,name,type=kind,description=label,meta=meta)
+                self.assertEqual(normalized_expenses(aa,[row],YEAR),
+                                 normalized_expenses(aa,[dict(row,payee="AB Plumbing")],YEAR))
+        for label in ("Plumbing","Budget for Plumbing","Own savings Plumbing","Mock Plumbing Supplies","Mock Plumbing refund"):
+            row=txn("p","wbc",-18,None,type="PAYMENT",description=label+" WBC BILL PAYMENT",meta={"reference":"AB Plumbing"})
+            self.assertEqual(normalized_expenses(aa,[row],YEAR)["items"][0]["category"],"银行转账（已剔除）")
+        paid=txn("paid","wbc",-18,"Shopping",description="AB Plumbing")
+        credit=txn("credit","wbc",18,"Shopping",description="AB Plumbing refund",type="CREDIT")
+        report=normalized_expenses(aa,[paid,credit],YEAR)
+        self.assertEqual(report["cashFlows"],[])
+        self.assertTrue(all("已剔除" in r["category"] for r in report["items"]))
 
     def test_auckland_council_rate_is_spending_even_with_generic_bank_label(self):
         aa=[account("wbc",connection={"name":"Westpac"}),

@@ -48,17 +48,37 @@ GROCERY_MERCHANT = re.compile(
 GROCERY_AMBIGUOUS = re.compile(
     r"\b(?:fuel|petrol|service station|liquor|bottle store|pharmacy|chemist|hotel|motor inn|"
     r"restaurant|caf[eé]|wholesale equipment|software|gift card|door\s?dash|uber\s+eats)\b", re.I)
-GROCERY_PURCHASE_TYPES = {"EFTPOS","CREDIT CARD","DEBIT CARD","DEBIT","PAYMENT"}
+PURCHASE_TYPES = {"EFTPOS","CREDIT CARD","DEBIT CARD","DEBIT","PAYMENT"}
 
 WBC_BILL_PAYMENT = re.compile(r"\bWBC\s+(?:INTERNET\s+)?BILL\s+PAYMENT\b", re.I)
 # A named trade-service business before the generic Westpac channel marker
 # is evidence of an external invoice, not a named bank-account transfer.
+TRADE_PREFIX = r"^(?:[0-9]{1,12}\s*)?[A-Za-z][A-Za-z0-9&.'’ -]{1,64}\s+"
+TRADE_SUFFIX = r"(?:\s+(?:ltd\.?|limited))?$"
 TRADE_BILL_PAYEE = re.compile(
-    r"^(?:[0-9]{1,12}\s*)?[A-Za-z][A-Za-z0-9&.'’ -]{1,64}\s+"
+    TRADE_PREFIX +
     r"(?:builders?|plumbers?|electricians?|roofers?|painters?|tilers?|glaziers?|carpenters?|"
-    r"building services|electrical services|plumbing services|roofing services)"
-    r"(?:\s+(?:ltd\.?|limited))?$", re.I)
+    r"building services|electrical services|plumbing services|roofing services)" + TRADE_SUFFIX, re.I)
+PLUMBING_PAYEE = re.compile(TRADE_PREFIX + r"(?:plumbing(?: services)?|plumbers?)" + TRADE_SUFFIX, re.I)
 TRADE_BILL_AMBIGUOUS = re.compile(r"\b(?:own|internal|transfer|savings?|loan|mortgage|top[ -]?up|credit card|investment|refund|reversal|budget)\b", re.I)
+PLUMBING_AMBIGUOUS = re.compile(
+    r"\b(?:investments?|investing|loans?|refunds?|repayments?|for|to|my|funds?|supplies|insurance|fees?)\b"
+    r"|投资|转账|房贷|贷款|退款|已剔除", re.I)
+
+
+def named_plumber(value):
+    if isinstance(value, dict):
+        value = value.get("name")
+    if not isinstance(value, str) or len(value)>160:
+        return False
+    label = " ".join(value.split())
+    return bool(PLUMBING_PAYEE.fullmatch(label) and not TRADE_BILL_AMBIGUOUS.search(label)
+                and not PLUMBING_AMBIGUOUS.search(label))
+
+
+def plumbing_payee(t):
+    meta = t.get("meta") or {}
+    return any(named_plumber(source.get(key)) for source in (t,meta) for key in ("payee","payee_name"))
 
 
 def named_trade_bill(description):
@@ -771,13 +791,24 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=(), rent_rul
         # A positive match is restricted to an actual outgoing PAYMENT, not
         # TRANSFER, and cannot override an own-account route, mortgage, broker,
         # financing or cash principal. A generic channel label remains excluded.
-        trade_bill=(a<0 and kind=="PAYMENT" and providers[t["_account"]]=="westpac"
-                    and not (internal or targets or mortgage or loan_signal or loan_ledger or financing or broker or cash_access or property_rate)
+        external_bill = a<0 and not (internal or targets or mortgage or loan_signal or loan_ledger
+                                     or financing or broker or cash_access or property_rate)
+        # A full business name can correct an enriched purchase category.
+        # Never infer a payee from free-form references or a channel alone.
+        plumbing_bill = (external_bill and (kind in PURCHASE_TYPES or kind=="DIRECT DEBIT")
+                         and (named_plumber(WBC_BILL_PAYMENT.split(description,1)[0])
+                              or (merchant!=description and named_plumber(merchant))
+                              or named_plumber(meta.get("particulars"))
+                              or meta.get("plumbing_payee") is True or plumbing_payee(t))
+                         and not any(pattern.search(" ".join((name,group,*match_fields))) for pattern in (
+                             TRADE_BILL_AMBIGUOUS, PLUMBING_AMBIGUOUS, TRANSFER_HINT, CARD_PAYMENT,
+                             BROKER, REFUND, TAX, RENT, RENT_BOND, SALARY)))
+        trade_bill=(external_bill and kind=="PAYMENT" and providers[t["_account"]]=="westpac"
                     and named_trade_bill(description))
         if trade_bill and UNCLASSIFIED_CATEGORY.fullmatch(name.strip()):
             name="房屋维修"
         wbc_payment = (a < 0 and providers[t["_account"]] == "westpac" and
-                       not (property_rate or trade_bill) and
+                       not (property_rate or trade_bill or plumbing_bill) and
                        bool(WBC_BILL_PAYMENT.search(description)) and
                        not re.search(r"\b(?:skinny|broadband|watercare|powershop|electricity|insurance|ird|tax payment)\b",
                                      WBC_BILL_PAYMENT.sub("", description), re.I))
@@ -798,10 +829,11 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=(), rent_rul
         # normalize the report category. Matched/known transfers still win.
         if a < 0 and property_rate and not (loan_ledger or financing or mortgage or transfer or broker):
             name = "Rates"
-        # Reclassify only a clearly identifiable purchase whose category is
-        # missing. Keep existing categories and transfer/loan/refund decisions.
+        # Confirmed external invoices take precedence over purchase labels.
         purchase_evidence = (description, merchant, safe_text(meta.get("particulars")))
-        if (a < 0 and kind in GROCERY_PURCHASE_TYPES
+        if plumbing_bill and not (transferish or transfer or ordinary):
+            name = "房屋维修"
+        elif (a < 0 and kind in PURCHASE_TYPES
                 and not (loan_ledger or financing or mortgage or transfer or broker or ordinary or property_rate or cash_access)
                 and not CARD_PAYMENT.search(description)
                 and (GROCERY_CATEGORY.fullmatch(name.strip()) or (
@@ -1109,6 +1141,7 @@ def project_transaction(t):
                 "name": ((category.get("groups") or {}).get("personal_finance") or {}).get("name")}}},
             "merchant": {"name": (t.get("merchant") or {}).get("name")},
             "meta": {**{k: meta[k] for k in ("other_account","particulars","code","reference") if k in meta},
+                     **({"plumbing_payee": True} if plumbing_payee(t) else {}),
                      "conversion": {k: converted[k] for k in ("currency","amount") if k in converted}}}
 
 

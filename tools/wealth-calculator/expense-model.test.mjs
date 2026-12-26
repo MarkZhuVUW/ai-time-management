@@ -284,6 +284,16 @@ test("dining detail category groups known dining labels, not unrelated spending"
  assert.equal(summary.outflow,130);
 });
 
+test("confirmed repair remains separate from utilities even in the same upstream group",async()=>{
+ const {expenseCategoryNames,filterExpenseDetails}=await import("./site/expense-model.mjs");
+ const rows=[{category:"房屋维修",group:"Utilities",merchant:"Mock Plumbing WBC INTERNET BILL PAYMENT",displayAmount:28},
+             {category:"Electricity",group:"Utilities",merchant:"Mock electricity",displayAmount:12}];
+ assert.deepEqual(expenseCategoryNames(rows).sort(),["住房固定开支","房屋维修","电费"].sort());
+ const groups=filterExpenseDetails(rows,{groupConsumption:true}).groups;
+ assert.equal(groups.find(g=>g.name==="房屋维修").total,28);
+ assert.equal(groups.find(g=>g.name==="住房固定开支").total,12);
+});
+
 test("third-party home repair is consumption detail, not fixed housing or excluded transfer",async()=>{
  const {filterExpenseDetails,summarizeCashFlows}=await import("./site/expense-model.mjs");
  const row={date:"2025-03-01",currency:"NZD"};

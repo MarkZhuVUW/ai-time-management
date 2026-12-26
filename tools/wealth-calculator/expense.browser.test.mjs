@@ -467,9 +467,16 @@ import sys
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 sys.path.insert(0,sys.argv[1])
-from expense_service import handler_for
+from expense_service import handler_for, normalized_expenses, project_transaction
 class Report:
     def year(self,year,force=False):
+        if force:
+            account={"_id":"sample","balance":{"currency":"NZD"},"connection":{"name":"Westpac"},"attributes":["TRANSACTIONS"]}
+            base={"_account":"sample","date":f"{year}-01-01T12:00:00+13:00","type":"PAYMENT",
+                  "category":{"name":"Internet","groups":{"personal_finance":{"name":"Utilities"}}}}
+            rows=[dict(base,_id="a",amount=-12,description="AB Plumbing WBC INTERNET BILL PAYMENT"),
+                  dict(base,_id="b",amount=-28,description="WBC BILL PAYMENT",meta={"payee":"Example Plumbing Ltd"})]
+            return dict(normalized_expenses([account],list(map(project_transaction,rows)),year),year=year)
         return {"year":year,"accounts":1,"transactionAccounts":1,"excludedTransfers":0,"firstDate":f"{year}-01-01","items":[{"date":f"{year}-01-01","category":"Mock food","merchant":"Mock","amount":40,"currency":"NZD"}],"cashFlows":[{"date":f"{year}-01-01","category":"spend","amount":-40,"currency":"NZD"}]}
 server=ThreadingHTTPServer(("127.0.0.1",0),handler_for(Report(),Path(sys.argv[2]),"https://private.example"))
 print(server.server_port,flush=True)
@@ -502,6 +509,19 @@ server.serve_forever()
   assert.match(await p.locator(".expense-display").innerText(),/全局币种/);
   assert.match(await p.locator("#expenseAnnual").innerText(),/NZD\s+40\.00/);
   assert.equal(await p.locator(".expense-kpis").evaluate(el=>getComputedStyle(el).display),"grid");
+  await p.locator("#expenseRefresh").click();
+  await p.locator('#expenseFilter option[value="房屋维修"]').waitFor({state:"attached",timeout:5000});
+  await p.locator("#expenseAll").click();
+  await p.locator("#expenseFilter").selectOption("房屋维修");
+  assert.equal(await p.locator('#expenseFilter option[value="住房固定开支"]').count(),0);
+  const repair=p.locator('.expense-category[data-detail-key="房屋维修"]');
+  assert.match(await repair.locator(":scope > summary").innerText(),/40\.00/);
+  await repair.locator(":scope > summary").click();
+  await repair.locator(".expense-transaction").first().waitFor();
+  assert.equal(await repair.locator(".expense-transaction").count(),2);
+  assert.match(await repair.innerText(),/AB Plumbing WBC INTERNET BILL PAYMENT/);
+  assert.match(await p.locator("#expenseAnnual").innerText(),/NZD\s+40\.00/);
+  assert.match(await p.locator('[data-category="spend"]').innerText(),/40\.00/);
  }finally{
   if(browser)await browser.close();
   if(server&&server.exitCode===null){server.kill();await once(server,"exit");}

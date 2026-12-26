@@ -43,6 +43,8 @@ const HOUSEHOLD_GROUP="住房固定开支";
 export function consumptionSubcategory(row){
  if(isExcluded(row)||["投资","房贷及贷款还款","银行费用及利息"].includes(detailCategoryName(row)))return null;
  const category=String(row.category??"").trim(),group=String(row.group??"").trim();
+ // A confirmed trade invoice outranks a broad upstream Utilities group.
+ if(category==="房屋维修")return null;
  const merchant=String(row.merchant??"");
  const evidence=category+" "+merchant;
  // The owner groups the Local Government category as council rates, even
