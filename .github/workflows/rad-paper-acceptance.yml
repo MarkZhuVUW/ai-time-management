@@ -6,6 +6,9 @@ on:
       - 'tools/ibkr-trader/**'
       - '.github/workflows/rad-trader-ci.yml'
       - '.github/workflows/rad-paper-acceptance.yml'
+      - '.github/scripts/rad-paper-service-diagnostic.py'
+      - '.github/scripts/rad-paper-timer-layout.py'
+      - '.github/scripts/test_rad_paper_service_diagnostic.py'
   workflow_dispatch:
     inputs:
       network_only:
@@ -14,6 +17,10 @@ on:
         default: false
       diagnose_order_blockers:
         description: Run the same no-write Paper acceptance and log redacted blocker categories
+        type: boolean
+        default: false
+      diagnose_native_handoff:
+        description: Verify candidate disposable Paper service and inspect timer widget types without orders
         type: boolean
         default: false
       execute_simulated_order:
@@ -76,6 +83,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
@@ -88,8 +96,34 @@ jobs:
           python deploy/install_ibapi.py
       - name: Verify credential and runner guards without credentials
         run: PYTHONPATH=.:tests python -m unittest discover -s tests -p test_paper_credentialed_browser.py -v
+      - name: Test isolated candidate service guards (no credentials)
+        run: PYTHONPATH=.:tests python -m unittest discover -s ../../.github/scripts -p test_rad_paper_service_diagnostic.py -v
+      - name: Select candidate diagnostic only for its changes or explicit opt-in
+        env:
+          HANDOFF_DIAGNOSTIC: ${{ inputs.diagnose_native_handoff }}
+          ORDER_DIAGNOSTIC: ${{ inputs.diagnose_order_blockers }}
+          EXECUTE_ORDER: ${{ inputs.execute_simulated_order }}
+          PREPARE_USD: ${{ inputs.prepare_simulated_usd }}
+          RESUME_SELL: ${{ inputs.resume_simulated_sell }}
+          LIFETIME_TIF: ${{ inputs.lifetime_tif }}
+        run: |
+          candidate=false
+          if [ "$HANDOFF_DIAGNOSTIC" = true ]; then
+            test "$ORDER_DIAGNOSTIC" != true
+            test "$EXECUTE_ORDER" != true
+            test "$PREPARE_USD" != true
+            test "$RESUME_SELL" != true
+            test "$LIFETIME_TIF" = NONE
+            candidate=true
+          elif [ "$GITHUB_EVENT_NAME" = push ] && git diff --name-only HEAD^ HEAD | grep -Eq '^\.github/scripts/(rad-paper-service-diagnostic\.py|rad-paper-timer-layout\.py|test_rad_paper_service_diagnostic\.py)$'; then
+            candidate=true
+          fi
+          echo "RAD_HANDOFF_CANDIDATE=$candidate" >> "$GITHUB_ENV"
       - name: Build and test the exact native login bridge
         run: python deploy/build_gateway_agent.py "$RUNNER_TEMP/paper-agent" "$GITHUB_SHA"
+      - name: Build separate disposable Paper timer layout probe
+        if: env.RAD_HANDOFF_CANDIDATE == 'true'
+        run: python ../../.github/scripts/rad-paper-timer-layout.py "$RUNNER_TEMP/paper-layout-agent" "$GITHUB_SHA"
       - name: Install integrity-pinned official IB Gateway
         run: PYTHONPATH=.:deploy python tests/paper_credentialed_browser.py install "$RUNNER_TEMP/paper-isolated"
       - name: Prepare fixed native bridge socket on the disposable runner
@@ -104,9 +138,15 @@ jobs:
         run: |
           ulimit -c 0
           script=tests/paper_credentialed_browser.py
+          agent="$RUNNER_TEMP/paper-agent/gateway-agent.jar"
           if [ "$RAD_ORDER_DIAGNOSTIC" = true ]; then script=../../.github/scripts/rad-paper-preview-diagnostic.py; fi
+          if [ "$RAD_HANDOFF_CANDIDATE" = true ]; then
+            test "$RAD_ORDER_DIAGNOSTIC" != true
+            script=../../.github/scripts/rad-paper-service-diagnostic.py
+            agent="$RUNNER_TEMP/paper-layout-agent/gateway-agent.jar"
+          fi
           PYTHONPATH=.:tests xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
-            python "$script" acceptance "$RUNNER_TEMP/paper-isolated" --agent "$RUNNER_TEMP/paper-agent/gateway-agent.jar"
+            python "$script" acceptance "$RUNNER_TEMP/paper-isolated" --agent "$agent"
       - name: Explicit isolated Paper simulated execution acceptance
         if: github.event_name == 'workflow_dispatch' && inputs.execute_simulated_order == true && inputs.diagnose_order_blockers == false
         env:
@@ -121,5 +161,6 @@ jobs:
       - name: Clean isolated simulator files
         if: always()
         run: |
-          rm -rf -- "$RUNNER_TEMP/paper-isolated" "$RUNNER_TEMP/paper-agent"
+          rm -rf -- "$RUNNER_TEMP/paper-isolated" "$RUNNER_TEMP/paper-agent" "$RUNNER_TEMP/paper-layout-agent"
           if test -d /run/rad-gateway-login; then sudo rmdir /run/rad-gateway-login; fi
+
