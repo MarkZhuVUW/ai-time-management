@@ -54,8 +54,16 @@ class MaintenanceTests(unittest.TestCase):
     def test_apply_backup_atomic_policy_and_no_restart(self):
         result=m.remote_result('apply');self.assertEqual(result['stage'],'configured_without_restart');self.assertTrue(result['no_restart']);self.assertEqual(m.OVERRIDE.read_bytes(),m.DESIRED);self.assertEqual(m.RESIDENT.read_bytes(),m.ORIGINAL_RESIDENT);self.assertEqual(self.calls,['verify','verify','reload'])
         folders=list(m.BACKUP.iterdir());self.assertEqual(len(folders),1);self.assertEqual((folders[0]/'resident.conf').read_bytes(),m.ORIGINAL_RESIDENT);self.assertTrue((folders[0]/'rollback.txt').is_file());self.assertEqual(m.remote_result('apply')['stage'],'already_configured');self.assertEqual(len(list(m.BACKUP.iterdir())),1)
+    def test_existing_system_dropins_are_preserved_and_effective_policy_unchanged(self):
+        real_state=self.state
+        with patch.object(m,'state',side_effect=lambda: {**real_state(),'DropInPaths':real_state()['DropInPaths']+' /usr/lib/systemd/system/service.d/10-timeout-abort.conf'}):
+            self.assertEqual(m.remote_result('apply')['stage'],'configured_without_restart')
+        self.assertEqual(m.RESIDENT.read_bytes(),m.ORIGINAL_RESIDENT)
+    def test_resident_comment_does_not_make_unrelated_config_change(self):
+        modified=m.ORIGINAL_RESIDENT+b'# existing comment\n';m.RESIDENT.write_bytes(modified)
+        self.assertEqual(m.remote_result('apply')['stage'],'configured_without_restart');self.assertEqual(m.RESIDENT.read_bytes(),modified)
     def test_unexpected_existing_override_not_overwritten(self):
-        m.OVERRIDE.write_bytes(b'owner changes');self.assertEqual(m.remote_result('apply'),{'stage':'unexpected_dropin'});self.assertEqual(m.OVERRIDE.read_bytes(),b'owner changes');self.assertFalse(m.BACKUP.exists())
+        m.OVERRIDE.write_bytes(b'owner changes');self.assertEqual(m.remote_result('apply'),{'stage':'unexpected_dropin','detail':'override_content_mismatch'});self.assertEqual(m.OVERRIDE.read_bytes(),b'owner changes');self.assertFalse(m.BACKUP.exists())
     def test_unexpected_current_service_policy_refuses_change(self):
         before=self.state();before['Restart']='on-failure'
         with patch.object(m,'state',return_value=before):self.assertEqual(m.remote_result('apply'),{'stage':'unexpected_unit'})

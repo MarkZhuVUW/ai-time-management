@@ -7,9 +7,11 @@ sys.path.insert(0,str(ROOT/'tools/ibkr-trader/deploy'))
 SUCCESS={'inspect_verified','already_configured','configured_without_restart'}
 FAILURE={'unsupported_systemd','unexpected_unit','unexpected_dropin','verification_failed','backup_failed','reload_failed','effective_policy_mismatch','rollback_failed','preflight_error'}
 
+DETAILS={'base_missing','base_unsafe','resident_missing','resident_unsafe','override_missing','override_unsafe','directory_missing','directory_unsafe','required_path_mismatch','unrecognized_dropin_path','dropin_set_changed','override_content_mismatch'}
+
 def valid(value):
     stage=value.get('stage')
-    if stage in FAILURE and set(value)=={'stage'}:return value
+    if stage in FAILURE and (set(value)=={'stage'} or (set(value)=={'stage','detail'} and value['detail'] in DETAILS)):return value
     if stage not in SUCCESS or set(value)!={'stage','systemd_major','unit_policy_verified','no_restart'} or type(value['systemd_major']) is not int or not 250<=value['systemd_major']<=10000 or value['unit_policy_verified'] is not True or value['no_restart'] is not True:raise ValueError()
     return value
 
