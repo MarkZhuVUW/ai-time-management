@@ -25,5 +25,44 @@ try:
     assert page.evaluate("localStorage.getItem('portfolio-test-isolation')")=='unchanged'
     page.get_by_role('navigation').get_by_role('link',name='Experience').click();assert page.evaluate('location.hash')=='#experience'
     assert not errors,errors;context.close()
-   ctx=browser.new_context(java_script_enabled=False,viewport={'width':390,'height':844});page=ctx.new_page();page.goto(url);assert page.locator('h1').is_visible() and page.locator('h1').inner_text().strip();assert page.get_by_role('link',name='Download résumé').first.is_visible();ctx.close();browser.close();print(f'{engine}: 4 responsive viewports, theme persistence, PDF, navigation and no-JS passed')
+   # Real browser fault injection; the regular viewports must remain error-free.
+   # This seed contains no visitor data; unknown fields, expired dates and future
+   # dates must disappear, and event payloads must never be persisted.
+   ctx=browser.new_context(viewport={'width':390,'height':844})
+   ctx.add_init_script("Date.now = () => Date.parse('2026-08-20T12:00:00Z')")
+   page=ctx.new_page();assert page.goto(url).ok
+   seed=page.evaluate('''() => {
+    const iso = offset => new Date(Date.now()+offset*86400000).toISOString().slice(0,10);
+    const dates = {today:iso(0),oldest:iso(-14),expired:iso(-15),future:iso(1)};
+    localStorage.setItem('portfolio-diagnostics-v1', JSON.stringify({
+     [dates.today]:{script_error:9998,raw:'synthetic private payload',theme_write_error:-1},
+     [dates.oldest]:{resource_error:3},[dates.expired]:{script_error:9},
+     [dates.future]:{script_error:9}
+    }));
+    localStorage.setItem('portfolio-test-isolation','unchanged');
+    return dates;
+   }''')
+   page.reload()
+   page.evaluate('''() => {
+    dispatchEvent(new ErrorEvent('error',{message:'synthetic private payload',filename:'https://example.invalid/private'}));
+    dispatchEvent(new ErrorEvent('error',{message:'synthetic private payload'}));
+    const image=document.createElement('img'); document.body.append(image);
+    image.dispatchEvent(new Event('error')); image.remove();
+    dispatchEvent(new Event('unhandledrejection'));
+   }''')
+   expected={seed['today']:{'script_error':9999,'resource_error':1,'unhandled_rejection':1},seed['oldest']:{'resource_error':3}}
+   assert page.evaluate("JSON.parse(localStorage.getItem('portfolio-diagnostics-v1'))")==expected
+   page.reload()
+   assert page.evaluate("JSON.parse(localStorage.getItem('portfolio-diagnostics-v1'))")==expected
+   assert page.evaluate("localStorage.getItem('portfolio-test-isolation')")=='unchanged'
+   page.evaluate("localStorage.setItem('portfolio-diagnostics-v1','not JSON')")
+   page.reload()
+   assert page.evaluate("JSON.parse(localStorage.getItem('portfolio-diagnostics-v1'))")=={seed['today']:{'diagnostics_invalid':1}}
+   ctx.close()
+   ctx=browser.new_context(viewport={'width':390,'height':844})
+   ctx.add_init_script("Storage.prototype.getItem=function(){throw new Error('blocked')}; Storage.prototype.setItem=function(){throw new Error('blocked')}")
+   page=ctx.new_page();errors=[];page.on('pageerror',lambda e:errors.append(str(e)));assert page.goto(url).ok
+   before=page.locator('#theme').get_attribute('aria-pressed');page.locator('#theme').click();assert page.locator('#theme').get_attribute('aria-pressed')!=before
+   assert not errors;ctx.close()
+   ctx=browser.new_context(java_script_enabled=False,viewport={'width':390,'height':844});page=ctx.new_page();page.goto(url);assert page.locator('h1').is_visible() and page.locator('h1').inner_text().strip();assert page.get_by_role('link',name='Download résumé').first.is_visible();ctx.close();browser.close();print(f'{engine}: 4 responsive viewports, theme persistence, PDF, navigation, no-JS and 15-day diagnostics passed')
 finally: server.shutdown()
