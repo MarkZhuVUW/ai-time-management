@@ -15,6 +15,7 @@
     <title>财务自由计算器</title>
     <meta name="apple-mobile-web-app-title" content="财务自由计算器" />
     <link rel="stylesheet" href="./styles.css" />
+    <script type="module" src="./diagnostics.mjs"></script>
     <script type="module" src="./app.mjs"></script>
     <script>
       document.addEventListener("DOMContentLoaded", () => {
@@ -188,10 +189,10 @@
               if(version!==current)message.textContent="正在安装新版…";
               await sleep(350);
             }while(pageActive&&Date.now()<deadline&&!reloading);
-            if(!reloading&&install)message.textContent="更新尚未完成，请重试。";
+            if(!reloading&&install){window.wealthDiagnostic?.("release-timeout");message.textContent="更新尚未完成，请重试。";}
           }catch{
             if(!pageActive)return;
-            networkFailed=true;status();
+            window.wealthDiagnostic?.("release-failed");networkFailed=true;status();
             if(install)message.textContent="更新未完成，当前版本仍可使用，请重试。";
             else retryDiscovery();
           }finally{

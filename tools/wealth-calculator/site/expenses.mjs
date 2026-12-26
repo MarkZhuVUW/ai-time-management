@@ -1,3 +1,4 @@
+import {logDiagnostic} from "./diagnostics.mjs";
 import {nzToday,summarizeExpenses,summarizeIncomeDetails,filterExpenseDetails,summarizeCashFlows,summarizeCardSpend,isSpendingCategory,expenseCategoryNames} from "./expense-model.mjs";
 import {connectFx} from "./fx.mjs";
 import {connectPlan} from "./plan.mjs";
@@ -62,7 +63,7 @@ function detail(group,denominator,isIncome=false,opened=new Set(),parentKey=""){
 function renderCashFlow(){
  const target=$("cashFlowPie");target.replaceChildren();
  $("cashFlowPeriod").textContent=report.year+"年"+(month===null?"全年":month+"月");
- let flows;try{flows=summarizeCashFlows(report,reference,{currency},month,today)}catch{flows=null;}
+ let flows;try{flows=summarizeCashFlows(report,reference,{currency},month,today)}catch{logDiagnostic("expense-invalid");flows=null;}
  if(!flows){target.append(create("p","现金流明细暂不可用，请刷新。","muted"));return;}
  if(flows.missingFx)target.append(create("p","⚠ 有部分现金流缺失汇率，以下为可换算金额。","muted"));
  if(flows.unresolved.length){
@@ -153,9 +154,9 @@ function renderCardSpend(rows){
 }
 function render(){
  if(!report)return;
- let summary;try{summary=summarizeExpenses(report,reference,{currency},today)}catch{$("expenseReport").hidden=true;$("expenseStatus").textContent="交易数据格式异常，无法安全显示。";return;}
+ let summary;try{summary=summarizeExpenses(report,reference,{currency},today)}catch{logDiagnostic("expense-invalid");$("expenseReport").hidden=true;$("expenseStatus").textContent="交易数据格式异常，无法安全显示。";return;}
  const displayed=month===null?summary.rows:summary.months[month-1].rows;
- try{incomeRows=summarizeIncomeDetails(report,reference,{currency},month)?.rows??null;}catch{incomeRows=null;}
+ try{incomeRows=summarizeIncomeDetails(report,reference,{currency},month)?.rows??null;}catch{logDiagnostic("expense-invalid");incomeRows=null;}
  // Older backend may not provide income details; preserve its previous display.
  detailRows=incomeRows===null?displayed:displayed.filter(r=>!(r.category==="\u6295\u8d44"&&r.amount<0));
  const total=month===null?summary.total:summary.months[month-1].total, active=month===null?null:summary.months[month-1];
@@ -200,12 +201,12 @@ async function load(force=false){
  try{
   const u=new URL("./api/expenses",location.href);u.searchParams.set("year",year);if(force)u.searchParams.set("refresh","1");
   const r=await fetch(u,{signal:controller.signal,cache:"no-store",credentials:"same-origin",mode:"same-origin",redirect:"error",referrerPolicy:"no-referrer"});
-  if(r.status===404||!r.headers.get("content-type")?.includes("application/json"))throw Error("公开版不连接银行数据，请使用已授权的私网部署。");
-  if(!r.ok)throw Error("Akahu 数据暂不可用，请重试或检查账户授权。");
-  const value=await r.json();if(value.year!==year||!Array.isArray(value.items))throw Error("Akahu 数据格式不正确。");
+  if(r.status===404||!r.headers.get("content-type")?.includes("application/json")){logDiagnostic("expense-http");throw Error("公开版不连接银行数据，请使用已授权的私网部署。");}
+  if(!r.ok){logDiagnostic("expense-http");throw Error("Akahu 数据暂不可用，请重试或检查账户授权。");}
+  let value;try{value=await r.json();if(value.year!==year||!Array.isArray(value.items))throw Error("Akahu 数据格式不正确。");}catch(error){logDiagnostic("expense-invalid");throw error;}
   if(request!==controller)return;
   report=value;if(month===null&&year===thisYear&&[...value.items,...(value.cashFlows??[])].some(r=>r.date?.slice(5,7)===today.slice(5,7)))month=Number(today.slice(5,7));render();
- }catch(error){if(request===controller)$("expenseStatus").textContent=controller.signal.aborted?"读取超时，请重试。":error.message;}
+ }catch(error){if(request===controller){if(controller.signal.aborted)logDiagnostic("expense-timeout");else if(error instanceof TypeError)logDiagnostic("expense-network");$("expenseStatus").textContent=controller.signal.aborted?"读取超时，请重试。":error.message;}}
  finally{clearTimeout(timer);if(request===controller){request=null;$("expenseRefresh").disabled=false;}}
 }
 reloadDisplay();if(!embedded){

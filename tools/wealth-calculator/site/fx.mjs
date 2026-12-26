@@ -1,3 +1,4 @@
+import {logDiagnostic} from "./diagnostics.mjs";
 import {fxCacheKey,fxEndpoint,fxRateKeys,readFxCache,parseFxQuote,loadSettings,storeSettings,setBaseCurrency,storageKey} from "./parameters.mjs";
 const fmt=new Intl.NumberFormat("en-NZ",{minimumFractionDigits:2,maximumFractionDigits:2});
 const codes=["NZD","AUD","RMB","USD"];
@@ -11,7 +12,7 @@ function claimSession(){
  try{
   if(sessionStorage.getItem(sessionKey))return false;
   sessionStorage.setItem(sessionKey,"1");
- }catch{/* Restricted storage: only one attempt per document is possible. */}
+ }catch{logDiagnostic("storage-read");/* Restricted storage: only one attempt per document is possible. */}
  return true;
 }
 export function connectFx(reload){
@@ -50,13 +51,13 @@ export function connectFx(reload){
    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),6000);
    try{
      const response=await fetch(fxEndpoint,{signal:controller.signal,cache:"no-store",credentials:"omit",referrerPolicy:"no-referrer"});
-     if(!response.ok)throw Error("FX HTTP "+response.status);
-     const quote=parseFxQuote(await response.json());
+     if(!response.ok){logDiagnostic("fx-http");throw Error("FX HTTP "+response.status);}
+     let quote;try{quote=parseFxQuote(await response.json());}catch(error){logDiagnostic("fx-invalid");throw error;}
      const current=readFxCache();
-     if(!current||quote.date>=current.date)localStorage.setItem(fxCacheKey,JSON.stringify(quote));
+     if(!current||quote.date>=current.date){try{localStorage.setItem(fxCacheKey,JSON.stringify(quote));}catch(error){logDiagnostic("storage-write");throw error;}}
      storeSettings(loadSettings());reload();
      live=true;
-   }catch{message="本次获取失败，下次新开时再更新";}
+   }catch(error){if(controller.signal.aborted)logDiagnostic("fx-timeout");else if(error instanceof TypeError)logDiagnostic("fx-network");message="本次获取失败，下次新开时再更新";}
    finally{clearTimeout(timer);pending=false;paint();}
  }
  // Reconnection, foregrounding, page refresh and internal navigation are not

@@ -1,3 +1,4 @@
+import {logDiagnostic} from "./diagnostics.mjs";
 import {connectFx} from "./fx.mjs";
 import {connectPlan,roadmapPoints,validActuals,roadmapFx,currentRoadmapSummary} from "./plan.mjs";
 import { snapshot } from "./tax.mjs";
@@ -28,7 +29,7 @@ const elements = Object.fromEntries(
     element,
   ]),
 );
-let hadLocal=false;try{hadLocal=!!localStorage.getItem(storageKey)}catch{}
+let hadLocal=false;try{hadLocal=!!localStorage.getItem(storageKey)}catch{logDiagnostic("storage-read");}
 let { parameters, baseline, views, baselineViews } = loadSettings();
 let plan=null,editYear=null,roadmapKey=null,currentGoalKey=null,currentGoalYear=null;
 let results = [], calculated=null, lastSimulationKey=null;
@@ -62,7 +63,7 @@ function showView(){
  const active=hash==="cash"?"actual":hash==="parameters"||hash==="compare"?"compare":["fi","annual","overview","retirement"].includes(hash)?"annual":"goal";
  const actual=active==="actual",host=elements.actualExpenses;
  document.body.classList.toggle("show-actual-expenses",actual);host.hidden=!actual;
- if(actual)import("./expenses.mjs").then(m=>m.openExpensePanel(host)).catch(error=>{host.textContent=error.message||"现金流暂不可用，联网后切换重试。";});
+ if(actual)import("./expenses.mjs").then(m=>m.openExpensePanel(host)).catch(error=>{logDiagnostic("expense-mount");host.textContent=error.message||"现金流暂不可用，联网后切换重试。";});
  elements.annual.hidden=active!=="annual";elements.roadmap.hidden=active!=="goal";
  elements.real.closest("label").hidden=active!=="annual";
  elements.parameters.hidden=elements.modelNotes.hidden=active!=="compare";
@@ -223,7 +224,7 @@ async function importParameters({ target }) {
     ({ parameters, baseline, views, baselineViews } = importSettings(imported, {parameters,baseline,views,baselineViews}));
     if(Object.hasOwn(imported,"roadmapActuals")){storeSettings({parameters,baseline,views,baselineViews});plan?.replaceActuals(imported.roadmapActuals);}
   } catch {
-    report(elements.inputStatus, "导入失败。请选择含有效参数的 JSON 文件。");
+    logDiagnostic("settings-import");report(elements.inputStatus, "导入失败。请选择含有效参数的 JSON 文件。");
     return;
   } finally {
     target.value = "";
@@ -489,5 +490,5 @@ try {
   init();
 } catch (error) {
   elements.startup.textContent = "计算器加载失败，请刷新页面后重试。";
-  console.error(error);
+  logDiagnostic("startup");console.error("Wealth startup failed");
 }

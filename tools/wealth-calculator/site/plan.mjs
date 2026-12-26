@@ -1,6 +1,7 @@
+import {logDiagnostic} from "./diagnostics.mjs";
 import {loadSettings,serializeSettings,storeSettings,importSettings,storageKey,fxCacheKey,readFxCache} from "./parameters.mjs";
 const cacheKey="wealth-calculator:plan-v1";
-const readMeta=()=>{try{return JSON.parse(localStorage.getItem(cacheKey))??{}}catch{return {}}};
+const readMeta=()=>{try{return JSON.parse(localStorage.getItem(cacheKey))??{}}catch{logDiagnostic("storage-read");return {}}};
 let directChallenge=null;
 const endpoint=new URL("./api/plan",typeof location==="undefined"?"https://example.test/":location.href);
 const ordered=x=>x&&typeof x==="object"&&!Array.isArray(x)?Object.fromEntries(Object.keys(x).sort().map(k=>[k,ordered(x[k])])):x;
@@ -44,21 +45,21 @@ async function planWorker(){
  try{
   const registration=await Promise.race([navigator.serviceWorker.ready,new Promise(resolve=>{timer=setTimeout(()=>resolve(null),6000);})]);
   return matches(registration?.active)?registration.active:null;
- }finally{clearTimeout(timer)}
+ }catch(error){logDiagnostic("plan-network");throw error;}finally{clearTimeout(timer)}
 }
 function viaWorker(worker,method,body,knownRevision){
  return new Promise((resolve,reject)=>{
   const channel=new MessageChannel();let timer,done=false;
   const finish=(value,error)=>{if(done)return;done=true;clearTimeout(timer);channel.port1.onmessage=null;channel.port1.close();error?reject(error):resolve(value);};
-  timer=setTimeout(()=>finish(null,Error("Plan unavailable")),6500);
+  timer=setTimeout(()=>{logDiagnostic("plan-timeout");finish(null,Error("Plan unavailable"));},6500);
   channel.port1.onmessage=e=>{
    const {status,value}=e.data??{};
-   if(status===409)finish({conflict:true});
+   if(status===409){logDiagnostic("plan-conflict");finish({conflict:true});}
    else if(status===200)finish(value);
-   else finish(null,Error("Plan unavailable"));
+   else{logDiagnostic(status===401||status===403?"plan-auth":status?"plan-http":"plan-network");finish(null,Error("Plan unavailable"));}
   };
   try{worker.postMessage({kind:"wealth-private-plan",method,body:body?JSON.stringify(body):null,knownRevision},[channel.port2]);}
-  catch(error){finish(null,error);}
+  catch(error){logDiagnostic("plan-network");finish(null,error);}
  });
 }
 async function request(method="GET",body,knownRevision=null){
@@ -68,15 +69,15 @@ async function request(method="GET",body,knownRevision=null){
  try{
   const get=()=>fetch(endpoint,{cache:"no-store",credentials:"same-origin",mode:"same-origin",signal:controller.signal,...(knownRevision!=null?{headers:{"X-Wealth-Plan-Known-Revision":String(knownRevision)}}:{})});
   if(method==="PUT"&&!directChallenge){const r=await get();if(r.ok)directChallenge=r.headers.get("X-Wealth-Plan-CSRF");}
-  if(method==="PUT"&&!directChallenge)throw Error("Plan challenge unavailable");
+  if(method==="PUT"&&!directChallenge){logDiagnostic("plan-auth");throw Error("Plan challenge unavailable");}
   const response=method==="GET"?await get():await fetch(endpoint,{method,cache:"no-store",credentials:"same-origin",mode:"same-origin",signal:controller.signal,
    headers:{"Content-Type":"application/json","X-Wealth-Plan-CSRF":directChallenge},body:JSON.stringify(body)});
   if(method==="GET"&&response.ok)directChallenge=response.headers.get("X-Wealth-Plan-CSRF");
   if(response.status===403)directChallenge=null;
-  if(response.status===409)return {conflict:true};
-  if(!response.ok)throw Error("Plan unavailable");
-  return await response.json();
- }finally{clearTimeout(timer)}
+  if(response.status===409){logDiagnostic("plan-conflict");return {conflict:true};}
+  if(!response.ok){logDiagnostic(response.status===401||response.status===403?"plan-auth":"plan-http");throw Error("Plan unavailable");}
+  try{return await response.json();}catch(error){logDiagnostic("plan-invalid");throw error;}
+ }catch(error){if(controller.signal.aborted)logDiagnostic("plan-timeout");else if(error instanceof TypeError)logDiagnostic("plan-network");throw error;}finally{clearTimeout(timer)}
 }
 
 // One source of truth when online. Browser storage is a cache plus explicit
@@ -94,7 +95,7 @@ export function connectPlan({onChange=()=>{},status=()=>{},hadLocal=false}={}){
   return stored.revision===revision&&stored.signature===planCacheSignature(serializeSettings(loadSettings()),actuals)?revision:null;
  }
  const get=()=>({...actuals});
- const remember=()=>{try{localStorage.setItem(cacheKey,JSON.stringify({revision,actuals,pending,signature:verified&&!pending?planCacheSignature(serializeSettings(loadSettings()),actuals):null}));}catch{}};
+ const remember=()=>{try{localStorage.setItem(cacheKey,JSON.stringify({revision,actuals,pending,signature:verified&&!pending?planCacheSignature(serializeSettings(loadSettings()),actuals):null}));}catch{logDiagnostic("storage-write");}};
  const notify=(message,kind="")=>status(message,kind);
  function apply(remote){
   applying=true;
@@ -155,7 +156,7 @@ export function connectPlan({onChange=()=>{},status=()=>{},hadLocal=false}={}){
    revision=reply.revision;
    pending=!same(sent.settings,serializeSettings(loadSettings()))||!same(sent.actuals,actuals);
    verified=!pending;remember();notify(pending?"有待同步的修改":"数据库已保存",pending?"pending":"saved");if(pending)schedule();
-  }catch{remember();notify(pending?"尚未同步 · 本机待保存，恢复连接后重试":"数据库暂不可用 · 使用本机缓存",pending?"pending":"cached");}
+  }catch{logDiagnostic("plan-sync");remember();notify(pending?"尚未同步 · 本机待保存，恢复连接后重试":"数据库暂不可用 · 使用本机缓存",pending?"pending":"cached");}
   finally{busy=false;}
  }
  function changed(){

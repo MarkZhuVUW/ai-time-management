@@ -473,3 +473,17 @@ test("editable CPI and streamlined retirement controls",{timeout:90000},async()=
  await page.reload();await ready(page);await selectView(page,"compare");
  assert.equal(await (await openField(page,"fiLife")).inputValue(),"600");
 }));
+
+test("device diagnostics retain fixed error counters across refresh without storing raw errors",{timeout:90000},async()=>fixture(async({page})=>{
+ const name='wealth-diagnostics-v1';
+ await page.waitForFunction(()=>typeof window.wealthDiagnostic==='function');
+ await page.evaluate(name=>{
+   localStorage.removeItem(name);
+   window.dispatchEvent(new ErrorEvent('error',{message:'SYNTHETIC_PRIVATE'}));
+   window.dispatchEvent(new Event('unhandledrejection'));
+   const img=document.createElement('img');document.body.append(img);img.dispatchEvent(new Event('error'));img.remove();
+   window.wealthDiagnostic('SYNTHETIC_PRIVATE');
+ },name);
+ const check=async()=>{const raw=await page.evaluate(n=>localStorage.getItem(n),name);assert.ok(raw&&!raw.includes('SYNTHETIC_PRIVATE'));const events=Object.values(JSON.parse(raw)).flatMap(day=>Object.entries(day));for(const code of ['error','rejection','resource'])assert.ok(events.some(([k,v])=>k===code&&v.count>=1));};
+ await check();await page.reload();await ready(page);await check();
+}));

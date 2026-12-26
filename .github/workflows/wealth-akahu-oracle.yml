@@ -87,7 +87,7 @@ jobs:
       - name: Stage calculator
         run: python3 tools/wealth-calculator/scripts/stage.py dist/wealth-calculator
       - name: Wealth L1 — unit and model regressions
-        run: node --test tools/wealth-calculator/calculator.test.mjs tools/wealth-calculator/sensitivity.unit.test.mjs tools/wealth-calculator/expense-model.test.mjs tools/wealth-calculator/plan.test.mjs
+        run: node --test tools/wealth-calculator/calculator.test.mjs tools/wealth-calculator/sensitivity.unit.test.mjs tools/wealth-calculator/expense-model.test.mjs tools/wealth-calculator/plan.test.mjs tools/wealth-calculator/diagnostics.test.mjs
       - name: Wealth L2 — engine integration and offline release contract
         run: |
           node --test tools/wealth-calculator/financial.integration.test.mjs tools/wealth-calculator/p2.integration.test.mjs tools/wealth-calculator/sensitivity.integration.test.mjs tools/wealth-calculator/offline.test.mjs

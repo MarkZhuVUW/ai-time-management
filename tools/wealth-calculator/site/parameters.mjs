@@ -1,3 +1,4 @@
+import {logDiagnostic} from "./diagnostics.mjs";
 import { sp500HistoricalReturn, defaultAuCitizenshipMonths, defaultCurrentAge, annualInflation } from "./model.mjs";
 
 // 字段格式：[参数键、显示名称、示例值、最小值、输入步长、最大值（可选）]。
@@ -450,7 +451,7 @@ export function loadSettings(){
     const views=normalizeViews(saved?.views??{theme},parameters);
     const baselineViews=baseline?normalizeViews(saved?.baselineViews,baseline):null;
     return reconcileFxSettings({parameters,baseline,views,baselineViews});
-  }catch{return {parameters:{...defaults},baseline:null,views:{...viewDefaults},baselineViews:null};}
+  }catch{logDiagnostic("storage-read");return {parameters:{...defaults},baseline:null,views:{...viewDefaults},baselineViews:null};}
 }
 export function serializeSettings(settings){
   const parameters=mergeParameters(settings.parameters,defaults);
@@ -465,7 +466,7 @@ export function storeSettings(settings){
     if(localStorage.getItem(themeKey)!==backup.views.theme)localStorage.setItem(themeKey,backup.views.theme);
     if(typeof window!=="undefined")window.dispatchEvent(new CustomEvent("wealth-settings-changed"));
     return true;
-  }catch{return false;}
+  }catch{logDiagnostic("storage-write");return false;}
 }
 export function importSettings(input,current){
   if(!record(input))throw Error("Invalid JSON settings");

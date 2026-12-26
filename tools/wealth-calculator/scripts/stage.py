@@ -11,7 +11,7 @@ import subprocess
 
 SITE = Path(__file__).resolve().parents[1] / 'site'
 # Group related assets so gzip can reuse content within its compression window.
-ASSETS = ['theme.js', 'styles.css', 'tax-data.mjs', 'tax.mjs', 'model.mjs', 'investment.mjs', 'parameters.mjs', 'fx.mjs', 'app.mjs', 'plan.mjs', 'view.mjs', 'chart-interaction.mjs', 'chart-colors.mjs', 'd3-charts.mjs']
+ASSETS = ['diagnostics.mjs', 'theme.js', 'styles.css', 'tax-data.mjs', 'tax.mjs', 'model.mjs', 'investment.mjs', 'parameters.mjs', 'fx.mjs', 'app.mjs', 'plan.mjs', 'view.mjs', 'chart-interaction.mjs', 'chart-colors.mjs', 'd3-charts.mjs']
 target = Path(sys.argv[1])
 digest = sha256()
 PAGES = ['index.html']
@@ -69,13 +69,13 @@ for name in PAGES:
         page = page.replace(updater_source, updater, 1)
     else:
         page = page.replace('</head>', f'<script>{updater}</script></head>')
-    for entry in ['app.mjs', 'plan.mjs', 'styles.css', 'theme.js']:
+    for entry in ['app.mjs', 'plan.mjs', 'diagnostics.mjs', 'styles.css', 'theme.js']:
         page = page.replace(f'="./{entry}"', f'="./assets/{version}/{entry}"')
     (target / name).write_text(page, encoding='utf-8', newline='\n')
     (assets / name).write_text(page, encoding='utf-8', newline='\n')
 for name in ONLINE_PAGES:
     page = (SITE / name).read_text(encoding='utf-8').replace('name="release" content="dev"', f'name="release" content="{version}"')
-    for entry in ['expenses.mjs', 'expenses.css', 'styles.css', 'theme.js']:
+    for entry in ['expenses.mjs', 'diagnostics.mjs', 'expenses.css', 'styles.css', 'theme.js']:
         page = page.replace(f'="./{entry}"', f'="./assets/{version}/{entry}"')
     (target / name).write_text(page, encoding='utf-8', newline='\n')
 # Old bookmarks serve the comparison page, not a third tab or cached document.
@@ -85,7 +85,7 @@ shutil.copyfile(target / 'index.html', target / 'retirement.html')
 files = [f'assets/{version}/{name}' for name in PAGES + ASSETS]
 types = {'.html': 'text/html; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8'}
 # Group the stylesheet, theme and HTML templates together to reuse selectors and markup in the gzip window.
-packing_order = ['styles.css','theme.js','index.html','retirement.html','fx.mjs','parameters.mjs','app.mjs',
+packing_order = ['diagnostics.mjs','styles.css','theme.js','index.html','retirement.html','fx.mjs','parameters.mjs','app.mjs',
                  'plan.mjs','chart-interaction.mjs','chart-colors.mjs','d3-charts.mjs','view.mjs','investment.mjs','model.mjs',
                  'tax.mjs','tax-data.mjs']
 bundle = {name: {'body': (target / name).read_text(encoding='utf-8'), 'type': types[Path(name).suffix]}
