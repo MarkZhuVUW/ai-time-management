@@ -62,9 +62,11 @@ export function consumptionSubcategory(row){
 // Unknown expenses remain part of overall consumption, but are a
 // standalone detail category, not an assumed household bill.
 const DINING_CATEGORY=/^(?:dining(?: out)?|eating out|restaurants?(?:\s*(?:&|and)\s*caf[eé]s?)?|caf[eé]s?|takeaways?|fast food|food delivery|餐饮(?:外卖)?|外卖|餐厅|餐馆)$/i;
+const GROCERY_CATEGORY=/^(?:groceries|grocery stores?|supermarkets?|supermarket shopping|超市(?:购物)?|生鲜超市)$/i;
 function detailCategoryName(row){
  const category=String(row.category??"").trim();
  if(DINING_CATEGORY.test(category))return "餐饮外卖";
+ if(GROCERY_CATEGORY.test(category))return "Groceries";
  return !category||/^(?:未分类(?:支出)?|unclassifi(?:ed|able)|uncategori[sz]ed|unknown expense)$/i.test(category)?"未分类支出":row.category;
 }
 export function expenseCategoryNames(rows){

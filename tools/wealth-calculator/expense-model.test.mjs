@@ -261,6 +261,15 @@ test("Westpac internet bill payment channel is not broadband merchant evidence",
  assert.equal(flows.outflow,103);assert.equal(flows.unresolved[0].value,100);
 });
 
+test("supermarket label variants share one Groceries detail and filter",async()=>{
+ const {expenseCategoryNames,filterExpenseDetails}=await import("./site/expense-model.mjs");
+ const make=(category,merchant,amount)=>({date:"2026-01-01",currency:"NZD",category,merchant,amount,displayAmount:amount});
+ const rows=[make("Groceries","Example grocery",10),make("Supermarket","Example supermarket",20),make("超市购物","Example shop",30),make("Dining","Example cafe",40),make("未分类","Unknown",5)];
+ const result=filterExpenseDetails(rows,{groupConsumption:true});
+ assert.equal(result.groups.find(g=>g.name==="Groceries").total,60);
+ assert.equal(filterExpenseDetails(rows,{category:"Groceries",groupConsumption:true}).count,3);
+ assert.equal(expenseCategoryNames(rows).filter(x=>x==="Groceries").length,1);
+});
 test("dining detail category groups known dining labels, not unrelated spending",async()=>{
  const {filterExpenseDetails,expenseCategoryNames,summarizeCashFlows}=await import("./site/expense-model.mjs");
  const make=(category,merchant,amount)=>({date:"2025-03-01",category,merchant,amount,displayAmount:amount,currency:"NZD"});

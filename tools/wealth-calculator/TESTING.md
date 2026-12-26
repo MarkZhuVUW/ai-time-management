@@ -137,7 +137,7 @@ Synthetic SQLite tests verify restart persistence, bounded current-month retriev
 
 ### Compact cashflow and Financial Freedom layout
 
-Browser regressions cover historical/current freshness, disclosure controls, responsive monthly chart and credit-card breakdown, keyboard interaction, filter/sort and shared Financial Freedom chart-card styling. Preserve accessible cash flow totals, route comparisons, and funding warnings.
+Known grocery merchant identities override clearly mistaken purchase labels, while refunds, account transfers, financing and ambiguous non-grocery services retain their treatment. Backend regression covers statement and enriched merchant evidence, and browser regressions verify a single existing Groceries detail/filter across synonymous categories with original statement text and conserved cash-flow totals. Browser regressions cover historical/current freshness, disclosure controls, responsive monthly chart and credit-card breakdown, keyboard interaction, filter/sort and shared Financial Freedom chart-card styling. Preserve accessible cash flow totals, route comparisons, and funding warnings.
 
 Actual cashflow isolation regressions verify nominal native amounts, shared global FX/display currency across all three tabs (including page reload and cross-window updates), unchanged simulation assumptions and CPI and the private month-scoped loan ledger review without raw account identities.
 

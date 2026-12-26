@@ -36,6 +36,20 @@ DINING_MERCHANT = re.compile(
     r"mc\s?donald(?:['’]?s)?|kfc|burger king|pizza hut|domino['’]?s|carl['’]?s\s*jr|"
     r"nando['’]?s|starbucks|duck island ice crea(?:m)?)\b|餐厅|餐馆|外卖|咖啡店", re.I)
 DINING_AMBIGUOUS = re.compile(r"\b(?:internet caf[eé]|restaurant equipment|restaurant suppl(?:y|ies))\b", re.I)
+
+# Recognize merchant identity, not a payment processor or a generic card label.
+# Explicit grocery shops may have the wrong upstream category, not just an
+# absent category. Protect verified transfers, refunds and other special flows.
+GROCERY_CATEGORY = re.compile(r"^(?:groceries|grocery stores?|supermarkets?|supermarket shopping|超市(?:购物)?|生鲜超市)$", re.I)
+GROCERY_MERCHANT = re.compile(
+    r"\b(?:foodie asian(?: supermarket)?|yi cart|pak[\s'’\-]*n[\s'’\-]*save|"
+    r"woolworths|countdown|new world|freshchoice|four square|supervalue|"
+    r"supermarkets?|grocery stores?)\b|超市", re.I)
+GROCERY_AMBIGUOUS = re.compile(
+    r"\b(?:fuel|petrol|service station|liquor|bottle store|pharmacy|chemist|hotel|motor inn|"
+    r"restaurant|caf[eé]|wholesale equipment|software|gift card|door\s?dash|uber\s+eats)\b", re.I)
+GROCERY_PURCHASE_TYPES = {"EFTPOS","CREDIT CARD","DEBIT CARD","DEBIT","PAYMENT"}
+
 WBC_BILL_PAYMENT = re.compile(r"\bWBC\s+(?:INTERNET\s+)?BILL\s+PAYMENT\b", re.I)
 # A named trade-service business before the generic Westpac channel marker
 # is evidence of an external invoice, not a named bank-account transfer.
@@ -786,7 +800,15 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=(), rent_rul
             name = "Rates"
         # Reclassify only a clearly identifiable purchase whose category is
         # missing. Keep existing categories and transfer/loan/refund decisions.
-        if (a < 0 and not (loan_ledger or financing or mortgage or transfer or broker or ordinary)
+        purchase_evidence = (description, merchant, safe_text(meta.get("particulars")))
+        if (a < 0 and kind in GROCERY_PURCHASE_TYPES
+                and not (loan_ledger or financing or mortgage or transfer or broker or ordinary or property_rate or cash_access)
+                and not CARD_PAYMENT.search(description)
+                and (GROCERY_CATEGORY.fullmatch(name.strip()) or (
+                    not any(GROCERY_AMBIGUOUS.search(value) for value in purchase_evidence)
+                    and any(GROCERY_MERCHANT.search(value) for value in purchase_evidence)))):
+            name = "Groceries"
+        elif (a < 0 and not (loan_ledger or financing or mortgage or transfer or broker or ordinary)
                 and UNCLASSIFIED_CATEGORY.fullmatch(name.strip())
                 and not any(DINING_AMBIGUOUS.search(value) for value in (description, merchant))
                 and any(DINING_MERCHANT.search(value) for value in (description, merchant))):

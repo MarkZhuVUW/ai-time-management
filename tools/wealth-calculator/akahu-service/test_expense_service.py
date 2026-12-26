@@ -709,6 +709,31 @@ class Tests(unittest.TestCase):
         self.assertEqual(sum(r["amount"] for r in result["items"] if r["category"]=="Groceries"),50)
         self.assertEqual(sum(r["amount"] for r in result["items"] if r["category"]=="未分类"),20)
 
+    def test_grocery_merchants_override_mislabelled_purchases_without_changing_original_text(self):
+        aa=[account("card",connection={"name":"American Express"},type="CREDITCARD"),
+            account("own",connection={"name":"Westpac"},formatted_account="11-2222-3333333-01")]
+        data=[
+            txn("foodie","card",-12.34,"Artisan goods",description="WINDCAVE*FOODIE ASIAN S",type="CREDIT CARD"),
+            txn("merchant","card",-23.45,None,description="EXAMPLE PAYMENT TERMINAL",merchant={"name":"Foodie Asian Supermarket"},type="CREDIT CARD"),
+            txn("yi","card",-19,None,description="YI CART",type="CREDIT CARD"),
+            txn("pak","card",-31,"Shopping",description="PAK'N SAVE EXAMPLE",type="EFTPOS"),
+            txn("details","card",-22,None,description="EXAMPLE POS",meta={"particulars":"Example Supermarket"},type="EFTPOS"),
+            txn("category","card",-11,"Supermarkets",description="Example purchase",type="EFTPOS"),
+            txn("fuel","card",-9,"Fuel",description="WOOLWORTHS FUEL",type="EFTPOS"),
+            txn("restaurant","card",-8,"Dining",description="NEW WORLD RESTAURANT",type="CREDIT CARD"),
+            txn("transfer","card",-60,None,description="FOODIE ASIAN transfer",type="TRANSFER",meta={"other_account":"11-2222-3333333-01"}),
+            txn("refund","card",2,None,description="Foodie Asian refund",type="CREDIT CARD"),
+            txn("unknown","card",-5,None,description="WINDCAVE*EXAMPLE",type="CREDIT CARD"),
+        ]
+        result=normalized_expenses(aa,data,YEAR);rows=result["items"]
+        grocery={r["merchant"]:r["amount"] for r in rows if r["category"]=="Groceries"}
+        self.assertEqual(grocery,{"WINDCAVE*FOODIE ASIAN S":12.34,"EXAMPLE PAYMENT TERMINAL":23.45,"YI CART":19.0,"PAK'N SAVE EXAMPLE":31.0,"EXAMPLE POS":22.0,"Example purchase":11.0})
+        self.assertTrue(any(r["category"]=="Fuel" and r["amount"]==9 for r in rows))
+        self.assertTrue(any(r["category"]=="Dining" and r["amount"]==8 for r in rows))
+        self.assertTrue(any("已剔除" in r["category"] and r["amount"]==60 for r in rows))
+        self.assertTrue(any(r["refund"] and "已剔除" in r["category"] for r in rows))
+        self.assertTrue(any(r["category"]=="未分类" and r["amount"]==5 for r in rows))
+
     def test_atm_and_card_advance_principal_are_not_consumption_but_fee_is(self):
         aa=[account("cash",connection={"name":"Example Bank"}),
             account("card",connection={"name":"Westpac"},name="Westpac Platinum",type="CREDITCARD")]
