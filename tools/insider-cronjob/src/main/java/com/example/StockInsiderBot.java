@@ -796,9 +796,9 @@ static List<String> buildGroupedNotification(Map<String, List<AlertEntry>> alert
         return new ArrayList<>(urls);
     }
 
-    private static List<String> parseBrowseEdgarAtom(String atom, int maxDays) {
+    static List<String> parseBrowseEdgarAtom(String atom, int maxDays) {
         Set<String> urls = new LinkedHashSet<>();
-        LocalDate threshold = LocalDate.now().minusDays(maxDays);
+        LocalDate threshold = LocalDate.now(ZoneId.of("America/New_York")).minusDays(maxDays);
         Pattern entry = Pattern.compile("<entry>(.*?)</entry>", Pattern.DOTALL);
         Pattern datePat = Pattern.compile("<filing-date>(.*?)</filing-date>");
         Pattern hrefPat = Pattern.compile("<filing-href>(.*?)</filing-href>");
@@ -807,46 +807,48 @@ static List<String> buildGroupedNotification(Map<String, List<AlertEntry>> alert
             String e = m.group(1);
             Matcher dm = datePat.matcher(e);
             Matcher hm = hrefPat.matcher(e);
-            if (dm.find() && hm.find()) {
-                try {
-                    LocalDate d = LocalDate.parse(dm.group(1).trim());
-                    if (!d.isBefore(threshold)) {
-                        String xmlUrl = findForm4XmlUrlFromIndexPage(hm.group(1).trim());
-                        if (xmlUrl != null) urls.add(xmlUrl);
-                    }
-                } catch (Exception ignored) { diagnostics.record(InsiderDiagnostics.Event.BROWSE_ENTRY_INVALID); }
+            if (!dm.find()) {
+                diagnostics.record(InsiderDiagnostics.Event.BROWSE_ENTRY_INVALID);
+                continue;
             }
+            try {
+                LocalDate d = LocalDate.parse(dm.group(1).trim());
+                if (!d.isBefore(threshold)) {
+                    String submissionUrl = hm.find() ? submissionFromIndexUrl(hm.group(1).trim()) : null;
+                    if (submissionUrl != null) urls.add(submissionUrl);
+                    else diagnostics.record(InsiderDiagnostics.Event.BROWSE_ENTRY_INVALID);
+                }
+            } catch (Exception ignored) { diagnostics.record(InsiderDiagnostics.Event.BROWSE_ENTRY_INVALID); }
         }
         return new ArrayList<>(urls);
     }
 
-    private static String findForm4XmlUrlFromIndexPage(String indexUrl) {
+    // The SEC filing index exposes the complete submission text alongside the
+    // individual documents. The primary XML has no mandated filename (it may
+    // be ownership.xml, doc4.xml, etc.) and may not be the first document.
+    // Derive the canonical text link only for a validated SEC accession URL.
+    static String submissionFromIndexUrl(String indexUrl) {
+        if (indexUrl == null || indexUrl.isBlank()) return null;
         try {
-            String html = downloadText(indexUrl);
-            Matcher m = Pattern.compile("href=\"([^\"]*?/form4\\.xml)\"", Pattern.CASE_INSENSITIVE).matcher(html);
-            String best = null;
-            while (m.find()) {
-                String rel = m.group(1);
-                String full = rel.startsWith("http") ? rel : "https://www.sec.gov" + rel;
-                if (!rel.toLowerCase().contains("xslf345")) return full;
-                if (best == null) best = full;
-            }
-            return best;
-        } catch (Exception e) { diagnostics.record(InsiderDiagnostics.Event.INDEX_PAGE_UNAVAILABLE); return null; }
+            URI uri = URI.create("https://www.sec.gov").resolve(indexUrl);
+            if (!"https".equalsIgnoreCase(uri.getScheme()) || !"www.sec.gov".equalsIgnoreCase(uri.getHost())
+                    || uri.getUserInfo() != null || uri.getPort() != -1
+                    || uri.getRawQuery() != null || uri.getRawFragment() != null) return null;
+            Matcher m = Pattern.compile("^/Archives/edgar/data/(\\d+)/(\\d{18})/(\\d{10}-\\d{2}-\\d{6})-index\\.html?$")
+                    .matcher(uri.getRawPath());
+            if (!m.matches() || !m.group(2).equals(m.group(3).replace("-", ""))) return null;
+            return SEC_BASE + "edgar/data/" + m.group(1) + "/" + m.group(2) + "/" + m.group(3) + ".txt";
+        } catch (IllegalArgumentException ex) {
+            return null;
+        }
     }
 
     private static String extractXmlPayload(String raw) {
         if (raw == null) return "";
-        String clean = "";
-        int start = raw.indexOf("<XML>");
-        if (start >= 0) {
-            int end = raw.indexOf("</XML>", start);
-            if (end > start) clean = raw.substring(start + 5, end);
-        }
-        if (clean.isBlank()) {
-            Matcher m = Pattern.compile("<ownershipDocument[^>]*>.*?</ownershipDocument>", Pattern.DOTALL).matcher(raw);
-            if (m.find()) clean = m.group();
-        }
+        // A complete SEC submission may contain supporting XML before the
+        // Form 4. Select the ownership document, not the first XML block.
+        Matcher m = Pattern.compile("<ownershipDocument(?:\\s[^>]*)?>.*?</ownershipDocument>", Pattern.DOTALL).matcher(raw);
+        String clean = m.find() ? m.group() : "";
         clean = clean.replaceAll("[\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F]", "")
                 .replaceAll("&(?!(amp|apos|quot|lt|gt|#\\d+);)", "&amp;")
                 .replaceAll("</\\s+", "</")

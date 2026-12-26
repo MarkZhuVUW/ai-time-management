@@ -78,10 +78,43 @@ public final class DependencyCompatibilityTest {
         } finally {
             server.stop(0);
         }
+        testSubmissionDocumentPaths();
         testProductionForm4Parser();
         testNotificationFailureWithoutExternalSend();
         testInvalidConfigFailsWithRedactedDiagnostics();
         System.out.println("Dependency compatibility and Form 4 workflow tests passed");
+    }
+
+    // SEC filing accession paths are independent of the primary XML filename.
+    // These are synthetic accessions, never actual account or configured symbols.
+    private static void testSubmissionDocumentPaths() {
+        String directory = "/Archives/edgar/data/123/000000012326000001/";
+        String stem = "0000000123-26-000001";
+        String expected = "https://www.sec.gov" + directory + stem + ".txt";
+        for (String suffix : List.of("-index.htm", "-index.html")) {
+            check(expected.equals(StockInsiderBot.submissionFromIndexUrl("https://www.sec.gov" + directory + stem + suffix)),
+                    "Canonical SEC complete submission URL was not resolved");
+            check(expected.equals(StockInsiderBot.submissionFromIndexUrl(directory + stem + suffix)),
+                    "Relative SEC index URL was not resolved");
+        }
+        for (String invalid : List.of("https://example.com" + directory + stem + "-index.htm",
+                "http://www.sec.gov" + directory + stem + "-index.htm",
+                "https://www.sec.gov@evil.example" + directory + stem + "-index.htm",
+                directory + "0000000123-26-000002-index.htm",
+                directory + stem + "-index.htm?redirect=1", directory + "ownership.xml", "not a url")) {
+            check(StockInsiderBot.submissionFromIndexUrl(invalid) == null, "Unexpected index URL must be rejected");
+        }
+        String today = java.time.LocalDate.now(java.time.ZoneId.of("America/New_York")).toString();
+        String old = java.time.LocalDate.now(java.time.ZoneId.of("America/New_York")).minusDays(20).toString();
+        String goodEntry = "<entry><filing-date>" + today + "</filing-date><filing-href>"
+                + directory + stem + "-index.htm</filing-href></entry>";
+        String feed = "<feed>" + goodEntry + goodEntry
+                + "<entry><filing-date>" + today + "</filing-date></entry>"
+                + "<entry><filing-href>" + directory + stem + "-index.htm</filing-href></entry>"
+                + "<entry><filing-date>" + old + "</filing-date><filing-href>"
+                + directory + stem + "-index.htm</filing-href></entry></feed>";
+        check(StockInsiderBot.parseBrowseEdgarAtom(feed, 1).equals(List.of(expected)),
+                "Browse fallback must deduplicate valid accessions and skip missing or out-of-window entries");
     }
 
     // No external API, webhook or live credentials are used by these cases.
@@ -137,6 +170,15 @@ public final class DependencyCompatibilityTest {
                 + "</footnotes></ownershipDocument>";
         Map<String, List<StockInsiderBot.AlertEntry>> actual =
                 StockInsiderBot.parseForm4("<XML>" + body + "</XML>", Map.of("123", "SYNTH"));
+        // The primary ownership XML need not be first in a complete submission.
+        String complete = "<DOCUMENT><TYPE>EX-99<XML><attachment>Fictional</attachment></XML></DOCUMENT>"
+                + "<DOCUMENT><TYPE>4<XML>" + body + "</XML></DOCUMENT>";
+        Map<String, List<StockInsiderBot.AlertEntry>> fromSubmission =
+                StockInsiderBot.parseForm4(complete, Map.of("123", "SYNTH"));
+        check(fromSubmission.keySet().equals(java.util.Set.of("SYNTH"))
+                && fromSubmission.get("SYNTH").size() == 2, "Primary ownership XML lost after supporting document");
+        check(StockInsiderBot.parseForm4("<XML><attachment>Not a Form 4</attachment></XML>", Map.of("123", "SYNTH")).isEmpty(),
+                "Supporting XML alone must not count as a Form 4");
         check(actual.keySet().equals(java.util.Set.of("SYNTH")), "CIK normalization changed");
         List<StockInsiderBot.AlertEntry> records = actual.get("SYNTH");
         check(records.size() == 2, "Grant, zero quantity or tax-withholding sale was counted");
