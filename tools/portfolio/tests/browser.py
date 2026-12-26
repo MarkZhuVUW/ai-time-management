@@ -16,7 +16,15 @@ try:
     context=browser.new_context(viewport={'width':width,'height':height},color_scheme='light',reduced_motion='reduce');page=context.new_page();errors=[];page.on('pageerror',lambda e: errors.append(str(e)));assert page.goto(url).ok
     assert page.locator('h1').is_visible() and page.locator('h1').inner_text().strip();assert page.locator('.job').count()==5;assert page.locator('.case').count()==3
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth+1'),f'overflow {width}'
+    links=page.get_by_role('navigation').get_by_role('link')
+    boxes=[link.bounding_box() for link in links.all() if link.is_visible()]
+    assert len(boxes)>=2, f'missing navigation at {width}'
+    for left,right in zip(boxes,boxes[1:]):
+     assert right['x']>=left['x']+left['width']+7 or right['y']>=left['y']+left['height']+7, f'joined navigation links at {width}'
     assert page.locator('.flow path').evaluate('(el)=>getComputedStyle(el).animationName')=='none'
+    if page.locator('.template-hero').count():
+     download=page.get_by_role('link',name='Download résumé').first.bounding_box()
+     assert 0<page.locator('#impact h2').bounding_box()['y']-download['y']-download['height']<100
     assert page.get_by_role('link',name='Download résumé').first.get_attribute('href')=='resume.pdf';assert page.request.get(url+'resume.pdf').ok
     if args.screenshots and width in [1440,390]:
      Path(args.screenshots).mkdir(parents=True,exist_ok=True);page.screenshot(path=str(Path(args.screenshots)/f'{engine}-{width}.png'),full_page=False)
