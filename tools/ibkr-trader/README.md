@@ -141,7 +141,8 @@ An unfilled RadTrader limit order may be edited in place for price or size after
 fresh preview and owner confirmation; unknown edit acknowledgements remain fenced.
 The [IBKR API modification guidance](https://www.interactivebrokers.com/docs/tws-api/doc/orders/modify-order)
 does not guarantee arbitrary order type or duration changes. For an eligible
-unfilled RadTrader order, **Change type / duration** explicitly requests owner
+unfilled RadTrader order, the single **Edit Order** form allows type, session
+and duration changes. When replacement is necessary it explicitly requests owner
 confirmation to cancel the original. A replacement draft opens only after a
 fresh matching broker/journal cancellation receipt confirms zero fills. A
 partial or unverified fill count, ambiguous identity, or unresolved cancellation
