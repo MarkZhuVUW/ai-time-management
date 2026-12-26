@@ -7,7 +7,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from app_log_review import UNITS, LOG_EVENTS, LOG_CODES, OUTCOMES, LOG_DAYS, safe_int, audit_window, FERRY_EVENTS, FERRY_FEEDS, FERRY_REASONS
+from app_log_review import UNITS, LOG_EVENTS, LOG_CODES, OUTCOMES, LOG_DAYS, safe_int, audit_window, FERRY_EVENTS, FERRY_FEEDS, FERRY_REASONS, SERVICE_STATES
 
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/"tools/ibkr-trader/deploy"))
@@ -31,9 +31,28 @@ def require_int(value,limit=10**9):
         raise ValueError()
     return value
 
+def validate_span(group,oldest,latest):
+    first,last=optional_stamp(group.get("first")),optional_stamp(group.get("last"))
+    if (first is None)!=(last is None) or (first is not None and
+          (oldest is None or latest is None or not oldest<=first<=last<=latest)):
+        raise ValueError()
+    return {"first":first,"last":last}
+
+def validate_service_state(value):
+    if value is None:
+        return None
+    result={}
+    for name,allowed in SERVICE_STATES.items():
+        state=value.get(name)
+        if state is not None and state not in allowed:
+            raise ValueError()
+        result[name]=state
+    return result
+
 def validate_unit(value,unit):
     if value.get("unit")!=unit or type(value.get("available")) is not bool or type(value.get("truncated")) is not bool:
         raise ValueError()
+    oldest,latest=optional_stamp(value.get("oldest")),optional_stamp(value.get("latest"))
     groups=[]
     for group in value.get("groups",[]):
         name=group.get("event")
@@ -47,10 +66,11 @@ def validate_unit(value,unit):
             raise ValueError()
         if outcome is not None and outcome not in OUTCOMES:
             raise ValueError()
-        groups.append({"event":name,"status":status,"code":code,"outcome":outcome,"count":require_int(group.get("count"))})
+        groups.append({"event":name,"status":status,"code":code,"outcome":outcome,"count":require_int(group.get("count")),**validate_span(group,oldest,latest)})
     return {"unit":unit,"available":value["available"],"truncated":value["truncated"],
             "rows":require_int(value["rows"]),"invalid":require_int(value.get("invalid",0)),
-            "oldest":optional_stamp(value.get("oldest")),"latest":optional_stamp(value.get("latest")),"groups":groups}
+            "oldest":oldest,"latest":latest,"groups":groups,
+            "service_state":validate_service_state(value.get("service_state"))}
 
 def validate_wealth(value):
     if value is None:
@@ -68,7 +88,8 @@ def validate_wealth(value):
         if kind is not None and kind not in LOG_CODES:
             raise ValueError()
         groups.append({"level":level,"operation":op,"status":status,"kind":kind,"count":require_int(e["count"])})
-    return {"days":days,"groups":groups,"invalid":require_int(value["invalid"]),"unavailable":require_int(value["unavailable"])}
+    return {"days":days,"groups":groups,"invalid":require_int(value["invalid"]),"unavailable":require_int(value["unavailable"]),
+            "scope":"retained_15_days_snapshot"}
 
 def validate_ferry(value):
     if value is None:
@@ -76,6 +97,7 @@ def validate_ferry(value):
     days=value["days"]
     if not isinstance(days,list) or len(days)>LOG_DAYS+1 or any(not isinstance(day,str) or not DAY.fullmatch(day) for day in days):
         raise ValueError()
+    oldest,latest=optional_stamp(value.get("oldest")),optional_stamp(value.get("latest"))
     groups=[]
     for row in value["groups"]:
         name,level,feed,status,reason=(row.get(k) for k in ("event","level","feed","status","reason"))
@@ -83,10 +105,10 @@ def validate_ferry(value):
                 (feed is not None and feed not in FERRY_FEEDS) or (status is not None and safe_int(status,400,599) is None) or
                 (reason is not None and reason not in FERRY_REASONS)):
             raise ValueError()
-        groups.append({"event":name,"level":level,"feed":feed,"status":status,"reason":reason,"count":require_int(row["count"])})
+        groups.append({"event":name,"level":level,"feed":feed,"status":status,"reason":reason,"count":require_int(row["count"]),**validate_span(row,oldest,latest)})
     return {"days":days,"rows":require_int(value["rows"]),"invalid":require_int(value["invalid"]),
-            "unavailable":require_int(value["unavailable"]),"oldest":optional_stamp(value.get("oldest")),
-            "latest":optional_stamp(value.get("latest")),"groups":groups}
+            "unavailable":require_int(value["unavailable"]),"oldest":oldest,
+            "latest":latest,"groups":groups}
 
 def validate_result(value,role,since,until):
     if value.get("role")!=role or value.get("since")!=since or value.get("until")!=until:

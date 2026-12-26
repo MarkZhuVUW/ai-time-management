@@ -27,7 +27,8 @@ LOG_CODES = frozenset({"handshake_timeout","broker_disconnected","website_auth_r
     "session_expired","invalid_request","upstream_timeout","upstream_auth","upstream_http","upstream_io",
     "upstream_parse","upstream_size","upstream_shape","feed_invalid","sqlite_error","io_error","validation",
     "type_error","attribute_error","connection_error","timeout","unexpected","feed_error",
-    "diagnostic_write_failed","daily_log_capacity_reached","diagnostic_overflow_count"})
+    "diagnostic_write_failed","daily_log_capacity_reached","diagnostic_overflow_count",
+    "read_failed","broker_upstream_unavailable","sdk_connect_failed","account_auth_timeout"})
 OUTCOMES = frozenset({"pending","unavailable","failed","denied","error","pressure","partial","timeout",
                       "background_read_failed","resident_check_failed","restore_pending"})
 FERRY_EVENTS = frozenset({"startup","startup_failed","heartbeat","feed_failed","feed_recovered","request_rejected",
@@ -41,6 +42,14 @@ MAX_ROWS = 150000
 LOG_DAYS = 15
 DAY_SECONDS = 86400
 CLOCK_SKEW_SECONDS = 60
+SERVICE_STATES = {
+    "ActiveState": frozenset({"active","inactive","failed","activating","deactivating","reloading","maintenance","refreshing"}),
+    "SubState": frozenset({"running","dead","failed","exited","auto-restart","start","start-pre","start-post",
+                          "stop","stop-sigterm","stop-sigkill","stop-post","final-sigterm","final-sigkill","reload"}),
+    "Result": frozenset({"success","resources","timeout","exit-code","signal","core-dump","watchdog","start-limit-hit",
+                        "oom-kill","protocol","skipped","exec-condition"}),
+}
+
 
 def safe_int(value,lo,hi):
     if type(value) is int and lo<=value<=hi:
@@ -113,6 +122,7 @@ def iso_timestamp(value):
 
 def summarize(lines, limit=MAX_ROWS):
     counts=Counter()
+    spans={}
     oldest=latest=None
     invalid=0
     rows=0
@@ -136,10 +146,15 @@ def summarize(lines, limit=MAX_ROWS):
             category=journal_category(entry)
             if category:
                 counts[category]+=1
+                if stamp:
+                    first,last=spans.get(category,(stamp,stamp))
+                    spans[category]=(min(first,stamp),max(last,stamp))
         except (ValueError,TypeError,AttributeError):
             invalid+=1
     return {"rows":rows,"oldest":oldest,"latest":latest,"invalid":invalid,"truncated":truncated,
-            "groups":[{"event":event,"status":status,"code":code,"outcome":outcome,"count":count}
+            "groups":[{"event":event,"status":status,"code":code,"outcome":outcome,"count":count,
+                       "first":spans.get((event,status,code,outcome),(None,None))[0],
+                       "last":spans.get((event,status,code,outcome),(None,None))[1]}
                       for (event,status,code,outcome),count in sorted(counts.items(),key=lambda p:str(p[0]))]}
 
 def bounded_lines(stdout):
@@ -151,8 +166,23 @@ def bounded_lines(stdout):
                     break
         yield part
 
+def service_state(unit):
+    """Read only the fixed service's enumerated lifecycle state, never arguments or processes."""
+    if unit not in {name for units in UNITS.values() for name in units}:
+        raise ValueError("Unknown fixed unit")
+    try:
+        result=subprocess.run(["systemctl","show","--no-pager",*("--property="+name for name in SERVICE_STATES),unit],
+                              capture_output=True,timeout=5)
+        if result.returncode or len(result.stdout)>1024:
+            return None
+        values=dict(line.split("=",1) for line in result.stdout.decode("utf-8").splitlines() if "=" in line)
+        return {name:values.get(name) if values.get(name) in allowed else None
+                for name,allowed in SERVICE_STATES.items()}
+    except (OSError,ValueError,subprocess.SubprocessError):
+        return None
+
 def journal_review(unit,since,until):
-    cert={"unit":unit}
+    cert={"unit":unit,"service_state":service_state(unit)}
     try:
         # timeout and row caps are explicit. Read-only; no vacuum, rotate,
         # reload, service restart, or live broker/account request.
@@ -192,6 +222,7 @@ def ferry_file_review(since,until,state=Path("/var/lib/private/ferry-express-dia
     if not state.is_dir() or state.is_symlink():
         return None
     counts=Counter()
+    spans={}
     days=set()
     invalid=unavailable=rows=0
     oldest=latest=None
@@ -234,9 +265,12 @@ def ferry_file_review(since,until,state=Path("/var/lib/private/ferry-express-dia
                     reason=entry.get("reason")
                     reason=reason if isinstance(reason,str) and reason in FERRY_REASONS else None
                     status=safe_int(entry.get("status"),400,599)
-                    counts[(name,level,feed,status,reason)]+=1
+                    group=(name,level,feed,status,reason)
+                    counts[group]+=1
                     rows+=1
                     iso=stamp.astimezone(timezone.utc).isoformat(timespec="seconds")
+                    first_seen,last_seen=spans.get(group,(iso,iso))
+                    spans[group]=(min(first_seen,iso),max(last_seen,iso))
                     oldest=min(oldest,iso) if oldest else iso
                     latest=max(latest,iso) if latest else iso
                 except (TypeError,ValueError,AttributeError,KeyError,OverflowError):
@@ -245,7 +279,8 @@ def ferry_file_review(since,until,state=Path("/var/lib/private/ferry-express-dia
             unavailable+=1
     return {"days":sorted(days),"rows":rows,"invalid":invalid,"unavailable":unavailable,
             "oldest":oldest,"latest":latest,
-            "groups":[{"event":e,"level":l,"feed":f,"status":s,"reason":r,"count":c}
+            "groups":[{"event":e,"level":l,"feed":f,"status":s,"reason":r,"count":c,
+                       "first":spans[(e,l,f,s,r)][0],"last":spans[(e,l,f,s,r)][1]}
                       for (e,l,f,s,r),c in sorted(counts.items(),key=lambda v:str(v[0]))]}
 
 def audit_window(now,since=None,until=None,skew=0):

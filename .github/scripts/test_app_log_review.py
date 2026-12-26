@@ -1,7 +1,7 @@
 import json
 import unittest
-from app_log_review import audit, audit_window, summarize, journal_category, LOG_DAYS, UNITS, ferry_file_review
-from run_app_log_review import validate_unit, validate_wealth, validate_ferry
+from app_log_review import audit, audit_window, summarize, journal_category, LOG_DAYS, UNITS, ferry_file_review, service_state
+from run_app_log_review import validate_unit, validate_wealth, validate_ferry, validate_service_state
 
 class ReviewTests(unittest.TestCase):
     def test_redacted_rad_and_legacy_logs(self):
@@ -75,9 +75,48 @@ class ReviewTests(unittest.TestCase):
             self.assertEqual(result["days"],["2026-12-25"])
             self.assertNotIn("private",json.dumps(validate_ferry(result)))
             self.assertEqual(sum(row["count"] for row in result["groups"]),2)
+            self.assertTrue(all(row["first"]==row["last"]==result["oldest"] for row in result["groups"]))
             result["groups"][0]["reason"]="private"
             with self.assertRaises(ValueError):
                 validate_ferry(result)
+
+    def test_event_spans_are_per_category_and_independent_of_row_order(self):
+        def line(stamp,code):
+            return json.dumps({"MESSAGE":"RAD_EVENT "+json.dumps({"event":"sdk_error","code":code,
+                "detail":"forged first and sensitive data"}),"__REALTIME_TIMESTAMP":stamp})
+        result=summarize([line("1798202292000000",502),line("1798202300000000",2104),
+                          line("1798202290000000",502),line(None,502)])
+        row=next(row for row in result["groups"] if row["code"]==502)
+        self.assertEqual(row["count"],3)
+        self.assertEqual(row["first"],result["oldest"])
+        self.assertEqual(row["last"],"2026-12-25T12:38:12+00:00")
+        self.assertLess(row["last"],result["latest"])
+        unit={**result,"unit":"rad-trader.service","available":True}
+        self.assertNotIn("sensitive",json.dumps(validate_unit(unit,"rad-trader.service")))
+        row["last"]="2026-12-26T00:00:00+00:00"
+        with self.assertRaises(ValueError):
+            validate_unit(unit,"rad-trader.service")
+
+    def test_service_state_is_read_only_fixed_and_revalidated(self):
+        from unittest.mock import patch
+        from subprocess import CompletedProcess
+        with patch("app_log_review.subprocess.run",return_value=CompletedProcess([],0,
+                b"ActiveState=active\nSubState=running\nResult=success\nExecStart=private\n",b"")) as run:
+            self.assertEqual(service_state("rad-gateway-app.service"),
+                {"ActiveState":"active","SubState":"running","Result":"success"})
+            cmd=run.call_args.args[0]
+            self.assertEqual(cmd[:2],["systemctl","show"])
+            self.assertEqual(cmd[-1],"rad-gateway-app.service")
+            self.assertNotIn("ExecStart",str(cmd))
+            with self.assertRaises(ValueError):
+                service_state("unrelated.service")
+        with patch("app_log_review.subprocess.run",return_value=CompletedProcess([],0,
+                b"ActiveState=private\nSubState=failed\nResult=exit-code\n",b"")):
+            self.assertIsNone(service_state("rad-gateway-app.service")["ActiveState"])
+        with self.assertRaises(ValueError):
+            validate_service_state({"ActiveState":"private","SubState":"running"})
+        self.assertEqual(validate_service_state({"ActiveState":"failed","SubState":"failed","Result":"exit-code","raw":"private"}),
+            {"ActiveState":"failed","SubState":"failed","Result":"exit-code"})
 
     def test_status_only_when_appropriate(self):
         self.assertIsNone(journal_category({"MESSAGE":'RAD_EVENT {"event":"http_response","status":200}'}))
