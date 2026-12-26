@@ -44,16 +44,30 @@ def read_setup():
     return env,host
 
 
+class ReportUnavailable(Exception):
+    def __init__(self,category):self.category=category
+
+
 def app_get(host,path):
-    # Same pinned private HTTPS transport used by the existing production acceptance.
-    with socket.create_connection((PRIVATE_ADDRESS,443),timeout=30) as raw:
-        with ssl.create_default_context().wrap_socket(raw,server_hostname=host) as tls:
-            tls.sendall(('GET '+path+' HTTP/1.1\r\nHost: '+host+'\r\nSec-Fetch-Site: same-origin\r\nConnection: close\r\n').encode())
-            response=http.client.HTTPResponse(tls);response.begin();data=response.read(3_000_001)
-            if response.status!=200 or len(data)>3_000_000 or 'application/json' not in response.getheader('Content-Type',''):raise ValueError('private report unavailable')
-            value=json.loads(data)
-            if not isinstance(value,dict):raise ValueError('invalid private report')
-            return value
+    # Match the existing non-root ARM production probe exactly, including its
+    # host validation and TLS trust. Only fixed error categories are exported.
+    try:
+        with socket.create_connection((PRIVATE_ADDRESS,443),timeout=30) as raw:
+            with ssl.create_default_context().wrap_socket(raw,server_hostname=host) as tls:
+                tls.sendall(("GET "+path+" HTTP/1.1\r\nHost: "+host+"\r\nSec-Fetch-Site: same-origin\r\nConnection: close\r\n").encode())
+                response=http.client.HTTPResponse(tls);response.begin()
+                if response.status!=200:raise ReportUnavailable('http_'+str(response.status) if 400<=response.status<=599 else 'http_other')
+                data=response.read(3_000_001)
+                if len(data)>3_000_000:raise ReportUnavailable('response_limit')
+                if 'json' not in response.getheader('Content-Type','').lower():raise ReportUnavailable('content_type')
+                value=json.loads(data)
+                if not isinstance(value,dict):raise ReportUnavailable('shape')
+                return value
+    except ReportUnavailable:raise
+    except ssl.SSLError:raise ReportUnavailable('tls') from None
+    except TimeoutError:raise ReportUnavailable('timeout') from None
+    except OSError:raise ReportUnavailable('network') from None
+    except (ValueError,http.client.HTTPException):raise ReportUnavailable('parse') from None
 
 
 def only_days(rows,start,end,keys):
@@ -98,7 +112,8 @@ def audit_application(host,start,end):
         ('application_display',f'/wealth-calculator/api/expenses?year={a.year}','items',expense_keys),
     ):
         try:output[name]=only_days(app_get(host,path)[field],start,end,keys)
-        except Exception:output[name]=None
+        except ReportUnavailable as e:output[name]=None;output[name+'_status']=e.category
+        except (ValueError,KeyError,TypeError):output[name]=None;output[name+'_status']='projection'
     return output
 
 

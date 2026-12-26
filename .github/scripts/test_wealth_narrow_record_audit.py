@@ -17,6 +17,10 @@ class AuditTest(unittest.TestCase):
         with patch.object(audit,'app_get',side_effect=[{'rows':[{'date':'2025-06-09','amount':-42,'_account':'private'}]},{'items':[{'date':'2025-06-09','amount':42,'category':'fixture'}]}]) as request,patch.object(audit,'read_setup',side_effect=AssertionError('no credentials')):
             out=audit.audit_application('rad-trader.192-0-2-1.sslip.io','2025-06-08','2025-06-11')
             self.assertEqual(out['application_raw'],[{'date':'2025-06-09','amount':-42}]);self.assertEqual(out['application_display'],[{'date':'2025-06-09','amount':42,'category':'fixture'}]);self.assertEqual(request.call_count,2)
+    def test_application_failure_is_fixed_category_and_partial_data_retained(self):
+        with patch.object(audit,'app_get',side_effect=[audit.ReportUnavailable('http_403'),{'items':[]}]):
+            out=audit.audit_application('rad-trader.192-0-2-1.sslip.io','2025-06-08','2025-06-11')
+            self.assertEqual(out,{'application_raw':None,'application_raw_status':'http_403','application_display':[]})
     def test_ciphertext_only_and_decrypt_fixture(self):
         with tempfile.TemporaryDirectory() as folder:
             cert=Path(folder)/'public.pem';key=Path(folder)/'private.pem'

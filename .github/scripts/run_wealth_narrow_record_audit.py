@@ -31,7 +31,7 @@ def main():
         known.touch(mode=0o600);known.write_text(os.environ['RAD_DEPLOY_KNOWN_HOSTS'])
         base=['-i',str(key),'-o','BatchMode=yes','-o','IdentitiesOnly=yes','-o','StrictHostKeyChecking=yes','-o','UserKnownHostsFile='+str(known),'-o','ConnectTimeout=15']
         opts=proxy_options(root,arm,edge,key,known,os.environ['RAD_DEPLOY_SSH_KEY']) if mode=='application' else []
-        result=subprocess.run(['ssh',*opts,*base,'ubuntu@'+(arm if mode=='application' else edge),'sudo -n python3 -'],input=payload.encode(),capture_output=True,timeout=180)
+        result=subprocess.run(['ssh',*opts,*base,'ubuntu@'+(arm if mode=='application' else edge),'python3 -' if mode=='application' else 'sudo -n python3 -'],input=payload.encode(),capture_output=True,timeout=180)
         # The remote output is authenticated ciphertext, never plaintext rows.
         if result.returncode or not 100<=len(result.stdout)<=320_000:raise ValueError()
         out=Path(os.environ['RUNNER_TEMP'])/'wealth-narrow-record-audit.cms'
