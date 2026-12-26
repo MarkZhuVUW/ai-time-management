@@ -341,7 +341,7 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
     const startPension=!pensionStarted&&eligibleAu>0&&retired&&age>=60;
     if(startPension){
       pensionStarted=true;
-      pensionBalance=Math.min(eligibleAu,pensionTransferCap(y,p.fx,inflation));
+      pensionBalance=Math.min(eligibleAu,pensionTransferCap(policy.auFiscalYear,p.fx,inflation));
       auBasis*=Math.max(0,1-pensionBalance/au);
     }
     if(startPension||m%12===6){

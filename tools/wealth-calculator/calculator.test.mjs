@@ -1238,8 +1238,8 @@ test("Retired AU can access Super from 60, while working routes keep accumulatin
  assert.ok(Math.abs(above.superTax-450)<1e-7);
  assert.ok(Math.abs(above.superPension-8750)<1e-7);
  assert.ok(Math.abs(above.au-above.auPension-above.auAccumulation)<1e-7);
- assert.equal(pensionTransferCap(0,1),2100000);
- assert.ok(pensionTransferCap(20,1)>2100000);
+ assert.equal(pensionTransferCap(2026,1),2100000);
+ assert.ok(pensionTransferCap(2046,1)>2100000);
  assert.deepEqual([60,65,75,80,85,90,95].map(pensionDrawRate),[.04,.05,.06,.07,.09,.11,.14]);
  const working=simulateModel({...p,years:2,currentAge:64},routeDefs[2]);
  assert.ok(working.months.slice(0,12).every(m=>m.superPension===0));
@@ -1446,4 +1446,24 @@ test("Australian resident LITO offsets income tax only and historical Medicare t
     const rows=simulateModel(p,route).months;
     for(const row of rows.slice(0,6))assert.ok(Math.abs(row.tax-(4020-325+900)/12)<1e-7);
   }
+});
+
+test("Retirement-phase cap follows the Australian fiscal year, not the plan origin",async()=>{
+ const {pensionTransferCap}=await import("./site/investment.mjs");
+ const {simulateRetirement}=await import("./site/model.mjs");
+ for (const [fy,cap] of [[2016,Infinity],[2017,1600000],[2020,1600000],[2021,1700000],[2022,1700000],[2023,1900000],[2024,1900000],[2025,2000000],[2026,2100000],[2027,2100000],[2028,2100000],[2029,2200000]]) {
+   assert.equal(pensionTransferCap(fy,1),cap);
+   assert.equal(pensionTransferCap(fy,1.2),cap*1.2);
+ }
+ assert.equal(pensionTransferCap(2030,1,0),2100000);
+ assert.equal(pensionTransferCap(2030,1,4),2400000);
+ const p={...defaults,fiRoute:2,fiWorkYears:0,fiYears:1,currentAge:65,move:0,sellAU:0,
+  home:0,loan:0,saleFixed:0,stock:0,cash:0,ks:0,ausuper:3000000,base:0,bonus:0,
+  gift:0,auRent:0,fiLife:0,return:0,pensionReturn:0,dividendYield:0,superDividendYield:0,
+  fx:1,auCitizenshipMonths:0,investmentTax:0,inflation:2};
+ for(const [start,cap] of [[2024,1900000],[2025,2000000],[2026,2100000],[2029,2200000]]) {
+   const row=simulateRetirement({...p,start}).months[0];
+   assert.ok(Math.abs(row.auPension+row.superPension-cap)<1e-7);
+   assert.ok(Math.abs(row.auAccumulation-(p.ausuper-cap))<1e-7);
+ }
 });

@@ -45,7 +45,10 @@ for(const cpi of [-5,0,5,20])test("CPI indexed AU pension cap "+cpi,()=>{
  const p=ready({ausuper:2900000,stock:0,fx:1,currentAge:58,fiRoute:2,fiWorkYears:2,fiYears:1,
   pensionReturn:0,return:0,dividendYield:0,superDividendYield:0,inflation:cpi,fiLife:0});
  const s=simulateRetirement(p),row=s.months[0];
- const cap=Math.min(2900000,Math.floor(2100000*(1+Math.max(0,cpi)/100)**2/100000)*100000);
+ // This fixture starts in January 2028 (FY 2027–28), one fiscal year
+ // after the published July 2026 cap; not two years from its plan origin.
+ assert.equal(p.start,2025);
+ const cap=Math.min(2900000,Math.floor(21*(1+Math.max(0,cpi)/100))*100000);
  // January start is six months before financial year end, 4% annual minimum in model.
  approx(row.superPension,cap*.04/12,"minimum pension");
  approx(row.auPension,cap-cap*.04/12,"pension balance");

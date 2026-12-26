@@ -21,9 +21,15 @@ export function division296(earnings,balance,fx) {
   return Math.max(0,earnings)*(0.15*Math.max(0,balance-3000000*fx)/balance+0.10*Math.max(0,balance-10000000*fx)/balance);
 }
 
-// Project today's general transfer cap in $100k CPI steps.
-export function pensionTransferCap(years,fx,inflation=2){
-  return Math.floor(2100000*(1+Math.max(0,inflation)/100)**Math.max(0,years)/100000)*100000*fx;
+// General transfer balance cap for a first retirement-phase pension.
+// ATO: the cap was introduced July 2017; published caps are fiscal-year
+// amounts. From 2026/27, project in $100k CPI steps, anchored to that year.
+export function pensionTransferCap(fiscalYear,fx,inflation=2){
+  if(fiscalYear<2017)return Infinity;
+  const cap=fiscalYear<2021?1600000:fiscalYear<2023?1700000:
+    fiscalYear<2025?1900000:fiscalYear===2025?2000000:
+    Math.floor(21*(1+Math.max(0,inflation)/100)**(fiscalYear-2026)+1e-10)*100000;
+  return cap*fx;
 }
 export function pensionDrawRate(age){
   return age<65 ? .04 : age<75 ? .05 : age<80 ? .06 : age<85 ? .07 : age<90 ? .09 : age<95 ? .11 : .14;
