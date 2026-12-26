@@ -7,13 +7,13 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from app_log_review import UNITS, LOG_EVENTS, LOG_CODES, OUTCOMES, LOG_DAYS, safe_int, audit_window, FERRY_EVENTS, FERRY_FEEDS, FERRY_REASONS, SERVICE_STATES
+from app_log_review import UNITS, LOG_EVENTS, LOG_CODES, OUTCOMES, LOG_DAYS, safe_int, audit_window, FERRY_EVENTS, FERRY_FEEDS, FERRY_REASONS, SERVICE_STATES, NATIVE_STATES, RESTART_STATES
 
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/"tools/ibkr-trader/deploy"))
 
 CATEGORIES=LOG_EVENTS|{"broker_info","broker_callback","http_status","wealth_journal","exception",
-                       "journal_warning_or_error","malformed_message","invalid_structured_event","ferry_journal"}
+                       "journal_warning_or_error","malformed_message","invalid_structured_event","ferry_journal","native_login_state","native_restart_state"}
 EXCEPTION_CODES={"TimeoutError","ConnectionError","ConnectionResetError","BrokenPipeError","OperationalError",
                  "PermissionError","OSError","ValueError","RuntimeError"}
 STAMP=re.compile(r"^20\d{2}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00$")
@@ -61,7 +61,10 @@ def validate_unit(value,unit):
         status=group.get("status");code=group.get("code");outcome=group.get("outcome")
         if status is not None and safe_int(status,100,599) is None:
             raise ValueError()
-        if code is not None and not (isinstance(code,str) and code in LOG_CODES|EXCEPTION_CODES|FERRY_EVENTS or
+        if name in ("native_login_state","native_restart_state"):
+            if not isinstance(code,str) or code not in (NATIVE_STATES if name=="native_login_state" else RESTART_STATES):
+                raise ValueError()
+        elif code is not None and not (isinstance(code,str) and code in LOG_CODES|EXCEPTION_CODES|FERRY_EVENTS or
                                      name in ("broker_info","broker_callback") and safe_int(code,0,99999) is not None):
             raise ValueError()
         if outcome is not None and outcome not in OUTCOMES:

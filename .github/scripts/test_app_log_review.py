@@ -136,6 +136,23 @@ class ReviewTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate_gateway_listener(value)
 
+    def test_native_login_and_restart_only_allow_fixed_statuses(self):
+        def event(name,**kwargs):
+            return json.dumps({"MESSAGE":"RAD_EVENT "+json.dumps({"event":name,"account":"private",**kwargs})})
+        rows=[event("bridge_status",state="login_ready"),event("bridge_status",stage="session_restart",state="session_restart_ready"),
+              event("bridge_status",stage="session_restart",outcome="verified"),event("bridge_status",stage="session_restart",outcome="unverified"),
+              event("resident_reauth",outcome="required"),event("bridge_status",state="private"),
+              event("bridge_status",stage="live_api_settings",state="live_api_ready"),event("bridge_status",stage="session_restart",state="session_restart_pending")]
+        result=summarize(rows); self.assertEqual(sum(x["count"] for x in result["groups"]),5)
+        unit={**result,"unit":"rad-trader.service","available":True}
+        safe=validate_unit(unit,"rad-trader.service")
+        self.assertNotIn("private",json.dumps(safe))
+        self.assertEqual({(x["event"],x["code"],x["outcome"]) for x in safe["groups"]},
+            {("native_login_state","login_ready",None),("native_restart_state","session_restart_ready",None),
+             ("native_restart_state","verified",None),("native_restart_state","unverified",None),("resident_reauth",None,"required")})
+        unit["groups"][0]["code"]="private"
+        with self.assertRaises(ValueError):validate_unit(unit,"rad-trader.service")
+
     def test_status_only_when_appropriate(self):
         self.assertIsNone(journal_category({"MESSAGE":'RAD_EVENT {"event":"http_response","status":200}'}))
         self.assertIsNone(journal_category({"MESSAGE":"normal forecast","PRIORITY":"6"}))

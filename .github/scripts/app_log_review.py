@@ -30,13 +30,15 @@ LOG_CODES = frozenset({"handshake_timeout","broker_disconnected","website_auth_r
     "diagnostic_write_failed","daily_log_capacity_reached","diagnostic_overflow_count",
     "read_failed","broker_upstream_unavailable","sdk_connect_failed","account_auth_timeout"})
 OUTCOMES = frozenset({"pending","unavailable","failed","denied","error","pressure","partial","timeout",
-                      "background_read_failed","resident_check_failed","restore_pending"})
+                      "background_read_failed","resident_check_failed","restore_pending","required"})
 FERRY_EVENTS = frozenset({"startup","startup_failed","heartbeat","feed_failed","feed_recovered","request_rejected",
                           "client_disconnected","handler_failed","log_cap_reached","log_sink_failed"})
 FERRY_REASONS = frozenset({"http_error","network_error","timeout","oversized","invalid_json","invalid_shape",
                            "unexpected","origin","route","client_closed","configuration"})
 FERRY_FEEDS = frozenset({"tripupdates","servicealerts"})
 BROKER_INFO = frozenset({2104,2106,2158})
+NATIVE_STATES = frozenset({"login_ready","awaiting_confirmation","login_rejected","unsupported_layout","window_starting"})
+RESTART_STATES = frozenset({"session_restart_ready","session_restart_blocked","verified","unverified"})
 MAX_LINE = 65536
 MAX_ROWS = 150000
 LOG_DAYS = 15
@@ -68,6 +70,17 @@ def journal_category(entry):
             if not isinstance(event,dict):
                 return ("invalid_structured_event",None,None,None)
             name=event.get("event")
+            # Existing native status events are fixed signals, not credentials or account identity.
+            if name=="bridge_status":
+                state=event.get("state")
+                if event.get("stage")=="session_restart":
+                    state=event.get("outcome") or state
+                    return ("native_restart_state",None,state,None) if isinstance(state,str) and state in RESTART_STATES else None
+                if event.get("stage") is None and isinstance(state,str) and state in NATIVE_STATES:
+                    return ("native_login_state",None,state,None)
+                return None
+            if name=="resident_reauth" and event.get("outcome")=="required":
+                return ("resident_reauth",None,None,"required")
             if name not in LOG_EVENTS:
                 return None
             status=safe_int(event.get("status"),100,599)
