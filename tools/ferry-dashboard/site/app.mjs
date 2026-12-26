@@ -14,11 +14,25 @@ try{direction=localStorage.getItem('ferry-direction')==='home'?'home':'city'}cat
 let minDate=localParts().date,maxDate=addDate(minDate,35);
 function el(tag,cls,text){const x=document.createElement(tag);if(cls)x.className=cls;if(text!==undefined)x.textContent=text;return x}
 let calendarMonth=selectedDate.slice(0,7), calendarKey='';
-function selectDate(date){if(date<minDate||date>maxDate)return;selectedDate=date;calendarMonth=date.slice(0,7);render()}
+function selectDate(date){
+ if(date<minDate||date>maxDate)return;
+ selectedDate=date;calendarMonth=date.slice(0,7);render();
+ // The selected button was replaced when the calendar was rebuilt.
+ $('calendarDays').querySelector('.selected')?.focus({preventScroll:true});
+}
+function changeMonth(delta){
+ const first=shiftMonth(calendarMonth,delta)+'-01';
+ selectDate(first<minDate?minDate:first);
+}
+const tableDate=el('time','routehead');
+tableDate.id='tableDate';tableDate.setAttribute('role','status');
+$('table').before(tableDate);
 function renderCalendar(){
  const min=minDate,max=maxDate;
  if(calendarMonth<min.slice(0,7))calendarMonth=min.slice(0,7);if(calendarMonth>max.slice(0,7))calendarMonth=max.slice(0,7);
  const key=[calendarMonth,selectedDate,min,max].join('|');if(calendarKey===key)return;calendarKey=key;
+ tableDate.dateTime=selectedDate;
+ tableDate.textContent=new Date(selectedDate+'T12:00:00Z').toLocaleDateString('en-NZ',{weekday:'short',day:'numeric',month:'short',year:'numeric',timeZone:'UTC'});
  $('calendarMonth').textContent=new Date(calendarMonth+'-01T12:00:00Z').toLocaleDateString('en-NZ',{month:'long',year:'numeric',timeZone:'UTC'});
  $('prevMonth').disabled=calendarMonth<=min.slice(0,7);$('nextMonth').disabled=calendarMonth>=max.slice(0,7);
  const grid=$('calendarDays');grid.replaceChildren(...['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map(d=>el('span','calendarWeekday',d)));
@@ -31,16 +45,24 @@ function renderCalendar(){
  const legend=$('holidayLegend');legend.textContent=holidayCoverage(calendarMonth+'-01')?(names.length?'Public holidays · '+names.join(' • '):'No Auckland public holidays this month'):'Holiday dates not yet verified for this year';
  const name=holiday(selectedDate),notice=$('selectedHoliday');notice.hidden=!name;notice.textContent=name?name+' · Check holiday ferry timetable.':'';
 }
-$('prevMonth').onclick=()=>{calendarMonth=shiftMonth(calendarMonth,-1);renderCalendar()};$('nextMonth').onclick=()=>{calendarMonth=shiftMonth(calendarMonth,1);renderCalendar()};
+$('prevMonth').onclick=()=>changeMonth(-1);$('nextMonth').onclick=()=>changeMonth(1);
 function choose(d){direction=d;try{localStorage.setItem('ferry-direction',d)}catch{log('storage-write')}render()}
 function trip(r,next=false){
  const status=r.rt??tripStatus(r,r.date??selectedDate,rt),card=el('article','trip '+r.direction+' '+status.status);
  const left=el('div'),dep=displayTime(status.depMinute,r.departure),arr=displayTime(status.arrMinute,r.arrival);
- left.append(el('strong','',routes[r.route]),el('div','times',r.departure+' → '+r.arrival+(next?' · '+(r.date===localParts().date?'Today':r.date):'')));
- const label=status.status==='cancelled'?'CANCELLED / not boarding':status.status==='live'?(status.delay>0?'Delayed '+status.delay+'m':status.delay<0?'Early '+(-status.delay)+'m':'Live prediction')+' · '+dep+' → '+arr:r.official===false?'PDF pattern · live status unknown':'Scheduled · live status unknown';
+ const cancelled=status.status==='cancelled',live=status.status==='live';
+ if(next)left.append(el('strong','',routes[r.route]));
+ else card.setAttribute('aria-label',routes[r.route]);
+ if(next||cancelled||live)left.append(el('div','times',(live?'Scheduled ':'')+r.departure+' → '+r.arrival+(next?' · '+(r.date===localParts().date?'Today':r.date):'')));
+ let label=cancelled?'Not boarding':r.official===false?'PDF pattern · live status unknown':'Scheduled · live status unknown';
+ if(live){
+  label=status.delay>0?'Delayed '+status.delay+'m':status.delay<0?'Early '+(-status.delay)+'m':status.depMinute==null?'Arrival prediction':'Live prediction';
+  if(next)label+=' · '+(status.depMinute==null?'Scheduled departure':dep)+' → '+(status.arrMinute==null?'Scheduled arrival':arr);
+ }
  left.append(el('div','tripstatus',label));
- const right=el('div','count',status.status==='cancelled'?'✕':next?(r.delta===0?'Now':r.delta<60?r.delta+'m':Math.floor(r.delta/60)+'h '+r.delta%60+'m'):dep);
- right.append(el('small','',status.status==='cancelled'?'Cancelled':next?'until departure':arr+' arrival'));
+ const right=el('div','count',cancelled?'✕':next?(r.delta===0?'Now':r.delta<60?r.delta+'m':Math.floor(r.delta/60)+'h '+r.delta%60+'m'):dep);
+ if(live&&!next&&status.depMinute==null)right.append(el('small','','scheduled departure'));
+ right.append(el('small','',cancelled?'Cancelled':next?'until departure':arr+(live&&status.arrMinute==null?' scheduled arrival':' arrival')));
  card.append(left,right);return card
 }
 function render(){

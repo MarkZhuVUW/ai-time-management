@@ -96,6 +96,11 @@ def run(engine, live=False):
                                       "header_text": {"translation": [None, {"language": "en", "text": "Fixture service alert"}]}}
                         }]},
                     }
+                    if state["version"] == 2:
+                        payload["trips"]["entity"].append({"trip_update": {
+                            "trip": {"trip_id": "wc", "route_id": "w", "start_date": test_day.strftime("%Y%m%d")},
+                            "stop_time_update": [{"stop_sequence": 1, "departure": {"delay": 300}}]
+                        }})
                     body = json.dumps(payload).encode("utf-8")
                     self.send_response(200)
                     self.send_header("Content-Type", "application/json")
@@ -151,12 +156,24 @@ def run(engine, live=False):
                     page.locator("#city").click()
                     expect(page.locator("input[type=date]")).to_have_count(0)
                     expect(page.locator("#calendarDays .calendarDay.selected")).to_have_count(1)
+                    # The month, selected date and displayed sailings must stay in sync.
+                    page.locator("#nextMonth").click()
+                    expect(page.locator("#calendarDays .selected")).to_have_attribute("aria-label", "2027-03-01")
+                    expect(page.locator("#tableDate")).to_have_attribute("datetime", "2027-03-01")
+                    expect(page.locator("#tableDate")).to_contain_text("1 Mar 2027")
+                    page.locator("#prevMonth").click()
+                    expect(page.locator("#calendarDays .selected")).to_have_attribute("aria-label", test_day.isoformat())
+                    row = page.locator("#table .trip").first
+                    assert row.inner_text().count("07:00") == row.inner_text().count("23:55") == 1
+                    assert "West Harbour" not in row.inner_text()
+                    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
                     available = page.locator("#calendarDays .calendarDay:not(.selected):not(:disabled)")
                     if available.count():
                         target = available.first
                         target_label = target.get_attribute("aria-label")
                         target.click()
                         expect(page.locator("#calendarDays .calendarDay.selected")).to_have_attribute("aria-label", target_label)
+                        expect(page.locator("#calendarDays .selected")).to_be_focused()
                         page.locator(f'#calendarDays button[aria-label^="{test_day.isoformat()}"]').click()
                     assert page.locator("#calendarDays .calendarDay").count() >= 28
                     button.click()
@@ -165,6 +182,10 @@ def run(engine, live=False):
                     button.click()
                     expect(status).to_contain_text("AT mirror downloaded", timeout=165000)
                     expect(page.locator("#table")).to_contain_text("08:15")
+                    expect(row).to_contain_text("Scheduled 08:15")
+                    expect(row).to_contain_text("Delayed 5m")
+                    expect(row).to_contain_text("08:20")
+                    expect(row).to_contain_text("23:55 scheduled arrival")
                     state["down"] = True
                     button.click()
                     expect(status).to_contain_text("AT and mirror refresh unavailable", timeout=165000)
