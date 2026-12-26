@@ -15,7 +15,7 @@ const mime={".html":"text/html",".js":"text/javascript",".mjs":"text/javascript"
 const launch={headless:true,...(browserType===chromium&&process.env.WEALTH_CHROMIUM_EXECUTABLE?{executablePath:process.env.WEALTH_CHROMIUM_EXECUTABLE,args:["--no-sandbox","--disable-dev-shm-usage"]}:{})};
 
 test("actual expense tab: real navigation, all-month and per-month drilldown, shared display currency and reference FX, private data not persisted", {timeout:60000},async()=>{
- let requests=0,fail=false,forced=false,categorized=false,diningCategorized=false,groceryCategorized=false;
+ let requests=0,fail=false,forced=false,categorized=false,diningCategorized=false,groceryCategorized=false,mergedCategorized=false;
  const server=createServer(async(req,res)=>{
   const url=new URL(req.url,"http://localhost");
   if(url.pathname==="/api/expenses"){
@@ -32,10 +32,15 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
     {date:year+"-01-07",category:"Insurance",merchant:"Mock home insurance",amount:60,currency:"NZD"}]:[];
    if(diningCategorized)extra.push(
     {date:year+"-01-08",category:"Dining",merchant:"DOORDASH mock order",amount:30,currency:"NZD"},
-    {date:year+"-01-09",category:"Restaurants & Cafés",merchant:"Mock restaurant purchase",amount:40,currency:"NZD"});
+    {date:year+"-01-09",category:"Cafes and restaurants",merchant:"Mock restaurant purchase",amount:40,currency:"NZD"});
    if(groceryCategorized)extra.push(
     {date:year+"-01-10",category:"Groceries",merchant:"WINDCAVE*EXAMPLE SUPERMARKET",amount:12,currency:"NZD"},
-    {date:year+"-01-11",category:"Supermarket",merchant:"Example Asian market",amount:23,currency:"NZD"});
+    {date:year+"-01-11",category:"Supermarkets and grocery stores",merchant:"Example Asian market",amount:23,currency:"NZD"});
+   if(mergedCategorized)extra.push(
+    {date:year+"-01-12",category:"Building and carpentry services",merchant:"Synthetic carpenter",amount:10,currency:"NZD"},
+    {date:year+"-01-13",category:"房屋维修",merchant:"Synthetic home repair",amount:20,currency:"NZD"},
+    {date:year+"-01-14",category:"Train and rail transport services",merchant:"Synthetic train",amount:5,currency:"NZD"},
+    {date:year+"-01-15",category:"Bus and shuttle transport services",merchant:"Synthetic bus trip",amount:15,currency:"NZD"});
    res.end(JSON.stringify({year,accounts:3,transactionAccounts:2,excludedTransfers:1,firstDate:year+"-01-01",cacheMode:year===Number(new Intl.DateTimeFormat("en",{timeZone:"Pacific/Auckland",year:"numeric"}).format(new Date()))?"incremental":"archive",historicalThrough:year+"-02-01",fetchedAt:year+"-03-01T00:00:00Z",incomeItems:[{date:year+"-01-01",category:"salary",merchant:"Mock employer",amount:1000,currency:"NZD"},{date:year+"-02-01",category:"rent",merchant:"Mock tenant",amount:150,currency:"NZD"}],cashFlows:[
     {date:year+"-01-01",category:"salary",amount:1000,currency:"NZD"},
     {date:year+"-01-01",category:"invest",amount:-300,currency:"NZD"},
@@ -391,7 +396,7 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
   const groceries=p.locator('.expense-category[data-detail-key="Groceries"]');
   await groceries.waitFor();
   assert.match(await groceries.locator(":scope > summary").innerText(),/Groceries.*35\.00/s);
-  assert.equal(await p.locator('#expenseFilter option[value="Supermarket"]').count(),0);
+  assert.equal(await p.locator('#expenseFilter option[value="Supermarkets and grocery stores"]').count(),0);
   await p.locator("#expenseFilter").selectOption("Groceries");
   assert.match(await p.locator("#expenseMatch").innerText(),/2 \/ 13/);
   await groceries.locator(":scope > summary").click();
@@ -400,6 +405,22 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
   assert.match(await groceries.innerText(),/Example Asian market/);
   assert.match(await p.locator("#expenseAnnual").innerText(),/360\.00/);
   assert.match(await p.locator('[data-category="spend"]').innerText(),/360\.00/);
+  mergedCategorized=true;
+  await p.locator("#expenseFilter").selectOption("");
+  await p.locator("#expenseRefresh").click();
+  const repairs=p.locator('.expense-category[data-detail-key="房屋维修"]');
+  await repairs.waitFor();
+  assert.match(await repairs.locator(":scope > summary").innerText(),/30\.00/);
+  assert.equal(await p.locator('#expenseFilter option[value="Building and carpentry services"]').count(),0);
+  await p.locator("#expenseFilter").selectOption("公共交通");
+  const transit=p.locator('.expense-category[data-detail-key="公共交通"]');
+  assert.match(await transit.locator(":scope > summary").innerText(),/20\.00/);
+  await transit.locator(":scope > summary").click();
+  await transit.locator(".expense-transaction").first().waitFor();
+  assert.match(await transit.innerText(),/Synthetic train/);
+  assert.match(await transit.innerText(),/Synthetic bus trip/);
+  assert.match(await p.locator("#expenseAnnual").innerText(),/410\.00/);
+  assert.match(await p.locator('[data-category="spend"]').innerText(),/410\.00/);
 
  }finally{await browser.close();await new Promise(r=>server.close(r));}
 });

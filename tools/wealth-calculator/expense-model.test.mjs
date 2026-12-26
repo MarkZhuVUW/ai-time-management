@@ -207,7 +207,7 @@ test("household rates and insurance join consumption without changing loan, tax 
  const consumption=groups.find(g=>g.name==="住房固定开支");
  assert.equal(consumption.total,135);
  assert.deepEqual(consumption.children.map(g=>[g.name,g.total]),[["保险",85],["地税",50]]);
- assert.equal(groups.find(g=>g.name==="Tax").total,70);
+ assert.equal(groups.find(g=>g.name==="税费").total,70);
  assert.equal(groups.find(g=>g.name==="房贷及贷款还款").total,100);
  assert.deepEqual(rows,before);
 });
@@ -239,7 +239,7 @@ test("Local Government category rolls up as rates without a rate merchant keywor
  ].map(([category,merchant,displayAmount])=>({category,merchant,displayAmount,date:"2025-03-01"}));
  const groups=filterExpenseDetails(rows,{groupConsumption:true}).groups;
  assert.deepEqual(groups.find(g=>g.name==="住房固定开支").children.map(g=>[g.name,g.total]),[["地税",190]]);
- assert.equal(groups.find(g=>g.name==="Tax").total,25);
+ assert.equal(groups.find(g=>g.name==="税费").total,25);
  assert.ok(!expenseCategoryNames(rows).includes("Local Government"));
  assert.equal(filterExpenseDetails(rows,{category:"地税",groupConsumption:true}).count,2);
  assert.equal(groups.reduce((sum,g)=>sum+g.total,0),215);
@@ -293,4 +293,34 @@ test("third-party home repair is consumption detail, not fixed housing or exclud
  assert.equal(details.groups.find(g=>g.name==="房屋维修").rows[0].merchant,"Example Builders WBC INTERNET BILL PAYMENT");
  assert.deepEqual(details.groups.find(g=>g.name==="住房固定开支").children.map(g=>[g.name,g.total]),[["地税",50]]);
  assert.equal(summarizeCashFlows(report,settings,{currency:"NZD"},null,today).outflow,962.34);
+});
+
+test("official NZFCC compound labels and existing aliases merge across all report details without changing cash flows",async()=>{
+ const {expenseCategoryNames,filterExpenseDetails,summarizeCashFlows}=await import("./site/expense-model.mjs");
+ const fixtures=[
+  ["Groceries","SUPER MARKET",20],["Supermarkets and grocery stores","Synthetic grocery",30],["SUPERMARKETS & GROCERY STORES","Synthetic grocer",40],["Meat supplies","Synthetic butcher",10],
+  ["Cafes and restaurants","Synthetic restaurant",15],["Fast food stores","Synthetic takeaway",25],["餐饮外卖","Synthetic delivery",35],
+  ["Clothing stores","Synthetic clothing",5],["Apparel and accessory stores","Synthetic apparel",10],["Shoe stores","Synthetic shoes",15],
+  ["房屋维修","Synthetic repair",20],["Building and carpentry services","Synthetic builder",30],["Trade services (not elsewhere classified)","Synthetic trade",40],
+  ["Public transport","Synthetic transit",5],["Bus and shuttle transport services","Synthetic bus",10],["Train and rail transport services","Synthetic train",15],
+  ["Medical","Synthetic physician",15],["Pharmacies","Synthetic pharmacy",10],["Veterinary services","Synthetic vet",30],["Pets and related supplies, accommodation, and services","Synthetic pets",20],
+  ["Travel","Synthetic trip",20],["Hotels, motels, and other temporary accommodation","Synthetic hotel",30],["Air transport services","Synthetic airline",40],
+  ["Local government","Synthetic council",10],["Water and sanitation services","Synthetic water",11],["Electricity services","Synthetic power",12],["Internet services","Synthetic broadband",13],["Gas services","Synthetic gas",14],["Telecommunication services","Synthetic phone",15],["Insurance","Synthetic insurance",16],
+  ["Tax payments","Synthetic IRD",40],["税费","Synthetic tax",5],["Bank fees","Synthetic fee",3],["银行费用及利息","Synthetic interest",2],
+  ["未分类","Synthetic unknown",7],["Uncategorized","Synthetic unknown 2",8],["投资","Synthetic broker",500],["房贷及贷款还款","Synthetic mortgage",100],
+  ["内部转账（已剔除）","Synthetic transfer",1000],["退款（已剔除）","Synthetic refund",-20],["Food","Unspecified food",3],["Financial services (not elsewhere classified)","Synthetic ambiguous finance",4]
+ ];
+ const rows=fixtures.map(([category,merchant,displayAmount])=>({category,merchant,displayAmount,date:"2025-03-01"}));
+ const original=structuredClone(rows),result=filterExpenseDetails(rows,{groupConsumption:true});
+ const totals=Object.fromEntries(result.groups.map(g=>[g.name,g.total]));
+ assert.deepEqual(totals,{"Groceries":100,"餐饮外卖":75,"服饰鞋包":30,"房屋维修":90,"公共交通":30,"医疗":25,"宠物":50,"旅游":90,"住房固定开支":91,"税费":45,"银行费用及利息":5,"未分类支出":15,"投资":500,"房贷及贷款还款":100,"Food":3,"Financial services (not elsewhere classified)":4});
+ assert.equal(result.count,rows.length-2);
+ assert.equal(result.groups.reduce((n,g)=>n+g.total,0),rows.filter(r=>!r.category.includes("已剔除")).reduce((n,r)=>n+r.displayAmount,0));
+ assert.equal(filterExpenseDetails(rows,{category:"Groceries",groupConsumption:true}).count,4);
+ assert.equal(filterExpenseDetails(rows,{query:"Supermarkets and grocery stores",groupConsumption:true}).count,1);
+ assert.equal(filterExpenseDetails(rows,{query:"Synthetic builder",groupConsumption:true}).groups[0].name,"房屋维修");
+ assert.equal(filterExpenseDetails(rows,{category:"住房固定开支",groupConsumption:true}).count,7);
+ assert.equal(expenseCategoryNames(rows).filter(n=>n==="Groceries").length,1);
+ assert.ok(!expenseCategoryNames(rows).includes("Supermarkets and grocery stores"));
+ assert.deepEqual(rows,original);
 });

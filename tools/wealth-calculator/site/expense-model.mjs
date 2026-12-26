@@ -41,33 +41,81 @@ const HOUSEHOLD_GROUP="住房固定开支";
 // records are never reclassified. Explicit provider labels may disambiguate
 // a generic or uncategorised utility transaction.
 export function consumptionSubcategory(row){
- if(isExcluded(row)||["投资","房贷及贷款还款","银行费用及利息"].includes(row.category))return null;
+ if(isExcluded(row)||["投资","房贷及贷款还款","银行费用及利息"].includes(detailCategoryName(row)))return null;
  const category=String(row.category??"").trim(),group=String(row.group??"").trim();
  const merchant=String(row.merchant??"");
  const evidence=category+" "+merchant;
  // The owner groups the Local Government category as council rates, even
  // where the bank description does not contain the word rates.
  if(/^(?:local\s+government|rates|property rates?|(?:auckland\s+)?council rates?|local authority rates?|municipal rates?)$/i.test(category)||/地税|市政费|\b(?:property rates?|council rates?|local authority rates?|municipal rates?)\b/i.test(evidence))return "地税";
- if(category==="税费")return null;
+ if(detailCategoryName(row)==="税费")return null;
  if(/保险|保费|\b(?:insurance|insurance premiums?)\b/i.test(evidence)||/^southern cro(?:ss)?(?:\s+(?:health society|card number|insurance)|$)/i.test(merchant)||/^tower(?:\s+card number|$)/i.test(merchant))return "保险";
 
- if(/水费|水务|水账单|\b(?:watercare|water bills?|water supply|water sewerage|water utilities|water and wastewater)\b/i.test(evidence)||/^water$/i.test(category))return "水费";
+ if(/水费|水务|水账单|\b(?:watercare|water bills?|water supply|water sewerage|water utilities|water and wastewater|water and sanitation services)\b/i.test(evidence)||/^water$/i.test(category))return "水费";
  if(/电费|电力|\b(?:powershop|electricity|power bills?|electric power|electric utilities|mercury energy|contact energy|genesis energy|meridian energy)\b/i.test(evidence)||/^power$/i.test(category))return "电费";
  // INTERNET in the Westpac transaction channel is not merchant evidence.
  const utilityEvidence=category+" "+merchant.replace(/\bWBC\s+(?:INTERNET\s+)?BILL\s+PAYMENT\b/gi,"");
  if(/网费|宽带|网络服务|互联网|\b(?:skinny|broadband|internet|fibre broadband|fiber broadband)\b/i.test(utilityEvidence))return "网费";
+ if(/^(?:gas services|gas bills?|燃气费)$/i.test(category))return "燃气费";
+ if(/^(?:telecommunication services|telecommunications|mobile phone services|phone services|电话费|通信费)$/i.test(category))return "通信费";
  if(/水电网|公用事业|\butilities\b/i.test(category+" "+group))return "水电网（待细分）";
  return null;
 }
 // Unknown expenses remain part of overall consumption, but are a
 // standalone detail category, not an assumed household bill.
-const DINING_CATEGORY=/^(?:dining(?: out)?|eating out|restaurants?(?:\s*(?:&|and)\s*caf[eé]s?)?|caf[eé]s?|takeaways?|fast food|food delivery|餐饮(?:外卖)?|外卖|餐厅|餐馆)$/i;
-const GROCERY_CATEGORY=/^(?:groceries|grocery stores?|supermarkets?|supermarket shopping|超市(?:购物)?|生鲜超市)$/i;
+// Exact, normalized category aliases rather than merchant guesses. Reviewed
+// against Akahu's public NZFCC expense taxonomy (2026.12.18). Keep useful
+// spending distinctions; never use the broad personal_finance group to infer
+// a specific purchase. Raw descriptions/categories remain available to search.
+const categoryKey=value=>String(value??"").normalize("NFKC").trim().toLowerCase()
+ .replace(/&/g," and ").replace(/[éèê]/g,"e").replace(/[,，]/g," ").replace(/\s+/g," ");
+const CATEGORY_ALIASES=[
+ ["Groceries",["grocery","grocery store","grocery stores","supermarket","supermarkets","supermarket shopping","supermarkets and grocery stores","超市","超市购物","生鲜超市","meat supplies","fish and seafood supplies","specialty food stores","meal kit stores"]],
+ ["餐饮外卖",["dining","dining out","eating out","restaurant","restaurants","restaurants and cafes","cafes and restaurants","cafe and restaurant","cafe","cafes","takeaway","takeaways","fast food","fast food stores","food delivery","caterers","餐饮","外卖","餐厅","餐馆"]],
+ ["零食甜品",["ice cream gelato nut and confectionary stores","confectionery stores","snacks","desserts"]],
+ ["服饰鞋包",["apparel and accessory stores","child and infant clothing","clothing alteration and repair","clothing rental","clothing stores","shoe stores","uniforms and commercial clothing","clothing","apparel","footwear","服装","鞋服"]],
+ ["个人护理",["cosmetic supplies","haircuts and treatments","cosmetic health spas and relaxation massage services","beauty","personal care","美容美发"]],
+ ["教育",["education","education (not elsewhere classified)","primary and secondary schools","universities professional schools and other tertiary education","performing art training","学费"]],
+ ["书刊",["book stores","libraries","newspapers magazines and literary subscriptions","books","bookstores"]],
+ ["医疗",["chiropodists and podiatrists","chiropractors and osteopaths","dental and medical laboratories","dental services","doctors and physicians","hospices","hospitals and emergency care","medical products and supplies (not elsewhere classified)","medical services (not elsewhere classified)","optometrists and eyewear","pharmacies","physiotherapy and massage therapy","psychology psychiatric counselling and other mental health services","healthcare","medical"]],
+ ["运动健身",["gyms fitness aquatic facilities yoga pilates","sports and athletic clubs","sports equipment and supplies","golf courses","fitness","gym"]],
+ ["宠物",["veterinary services","pets and related supplies accommodation and services","pets","pet supplies","vet"]],
+ ["房屋维修",["building and carpentry services","building supplies","concrete services","electrical supplies and services","fireplaces and supplies","floor covering stores","hardware equipment and supplies","heating cooling and ventilation equipment and services","landscaping garden and horticultural services","masonry stonework tiling plastering and insulation services","painting supplies and services","plumbing and gasfitting supplies and services","roofing services","trade services (not elsewhere classified)","home repair","home maintenance","building services"]],
+ ["家居用品",["curtains blinds and window coverings","appliance and furniture rentals","furniture","home furnishings","home furnishing and repair stores","household goods"]],
+ ["家政清洁",["cleaning sanitation and pest control services","laundry and drycleaning","waste and recycling services","cleaning","laundry"]],
+ ["电子产品",["computer equipment","electronic and appliance stores","appliance repair and services","consumer electronics repair and services","electronics","computer supplies"]],
+ ["日常购物",["general retail stores","variety stores","specialty retail stores (not elsewhere classified)","secondhand and opportunity stores","general retail","shopping","retail","gift and souvenir stores","duty free stores"]],
+ ["旅游",["air transport services","airports","hotels motels and other temporary accommodation","motor parks campgrounds holiday parks recreational camps","travel agencies and tour operators","travel","flights","airlines","hotels"]],
+ ["娱乐休闲",["attractions museums zoos amusement parks circuses exhibits","cinemas","entertainment (not elsewhere classified)","events and tickets (not elsewhere classified)","theatre concerts and other artistic performances","entertainment","movies","events"]],
+ ["游戏",["digital gaming products and services","hobby toy and physical game stores","gaming","video games"]],
+ ["数字订阅与软件",["media and entertainment streaming services","personal software (not elsewhere classified)","business software and cloud services","streaming","software","digital subscriptions"]],
+ ["酒类与酒吧",["bars pubs nightclubs","liquor stores","wineries breweries and distilleries","alcohol","bars"]],
+ ["公共交通",["boat transport services","bus and shuttle transport services","train and rail transport services","public transport","public transportation","bus","train","ferry"]],
+ ["出租车与网约车",["taxi rideshare and on-demand transport services","taxi","rideshare","ride sharing"]],
+ ["汽车维修保养",["automotive body repair and painting services","automotive parts and accessories","automotive repair and servicing","towing services","tyre stores","car maintenance","vehicle maintenance","auto repair"]],
+ ["燃油及充电",["fuel stations","electric vehicle charging services","fuel","petrol","gas stations","ev charging"]],
+ ["停车及路桥费",["parking services","toll fees","parking","tolls"]],
+ ["车辆租赁",["car and motorcycle rentals","car rental","vehicle rental"]],
+ ["车辆相关",["car truck and motorcycle dealers","vehicle dealers (not elsewhere classified)","car dealers"]],
+ ["邮寄快递",["courier and freight delivery services","postal services","courier","postage","shipping"]],
+ ["专业服务",["professional services (not elsewhere classified)","business services (not elsewhere classified)","management consulting","legal services","accountancy bookkeeping auditing and tax services","professional services"]],
+ ["园艺用品",["agricultural supplies","nurseries and garden supplies","garden supplies"]],
+ ["艺术及手工",["art and craft supplies","art stores dealers and galleries","fabric sewing knitting and related supplies"]],
+ ["办公用品",["stationery and office supplies","stationery","office supplies"]],
+ ["珠宝钟表",["watch clock and jewellery stores and services","jewellery","jewelry"]],
+ ["便利店",["convenience stores","convenience store"]],
+ ["烘焙食品",["bakeries","bakery"]],
+ ["物业管理费",["body corporate","body corporate fees"]],
+ ["捐赠",["welfare and charity","charity","donations"]],
+ ["房租",["rent for permanent accommodation","rent","租金"]],
+ ["银行费用及利息",["bank fees","bank charges","bank fees and interest","bank interest","interest charges","banking fees"]],
+ ["税费",["tax","tax payments","taxes"]],
+ ["未分类支出",["未分类","unclassified","unclassifiable","uncategorized","uncategorised","unknown expense"]]
+];
+const CATEGORY_NAMES=new Map(CATEGORY_ALIASES.flatMap(([name,aliases])=>[name,...aliases].map(alias=>[categoryKey(alias),name])));
 function detailCategoryName(row){
  const category=String(row.category??"").trim();
- if(DINING_CATEGORY.test(category))return "餐饮外卖";
- if(GROCERY_CATEGORY.test(category))return "Groceries";
- return !category||/^(?:未分类(?:支出)?|unclassifi(?:ed|able)|uncategori[sz]ed|unknown expense)$/i.test(category)?"未分类支出":row.category;
+ return CATEGORY_NAMES.get(categoryKey(category))??(category||"未分类支出");
 }
 export function expenseCategoryNames(rows){
  const names=new Set();
