@@ -1,0 +1,65 @@
+name: RadTrader owner-approved gateway handoff maintenance
+on:
+  push:
+    branches: [master]
+    paths:
+      - '.github/scripts/rad-gateway-handoff-maintenance.py'
+      - '.github/scripts/run_rad_gateway_handoff.py'
+      - '.github/scripts/test_rad_gateway_handoff_maintenance.py'
+      - '.github/workflows/rad-gateway-handoff-maintenance.yml'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Inspect only, or apply the single ExitType configuration after backup
+        type: choice
+        options: [inspect, apply]
+        default: inspect
+      owner_approved:
+        description: Owner explicitly approves this single maintenance change
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  test:
+    if: github.repository_id == '1493607562' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Test maintenance guards and rollback without a broker
+        run: PYTHONPATH=.github/scripts python3 -m unittest discover -s .github/scripts -p test_rad_gateway_handoff_maintenance.py -v
+      - name: Verify disposable systemd cgroup successor and explicit stop without a broker
+        run: python3 .github/scripts/rad-systemd-handoff.py
+  maintain:
+    needs: test
+    if: github.repository_id == '1493607562' && github.ref == 'refs/heads/master' && github.event_name == 'workflow_dispatch' && (inputs.mode == 'inspect' || (inputs.mode == 'apply' && inputs.owner_approved))
+    runs-on: ubuntu-latest
+    environment: rad-operator
+    timeout-minutes: 7
+    concurrency:
+      group: rad-trader-oracle-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c
+        with:
+          oauth-client-id: ${{ secrets.RAD_TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.RAD_TS_OAUTH_SECRET }}
+          tags: tag:rad-deploy
+          log-mode: quiet
+          use-cache: false
+      - name: Verify systemd version, back up, apply only the approved unit override and verify effective configuration
+        env:
+          RAD_DEPLOY_HOST: ${{ secrets.RAD_DEPLOY_HOST }}
+          RAD_DEPLOY_JUMP_HOST: ${{ secrets.RAD_DEPLOY_JUMP_HOST }}
+          RAD_DEPLOY_SSH_KEY: ${{ secrets.RAD_DEPLOY_SSH_KEY }}
+          RAD_DEPLOY_KNOWN_HOSTS: ${{ secrets.RAD_DEPLOY_KNOWN_HOSTS }}
+          RAD_OCI_ADMIN_SSH_KEY: ${{ secrets.RAD_OCI_ADMIN_SSH_KEY }}
+          HANDOFF_MODE: ${{ inputs.mode }}
+          HANDOFF_APPROVED: ${{ inputs.owner_approved }}
+        run: python3 .github/scripts/run_rad_gateway_handoff.py
