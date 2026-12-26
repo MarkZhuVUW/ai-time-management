@@ -1,10 +1,19 @@
 "use strict";
 const $=id=>document.getElementById(id);
 let token="",fullConfig=null,connectionReady=false,gatewayState=null;
-function clearOutput(){fullConfig=null;$("config").textContent="";$("config").hidden=true;$("qrBox").hidden=true;$("qrImage").removeAttribute("src");}
+const configNotice=document.createElement("p");
+configNotice.id="configNotice";configNotice.className="notice";configNotice.hidden=true;
+configNotice.setAttribute("role","status");$("config").before(configNotice);
+function clearOutput(){fullConfig=null;configNotice.hidden=true;configNotice.textContent="";$("config").textContent="";$("config").hidden=true;$("qrBox").hidden=true;$("qrImage").removeAttribute("src");}
 function clearPrivate(){window.VpnOnboarding.clear();clearOutput();}
 const msg=t=>$("message").textContent=t;
-const safe=f=>async e=>{e?.preventDefault();$("message").setAttribute("aria-busy","true");try{await f();msg(gatewayState?.configured?(gatewayState.available?"操作成功 · 节点已同步":"操作已记录 · 节点同步待重试"):"操作成功 · 本地状态");}catch(err){msg(err.message);}finally{$("message").removeAttribute("aria-busy");}};
+const safe=f=>async e=>{
+ e?.preventDefault();$("message").setAttribute("aria-busy","true");
+ try{
+  const outcome=await f();
+  msg(outcome??(gatewayState?.configured?(gatewayState.available?"操作成功 · 节点已同步":"操作已记录 · 节点同步待重试"):"操作成功 · 本地状态"));
+ }catch(err){msg(err.message);}finally{$("message").removeAttribute("aria-busy");}
+};
 async function api(path,data){const r=await fetch("/api/customer/"+path,{method:data===undefined?"GET":"POST",headers:{Authorization:"Bearer "+token,...(data===undefined?{}:{"Content-Type":"application/json"})},...(data===undefined?{}:{body:JSON.stringify(data)})});const d=await r.json();if(!r.ok){if(r.status===401){token="";connectionReady=false;clearPrivate();$("workspace").hidden=true;$("login").hidden=false;}throw Error(d.error);}return d;}
 function row(parent,title,detail,action,label="撤销"){const el=document.createElement("div"),left=document.createElement("div"),strong=document.createElement("strong"),p=document.createElement("p");el.className="entry";strong.textContent=title;p.textContent=detail;left.append(strong,p);el.append(left);if(action){const b=document.createElement("button");b.textContent=label;b.type="button";b.onclick=safe(action);el.append(b);}parent.append(el);}
 const date=t=>new Date(t*1000).toLocaleString();
@@ -22,7 +31,19 @@ $("privacyForm").onsubmit=safe(async()=>{await api("privacy",data($("privacyForm
 $("generateKey").onclick=safe(async()=>{clearOutput();$("deviceForm").elements.public_key.value=await window.VpnOnboarding.generate();});
 $("clearKey").onclick=()=>{clearPrivate();$("deviceForm").elements.public_key.value="";msg("本机密钥已清除");};
 $("downloadConfig").onclick=()=>{if(!fullConfig)return;const u=URL.createObjectURL(new Blob([fullConfig],{type:"text/plain"}));const a=document.createElement("a");a.href=u;a.download="wireguard.conf";a.click();URL.revokeObjectURL(u);};
-$("deviceForm").onsubmit=safe(async()=>{const d=data($("deviceForm"));const r=await api("device",d);window.VpnOnboarding.bind(d.public_key,r.id);$("deviceForm").reset();await load();$("configForm").elements.id.value=r.id;if(connectionReady)await generateConfig();});
-async function generateConfig(){clearOutput();const d=data($("configForm")),r=await api("config",d);fullConfig=window.VpnOnboarding.fill(r.template,d.id);$("config").textContent=fullConfig||r.template;$("config").hidden=false;if(fullConfig){$("qrImage").src=window.VpnOnboarding.qr(fullConfig);$("qrBox").hidden=false;}}
+$("deviceForm").onsubmit=safe(async()=>{const d=data($("deviceForm"));const r=await api("device",d);window.VpnOnboarding.bind(d.public_key,r.id);$("deviceForm").reset();await load();$("configForm").elements.id.value=r.id;if(connectionReady)return generateConfig();});
+async function generateConfig(){
+ clearOutput();
+ const d=data($("configForm")),r=await api("config",d);
+ if(!token||!connectionReady||$("configForm").elements.id.value!==d.id)return "";
+ fullConfig=window.VpnOnboarding.fill(r.template,d.id);
+ $("config").textContent=fullConfig||r.template;$("config").hidden=false;
+ if(!fullConfig){
+  configNotice.textContent="以下仅为模板，不能直接导入。当前浏览器没有这台设备的私钥。请在原设备的 WireGuard 客户端保留原私钥并填写其余配置。若私钥已丢失，请重新登记设备。请勿上传私钥。";
+  configNotice.hidden=false;
+  return "缺少本机私钥，已显示配置模板。";
+ }
+ $("qrImage").src=window.VpnOnboarding.qr(fullConfig);$("qrBox").hidden=false;
+}
 $("configForm").onsubmit=safe(generateConfig);
 $("configForm").elements.id.onchange=clearOutput;

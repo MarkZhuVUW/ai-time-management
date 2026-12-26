@@ -35,6 +35,15 @@ test('ONBOARD-01 locally generated key, automatic QR and exact config download w
   expect(await page.evaluate(()=>JSON.stringify([localStorage,sessionStorage]))).not.toContain(secret);
   const pending=page.waitForEvent('download');await page.locator('#downloadConfig').click();expect(fs.readFileSync(await (await pending).path(),'utf8')).toBe(config);
   await page.locator('#clearKey').click();await expect(page.locator('#qrBox')).toBeHidden();await expect(page.locator('#config')).toHaveText('');
+  await vpn.submit(page,'#configForm','/api/customer/config');
+  await expect(page.locator('#config')).toContainText('<LOCAL_PRIVATE_KEY>');
+  await expect(page.locator('#configNotice')).toContainText('仅为模板');
+  await expect(page.locator('#message')).not.toContainText('操作成功');
+  await expect(page.locator('#qrBox')).toBeHidden();
+  await expect(page.locator('#downloadConfig')).toBeHidden();
+  await page.locator('#refresh').click();
+  await expect(page.locator('#configNotice')).toBeHidden();
+  await expect(page.locator('#config')).toHaveText('');
 });
 
 test('ONBOARD-02 missing, disabled and ambiguous gateway states cannot issue a customer config',async({page,vpn})=>{
