@@ -55,7 +55,8 @@ class CandidateTests(unittest.TestCase):
                 self.assertIn("--property=KillMode=control-group",cmd)
                 self.assertIn("--property=Restart=always",cmd)
                 self.assertIn("--unit=rad-paper-handoff-fixture",cmd)
-                self.assertEqual(sum(x.startswith("--setenv=") for x in cmd),3)
+                self.assertEqual(sum(x.startswith("--setenv=") for x in cmd),4)
+                self.assertIn("--setenv=TZ=UTC",cmd)
                 self.assertNotIn("private",str(cmd))
                 rt.call("ensure","primary")
                 with self.assertRaises(RuntimeError):rt.call("prepare","primary")
@@ -102,15 +103,27 @@ class TimedRecoveryTests(unittest.TestCase):
     def test_one_login_then_same_verified_paper_identity_after_listener_recovery(self):
         with tempfile.TemporaryDirectory() as d:
             rt=types.SimpleNamespace(root=Path(d),unit="rad-paper-handoff-fixture",timed=True)
-            marker=rt.root/"home"/".rad-paper-timer-verified";marker.parent.mkdir();marker.write_text("verified")
+            marker=rt.root/"home"/".rad-paper-timer-verified";marker.parent.mkdir();marker.write_text("verified_utc")
             paper_reads=iter([True,False,True])
             rt.listener=lambda port: next(paper_reads) if port==4002 else False
+            rt.paper_listener_owner=lambda: None
             broker=Mock();broker.history_identity.return_value="DU123";broker.snapshot.return_value={"authenticated":True}
             target=types.SimpleNamespace(engine=types.SimpleNamespace(broker=broker))
             with patch.dict(sys.modules,{"rad.account_identity":types.SimpleNamespace(paper_account_id=lambda a:a.startswith("DU"))}),patch.object(candidate,"ORIGINAL_BROWSER") as original,patch.object(candidate,"run",return_value="0"),patch.object(candidate.time,"sleep"):
                 candidate.timed_browser("http://127.0.0.1","owner","fixture",rt,[target])
                 original.assert_called_once()
                 broker.snapshot.assert_called_once()
+    def test_owner_change_in_same_unit_detects_restart_without_sampling_port_gap(self):
+        with tempfile.TemporaryDirectory() as d:
+            rt=types.SimpleNamespace(root=Path(d),unit="rad-paper-handoff-fixture",timed=True)
+            marker=rt.root/"home"/".rad-paper-timer-verified";marker.parent.mkdir();marker.write_text("verified_utc")
+            rt.listener=lambda port:port==4002
+            rt.paper_listener_owner=Mock(side_effect=[("2","100"),("3","200")])
+            broker=Mock();broker.history_identity.return_value="DU123";broker.snapshot.return_value={"authenticated":True}
+            target=types.SimpleNamespace(engine=types.SimpleNamespace(broker=broker))
+            with patch.dict(sys.modules,{"rad.account_identity":types.SimpleNamespace(paper_account_id=lambda a:a.startswith("DU"))}),patch.object(candidate,"ORIGINAL_BROWSER") as original,patch.object(candidate,"run",return_value="0"),patch.object(candidate.time,"sleep"):
+                candidate.timed_browser("http://127.0.0.1","owner","fixture",rt,[target])
+                original.assert_called_once();broker.snapshot.assert_called_once()
     def test_refuses_unverified_timer_before_probe(self):
         with tempfile.TemporaryDirectory() as d:
             rt=types.SimpleNamespace(root=Path(d),unit="rad-paper-handoff-fixture",timed=True,listener=Mock())

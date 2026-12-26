@@ -48,7 +48,7 @@ SETTER = r"""
                 var formatter=java.time.format.DateTimeFormatter.ofPattern(pattern,Locale.US);
                 try {
                     java.time.LocalTime.parse(prior.toUpperCase(Locale.ROOT),formatter);
-                    testPaperRestartTime=java.time.LocalTime.now().plusMinutes(4).withSecond(0).withNano(0);
+                    testPaperRestartTime=java.time.LocalTime.now().plusMinutes(10).withSecond(0).withNano(0);
                     testPaperRestartPattern=pattern;
                     timerField.setText(testPaperRestartTime.format(formatter));
                     if(timerField instanceof JFormattedTextField formatted)formatted.commitEdit();
@@ -71,8 +71,10 @@ VERIFY = r"""
                     var formatter=java.time.format.DateTimeFormatter.ofPattern(testPaperRestartPattern,Locale.US);
                     if(!java.time.LocalTime.parse(timerFields.get(0).getText().toUpperCase(Locale.ROOT),formatter).equals(testPaperRestartTime))
                         return "session_restart_blocked";
+                    boolean utc=java.time.ZoneId.systemDefault().getRules().isFixedOffset()
+                        && java.time.ZoneId.systemDefault().getRules().getOffset(java.time.Instant.now()).equals(java.time.ZoneOffset.UTC);
                     Files.writeString(Path.of(System.getProperty("user.home"),".rad-paper-timer-verified"),
-                        "verified",StandardOpenOption.CREATE_NEW);
+                        utc?"verified_utc":"verified_non_utc",StandardOpenOption.CREATE_NEW);
                 } catch (java.time.DateTimeException | IOException ignored) { return "session_restart_blocked"; }
             }
 """

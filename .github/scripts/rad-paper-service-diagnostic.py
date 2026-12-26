@@ -35,7 +35,7 @@ class IsolatedServiceRuntime(harness.LocalRuntime):
         self.timed=os.environ.get("RAD_HANDOFF_TIMED")=="true"
         if self.timed:
             options=self.installation/"ibgateway.vmoptions"
-            with options.open("a") as file:file.write("-Drad.paper.timer.test=true\n")
+            with options.open("a") as file:file.write("-Drad.paper.timer.test=true\n-Duser.timezone=UTC\n")
 
     def call(self, action, name):
         if name!="primary" or action not in {"prepare","ensure","release"}:
@@ -59,7 +59,8 @@ class IsolatedServiceRuntime(harness.LocalRuntime):
             value=self.env.get(key)
             harness.check(bool(value), "Missing isolated desktop configuration")
             env_args.append("--setenv="+key+"="+value)
-        # Only explicitly enumerated desktop variables; no login credential or
+        env_args.append("--setenv=TZ=UTC")
+        # Only explicitly enumerated desktop variables and the test timezone; no login credential or
         # other runner secrets in the systemd environment or arguments.
         self.unit_started=True
         run("sudo","systemd-run","--unit="+self.unit,
@@ -90,6 +91,24 @@ class IsolatedServiceRuntime(harness.LocalRuntime):
     def listener(self,port):
         if port not in (4001,4002):raise ValueError("Unexpected fixed test listener")
         return bool(run("ss","-H","-ltn","sport = :"+str(port)))
+
+    def paper_listener_owner(self):
+        # Only the fixed isolated test port; don't emit output, PID or process
+        # name. Accept one listener PID only if it belongs to this transient unit.
+        output=run("ss","-H","-ltnp","sport = :4002")
+        pids=set(re.findall(r"\bpid=([1-9][0-9]*)\b",output))
+        if len(pids)!=1:return None
+        pid=next(iter(pids))
+        path=Path("/sys/fs/cgroup/system.slice")/(self.unit+".service")/"cgroup.procs"
+        try:
+            if pid not in path.read_text().splitlines():return None
+            # Kernel start tick disambiguates PID reuse; no process arguments.
+            rest=Path("/proc")/pid/"stat"
+            fields=rest.read_text().rsplit(")",1)[-1].split()
+            tick=fields[19] # /proc stat field 22 (starttime)
+            return (pid,tick) if tick.isdecimal() else None
+        except (OSError,IndexError):
+            return None
 
     def stopped(self):
         # Transient units can disappear completely after successful stop.
@@ -129,8 +148,9 @@ def timed_browser(origin,owner,credentials,runtime,targets,manual=False):
     if not runtime.timed:return
     from rad.account_identity import paper_account_id
     marker=runtime.root/"home"/".rad-paper-timer-verified"
-    harness.check(marker.is_file() and not marker.is_symlink() and marker.read_text()=="verified",
+    harness.check(marker.is_file() and not marker.is_symlink() and marker.read_text() in {"verified_utc","verified_non_utc"},
                   "Native Paper timer was not re-read")
+    print(json.dumps({"paper_timer_jvm_timezone":"utc" if marker.read_text()=="verified_utc" else "non_utc"}),flush=True)
     broker=targets[-1].engine.broker
     account=broker.history_identity()
     harness.check(account is not None and paper_account_id(account),"Paper account identity not verified")
@@ -140,7 +160,9 @@ def timed_browser(origin,owner,credentials,runtime,targets,manual=False):
                   "Expected Paper listener unavailable before timer")
     initial=run("systemctl","show","--property=NRestarts","--value",runtime.unit)
     harness.stage("paper_native_timer_re_read_verified")
-    deadline=time.monotonic()+420
+    initial_owner=runtime.paper_listener_owner()
+    print(json.dumps({"paper_listener_owner_verifiable":initial_owner is not None}),flush=True)
+    deadline=time.monotonic()+900
     stopped=False
     while time.monotonic()<deadline:
         harness.check(not runtime.listener(4001),"Unexpected Live listener in Paper test")
@@ -148,10 +170,16 @@ def timed_browser(origin,owner,credentials,runtime,targets,manual=False):
         if not listening and not stopped:
             stopped=True
             harness.stage("paper_native_timer_listener_closed")
-        if stopped and listening:break
+        if listening:
+            observed_owner=runtime.paper_listener_owner()
+            if initial_owner is not None and observed_owner is not None and observed_owner!=initial_owner:
+                harness.stage("paper_native_timer_listener_owner_changed")
+                break
+            if stopped:
+                harness.stage("paper_native_timer_listener_reopened")
+                break
         time.sleep(.5)
     else:raise RuntimeError("Native Paper timed listener recovery not observed")
-    harness.stage("paper_native_timer_listener_reopened")
     harness.check(run("systemctl","show","--property=NRestarts","--value",runtime.unit)==initial,
                   "Systemd launched a new service instead of native handoff")
     # Same pinned resident; actual read-only API confirms authentication.
