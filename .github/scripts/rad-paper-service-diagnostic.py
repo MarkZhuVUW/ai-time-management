@@ -32,6 +32,7 @@ class IsolatedServiceRuntime(harness.LocalRuntime):
         self.unit="rad-paper-handoff-" + uuid.uuid4().hex
         self.unit_started=False
         self.layout_reported=False
+        self.operator_reported=False
         self.timed=os.environ.get("RAD_HANDOFF_TIMED")=="true"
         if self.timed:
             options=self.installation/"ibgateway.vmoptions"
@@ -74,6 +75,18 @@ class IsolatedServiceRuntime(harness.LocalRuntime):
             harness.check(run("systemctl","show","--property="+prop,"--value",self.unit)==wanted,
                           "Candidate systemd policy not active")
         harness.stage("paper_candidate_service_policy_verified")
+
+    def report_operator_zone(self):
+        path=self.root/"home"/".rad-paper-operator-zone"
+        if getattr(self,"operator_reported",False) or not path.is_file() or path.is_symlink():
+            return
+        if path.stat().st_size>64:raise RuntimeError("Invalid operator timezone marker")
+        result=path.read_text()
+        if result not in {"options_unidentified","zone_unidentified","paper_mode_unverified","login_window_changed",
+                          "options_collapse_unidentified","operator_matches_jvm","operator_differs_jvm"}:
+            raise RuntimeError("Invalid operator timezone category")
+        print(json.dumps({"paper_operator_timezone":result}),flush=True)
+        self.operator_reported=True
 
     def report_layout(self):
         path=self.root/"home"/".rad-paper-timer-layout"
@@ -137,6 +150,7 @@ class IsolatedServiceRuntime(harness.LocalRuntime):
                 harness.stage("paper_candidate_service_stopped")
         finally:
             try:
+                self.report_operator_zone()
                 self.report_layout()
             finally:
                 super().close()
@@ -147,6 +161,10 @@ def timed_browser(origin,owner,credentials,runtime,targets,manual=False):
     ORIGINAL_BROWSER(origin,owner,credentials,runtime,targets,manual)
     if not runtime.timed:return
     from rad.account_identity import paper_account_id
+    zone=runtime.root/"home"/".rad-paper-operator-zone"
+    harness.check(zone.is_file() and not zone.is_symlink() and zone.stat().st_size<=64 and
+                  zone.read_text() in {"operator_matches_jvm","operator_differs_jvm"},"Operator timezone not verified")
+    print(json.dumps({"paper_operator_timezone":zone.read_text()}),flush=True)
     marker=runtime.root/"home"/".rad-paper-timer-verified"
     harness.check(marker.is_file() and not marker.is_symlink() and marker.read_text() in {"verified_utc","verified_non_utc"},
                   "Native Paper timer was not re-read")

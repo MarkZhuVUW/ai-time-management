@@ -78,6 +78,19 @@ class CandidateTests(unittest.TestCase):
                 self.assertIn('"date_spinners": 1',output.call_args.args[0])
             rt.layout_reported=False;path.write_text("private data")
             with self.assertRaises(RuntimeError):rt.report_layout()
+    def test_operator_zone_marker_rejects_raw_and_deduplicates(self):
+        with tempfile.TemporaryDirectory() as d:
+            rt=self.runtime(d)
+            path=rt.root/"home"/".rad-paper-operator-zone";path.parent.mkdir()
+            for category in ("operator_matches_jvm","operator_differs_jvm","zone_unidentified"):
+                path.write_text(category);rt.operator_reported=False
+                with patch("builtins.print") as output:
+                    rt.report_operator_zone();rt.report_operator_zone()
+                    self.assertEqual(output.call_count,1);self.assertIn(category,output.call_args.args[0])
+            for invalid in ("arbitrary zone value","x"*65):
+                path.write_text(invalid);rt.operator_reported=False
+                with patch("builtins.print") as output,self.assertRaises(RuntimeError):
+                    rt.report_operator_zone();output.assert_not_called()
     def test_timer_instrumentation_exact_anchor_and_paper_guard(self):
         base="before\n"+timer.ANCHOR+"\nafter"
         out=timer.instrument(base)
@@ -92,11 +105,16 @@ class CandidateTests(unittest.TestCase):
 # The timed bridge opt-in is a test-only flag; the normal fixture remains intact.
 class TimerOptInTests(unittest.TestCase):
     def test_timed_instrumentation_keeps_paper_guard_and_requires_exact_anchors(self):
-        base=timer.FIELD_ANCHOR+"\n"+timer.ANCHOR+"\n"+timer.SET_ANCHOR
+        base=timer.FIELD_ANCHOR+"\n"+timer.ANCHOR+"\n"+timer.SET_ANCHOR+"\n"+timer.LOGIN_ANCHOR
         output=timer.instrument(base,timed=True)
         self.assertIn('Boolean.getBoolean("rad.paper.timer.test") && lastSubmitPaper',output)
         self.assertIn('timerFields.size()!=1',output)
         self.assertIn('.rad-paper-timer-verified',output)
+        self.assertIn('LocalTime.now(testPaperOperatorZone)',output)
+        self.assertIn('Boolean.getBoolean("rad.paper.timer.test") && paper',output)
+        self.assertIn('testPaperMode(visibleComponents(window))',output)
+        self.assertLess(output.index('testOperatorZone(window,components)'),output.index(timer.LOGIN_ANCHOR))
+        with self.assertRaises(ValueError):timer.instrument(base.replace(timer.LOGIN_ANCHOR,""),timed=True)
         with self.assertRaises(ValueError):timer.instrument(timer.ANCHOR,timed=True)
 
 class TimedRecoveryTests(unittest.TestCase):
@@ -104,6 +122,7 @@ class TimedRecoveryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             rt=types.SimpleNamespace(root=Path(d),unit="rad-paper-handoff-fixture",timed=True)
             marker=rt.root/"home"/".rad-paper-timer-verified";marker.parent.mkdir();marker.write_text("verified_utc")
+            (marker.parent/".rad-paper-operator-zone").write_text("operator_differs_jvm")
             paper_reads=iter([True,False,True])
             rt.listener=lambda port: next(paper_reads) if port==4002 else False
             rt.paper_listener_owner=lambda: None
@@ -117,6 +136,7 @@ class TimedRecoveryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             rt=types.SimpleNamespace(root=Path(d),unit="rad-paper-handoff-fixture",timed=True)
             marker=rt.root/"home"/".rad-paper-timer-verified";marker.parent.mkdir();marker.write_text("verified_utc")
+            (marker.parent/".rad-paper-operator-zone").write_text("operator_differs_jvm")
             rt.listener=lambda port:port==4002
             rt.paper_listener_owner=Mock(side_effect=[("2","100"),("3","200")])
             broker=Mock();broker.history_identity.return_value="DU123";broker.snapshot.return_value={"authenticated":True}
@@ -128,7 +148,7 @@ class TimedRecoveryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             rt=types.SimpleNamespace(root=Path(d),unit="rad-paper-handoff-fixture",timed=True,listener=Mock())
             with patch.dict(sys.modules,{"rad.account_identity":types.SimpleNamespace(paper_account_id=lambda a:True)}),patch.object(candidate,"ORIGINAL_BROWSER"):
-                with self.assertRaisesRegex(RuntimeError,"timer was not re-read"):
+                with self.assertRaisesRegex(RuntimeError,"Operator timezone not verified"):
                     candidate.timed_browser("http://127.0.0.1","owner","fixture",rt,[])
                 rt.listener.assert_not_called()
 
