@@ -16,9 +16,16 @@ export function investmentStep({balance,basis,oldGain,rate,dividend,turnover,inf
   basis+=(next-basis)*fraction;
   return {balance:next,basis,oldGain:oldGain-realizedOld,dividends,realized,realizedOld};
 }
-export function division296(earnings,balance,fx) {
+// ITAA 1997 s296-30 to 296-45: relevant earnings above the indexed thresholds.
+// The 2026/27 transition uses closing TSB only; later years use the higher
+// opening/closing TSB. Forecast threshold indexation uses the selected CPI.
+export function division296(earnings,opening,closing,fx,fiscalYear,inflation=2) {
+  if(fiscalYear<2026||earnings<=0)return 0;
+  const balance=fiscalYear===2026?closing:Math.max(opening,closing);
   if(balance<=0)return 0;
-  return Math.max(0,earnings)*(0.15*Math.max(0,balance-3000000*fx)/balance+0.10*Math.max(0,balance-10000000*fx)/balance);
+  const steps=Math.floor(20*(1+Math.max(0,inflation)/100)**(fiscalYear-2026)+1e-10);
+  const portion=threshold=>Math.round(Math.max(0,balance-threshold*fx)/balance*10000+1e-10)/10000;
+  return earnings*(.15*portion(steps*150000)+.10*portion(steps*500000));
 }
 
 // General transfer balance cap for a first retirement-phase pension.

@@ -587,7 +587,7 @@ export function simulate(p, r, { stockRate = p.return ?? sp500HistoricalReturn }
     au=Math.max(0,accCash-accDraw+pensionBalance+pay.au/12+ncc-investmentDiv293);
     pensionBalance=Math.min(au,pensionBalance);
     auBasis=accBasis*(accCash>0?Math.max(0,1-(accDraw+investmentDiv293)/accCash):0)+pay.au/12+ncc;
-    const div296 = p.investmentTax && policy.auFiscalYear>=2026 && m%12===5 ? division296(superEarnings,Math.max(superStartBalance,au),p.fx) : 0;
+    const div296 = p.investmentTax && policy.auFiscalYear>=2026 && m%12===5 ? division296(superEarnings,superStartBalance,au,p.fx,policy.auFiscalYear,inflation) : 0;
     auBasis *= au>0?Math.max(0,1-div296/au):0; au=Math.max(0,au-div296);
     pensionBalance=Math.min(au,pensionBalance);
     nzSourceInAu=Math.min(nzSourceInAu,Math.max(0,au-pensionBalance));

@@ -379,8 +379,8 @@ test("investment gain realization uses cost basis and preserves deferred appreci
  assert.equal(x.realized,0);assert.equal(x.basis,80000);
  const y=investmentStep({balance:100000,basis:80000,oldGain:0,rate:0,dividend:0,turnover:100,inflation:0,reform:false,previousReform:false});
  assert.equal(y.realized,20000);assert.equal(y.basis,100000);
- assert.equal(division296(100000,3000000,1),0);
- assert.equal(division296(100000,6000000,1),7500);
+ assert.equal(division296(100000,3000000,3000000,1,2026),0);
+ assert.equal(division296(100000,6000000,6000000,1,2026),7500);
 });
 
 test("NZ mortgage uses one fixed rate throughout and ignores legacy introductory rates",()=>{
@@ -1466,4 +1466,24 @@ test("Retirement-phase cap follows the Australian fiscal year, not the plan orig
    assert.ok(Math.abs(row.auPension+row.superPension-cap)<1e-7);
    assert.ok(Math.abs(row.auAccumulation-(p.ausuper-cap))<1e-7);
  }
+});
+
+test("Division 296 follows the first-year closing balance, indexed thresholds and statutory percentage rounding",async()=>{
+ const {division296}=await import("./site/investment.mjs");
+ const {simulateRetirement}=await import("./site/model.mjs");
+ assert.equal(division296(100000,5000000,2000000,1,2025),0);
+ assert.equal(division296(100000,5000000,2000000,1,2026),0);
+ assert.equal(division296(100000,5000000,2000000,1,2027,0),6000);
+ assert.equal(division296(100000,3100000,3100000,1,2029,2),0);
+ assert.equal(division296(100000,10010000,10010000,1,2026),10514.5);
+ assert.equal(division296(-100000,12000000,12000000,1,2026),0);
+ assert.ok(Math.abs(division296(120000,12012000,12012000,1.2,2026)-12617.4)<1e-8);
+ const p={...defaults,start:2025,fiRoute:2,fiWorkYears:0,fiYears:2,currentAge:65,move:0,sellAU:0,
+  home:0,loan:0,saleFixed:0,stock:0,cash:0,ks:0,ausuper:5000000,base:0,bonus:0,gift:0,auRent:0,
+  fiLife:150000,return:0,pensionReturn:3,dividendYield:0,superDividendYield:3,fx:1,
+  auCitizenshipMonths:0,investmentTax:1,inflation:0};
+ const rows=simulateRetirement(p).months;
+ assert.ok(rows[5].au>3000000);
+ assert.ok(rows[17].au<3000000);
+ assert.equal(rows[17].div296,0);
 });
