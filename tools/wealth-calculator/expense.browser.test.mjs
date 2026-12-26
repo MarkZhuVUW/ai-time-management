@@ -20,7 +20,10 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
   const url=new URL(req.url,"http://localhost");
   if(url.pathname==="/api/expenses"){
    requests++;forced ||= url.searchParams.get("refresh")==="1";
-   if(fail){res.writeHead(503,{"Content-Type":"application/json","Cache-Control":"no-store"});res.end("{}");return;}
+   if(fail){
+    const [status,type,body]=fail===true?[503,"application/json","{}"]:fail;
+    res.writeHead(status,{"Content-Type":type,"Cache-Control":"no-store"});res.end(body);return;
+   }
    const year=Number(url.searchParams.get("year"));
    res.writeHead(200,{"Content-Type":"application/json","Cache-Control":"no-store"});
    const extra=categorized?[
@@ -233,6 +236,22 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
   fail=true;await p.locator("#expenseRefresh").click();
   await p.locator("#expenseStatus").filter({hasText:"暂不可用"}).waitFor();
   assert.equal(await p.locator("#expenseReport").isVisible(),false);assert.equal(forced,true);
+  const refresh=p.locator("#expenseRefresh"),status=p.locator("#expenseStatus");
+  for(const [response,reason] of [
+   [[502,"text/html","gateway"],"服务暂不可用"],
+   [[403,"text/html","denied"],"访问权限"],
+   [[200,"application/json","synthetic-invalid-response"],"格式异常"],
+   [[404,"text/html","missing"],"私网"]
+  ]){
+   fail=response;
+   await refresh.click();
+   await p.waitForFunction(text=>!document.querySelector("#expenseRefresh").disabled&&document.querySelector("#expenseStatus").textContent.includes(text),reason,{timeout:5000});
+   assert.equal(await refresh.innerText(),"重试");
+   assert.equal(await status.getAttribute("data-warning"),"true");
+   assert.doesNotMatch(await status.innerText(),/gateway|denied|synthetic-invalid-response|missing/);
+   assert.equal(await p.locator("#expenseReport").isVisible(),false);
+   assert.equal(await p.locator("#expenseYear").inputValue(),String(oldYear));
+  }
   // The setting changed in the cash-flow control must reach both simulated pages.
   fail=false;
   await p.locator("#currency").selectOption("RMB");
@@ -257,6 +276,7 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
   // The previous forced refresh failed; retry explicitly, not on switching tabs.
   await p.locator("#expenseRefresh").click();
   await p.locator("#expenseReport").waitFor({state:"visible"});
+  assert.equal(await refresh.innerText(),"刷新");
   assert.equal(await p.locator("#currency").inputValue(),"AUD");
   await p.locator("#expenseAll").click();
   assert.match(await p.locator("#expenseAnnual").innerText(),/AUD\s+36\.00/);

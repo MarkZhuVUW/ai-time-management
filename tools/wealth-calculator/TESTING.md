@@ -122,6 +122,7 @@ The #cash view contains exactly two charts for the selected route and simulation
 Selected route regression: each A/B/C/D selection updates the solid line, dashed alternatives and keys across annual net-worth cards, long-term wealth, and cumulative investment tax; card deltas use the selected route's same-year net wealth. FI uses its own selected retirement route. Fixed A/B attribution and sensitivity comparisons retain their explicit analytical baselines.
 
 ### Actual expenses (Akahu, online-only)
+- Recovery checks in `expense.browser.test.mjs` cover HTML proxy errors, access denial, invalid JSON and a missing endpoint. Retry retains the selected year, hides stale reports and restores the normal refresh action after success.
 - Unit: `expense-model.test.mjs` verifies independently calculated net totals, refunded expenses, shared reference-rate currency conversion, nominal values without simulation inflation, missing exchange rates and unknown dates.
 - Component/integration: `python3 -m unittest discover -s tools/wealth-calculator/akahu-service -p 'test_*.py'` verifies merged accounts, source permissions/data status, Auckland calendar boundaries, duplicate and transfer handling, pagination, failure, and a real local HTTP service with no-store and same-origin enforcement.
 - E2E: `expense.browser.test.mjs` tests actual nav, category drill-down, changing calendar year/currency, failure handling, mobile layout, and no transaction persistence. Mock data is synthetic; actual Akahu API connectivity is a separate private deployment acceptance.

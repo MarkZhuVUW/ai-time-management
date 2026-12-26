@@ -198,15 +198,36 @@ function render(){
 async function load(force=false){
  request?.abort();const controller=new AbortController();request=controller;report=null;$("expenseReport").hidden=true;$("expenseStatus").textContent=force?"正在刷新 Akahu…":"正在读取账单…";$("expenseStatus").dataset.warning="false";$("expenseRefresh").disabled=true;
  const year=Number($("expenseYear").value),timer=setTimeout(()=>controller.abort(),60000);
+ let received=false;
+ function unavailable(code,message){
+  if(request!==controller)return;
+  report=null;$("expenseReport").hidden=true;
+  logDiagnostic(code);
+  $("expenseStatus").textContent=message;
+  $("expenseStatus").dataset.warning="true";
+  $("expenseRefresh").textContent="重试";
+ }
  try{
   const u=new URL("./api/expenses",location.href);u.searchParams.set("year",year);if(force)u.searchParams.set("refresh","1");
   const r=await fetch(u,{signal:controller.signal,cache:"no-store",credentials:"same-origin",mode:"same-origin",redirect:"error",referrerPolicy:"no-referrer"});
-  if(r.status===404||!r.headers.get("content-type")?.includes("application/json")){logDiagnostic("expense-http");throw Error("公开版不连接银行数据，请使用已授权的私网部署。");}
-  if(!r.ok){logDiagnostic("expense-http");throw Error("Akahu 数据暂不可用，请重试或检查账户授权。");}
-  let value;try{value=await r.json();if(value.year!==year||!Array.isArray(value.items))throw Error("Akahu 数据格式不正确。");}catch(error){logDiagnostic("expense-invalid");throw error;}
+  if(r.status===401||r.status===403)return unavailable("expense-http","无法读取账单，请确认私网访问权限后重试。");
+  if(r.status===404)return unavailable("expense-http","未找到账单服务，请确认使用的是已授权的私网入口。");
+  if(!r.ok)return unavailable("expense-http","账单服务暂不可用，请稍后重试。若持续失败，请检查 Akahu 连接。");
+  if(!r.headers.get("content-type")?.includes("application/json"))return unavailable("expense-http","未收到银行账单，请检查私网连接和登录状态后重试。");
+  // WebKit can reject Response.json() with the same TypeError as a failed
+  // fetch. Separate reading the body from parsing the received report.
+  const body=await r.text();
   if(request!==controller)return;
+  received=true;
+  const value=JSON.parse(body);
+  if(value?.year!==year||!Array.isArray(value.items))return unavailable("expense-invalid","账单格式异常，请稍后重试。");
+  $("expenseRefresh").textContent="刷新";
   report=value;if(month===null&&year===thisYear&&[...value.items,...(value.cashFlows??[])].some(r=>r.date?.slice(5,7)===today.slice(5,7)))month=Number(today.slice(5,7));render();
- }catch(error){if(request===controller){if(controller.signal.aborted)logDiagnostic("expense-timeout");else if(error instanceof TypeError)logDiagnostic("expense-network");$("expenseStatus").textContent=controller.signal.aborted?"读取超时，请重试。":error.message;}}
+ }catch{
+  if(controller.signal.aborted)unavailable("expense-timeout","读取超时，请重试。");
+  else if(received)unavailable("expense-invalid","账单格式异常，请稍后重试。");
+  else unavailable("expense-network","无法连接账单服务，请检查网络后重试。");
+ }
  finally{clearTimeout(timer);if(request===controller){request=null;$("expenseRefresh").disabled=false;}}
 }
 reloadDisplay();if(!embedded){
