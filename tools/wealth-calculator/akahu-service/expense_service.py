@@ -59,7 +59,12 @@ TRADE_BILL_PAYEE = re.compile(
     TRADE_PREFIX +
     r"(?:builders?|plumbers?|electricians?|roofers?|painters?|tilers?|glaziers?|carpenters?|"
     r"building services|electrical services|plumbing services|roofing services)" + TRADE_SUFFIX, re.I)
-PLUMBING_PAYEE = re.compile(TRADE_PREFIX + r"(?:plumbing(?: services)?|plumbers?)" + TRADE_SUFFIX, re.I)
+# Plumbing businesses often trade under a combined plumbing and gas-services
+# name. Accept the complete business label (including a shortened bank suffix)
+# without treating a standalone gas supplier or plumbing supplies as a repair.
+PLUMBING_PAYEE = re.compile(
+    TRADE_PREFIX + r"(?:plumbing(?:\s+services|(?:\s*(?:&|and)\s*|\s+)gas"
+    r"(?:\s+serv(?:ices?)?|\s*fitting)?)?|plumbers?)" + TRADE_SUFFIX, re.I)
 TRADE_BILL_AMBIGUOUS = re.compile(r"\b(?:own|internal|transfer|savings?|loan|mortgage|top[ -]?up|credit card|investment|refund|reversal|budget)\b", re.I)
 PLUMBING_AMBIGUOUS = re.compile(
     r"\b(?:investments?|investing|loans?|refunds?|repayments?|for|to|my|funds?|supplies|insurance|fees?)\b"

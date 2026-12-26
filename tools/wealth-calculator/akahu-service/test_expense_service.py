@@ -62,6 +62,21 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual([(r["category"],r["amount"]) for r in saved["items"]],[("房屋维修",48)])
         self.assertNotIn("Mock Coast",json.dumps(self.client().history.read(2025)))
 
+    def test_full_plumbing_gas_name_reclassifies_existing_archive(self):
+        self.transactions=[txn("bill","a",-21,"Gas services",type="PAYMENT",
+                               description="Mock Coast Plumbing & Gas Services Ltd",
+                               date="2025-07-01T12:00:00+12:00")]
+        from unittest.mock import patch
+        with patch("expense_service.named_plumber", return_value=False):
+            old=Reports(self.client(),ttl=0).year(2025)
+        self.assertEqual([(r["category"],r["amount"]) for r in old["items"]],[("Gas services",21)])
+        self.failure=True
+        saved=Reports(self.client(),ttl=0).year(2025)
+        self.assertEqual(saved["cacheMode"],"archive")
+        self.assertEqual([(r["category"],r["amount"]) for r in saved["items"]],[("房屋维修",21)])
+        self.assertEqual(saved["items"][0]["merchant"],old["items"][0]["merchant"])
+        self.assertEqual(saved["cashFlows"],old["cashFlows"])
+
     def test_incremental_survives_restart_and_reconciles_boundary(self):
         full = Reports(self.client(),ttl=0).year(2026)
         self.assertEqual(full["historicalThrough"],"2026-11-30")
@@ -676,6 +691,37 @@ class Tests(unittest.TestCase):
                               [("房屋维修",abs(t["amount"])) for t in data])
         self.assertEqual([(r["category"],r["amount"]) for r in report["cashFlows"]],[("spend",-100)])
         self.assertEqual(report["excludedTransfers"],0)
+
+    def test_combined_plumbing_and_gas_service_business_names_are_repairs(self):
+        # Fictional merchant names modeled on publicly used plumbing/gas service
+        # names; never private statement values, identities or account numbers.
+        aa=[account("wbc",connection={"name":"Westpac"})]
+        data=[
+            txn("full","wbc",-12,"Gas services",description="4021Mock Coast Plumbing & Gas Services Ltd WBC INTERNET BILL PAYMENT",type="PAYMENT"),
+            txn("merchant","wbc",-18,"Utilities",description="WBC BILL PAYMENT",type="PAYMENT",merchant={"name":"Example Plumbing and Gas Services Limited"}),
+            txn("truncated","wbc",-10,None,description="Mock Plumbing & Gas Serv WBC BILL PAYMENT",type="PAYMENT"),
+            txn("card","wbc",-20,"Shopping",description="Mock Plumbing & Gas"),
+            txn("payee","wbc",-15,"Gas services",description="WBC BILL PAYMENT",type="PAYMENT",meta={"payee_name":"Example Plumbing & Gasfitting Ltd"}),
+        ]
+        result=normalized_expenses(aa,data,YEAR)
+        self.assertCountEqual([(r["category"],r["amount"]) for r in result["items"]],
+                              [("房屋维修",abs(t["amount"])) for t in data])
+        self.assertEqual([(r["category"],r["amount"]) for r in result["cashFlows"]],[("spend",-75)])
+        self.assertEqual(result["excludedTransfers"],0)
+
+    def test_combined_plumbing_name_does_not_override_gas_utilities_or_transfers(self):
+        aa=[account("wbc",connection={"name":"Westpac"}),account("own",formatted_account="12-3456-1234567-00")]
+        rows=[
+            txn("utility","wbc",-8,"Gas services",description="Example Gas Services Ltd",type="DIRECT DEBIT"),
+            txn("supply","wbc",-10,"Gas services",description="Example Plumbing & Gas Supplies",type="EFTPOS"),
+            txn("internal","wbc",-20,"Utilities",description="Mock Plumbing & Gas Services WBC BILL PAYMENT",type="TRANSFER"),
+            txn("linked","wbc",-25,None,description="Mock Plumbing & Gas Services WBC BILL PAYMENT",type="PAYMENT",meta={"other_account":"12-3456-1234567-00"}),
+            txn("mirror","own",25,"Transfers",description="Own account transfer",type="TRANSFER"),
+            txn("budget","wbc",-6,None,description="Own budget Plumbing & Gas Services WBC BILL PAYMENT",type="PAYMENT"),
+        ]
+        result=normalized_expenses(aa,rows,YEAR)
+        self.assertFalse(any(r["category"]=="房屋维修" for r in result["items"]))
+        self.assertEqual({r["category"]:r["amount"] for r in result["cashFlows"]},{"spend":-18,"transfer_out":-6})
 
     def test_plumber_evidence_preserves_ambiguous_and_protected_flows(self):
         aa=[account("wbc",connection={"name":"Westpac"}),account("own",formatted_account="12-3456-1234567-00")]
