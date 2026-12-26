@@ -1,0 +1,21 @@
+name: RadTrader synthetic service handoff
+on:
+  push:
+    branches: [master]
+    paths:
+      - '.github/scripts/rad-systemd-handoff.py'
+      - '.github/workflows/rad-systemd-handoff.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Test disposable process handoff only (no broker, no secrets, no deployment)
+        run: python3 .github/scripts/rad-systemd-handoff.py
