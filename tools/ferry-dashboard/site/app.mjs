@@ -66,8 +66,16 @@ function trip(r,next=false){
  card.append(left,right);return card
 }
 function render(){
+ const now=new Date(),p=localParts(now);
+ if(minDate!==p.date){
+  const followingToday=selectedDate===minDate;
+  minDate=p.date;maxDate=addDate(minDate,35);
+  if(followingToday||selectedDate<minDate||selectedDate>maxDate){
+   selectedDate=minDate;calendarMonth=minDate.slice(0,7);
+  }
+ }
  renderCalendar();
- const now=new Date(),p=localParts(now);$('clock').textContent=p.date+' · '+p.time+' Auckland time';
+ $('clock').textContent=p.date+' · '+p.time+' Auckland time';
  for(const d of ['city','home'])$(d).setAttribute('aria-pressed',String(direction===d));
  $('directionLabel').textContent=direction==='city'?'→ Downtown':'→ West Auckland';
  const next=liveUpcoming(data,now,direction,rt);$('next').replaceChildren(...(next.length?next.map(r=>trip(r,true)):[el('div','empty','No known departures. Check AT.')]));
@@ -122,6 +130,16 @@ async function loadRealtime(){
  try{const response=await fetch(endpoint,{cache:'no-store',signal:controller.signal});if(!response.ok){log('realtime-http');rt=null;rtAlerts=null;rtMessage='Live status unavailable · check AT';return}const payload=await response.json();if(!payload||typeof payload!=='object'||!Object.hasOwn(payload,'trips')){log('realtime-invalid');rt=null;rtAlerts=null;rtMessage='Live status unavailable · check AT';return}if(!navigator.onLine)return;rt=payload.trips;rtAlerts=payload.alerts;rtMessage=fresh(rt)?'Live feed received':'Live feed stale or unavailable';}catch(error){if(navigator.onLine)log(error?.name==='AbortError'?'realtime-timeout':error?.name==='SyntaxError'?'realtime-invalid':'realtime-network');rt=null;rtAlerts=null;rtMessage='Live status unavailable · check AT';}finally{clearTimeout(timer);rtBusy=false;render()}
 }
 $('refresh').onclick=()=>{load(true);loadRealtime()};
-loadRealtime();setInterval(loadRealtime,30000);window.addEventListener('online',loadRealtime);document.addEventListener('visibilitychange',()=>{if(!document.hidden)loadRealtime()});
-render();load();setInterval(()=>{const today=localParts().date;if(minDate!==today){if(selectedDate<=minDate||selectedDate<today){selectedDate=today;calendarMonth=today.slice(0,7)}minDate=today;maxDate=addDate(today,35)}render()},15000);window.addEventListener('online',()=>load());document.addEventListener('visibilitychange',()=>{if(!document.hidden){load();render()}});window.addEventListener('offline',()=>{rt=null;rtAlerts=null;rtMessage='Live status unavailable offline';refreshState='Offline · cached data';render()});
+function resume(){
+ if(document.hidden)return;
+ // A suspended tab may have crossed midnight while a request was pending.
+ if(inflight)render();else load();
+ loadRealtime();
+}
+resume();
+setInterval(loadRealtime,30000);
+setInterval(()=>{if(!document.hidden)render()},15000);
+window.addEventListener('online',resume);
+document.addEventListener('visibilitychange',resume);
+window.addEventListener('offline',()=>{rt=null;rtAlerts=null;rtMessage='Live status unavailable offline';refreshState='Offline · cached data';render()});
 import('./pwa.mjs').then(({setupPwa})=>setupPwa()).catch(()=>log('pwa'));

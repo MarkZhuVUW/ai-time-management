@@ -202,6 +202,17 @@ def run(engine, live=False):
                     button.click()
                     expect(status).to_contain_text("Offline · cached data", timeout=15000)
                     expect(page.locator("#table")).to_contain_text("08:15")
+                    # Background timers may be suspended across midnight. Resume
+                    # must reconcile the Auckland day before the next timer tick.
+                    page.clock.set_fixed_time(FIXTURE_NOW + dt.timedelta(days=1))
+                    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+                    expect(page.locator("#tableDate")).to_have_attribute("datetime", "2027-02-04", timeout=2000)
+                    expect(page.locator('[aria-label="2027-02-03"]')).to_be_disabled()
+                    page.locator('[aria-label="2027-02-09"]').click()
+                    page.clock.set_fixed_time(FIXTURE_NOW + dt.timedelta(days=2))
+                    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+                    expect(page.locator("#tableDate")).to_have_attribute("datetime", "2027-02-09")
+                    expect(page.locator('[aria-label="2027-02-04"]')).to_be_disabled()
                     print(f"{engine}: CORS fallback, unchanged, changed feed, double failure, offline PASS")
                 context.close()
                 if not live:
