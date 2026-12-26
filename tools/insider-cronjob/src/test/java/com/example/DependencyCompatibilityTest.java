@@ -20,6 +20,13 @@ import java.util.zip.GZIPOutputStream;
 /** Offline compatibility checks for the dependency APIs used by StockInsiderBot. */
 public final class DependencyCompatibilityTest {
     public static void main(String[] args) throws Exception {
+        var symbols = StockInsiderBot.parseTickers(" synth, FICT, SYNTH, ,fict");
+        check(java.util.Arrays.equals(symbols, new String[]{"SYNTH", "FICT"}), "Preserve first occurrence of each symbol");
+        String missing = StockInsiderBot.emptyScanMessage(false, 1, 2476, symbols);
+        check(missing.contains("No Form 4 filings found for SYNTH, FICT.") && missing.endsWith("1 day."), "Missing filing status");
+        String filtered = StockInsiderBot.emptyScanMessage(true, 7, 2476, symbols);
+        check(filtered.contains("filings found") && filtered.contains("USD 2,476") && filtered.contains("7 days")
+                && !filtered.contains("today"), "A filtered scan must not claim no trading today");
         String xml = """
                 <ownershipDocument><issuer><issuerCik>0000000123</issuerCik>
                 <issuerTradingSymbol>TEST</issuerTradingSymbol></issuer>

@@ -126,10 +126,8 @@ public class StockInsiderBot {
 
             if (form4Urls.isEmpty()) {
                 if (incompleteCoverage()) throw new IllegalStateException("SEC filing coverage incomplete");
-                String msg = "No Form 4 filings found for " + String.join(", ", tickers) + " in the last "
-                        + maxLookbackDays + " days.";
-                System.out.println(msg);
-                InsiderDiagnostics.requireNotification(sendNotification(buildMissingNotification(tickers, "No Form 4 filings found")));
+                System.out.println("No matching Form 4 filings found.");
+                InsiderDiagnostics.requireNotification(sendNotification(emptyScanMessage(false, maxLookbackDays, minimumUsd, tickers)));
                 return 0;
             }
 
@@ -172,9 +170,8 @@ public class StockInsiderBot {
 
             if (filteredAlerts.isEmpty()) {
                 if (incompleteCoverage()) throw new IllegalStateException("SEC filing coverage incomplete");
-                String noTradeMsg = "📭 No insider transactions found today.";
-                System.out.println(noTradeMsg);
-                InsiderDiagnostics.requireNotification(sendNotification(noTradeMsg));
+                System.out.println("No matching alerts.");
+                InsiderDiagnostics.requireNotification(sendNotification(emptyScanMessage(true, maxLookbackDays, minimumUsd, tickers)));
                 return 0;
             }
 
@@ -700,9 +697,9 @@ static List<String> buildGroupedNotification(Map<String, List<AlertEntry>> alert
         return !(v.equals("false") || v.equals("0") || v.equals("no") || v.equals("off"));
     }
 
-    private static String[] parseTickers(String tickersArg) {
+    static String[] parseTickers(String tickersArg) {
         return Arrays.stream(tickersArg.split(",")).map(String::trim).filter(s -> !s.isEmpty())
-                .map(String::toUpperCase).toArray(String[]::new);
+                .map(s -> s.toUpperCase(Locale.ROOT)).distinct().toArray(String[]::new);
     }
 
     private static Map<String, String> downloadTickerMapping() {
@@ -915,10 +912,12 @@ static List<String> buildGroupedNotification(Map<String, List<AlertEntry>> alert
         }
     }
 
-    private static String buildMissingNotification(String[] tickers, String reason) {
-        StringBuilder sb = new StringBuilder("🔔 Insider Alerts\n\n");
-        for (String t : tickers) sb.append("▶ ").append(t).append("\n  ").append(reason).append("\n\n");
-        return sb.toString().trim();
+    static String emptyScanMessage(boolean foundFilings, int days, long minimumUsd, String[] tickers) {
+        String window = days + (days == 1 ? " day" : " days");
+        String result = foundFilings
+                ? String.format(Locale.US, "Form 4 filings found. No qualifying purchases or sales reached the USD %,d alert threshold.", minimumUsd)
+                : "No Form 4 filings found for " + String.join(", ", tickers) + ".";
+        return result + " Lookback period of " + window + ".";
     }
 
     private static class MasterIndex {
