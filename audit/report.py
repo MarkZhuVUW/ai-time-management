@@ -98,7 +98,7 @@ def write_dashboard(candidates: list[dict], out: Path) -> None:
     page = """<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>自动化收益：假设计算器</title>
-<style>body{font:16px/1.7 system-ui,sans-serif;background:#f8fafc;color:#0f172a;max-width:1000px;margin:32px auto;padding:0 22px}h1{font-size:28px}.notice{border-left:5px solid #f59e0b;background:#fffbeb;padding:16px}section{background:white;border:1px solid #cbd5e1;border-radius:12px;padding:20px;margin:20px 0}label{display:block}input{width:90px;font:inherit;margin:5px}svg{width:100%;height:100px}small{color:#475569}output{font-weight:bold}button{font:inherit}</style>
+<style>body{font:16px/1.7 system-ui,sans-serif;background:#f8fafc;color:#0f172a;max-width:1000px;margin:32px auto;padding:0 22px}h1{font-size:28px}.notice{border-left:5px solid #f59e0b;background:#fffbeb;padding:16px}section{background:white;border:1px solid #cbd5e1;border-radius:12px;padding:20px;margin:20px 0}label{display:block}input{width:90px;font:inherit;margin:5px}input[aria-invalid=true]{outline:2px solid #b91c1c}svg{display:block;width:100%;height:42px}small{display:block;color:#475569}output{display:block;margin-top:12px;font-weight:bold}output[data-error=true]{color:#991b1b}</style>
 <h1>哪些重复工作值得自动化？</h1>
 <p class="notice">这是收益情景计算器，不是你的历史行为统计。默认数字全部是假设，不能当成已经节省的时间；接入真实历史和短期计时后再替换。已有自动化收益不计入，项目之间可能重叠，不能相加。</p>
 <p>净省时 = 每周增量人工核查次数 × 能替代的比例 ×（原耗时 − 审核耗时）− 维护 − 异常处理。提问消息数不能直接代替人工核查次数。</p>
@@ -107,10 +107,30 @@ def write_dashboard(candidates: list[dict], out: Path) -> None:
 const fields=[['freq','仍需人工核查次数 / 周'],['manual','原来每次分钟'],['review','自动化后每次审核分钟'],['coverage','能替代的比例（0—1）'],['maintenance','每周维护分钟'],['exceptions','每周异常分钟'],['build','一次性建设分钟']];
 for(const c of candidates){const s=document.createElement('section');const title=document.createElement('h2');title.textContent=c.name_zh;s.append(title);const defaults={freq:c.checks_per_week.central,manual:c.manual_minutes_per_check,review:c.review_minutes_per_check,coverage:c.automation_fraction.central,maintenance:c.maintenance_minutes_per_week,exceptions:c.exception_minutes_per_week,build:c.build_minutes.central};
 const inputs={};for(const [key,label]of fields){const el=document.createElement('label');el.textContent=label+' ';const input=document.createElement('input');input.type='number';input.min=0;input.step='any';if(key==='coverage')input.max=1;input.value=defaults[key];el.append(input);s.append(el);inputs[key]=input;}
-const output=document.createElement('output');output.setAttribute('aria-live','polite');s.append(output);const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 800 100');svg.setAttribute('role','img');svg.setAttribute('aria-label','净省时情景柱状图');s.append(svg);const gate=document.createElement('p');gate.textContent='验收前提：'+c.validation_gate;s.append(gate);
-function update(){const v={};for(const [k,i]of Object.entries(inputs)){v[k]=i.value===''?NaN:Number(i.value);if(!Number.isFinite(v[k])||v[k]<0||(k==='coverage'&&v[k]>1)){output.textContent='请输入有效的非负数字，覆盖率在0到1之间。';svg.replaceChildren();return;}}
-const net=v.freq*v.coverage*(v.manual-v.review)-v.maintenance-v.exceptions;const annual=(net*52-v.build)/60;output.textContent=`假设净省时 ${net.toFixed(1)} 分钟/周；首年扣除建设 ${annual.toFixed(1)} 小时；回本 ${net>0?(v.build/net).toFixed(1)+'周':'无法回本'}`;
-svg.replaceChildren();const ns='http://www.w3.org/2000/svg';const baseline=document.createElementNS(ns,'line');baseline.setAttribute('x1',400);baseline.setAttribute('x2',400);baseline.setAttribute('y1',10);baseline.setAttribute('y2',90);baseline.setAttribute('stroke','#64748b');svg.append(baseline);const rect=document.createElementNS(ns,'rect');const width=Math.min(375,Math.abs(net)*5);rect.setAttribute('x',net>=0?400:400-width);rect.setAttribute('y',25);rect.setAttribute('width',width);rect.setAttribute('height',35);rect.setAttribute('fill',net>=0?'#2563eb':'#dc2626');svg.append(rect);const text=document.createElementNS(ns,'text');text.setAttribute('x',25);text.setAttribute('y',84);text.textContent=`净 ${net.toFixed(1)} 分钟/周；正负同尺度，显示-75至+75分钟${Math.abs(net)>75?'；柱已截断，请看精确数值':''}。`;svg.append(text);}
+const output=document.createElement('output');output.setAttribute('aria-live','polite');s.append(output);const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 800 100');svg.setAttribute('preserveAspectRatio','none');svg.setAttribute('role','img');svg.setAttribute('aria-label','净省时情景柱状图');s.append(svg);const scale=document.createElement('small');s.append(scale);const gate=document.createElement('p');gate.textContent='验收前提：'+c.validation_gate;s.append(gate);
+function update(){
+ const v={};let problem='';
+ for(const [key,label] of fields){
+  const input=inputs[key],value=input.valueAsNumber;
+  const invalid=!Number.isFinite(value)||value<0||(key==='coverage'&&value>1);
+  input.setAttribute('aria-invalid',String(invalid));
+  if(invalid&&!problem)problem=key==='coverage'?'能替代的比例请输入 0 到 1 之间的数字。':label+'请输入非负数字。';
+  v[key]=value;
+ }
+ const net=v.freq*v.coverage*(v.manual-v.review)-v.maintenance-v.exceptions;
+ const annual=(net*52-v.build)/60;
+ const payback=net>0?v.build/net:null;
+ if(!problem&&(!Number.isFinite(annual)||(payback!==null&&!Number.isFinite(payback))))problem='数值超出计算范围，请减小输入值。';
+ output.dataset.error=String(Boolean(problem));
+ svg.replaceChildren();svg.style.display=problem?'none':'block';
+ scale.textContent='';
+ if(problem){output.textContent=problem;return;}
+ const weekly=net<0?'多用 '+(-net).toFixed(1):'净省 '+net.toFixed(1);
+ const yearly=annual<0?'多用 '+(-annual).toFixed(1):'净省 '+annual.toFixed(1);
+ const recovery=payback===null?'无法回本':'约 '+payback.toFixed(1)+' 周回本';
+ output.textContent=`${weekly} 分钟/周，首年扣除建设时间后${yearly} 小时，${recovery}。`;
+ scale.textContent='左侧多用，右侧净省。每侧最多显示 75 分钟。'+(Math.abs(net)>75?'柱长已截断，以上方数值为准。':'');
+ const ns='http://www.w3.org/2000/svg';const baseline=document.createElementNS(ns,'line');baseline.setAttribute('x1',400);baseline.setAttribute('x2',400);baseline.setAttribute('y1',10);baseline.setAttribute('y2',90);baseline.setAttribute('stroke','#64748b');svg.append(baseline);const rect=document.createElementNS(ns,'rect');const width=Math.min(375,Math.abs(net)*5);rect.setAttribute('x',net>=0?400:400-width);rect.setAttribute('y',25);rect.setAttribute('width',width);rect.setAttribute('height',35);rect.setAttribute('fill',net>=0?'#2563eb':'#dc2626');svg.append(rect);}
 for(const i of Object.values(inputs))i.addEventListener('input',update);document.getElementById('cards').append(s);update();}
 </script></html>""".replace("__DATA__", encoded)
     (out / "calculator.html").write_text(page, encoding="utf-8")
