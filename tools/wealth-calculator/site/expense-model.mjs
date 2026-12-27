@@ -1,5 +1,4 @@
 // Actual bank expenses, not simulated future cash flows.
-import {annualInvestment} from "./plan.mjs";
 export const nzToday=(now=new Date())=>{
  const p=Object.fromEntries(new Intl.DateTimeFormat("en-NZ",{timeZone:"Pacific/Auckland",year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(now).map(x=>[x.type,x.value]));
  return p.year+"-"+p.month+"-"+p.day;
@@ -17,7 +16,7 @@ function conversion(row,p,views){
  return row.amount*target/source;
 }
 // The private annual response is already reconciled by the bank service.
-// Both tabs share one aggregation in nominal NZD, including signed withdrawals.
+// Cash Flow aggregates identified IBKR transfers in nominal NZD, including signed withdrawals.
 const investmentCache=new WeakMap();
 export function investmentMonths(report,p,today=nzToday()){
  const year=report.year,asOf=Number(today.slice(0,4));
@@ -64,21 +63,6 @@ export function investmentMonths(report,p,today=nzToday()){
  return finish(missing.size?"缺少换算汇率":months.some(row=>row.actual===null)?"部分月份缺少完整账单":null);
 }
 
-export function investmentYear(year,route,p,actuals,today=nzToday()){
- const current=Number(today.slice(0,4)),month=Number(today.slice(5,7));
- const length=year<current?12:year===current?month:0;
- const rows=Array.from({length},(_,i)=>{
-  const value=actuals?.months[i]?.actual;
-  return {month:i+1,actual:Number.isFinite(value)?value:null};
- });
- const target=length?annualInvestment(year,route,p):null;
- const known=rows.filter(r=>r.actual!==null).length;
- const actual=known&&known===length?Math.round(rows.reduce((sum,r)=>sum+r.actual,0)*100)/100:null;
- const gap=target===null||actual===null?null:Math.round((target-actual)*100)/100;
- const remaining=year===current?13-month:0;
- const average=!remaining?null:target===0?0:gap===null?null:Math.max(0,gap)/remaining;
- return {rows,target,actual,known,gap,remaining,average};
-}
 export function summarizeExpenses(report,p,views,today=nzToday()){
  if(!report||!Array.isArray(report.items)||!Number.isInteger(report.year))throw Error("Invalid report");
  const months=Array.from({length:12},(_,i)=>({month:i+1,total:0,count:0,rows:[],known:false}));

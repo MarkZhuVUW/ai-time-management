@@ -1,6 +1,6 @@
 import {logDiagnostic} from "./diagnostics.mjs";
 import {connectFx} from "./fx.mjs";
-import {connectPlan,roadmapPoints,validActuals,roadmapFx,currentRoadmapSummary,annualInvestment} from "./plan.mjs";
+import {connectPlan,roadmapPoints,validActuals,roadmapFx,currentRoadmapSummary} from "./plan.mjs";
 import { snapshot } from "./tax.mjs";
 import { routeDefs, simulateRetirement, auGross, growth } from "./model.mjs";
 import {
@@ -259,36 +259,7 @@ function drawRetirementStatus(){
  elements.fiStatus.dataset.funded=String(short===null);
  elements.fiStatus.textContent=`辞职时净资产 ${moneyText(first.total,r.workYears)} · 期末净资产 ${moneyText(last.total,y)} · ${short===null?"模拟期内未出现退休资金缺口":`首次资金缺口：辞职后第 ${Math.floor(short/12)+1} 年、第 ${short%12+1} 个月`}`;
 }
-let goalVersion=0;
-function drawMonthly(){
- const version=++goalVersion,active=()=>version===goalVersion;
- if(elements.roadmap.hidden)return;
- const route=results[parameters.fiRoute];
- elements.targetUnit.textContent=views.currency;
- function unavailable(message){
-  for(const id of ["targetPlan","targetActual","targetGap","targetAverage"])elements[id].textContent="—";
-  elements.gapLabel.textContent="还差";delete elements.targetGap.dataset.state;
-  elements.targetNote.textContent=message;elements.targetHistory.replaceChildren();
-  delete elements.targetHistory.dataset.period;elements.targetBar.hidden=true;elements.retryGoal.hidden=true;
- }
- if(!route||!calculated)return unavailable("填写财务自由参数后，按所选路线自动生成每月计划。");
- const year=Number(new Intl.DateTimeFormat("en",{year:"numeric",timeZone:"Pacific/Auckland"}).format(new Date()));
- if(calculated.start>year)return unavailable("尚未到起始年份。");
- function offline(){
-  unavailable("现金流暂不可用，联网后再核对。");
-  const value=annualInvestment(year,route,calculated);
-  const unit=views.currency,rate=roadmapFx(calculated,unit);
-  if(value===0)elements.targetAverage.textContent="0";
-  if(value!==null&&rate)elements.targetPlan.textContent=(value*rate).toLocaleString("zh-CN",{maximumFractionDigits:2});
-  elements.targetGap.textContent=value===0?"无需定投":"待核对";
- }
- if(!navigator.onLine)return offline();
- import("./expenses.mjs").then(m=>{
-  if(active())m.showAnnualGoal(elements,route,calculated,views.currency,active);
- }).catch(()=>{if(active())offline();});
-}
 function drawRoadmap(){
- drawMonthly();
  const r=results[parameters.fiRoute],actuals=plan?.actuals()??{},cur=views.currency;
  const points=roadmapPoints(r,calculated?.start,actuals,calculated),factor=roadmapFx(calculated,cur);
  const summary=currentRoadmapSummary(points,actuals,calculated);
@@ -345,9 +316,6 @@ function watchGoalYear(){
  refresh();
 }
 function setupRoadmap(){
- // The legacy manual amount survives round trips but never determines a goal.
- for(const name of ["online","offline","focus"])window.addEventListener(name,drawMonthly);
- document.addEventListener("visibilitychange",()=>{if(!document.hidden)drawMonthly();});
  const dialog=elements.roadmapEditor,amount=elements.roadmapAmount;
  let editCurrency="NZD",returnFocus=null;
  function open(year,focus){
@@ -444,7 +412,6 @@ function init() {
       const value=control==="real"?elements.real.checked:elements[control].value;
       views=normalizeViews({[control]:value},parameters,views);
       showSaveStatus();
-      if(!results.length)drawMonthly();
       if(results.length){
         renderOverview(elements,results,calculated,renderOptions());
         renderAssetAnalytics(elements.assetVisuals,results[parameters.fiRoute],calculated,views);

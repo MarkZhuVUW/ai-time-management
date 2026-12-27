@@ -1,10 +1,9 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {summarizeExpenses,groupExpenses,investmentMonths,investmentYear,nzToday} from "./site/expense-model.mjs";
-import {plannedInvestment} from "./site/plan.mjs";
+import {summarizeExpenses,groupExpenses,investmentMonths,nzToday} from "./site/expense-model.mjs";
 import {parseFxQuote} from "./site/parameters.mjs";
 const settings={fx:1.25,rmbfx:4,usdfx:.5,inflation:3};
-test("cash and goals share signed nominal NZD investments with partial data and cross-year guards",()=>{
+test("cash flow retains signed nominal NZD IBKR investments with partial data and cross-year guards",()=>{
  const flow=(date,amount,currency="NZD")=>({date,amount,currency});
  const report={year:2026,firstDate:"2026-02-01",oldestRefresh:"2026-04-30T13:00:00Z",
   transactionAccounts:2,unreadyAccounts:0,inactiveAccounts:0,unsupportedAccounts:0,
@@ -28,42 +27,6 @@ test("cash and goals share signed nominal NZD investments with partial data and 
  assert.equal(progress({ibkrFlows:undefined,investmentFlows:[flow(now,300)]}).months.at(-1).actual,null);
  const sealed=progress({historicalThrough:"2026-04-30",cashFlows:[],ibkrFlows:[]});
  assert.deepEqual(sealed.months.map(m=>m.actual),[null,0,0,0,null]);
- const model={dca:100,ncc:10,kiwiPension:0,superPension:0,dividendCash:0,kiwiIn:400,auIn:500,stockGrowth:123};
- assert.equal(plannedInvestment(model),100);
- assert.equal(plannedInvestment({...model,kiwiPension:10,superPension:7,dividendCash:8}),75);
- assert.equal(plannedInvestment({...model,retired:1}),0);
- const route={months:Array.from({length:12},()=>model)},p={start:2025,monthlyTarget:{amount:999,currency:"AUD"}};
- const result=investmentYear(2026,route,p,current,now);
- assert.deepEqual(result.rows.map(x=>x.actual),[null,0,30,0,80]);
- assert.equal(result.target,1200);assert.equal(result.actual,null);
- assert.equal(result.known,4);assert.equal(result.gap,null);assert.equal(result.average,null);
- assert.equal(plannedInvestment({...model,ncc:1000,withdrawal:10,dca:-10}),0);
- assert.equal(investmentYear(2027,route,p,null,"2027-01-01").target,null);
- route.months.push(...Array(12).fill({...model,retired:1}));
- assert.equal(investmentYear(2027,route,p,null,"2027-01-01").target,0);
- assert.equal(investmentYear(2026,route,p,null,"2027-01-01").rows.length,12);
-});
-test("annual IBKR target counts all planned months and only posted actuals, including signed withdrawals",()=>{
- const model={dca:100,kiwiPension:0,superPension:0,dividendCash:0};
- const route={months:Array(12).fill(model)},p={start:2025};
- const run=(date,values)=>investmentYear(2026,route,p,{months:values.map(actual=>({actual}))},date);
- const early=run("2026-02-28",[120,-20,9999]);
- assert.equal(early.target,1200);assert.equal(early.rows.length,2);assert.equal(early.actual,100);
- assert.equal(early.remaining,11);assert.equal(early.gap,1100);assert.equal(early.average,100);
- const posted=Array(12).fill(90);
- const dec=run("2026-12-31",posted);
- assert.equal(dec.remaining,1);assert.equal(dec.average,120);
- const closed=run("2027-01-01",posted);
- assert.equal(closed.gap,120);assert.equal(closed.average,null);
- for(const total of [1200,1500]){
-  const met=run("2026-01-01",[total]);
-  assert.equal(met.gap,1200-total);assert.equal(met.average,0);
- }
- assert.equal(run("2026-02-01",[null,1500]).actual,null);
- assert.equal(run("2026-02-01",[0,0]).actual,0);
- assert.equal(run("2025-12-31",[]).rows.length,0);
- route.months=Array(12).fill({...model,retired:1});
- assert.equal(run("2026-01-01",[-500]).average,0);
 });
 const source={year:2025,firstDate:"2025-03-01",items:[
  {date:"2025-03-01",category:"Food",merchant:"Mock shop",amount:50,currency:"NZD"},

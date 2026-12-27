@@ -271,10 +271,9 @@ test("offline: first online visit caches the unified FI page and parameter editi
  const now=new Intl.DateTimeFormat("en",{year:"numeric",timeZone:"Pacific/Auckland"}).format(new Date());
  await (await openField(reopened,"start")).fill(now);
  await selectView(reopened,"goal");
- await reopened.locator("#targetPlan").filter({hasText:/\d/}).waitFor({timeout:8000});
- assert.equal(await reopened.locator("#targetActual").innerText(),"—");
- assert.match(await reopened.locator("#targetGap").innerText(),/待核对|无需定投/);
- assert.equal(await reopened.locator("#targetUnit").innerText(),"USD");
+ assert.equal(await reopened.locator("#annualGoal,#targetHistory,#monthlyTarget").count(),0);
+ assert.equal(await reopened.locator("#roadmapHeading").innerText(),"年度净资产");
+ assert.equal(await reopened.locator("#currency").inputValue(),"USD");
  await reopened.close();
 }));
 

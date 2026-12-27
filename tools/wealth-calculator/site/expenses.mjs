@@ -1,14 +1,13 @@
 import {logDiagnostic} from "./diagnostics.mjs";
-import {nzToday,investmentMonths,investmentYear,summarizeExpenses,summarizeIncomeDetails,filterExpenseDetails,summarizeCashFlows,summarizeCardSpend,isSpendingCategory,expenseCategoryNames} from "./expense-model.mjs";
+import {nzToday,investmentMonths,summarizeExpenses,summarizeIncomeDetails,filterExpenseDetails,summarizeCashFlows,summarizeCardSpend,isSpendingCategory,expenseCategoryNames} from "./expense-model.mjs";
 import {connectFx} from "./fx.mjs";
 import {connectPlan,roadmapFx} from "./plan.mjs";
 import {loadSettings,normalizeViews,storeSettings,storageKey} from "./parameters.mjs";
 import {arc,pie} from "./d3-charts.mjs";
 import {scrubPlot} from "./chart-interaction.mjs";
 
-// One in-memory report per year for both panels. Never persist bank data.
+// Cash-flow reports are cached only in memory. Never persist bank data.
 const reports=new Map();
-let goalListener,expenseListener,midnight;
 async function readReport(year,force){
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),60000);
  let received=false;
@@ -35,7 +34,7 @@ async function readReport(year,force){
   return unavailable("expense-network","无法连接账单服务，请检查网络后重试。");
  }finally{clearTimeout(timer);}
 }
-function annualReport(year,force=false,fromGoal=false){
+function annualReport(year,force=false){
  const cached=reports.get(year);
  const day=nzToday();
  if(cached?.day===day&&(cached.pending||(!force&&cached.until>Date.now())))return cached;
@@ -48,105 +47,10 @@ function annualReport(year,force=false,fromGoal=false){
   entry.failed=!!result.error;
   return result;
  });
- if(!fromGoal)goalListener?.(year,entry);
- expenseListener?.(year,entry);
  return entry;
 }
 
 window.addEventListener("online",()=>{for(const entry of reports.values())if(entry.failed)entry.until=0;});
-export function showAnnualGoal(el,route,p,unit,active){
- const today=nzToday(),current=Number(today.slice(0,4));
- const fmt=new Intl.NumberFormat("zh-CN",{maximumFractionDigits:2});
- const rate=roadmapFx(p,unit);
- const money=n=>n===null||!rate?"—":fmt.format(n*rate);
- const host=el.targetHistory;
- const make=(tag,text,cls)=>{const e=document.createElement(tag);e.textContent=text;if(cls)e.className=cls;return e;};
- clearTimeout(midnight);
- function checkDay(){
-  if(!active()||document.hidden||el.roadmap.hidden)return;
-  if(nzToday()!==today)showAnnualGoal(el,route,p,unit,active);
-  else midnight=setTimeout(checkDay,60000);
- }
- midnight=setTimeout(checkDay,60000);
- const key=p.start+"-"+current;
- el.retryGoal.hidden=true;
- el.retryGoal.onclick=()=>{reports.delete(current);annualReport(current);};
- if(host.dataset.period!==key){
-  host.dataset.period=key;host.replaceChildren();
-  for(let year=current;year>=p.start;year--){
-   const d=document.createElement("details");d.dataset.investYear=year;d.open=year===current;
-   const summary=make("summary","");
-   summary.append(make("b",year+" 年"),make("span","展开查看月度记录"));
-   d.append(summary,make("div","","invest-body"));host.append(d);
-  }
- }
- function paint(d,year,report,issue){
-  const actuals=report?investmentMonths(report,p,today):null;
-  const data=investmentYear(year,route,p,actuals,today);
-  const message=issue||actuals?.error||(!rate?"等待显示汇率":"");
-  const summary=d.querySelector("summary span");
-  const {target,actual,gap,average,remaining}=data;
-  const unknown=!rate||gap===null;
-  const label=target===0?"无需定投":unknown?"待核对":gap<0?"超出":gap>0?"还差":"已达标";
-  const status=target===0||unknown||gap===0?label:label+" "+money(Math.abs(gap));
-  const detail=actual===null?"已核对 "+data.known+" / "+data.rows.length+" 个月":"已投 "+money(actual);
-  summary.textContent=year===current?"每月实投":status;
-  if(year===current){
-   el.retryGoal.hidden=!issue||issue==="正在核对现金流…";
-   el.targetPlan.textContent=money(target);
-   el.targetActual.textContent=money(actual);
-   el.targetGap.dataset.state=unknown||target===0?"":gap>0?"due":"met";
-   el.gapLabel.textContent=unknown||target===0?"进度":label;
-   el.targetGap.textContent=unknown||target===0?label:money(Math.abs(gap));
-   el.targetAverage.textContent=money(average);
-   el.targetBar.hidden=unknown||!target;
-   if(!el.targetBar.hidden)el.targetBar.value=Math.min(1,Math.max(0,actual/target));
-   el.targetNote.textContent=issue||(!rate?"等待汇率":actual===null?detail+" · "+message:
-    "剩余 "+remaining+" 个月（含本月）");
-  }
-  const body=d.querySelector(".invest-body");
-  body.replaceChildren();
-  if(year!==current){
-   body.append(make("small","目标 "+money(target)+" · "+detail));
-   if(message)body.append(make("p",message,"muted"));
-  }
-  if(year!==current&&reports.get(year)?.failed){
-   const retry=make("button","重新核对 "+year+" 年","secondary");
-   retry.type="button";
-   retry.onclick=()=>{reports.delete(year);annualReport(year);};
-   body.append(retry);
-  }
-  const table=make("table","");table.setAttribute("aria-label",year+" 年每月定投（"+unit+"）");
-  const tbody=table.createTBody();
-  for(const row of data.rows.slice().reverse()){
-   const tr=tbody.insertRow();
-   const label=make("th",row.month+"月");label.scope="row";tr.append(label);
-   tr.insertCell().textContent=row.actual===null?"待核对":money(row.actual);
-  }
-  body.append(table);
- }
- async function show(year,entry){
-  if(!active())return;
-  const d=host.querySelector('[data-invest-year="'+year+'"]');
-  if(!d||(!d.open&&year!==current))return;
-  if(entry.pending)paint(d,year,null,"正在核对现金流…");
-  const {value,error}=await entry.done;
-  if(active()&&reports.get(year)===entry)paint(d,year,value,error);
- }
- function loadYear(d){
-  const year=Number(d.dataset.investYear);
-  if(year<current-15){paint(d,year,null,"超出现金流可查询的年份范围");return;}
-  const entry=annualReport(year,false,true);
-  void show(year,entry);
- }
- goalListener=show;
- for(const d of host.children){
-  d.ontoggle=()=>{if(d.open&&active())loadYear(d);};
-  if(d.open||Number(d.dataset.investYear)===current)loadYear(d);
-  else d.querySelector("summary span").textContent="展开查看月度记录";
- }
-}
-
 // The same renderer can be mounted in a simulator tab or the legacy URL.
 function mountExpenses(root,embedded=false){
 const $=id=>root.querySelector("#"+id),today=nzToday(),thisYear=Number(today.slice(0,4));
@@ -334,14 +238,14 @@ function render(){
  if(previousFocus)bars.querySelector('[data-month="'+previousFocus+'"]')?.focus();
  $("expenseAll").setAttribute("aria-pressed",String(month===null));
  renderDetails();
- const goal=$("cashInvestment");
- if(goal){
+ const investment=$("cashInvestment");
+ if(investment){
   const net=investmentMonths(report,reference,nzToday());
   const period=month===null?net.months:net.months.filter(row=>row.month===month);
   const rate=roadmapFx(reference,currency);
   const known=period.filter(row=>row.actual!==null);
   $("cashInvestmentLabel").textContent=(month===null?"全年":month+" 月")+" IBKR 已投";
-  goal.textContent=!rate?"等待汇率":!known.length?"待核对":money(known.reduce((sum,row)=>sum+row.actual,0)*rate)+
+  investment.textContent=!rate?"等待汇率":!known.length?"待核对":money(known.reduce((sum,row)=>sum+row.actual,0)*rate)+
    (known.length===period.length?"":"（仅 "+known.length+" 个月）");
  }
  renderCashFlow();renderCardSpend(summary.rows);$("expenseReport").hidden=false;
@@ -350,9 +254,8 @@ function load(force=false){
  const year=Number($("expenseYear").value);
  if(report?.year!==year)$("expenseReport").hidden=true;
  $("expenseStatus").textContent=force?"正在刷新 Akahu…":"正在读取账单…";
- expenseListener=null;
  const entry=annualReport(year,force);
- expenseListener=accept;void accept(year,entry);
+ void accept(year,entry);
 }
 async function accept(year,entry){
  if(year!==Number($("expenseYear").value))return;

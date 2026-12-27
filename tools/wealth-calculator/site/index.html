@@ -255,19 +255,7 @@
             <label class="toggle" data-sim-only><input type="checkbox" id="real" /><span id="inflationLabel">以起始年底购买力显示（2% 通胀）</span></label></div>
 </section>
       <section class="panel roadmap-panel" id="roadmap" aria-labelledby="roadmapHeading">
-        <div class="section-heading"><h2 id="roadmapHeading">IBKR 定投 <small id="targetUnit"></small></h2><select class="roadmap-route" aria-label="目标路线" id="goalRoute"></select></div>
-        <div class="roadmap-current" id="annualGoal">
-          <div class="roadmap-current-metric"><span>年度目标</span><strong id="targetPlan">—</strong></div>
-          <div class="roadmap-current-metric"><span>今年已投</span><strong id="targetActual">—</strong></div>
-          <div class="roadmap-current-metric" aria-live="polite"><span id="gapLabel">还差</span><strong id="targetGap">—</strong></div>
-          <div class="roadmap-current-metric"><span>平均每月还需</span><strong id="targetAverage">—</strong></div>
-          <progress id="targetBar" aria-label="年度定投进度" max="1" hidden></progress>
-          <small id="targetNote" class="muted"></small>
-          <button type="button" id="retryGoal" class="secondary" hidden>重新核对</button>
-        </div>
-        <div id="targetHistory"></div>
-        <details class="goal-help"><summary>定投怎么算？</summary>年度目标合计全年可投金额，工资不含奖金，房贷按实际期数计算。已投仅计银行可识别的 IBKR 入金减出金。</details>
-        <h2>年度净资产</h2>
+        <div class="section-heading"><h2 id="roadmapHeading">年度净资产</h2><select class="roadmap-route" aria-label="目标路线" id="goalRoute"></select></div>
         <p class="muted" id="roadmapExplain">按所选路线比较每年年底目标与实际净资产。金额为名义金额，不作通胀折现。</p>
         <div class="roadmap-current" aria-labelledby="roadmapCurrentYear">
           <div class="roadmap-current-metric"><span id="roadmapCurrentYear">今年目标</span><strong id="roadmapCurrentTarget">—</strong></div>
