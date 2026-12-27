@@ -1,6 +1,6 @@
 import {logDiagnostic} from "./diagnostics.mjs";
 import {connectFx} from "./fx.mjs";
-import {connectPlan,roadmapPoints,validActuals,roadmapFx,currentRoadmapSummary,ibkrMonths,plannedInvestment} from "./plan.mjs";
+import {connectPlan,roadmapPoints,validActuals,roadmapFx,currentRoadmapSummary,annualInvestment} from "./plan.mjs";
 import { snapshot } from "./tax.mjs";
 import { routeDefs, simulateRetirement, auGross, growth } from "./model.mjs";
 import {
@@ -266,24 +266,25 @@ function drawMonthly(){
  const route=results[parameters.fiRoute];
  elements.targetUnit.textContent=views.currency;
  function unavailable(message){
-  for(const id of ["targetPlan","targetActual","targetGap"])elements[id].textContent="—";
+  for(const id of ["targetPlan","targetActual","targetGap","targetAverage"])elements[id].textContent="—";
+  elements.gapLabel.textContent="还差";delete elements.targetGap.dataset.state;
   elements.targetNote.textContent=message;elements.targetHistory.replaceChildren();
   delete elements.targetHistory.dataset.period;elements.targetBar.hidden=true;elements.retryGoal.hidden=true;
  }
  if(!route||!calculated)return unavailable("填写财务自由参数后，按所选路线自动生成每月计划。");
- const [year,month]=new Intl.DateTimeFormat("sv-SE",{year:"numeric",month:"2-digit",timeZone:"Pacific/Auckland"}).format(new Date()).split("-").map(Number);
+ const year=Number(new Intl.DateTimeFormat("en",{year:"numeric",timeZone:"Pacific/Auckland"}).format(new Date()));
  if(calculated.start>year)return unavailable("尚未到起始年份。");
  function offline(){
   unavailable("现金流暂不可用，联网后再核对。");
-  const value=plannedInvestment(ibkrMonths(year,route,calculated)[month-1]);
+  const value=annualInvestment(year,route,calculated);
   const unit=views.currency,rate=roadmapFx(calculated,unit);
-  elements.targetMonth.textContent=month+" 月目标";
+  if(value===0)elements.targetAverage.textContent="0";
   if(value!==null&&rate)elements.targetPlan.textContent=(value*rate).toLocaleString("zh-CN",{maximumFractionDigits:2});
   elements.targetGap.textContent=value===0?"无需定投":"待核对";
  }
  if(!navigator.onLine)return offline();
  import("./expenses.mjs").then(m=>{
-  if(active())m.showMonthly(elements,route,calculated,views.currency,active);
+  if(active())m.showAnnualGoal(elements,route,calculated,views.currency,active);
  }).catch(()=>{if(active())offline();});
 }
 function drawRoadmap(){

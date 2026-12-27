@@ -1,5 +1,5 @@
 // Actual bank expenses, not simulated future cash flows.
-import {ibkrMonths,plannedInvestment} from "./plan.mjs";
+import {annualInvestment} from "./plan.mjs";
 export const nzToday=(now=new Date())=>{
  const p=Object.fromEntries(new Intl.DateTimeFormat("en-NZ",{timeZone:"Pacific/Auckland",year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(now).map(x=>[x.type,x.value]));
  return p.year+"-"+p.month+"-"+p.day;
@@ -65,22 +65,19 @@ export function investmentMonths(report,p,today=nzToday()){
 }
 
 export function investmentYear(year,route,p,actuals,today=nzToday()){
- const current=year===Number(today.slice(0,4));
- const length=year<Number(today.slice(0,4))?12:current?Number(today.slice(5,7)):0;
- const plans=length?ibkrMonths(year,route,p):[];
+ const current=Number(today.slice(0,4)),month=Number(today.slice(5,7));
+ const length=year<current?12:year===current?month:0;
  const rows=Array.from({length},(_,i)=>{
-  const month=i+1,target=plannedInvestment(plans[i]);
-  const actual=actuals?.months[i]?.actual??null;
-  const gap=target===null||actual===null?null:Math.round((actual-target)*100)/100;
-  const status=target===null?"暂无计划":target===0?"无需定投":
-   gap===null?"待核对":gap>=0?"已达标":current&&month===length?"进行中":"未达标";
-  return {month,target,actual,gap,status};
+  const value=actuals?.months[i]?.actual;
+  return {month:i+1,actual:Number.isFinite(value)?value:null};
  });
- const known=rows.filter(r=>r.actual!==null),planned=rows.filter(r=>r.target!==null);
- const total=(list,k)=>list.length?list.reduce((n,r)=>n+r[k],0):null;
- return {rows,known:known.length,target:total(planned,"target"),actual:total(known,"actual"),
-  comparable:rows.filter(r=>r.target>0&&r.gap!==null&&r.status!=="进行中").length,
-  achieved:rows.filter(r=>r.status==="已达标").length};
+ const target=length?annualInvestment(year,route,p):null;
+ const known=rows.filter(r=>r.actual!==null).length;
+ const actual=known&&known===length?Math.round(rows.reduce((sum,r)=>sum+r.actual,0)*100)/100:null;
+ const gap=target===null||actual===null?null:Math.round((target-actual)*100)/100;
+ const remaining=year===current?13-month:0;
+ const average=!remaining?null:target===0?0:gap===null?null:Math.max(0,gap)/remaining;
+ return {rows,target,actual,known,gap,remaining,average};
 }
 export function summarizeExpenses(report,p,views,today=nzToday()){
  if(!report||!Array.isArray(report.items)||!Number.isInteger(report.year))throw Error("Invalid report");
