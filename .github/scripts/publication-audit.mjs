@@ -42,11 +42,18 @@ export function inspectDirectory(root) {
   }
   return {files:names.length,findings};
 }
-// These two immutable historical test blobs accidentally used seven-digit
-// synthetic account fixtures. Their source was reviewed and corrected. Keep
+// Reviewed immutable historical test blobs accidentally used synthetic
+// account fixtures or the literal prefix of a mock webhook. Keep
 // current snapshots and every other finding under the full privacy rules;
 // no mutable path, wildcard account identifier, or real-data exemption.
 export function historicalFixtureFinding(name,sha,finding) {
+  if(finding.category==="webhook") {
+    // This exact prior test blob contained only the constant URL prefix,
+    // fictional three-digit ID and generated repeated character token;
+    // a mock opener intercepted the request. No real credential existed.
+    return name==="tools/wealth-calculator/akahu-service/test_budget_alert.py"
+      && sha==="65f0274ef5a37334f14abba3e6319a6076dbcb3c" && finding.line===57;
+  }
   if(finding.category!=="broker-account-identity")return false;
   return (name==="tools/ibkr-trader/tests/test_trade_history.py"
       && sha==="8c66cb77a651612817759c4949c55d36d198afe2"

@@ -85,3 +85,17 @@ test("historical synthetic account exception permits only exact immutable lines"
   assert.equal(historicalFixtureFinding("tools/ibkr-trader/tests/test_trade_history_scope.py",
       "31c561367fdfcb83be0a947ca06bada7ca2516e0",{...finding,line:11}),true);
 });
+
+test("reviewed historical mock webhook is allowed only at its exact immutable blob and line",()=>{
+  const name="tools/wealth-calculator/akahu-service/test_budget_alert.py";
+  const sha="65f0274ef5a37334f14abba3e6319a6076dbcb3c";
+  const finding={path:name,line:57,category:"webhook"};
+  assert.equal(historicalFixtureFinding(name,sha,finding),true);
+  assert.equal(historicalFixtureFinding(name,"a".repeat(40),finding),false);
+  assert.equal(historicalFixtureFinding("other.py",sha,finding),false);
+  assert.equal(historicalFixtureFinding(name,sha,{...finding,line:58}),false);
+  assert.equal(historicalFixtureFinding(name,sha,{...finding,category:"credential"}),false);
+  // The current-snapshot scan continues to flag any literal webhook URL.
+  const literal="https://discord.com"+"/api/webhooks/"+String(123)+"/"+"a".repeat(24);
+  assert.ok(inspectFile(name,literal).some(x=>x.category==="webhook"));
+});

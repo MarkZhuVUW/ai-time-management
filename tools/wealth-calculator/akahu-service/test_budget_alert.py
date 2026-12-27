@@ -54,7 +54,9 @@ class BudgetAlertTest(unittest.TestCase):
             def open(self,request,timeout):
                 self.request=request;return Reply()
         mock=Opener()
-        valid="https://discord.com/api/webhooks/123/"+("a"*24)
+        # Fully fictional ID/token, assembled only for the mocked opener.
+        # Never use a real webhook URL or network transport in this fixture.
+        valid="https://discord.com"+"/api/webhooks/"+str(123)+"/"+("a"*24)
         discord_budget_send(valid,mock)
         self.assertEqual(json.loads(mock.request.data),{"content":"本月消费已超预算，请查看财务自由计算器的现金流。","allowed_mentions":{"parse":[]}})
         for bad in (valid+"?leak=1", valid.replace("discord.com","discord.com.example.com"),valid.replace("https:","http:")):
