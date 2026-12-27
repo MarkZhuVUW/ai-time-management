@@ -344,7 +344,9 @@ test("actual expense tab: real navigation, all-month and per-month drilldown, sh
   categorized=true;
   await p.locator("#currency").selectOption("NZD");
   await p.locator("#expenseRefresh").click();
-  await p.locator("#expenseReport").waitFor({state:"visible"});
+  // A refresh intentionally keeps the previously rendered report visible.
+  // Await completion, not the already-visible old report, before changing filters.
+  await p.locator("#expenseRefresh:not([disabled])").waitFor({state:"visible"});
   await p.locator("#expenseAll").click();
   assert.match(await p.locator("#expenseAnnual").innerText(),/255\.00/);
   assert.match(await p.locator('[data-category="spend"]').innerText(),/255\.00/);
