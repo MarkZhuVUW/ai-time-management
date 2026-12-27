@@ -78,11 +78,33 @@ public final class DependencyCompatibilityTest {
         } finally {
             server.stop(0);
         }
+        testMasterIndexSelectsOnlyForm4();
         testSubmissionDocumentPaths();
         testProductionForm4Parser();
         testNotificationFailureWithoutExternalSend();
         testInvalidConfigFailsWithRedactedDiagnostics();
         System.out.println("Dependency compatibility and Form 4 workflow tests passed");
+    }
+
+    // SEC index form names are exact: 40-F, 424B5 and 497 are not
+    // insider ownership reports. Treating them as Form 4 creates false
+    // filing-processing failures and can mark a valid scan as partial.
+    private static void testMasterIndexSelectsOnlyForm4() {
+        String index = """
+                CIK|Company Name|Form Type|Date Filed|Filename
+                000123|Synthetic|4|2026-12-28|edgar/data/123/four.txt
+                123|Synthetic|4/A|2026-12-28|edgar/data/123/amend.txt
+                123|Synthetic|40-F|2026-12-28|edgar/data/123/annual.txt
+                123|Synthetic|40-F/A|2026-12-28|edgar/data/123/annual-amend.txt
+                123|Synthetic|424B5|2026-12-28|edgar/data/123/prospectus.txt
+                123|Synthetic|497|2026-12-28|edgar/data/123/fund.txt
+                321|Other|4|2026-12-28|edgar/data/321/untracked.txt
+                123|Synthetic|4|2026-12-28|edgar/data/123/four.txt
+                """;
+        check(StockInsiderBot.parseMasterIdx(index, java.util.Set.of("123")).equals(List.of(
+                "https://www.sec.gov/Archives/edgar/data/123/four.txt",
+                "https://www.sec.gov/Archives/edgar/data/123/amend.txt")),
+                "Only unique Form 4 and Form 4/A filings for the requested issuer are eligible");
     }
 
     // SEC filing accession paths are independent of the primary XML filename.

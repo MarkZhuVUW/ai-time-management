@@ -771,14 +771,15 @@ static List<String> buildGroupedNotification(Map<String, List<AlertEntry>> alert
         throw lastEx != null ? lastEx : new Exception("SEC download failed");
     }
 
-    private static List<String> parseMasterIdx(String content, Set<String> ciks) {
+    static List<String> parseMasterIdx(String content, Set<String> ciks) {
         Set<String> urls = new LinkedHashSet<>();
         for (String line : content.split("\\R")) {
             if (line.isBlank() || line.startsWith("CIK|") || line.startsWith("-----")) continue;
             String[] parts = line.split("\\|", 6);
             if (parts.length < 5) continue;
             String cik = parts[0].trim().replaceFirst("^0+(?!$)", "");
-            if (ciks.contains(cik) && parts[2].trim().startsWith("4"))
+            String formType = parts[2].trim();
+            if (ciks.contains(cik) && (formType.equals("4") || formType.equals("4/A")))
                 urls.add(SEC_BASE + parts[4].trim());
         }
         return new ArrayList<>(urls);
