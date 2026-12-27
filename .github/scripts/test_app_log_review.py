@@ -40,6 +40,19 @@ class ReviewTests(unittest.TestCase):
         self.assertIsNone(validate_wealth(None))
         with self.assertRaises(ValueError):
             validate_wealth({"days":["private"],"groups":[],"invalid":0,"unavailable":0})
+    def test_wealth_budget_alert_diagnostics_preserve_fixed_categories(self):
+        groups = [{"level": level, "operation": "budget_alert", "status": status,
+                   "kind": kind, "count": 1, "raw": "private data"}
+                  for level, status, kind in (("WARN", 503, None), ("INFO", 200, None),
+                                              ("INFO", 204, None), ("ERROR", None, "timeout"))]
+        snapshot = {"days": ["2026-12-27"], "groups": groups, "invalid": 0, "unavailable": 0}
+        safe = validate_wealth(snapshot)
+        self.assertEqual(safe["groups"], [{k: v for k, v in row.items() if k != "raw"} for row in groups])
+        self.assertNotIn("private data", json.dumps(safe))
+        groups[0]["operation"] = "unrecognized"
+        with self.assertRaises(ValueError):
+            validate_wealth(snapshot)
+
     def test_review_window_is_bounded_to_last_15_days(self):
         now=1798203448
         start=now-15*86400

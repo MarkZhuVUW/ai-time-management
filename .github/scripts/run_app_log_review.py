@@ -85,7 +85,7 @@ def validate_wealth(value):
     groups=[]
     for e in value["groups"]:
         level,op,status,kind=(e[k] for k in ("level","operation","status","kind"))
-        if level not in ("INFO","WARN","ERROR") or op not in ("plan","expenses","static","request","storage","service"):
+        if level not in ("INFO","WARN","ERROR") or op not in ("plan","expenses","static","request","storage","service","budget_alert"):
             raise ValueError()
         if status is not None and safe_int(status,100,599) is None:
             raise ValueError()
