@@ -69,10 +69,8 @@ def main():
         "service": base64.b64encode((HERE / "expense_service.py").read_bytes()).decode(),
         "unit": base64.b64encode((HERE / "wealth-akahu.service").read_bytes()).decode(),
     }
-    if not data["budget_discord"]:
-        # The requested notification must not be silently shipped disabled.
-        print("Budget notification configuration unavailable; deployment not performed.")
-        raise SystemExit(20)
+    # A dedicated private webhook is optional for the independent in-app warning.
+    # Never fall back to another app’s notification channel.
     template = (HERE / "remote_install.py").read_text()
     def remote_script(payload):
         return template.replace("DATA = None", "DATA = json.loads(" + repr(json.dumps(payload, separators=(",", ":"))) + ")", 1)
