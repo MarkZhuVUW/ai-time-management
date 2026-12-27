@@ -249,6 +249,23 @@ class HistoryTests(unittest.TestCase):
 
 
 class Tests(unittest.TestCase):
+    def test_goal_uses_only_posted_net_investment_after_reconciliation(self):
+        aa=[account("cash"),account("foreign","USD"),account("linked",formatted_account="11-2222-3333333-01")]
+        def item(key,amount,label,aid="cash",**kwargs):
+            return txn(key,aid,amount,None,description=label,type="PAYMENT",**kwargs)
+        data=[item("a",-400,"IBKR"),item("b",70,"Interactive Brokers"),
+              item("c",-120,"KiwiSaver contribution"),item("d",10,"KiwiSaver withdrawal"),
+              item("usd",-30,"IB LLC","foreign"),item("usd2",40,"IBKR","foreign"),
+              item("e",-20,"IBKR fee"),item("f",1800,"Salary KiwiSaver contribution"),
+              item("g",-50,"KiwiSaver"),item("h",-15,"Tiger Brokers"),
+              item("i",-300,"IBKR",meta={"other_account":"11-2222-3333333-01"}),
+              item("j",-23,"KiwiSaver contribution example"),item("k",23,"KiwiSaver contribution example refund")]
+        report=normalized_expenses(aa,data+[data[0]],YEAR)
+        self.assertEqual(report["investmentFlows"],[
+            dict(date="2026-01-01",currency="NZD",amount=440),
+            dict(date="2026-01-01",currency="USD",amount=-10)])
+        self.assertEqual(report["investmentFlows"],normalized_expenses(aa,data[::-1],YEAR)["investmentFlows"])
+
     def test_calendar_boundary(self):
         bounds = date_range(YEAR)
         self.assertEqual(bounds["start"], "2025-12-31T23:59:59.999+13:00")

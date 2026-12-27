@@ -1,6 +1,6 @@
 // Actual bank expenses, not simulated future cash flows.
-export const nzToday=()=>{
- const p=Object.fromEntries(new Intl.DateTimeFormat("en-NZ",{timeZone:"Pacific/Auckland",year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(new Date()).map(x=>[x.type,x.value]));
+export const nzToday=(now=new Date())=>{
+ const p=Object.fromEntries(new Intl.DateTimeFormat("en-NZ",{timeZone:"Pacific/Auckland",year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(now).map(x=>[x.type,x.value]));
  return p.year+"-"+p.month+"-"+p.day;
 };
 const rates=p=>({NZD:1,AUD:Number.isFinite(p.fx)&&p.fx>0?1/p.fx:null,RMB:Number.isFinite(p.rmbfx)&&p.rmbfx>0?p.rmbfx:null,USD:Number.isFinite(p.usdfx)&&p.usdfx>0?p.usdfx:null});
@@ -14,6 +14,47 @@ function conversion(row,p,views){
  const source=rate[from],target=rate[to];
  if(!(source>0&&target>0))return null;
  return row.amount*target/source;
+}
+// The comparison is always nominal NZD. Convert only the final figures for display.
+export function monthlyProgress(report,p,views,today=nzToday()){
+ const target=views.monthlyTarget;
+ const year=Number(today.slice(0,4)),month=Number(today.slice(5,7));
+ const stamp=new Date(report?.oldestRefresh);
+ if(!target||report?.year!==year||!Array.isArray(report.investmentFlows)||!Array.isArray(report.cashFlows)||
+    typeof report.firstDate!=="string"||!/^\d{4}-\d\d-\d\d$/.test(report.firstDate)||
+    !(report.transactionAccounts>0)||!report.oldestRefresh||!Number.isFinite(stamp.getTime())||
+    [report.unsupportedAccounts,report.inactiveAccounts,report.unreadyAccounts].some(n=>n!==0))
+  return {error:"账单缺失或账户未完整同步，暂不判断达标。"};
+ const through=nzToday(stamp);
+ if(through!==today||report.firstDate>today)return {error:"账单未同步至今天，暂不判断达标。"};
+ const nz=row=>conversion(row,p,{currency:"NZD"}),display=n=>conversion({currency:"NZD",amount:n},p,views);
+ const goal=nz(target),fxError={error:"缺少有效汇率，暂不判断达标。"};
+ if(!(goal>0)||!Number.isFinite(goal)||!(display(1)>0)||!Number.isFinite(display(1)))return fxError;
+ const totals=new Map(),covered=new Set();
+ for(const row of report.cashFlows){
+  if(typeof row?.date==="string"&&row.date>=report.firstDate&&row.date<=today&&Number.isFinite(row.amount))
+   covered.add(Number(row.date.slice(5,7)));
+ }
+ for(const row of report.investmentFlows){
+  if(!row||!Number.isFinite(row.amount)||typeof row.date!=="string"||!/^\d{4}-(0[1-9]|1[0-2])-\d\d$/.test(row.date)||Number(row.date.slice(0,4))!==year)
+   return {error:"投资现金流格式异常，请重试。"};
+  if(row.date>today)continue;
+  const m=Number(row.date.slice(5,7)),amount=nz(row);
+  if(m<month-3)continue;
+  if(!Number.isFinite(amount))return fxError;
+  totals.set(m,(totals.get(m)??0)+amount);
+ }
+ if(!covered.has(month)&&!totals.has(month))return {error:"本月暂无可核对的现金流。"};
+ const actual=totals.get(month)??0,delta=Math.round((actual-goal)*100)/100;
+ const history=[];
+ for(let m=Math.max(1,month-3);m<month;m++){
+  if(covered.has(m)||totals.has(m)){
+   const net=totals.get(m)??0;
+   history.push({month:m,amount:display(net),percent:Math.floor(net/goal*100)});
+  }
+ }
+ return {month,actual:display(actual),target:display(goal),gap:display(Math.abs(delta)),
+         reached:delta>=0,percent:Math.max(0,Math.min(100,actual/goal*100)),history,through};
 }
 export function summarizeExpenses(report,p,views,today=nzToday()){
  if(!report||!Array.isArray(report.items)||!Number.isInteger(report.year))throw Error("Invalid report");

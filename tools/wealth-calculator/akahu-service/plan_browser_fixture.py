@@ -2,11 +2,30 @@
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from expense_service import PlanStore, handler_for
+from datetime import datetime
+from expense_service import NZ, PlanStore, handler_for, normalized_expenses
 
 server = ThreadingHTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
 origin = "http://127.0.0.1:" + str(server.server_port)
-base = handler_for(None, Path(sys.argv[1]), origin, PlanStore(Path(sys.argv[2])))
+class SyntheticReports:
+    def year(self, year, force=False):
+        now=datetime.now(NZ)
+        account={"_id":"example","balance":{"currency":"NZD"},"attributes":["TRANSACTIONS"],
+                 "status":"ACTIVE","refreshed":{"transactions":now.isoformat()}}
+        def row(key,amount,description):
+            return {"_id":key,"_account":"example","date":now.isoformat(),"type":"PAYMENT",
+                    "amount":amount,"description":description}
+        rows=[row("a",-400,"IBKR synthetic"),row("b",70,"IBKR withdrawal"),
+              row("c",-120,"KiwiSaver contribution"),row("d",-25,"Synthetic bakery")]
+        for m in range(max(1,now.month-3),now.month):
+            previous=row("past"+str(m),-(m%3*160+300),"IBKR synthetic")
+            previous["date"]=now.replace(month=m,day=1).isoformat()
+            rows.append(previous)
+        if force:
+            rows.append(row("later",-90,"IBKR synthetic"))
+        return dict(normalized_expenses([account],rows,year),year=year)
+
+base = handler_for(SyntheticReports(), Path(sys.argv[1]), origin, PlanStore(Path(sys.argv[2])))
 # The production handler is a functools.partial carrying the static directory.
 offline_devices = set()
 counts = {}
@@ -22,7 +41,7 @@ class Fixture(base.func):
 
     def unavailable(self):
         cookie = self.headers.get("Cookie", "")
-        return self.path == "/api/plan" and any("wealth-fixture-device="+tag in cookie for tag in offline_devices)
+        return self.path.split("?")[0] in {"/api/plan","/api/expenses"} and any("wealth-fixture-device="+tag in cookie for tag in offline_devices)
 
     def _json(self, status, value, **kwargs):
         if self.path == "/api/plan" and self.command == "GET" and status == 200:

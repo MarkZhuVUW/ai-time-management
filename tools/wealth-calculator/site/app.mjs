@@ -256,7 +256,28 @@ function drawRetirementStatus(){
  elements.fiStatus.dataset.funded=String(short===null);
  elements.fiStatus.textContent=`辞职时净资产 ${moneyText(first.total,r.workYears)} · 期末净资产 ${moneyText(last.total,y)} · ${short===null?"模拟期内未出现退休资金缺口":`首次资金缺口：辞职后第 ${Math.floor(short/12)+1} 年、第 ${short%12+1} 个月`}`;
 }
+let goalVersion=0;
+function drawMonthly(){
+ const {monthlyTarget:input,targetUnit,targetActual,targetGap,targetNote,targetDetails}=elements;
+ const target=views.monthlyTarget,version=++goalVersion;
+ if(document.activeElement!==input)input.value=target?.amount??"";
+ targetUnit.textContent=target?.currency??views.baseCurrency;
+ const valid=input.validity.valid,active=()=>version===goalVersion;
+ function clear(message,note){
+  targetActual.textContent="—";targetGap.textContent=message;targetNote.textContent=note;
+  targetDetails.replaceChildren();delete targetGap.dataset.reached;
+ }
+ if(!valid||!target||!navigator.onLine){
+  clear(!valid?"金额无效":target?"离线":"未设置",!valid?"请输入正数，最多两位小数。":target?"联网后自动核对现金流。":"设置后自动对照现金流，留空取消。");
+  return;
+ }
+ if(elements.roadmap.hidden)return;
+ import("./expenses.mjs").then(m=>{
+  if(active())m.showMonthly(elements,parameters,views,active);
+ }).catch(()=>{if(active())clear("暂不可用","请联网后刷新页面。");});
+}
 function drawRoadmap(){
+ drawMonthly();
  const r=results[parameters.fiRoute],actuals=plan?.actuals()??{},cur=views.currency;
  const points=roadmapPoints(r,calculated?.start,actuals,calculated),factor=roadmapFx(calculated,cur);
  const summary=currentRoadmapSummary(points,actuals,calculated);
@@ -313,6 +334,17 @@ function watchGoalYear(){
  refresh();
 }
 function setupRoadmap(){
+ const input=elements.monthlyTarget;
+ input.addEventListener("input",()=>{
+  if(input.validity.valid){
+   views.monthlyTarget=input.value?{amount:input.valueAsNumber,currency:elements.targetUnit.textContent}:null;
+   showSaveStatus();
+  }
+  drawMonthly();
+ });
+ input.addEventListener("blur",drawMonthly);
+ for(const name of ["online","offline","focus"])window.addEventListener(name,drawMonthly);
+ document.addEventListener("visibilitychange",()=>{if(!document.hidden)drawMonthly();});
  const dialog=elements.roadmapEditor,amount=elements.roadmapAmount;
  let editCurrency="NZD",returnFocus=null;
  function open(year,focus){
@@ -409,6 +441,7 @@ function init() {
       const value=control==="real"?elements.real.checked:elements[control].value;
       views=normalizeViews({[control]:value},parameters,views);
       showSaveStatus();
+      if(!results.length)drawMonthly();
       if(results.length){
         renderOverview(elements,results,calculated,renderOptions());
         renderAssetAnalytics(elements.assetVisuals,results[parameters.fiRoute],calculated,views);
@@ -461,7 +494,7 @@ function init() {
   });
   elements.reset.addEventListener("click", () => {
     parameters = { ...(baseline ?? defaults) };
-    views=normalizeViews(baselineViews??viewDefaults,parameters);
+    views=normalizeViews({...(baselineViews??viewDefaults),monthlyTarget:views.monthlyTarget},parameters);
     ({parameters,baseline,views,baselineViews}=reconcileFxSettings({parameters,baseline,views,baselineViews}));
     syncInputs();
     report(elements.inputStatus, "");

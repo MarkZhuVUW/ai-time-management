@@ -707,6 +707,18 @@ test("USD display uses the saved fixed exchange rate without changing NZD asset 
  assert.deepEqual(simulateModel({...p,years:2},routeDefs[0]),simulateModel({...p,years:2,usdfx:0.8},routeDefs[0]));
 });
 
+test("monthly target is optional, retains its denomination across backups and rejects invalid edits",()=>{
+ const original={parameters:defaults,baseline:null,views:viewDefaults,baselineViews:null};
+ const legacy=serializeSettings(original);
+ assert.equal(Object.hasOwn(legacy.views,"monthlyTarget"),false);
+ const target={amount:250.55,currency:"AUD"};
+ const edited=serializeSettings({...original,views:{...viewDefaults,monthlyTarget:target}});
+ assert.deepEqual(importSettings(edited,original).views.monthlyTarget,target);
+ assert.deepEqual(edited.parameters,legacy.parameters);
+ for(const invalid of [0,-1,{...target,amount:-1},{...target,amount:"5"},{...target,currency:"EUR"},{...target,extra:1}])
+  assert.throws(()=>importSettings({...edited,views:{...edited.views,monthlyTarget:invalid}},original));
+});
+
 test("complete backup round-trips every parameter, view, and personal baseline",()=>{
  const parameters={...defaults,years:50,fiRoute:0,fiWorkYears:10,fiYears:40,fiLife:0,usdfx:.58,return:7,pensionReturn:8};
  const baseline={...defaults,years:20,stock:0};

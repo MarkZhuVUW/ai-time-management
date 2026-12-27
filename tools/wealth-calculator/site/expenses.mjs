@@ -1,10 +1,103 @@
 import {logDiagnostic} from "./diagnostics.mjs";
-import {nzToday,summarizeExpenses,summarizeIncomeDetails,filterExpenseDetails,summarizeCashFlows,summarizeCardSpend,isSpendingCategory,expenseCategoryNames} from "./expense-model.mjs";
+import {nzToday,monthlyProgress,summarizeExpenses,summarizeIncomeDetails,filterExpenseDetails,summarizeCashFlows,summarizeCardSpend,isSpendingCategory,expenseCategoryNames} from "./expense-model.mjs";
 import {connectFx} from "./fx.mjs";
 import {connectPlan} from "./plan.mjs";
 import {loadSettings,normalizeViews,storeSettings,storageKey} from "./parameters.mjs";
 import {arc,pie} from "./d3-charts.mjs";
 import {scrubPlot} from "./chart-interaction.mjs";
+
+// One in-memory report per year for both panels. Never persist bank data.
+const reports=new Map();
+let goalListener,expenseListener,midnight;
+async function readReport(year,force){
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),60000);
+ let received=false;
+ function unavailable(code,message){
+  logDiagnostic(code);return {error:message};
+ }
+ try{
+  const u=new URL("./api/expenses",location.href);u.searchParams.set("year",year);if(force)u.searchParams.set("refresh","1");
+  const r=await fetch(u,{signal:controller.signal,cache:"no-store",credentials:"same-origin",mode:"same-origin",redirect:"error",referrerPolicy:"no-referrer"});
+  if(r.status===401||r.status===403)return unavailable("expense-http","无法读取账单，请确认私网访问权限后重试。");
+  if(r.status===404)return unavailable("expense-http","未找到账单服务，请确认使用的是已授权的私网入口。");
+  if(!r.ok)return unavailable("expense-http","账单服务暂不可用，请稍后重试。若持续失败，请检查 Akahu 连接。");
+  if(!r.headers.get("content-type")?.includes("application/json"))return unavailable("expense-http","未收到银行账单，请检查私网连接和登录状态后重试。");
+  // WebKit can reject Response.json() with the same TypeError as a failed
+  // fetch. Separate reading the body from parsing the received report.
+  const body=await r.text();
+  received=true;
+  const value=JSON.parse(body);
+  if(value?.year!==year||!Array.isArray(value.items))return unavailable("expense-invalid","账单格式异常，请稍后重试。");
+  return {value};
+ }catch{
+  if(controller.signal.aborted)return unavailable("expense-timeout","读取超时，请重试。");
+  if(received)return unavailable("expense-invalid","账单格式异常，请稍后重试。");
+  return unavailable("expense-network","无法连接账单服务，请检查网络后重试。");
+ }finally{clearTimeout(timer);}
+}
+function annualReport(year,force=false){
+ const cached=reports.get(year);
+ const day=nzToday();
+ if(cached?.day===day&&(cached.pending||(!force&&cached.until>Date.now())))return cached;
+ const entry={pending:true,day};
+ reports.set(year,entry);
+ entry.done=readReport(year,force).then(result=>{
+  entry.pending=false;
+  // Do not retry a failed read on every keystroke or tab switch.
+  entry.until=Date.now()+(result.value?300000:30000);
+  entry.failed=!!result.error;
+  return result;
+ });
+ goalListener?.(year,entry);
+ expenseListener?.(year,entry);
+ return entry;
+}
+
+window.addEventListener("online",()=>{for(const entry of reports.values())if(entry.failed)entry.until=0;});
+export function showMonthly(el,p,views,active){
+ const today=nzToday(),year=Number(today.slice(0,4)),unit=views.currency;
+ // Re-evaluate at Auckland day boundaries without polling the bank.
+ clearTimeout(midnight);
+ function checkDay(){
+  if(!active()||document.hidden||el.roadmap.hidden)return;
+  if(nzToday()!==today)showMonthly(el,p,views,active);
+  else midnight=setTimeout(checkDay,60000);
+ }
+ midnight=setTimeout(checkDay,60000);
+ const fmt=new Intl.NumberFormat("zh-CN",{style:"currency",currency:unit==="RMB"?"CNY":unit,currencyDisplay:"code"});
+ const money=n=>fmt.format(n);
+ const {targetMonth:title,targetActual:actual,targetGap:gap,targetDetails:details,targetNote:note}=el;
+ title.textContent=Number(today.slice(5,7))+" 月净投入";
+ async function paint(y,entry){
+  if(y!==year||!active())return;
+  if(entry.pending){
+   gap.textContent="核对中…";actual.textContent="—";note.textContent="正在读取现金流…";
+   delete gap.dataset.reached;details.replaceChildren();
+  }
+  const {value,error}=await entry.done;
+  if(!active()||reports.get(year)!==entry)return;
+  const result=error?{error}:monthlyProgress(value,p,views,today);
+  details.replaceChildren();
+  if(result.error){
+   note.textContent=result.error;gap.textContent="待核对";actual.textContent="—";delete gap.dataset.reached;
+   const retry=document.createElement("button");retry.type="button";retry.className="secondary";retry.textContent="重新核对";
+   retry.onclick=()=>{reports.delete(year);annualReport(year);};
+   details.append(retry);return;
+  }
+  actual.textContent=money(result.actual);
+  gap.dataset.reached=String(result.reached);
+  gap.textContent=result.reached?(result.gap?"已达标 · 超出 "+money(result.gap):"已达标"):"还差 "+money(result.gap);
+  const bar=document.createElement("progress");bar.max=100;bar.value=result.percent;
+  bar.setAttribute("aria-label","本月净投入占目标比例");details.append(bar);
+  for(const h of result.history){
+   const item=document.createElement("small");item.textContent=h.month+" 月 · "+money(h.amount)+"（"+h.percent+"%）";details.append(item);
+  }
+  note.textContent="按当前目标 "+money(result.target)+" 对照 · 截至 "+result.through+"（新西兰）。仅计现金流可识别的 IBKR 与 KiwiSaver 净转入，不含未入账的工资代扣和市值涨跌。";
+ }
+ goalListener=null;
+ const entry=annualReport(year);
+ goalListener=paint;void paint(year,entry);
+}
 
 // The same renderer can be mounted in a simulator tab or the legacy URL.
 function mountExpenses(root,embedded=false){
@@ -195,40 +288,27 @@ function render(){
  renderDetails();
  renderCashFlow();renderCardSpend(summary.rows);$("expenseReport").hidden=false;
 }
-async function load(force=false){
- request?.abort();const controller=new AbortController();request=controller;report=null;$("expenseReport").hidden=true;$("expenseStatus").textContent=force?"正在刷新 Akahu…":"正在读取账单…";$("expenseStatus").dataset.warning="false";$("expenseRefresh").disabled=true;
- const year=Number($("expenseYear").value),timer=setTimeout(()=>controller.abort(),60000);
- let received=false;
- function unavailable(code,message){
-  if(request!==controller)return;
-  report=null;$("expenseReport").hidden=true;
-  logDiagnostic(code);
-  $("expenseStatus").textContent=message;
-  $("expenseStatus").dataset.warning="true";
-  $("expenseRefresh").textContent="重试";
+function load(force=false){
+ const year=Number($("expenseYear").value);
+ if(report?.year!==year)$("expenseReport").hidden=true;
+ $("expenseStatus").textContent=force?"正在刷新 Akahu…":"正在读取账单…";
+ expenseListener=null;
+ const entry=annualReport(year,force);
+ expenseListener=accept;void accept(year,entry);
+}
+async function accept(year,entry){
+ if(year!==Number($("expenseYear").value))return;
+ request=entry;
+ $("expenseRefresh").disabled=true;
+ const {value,error}=await entry.done;
+ if(request!==entry)return;
+ request=null;$("expenseRefresh").disabled=false;
+ $("expenseStatus").dataset.warning=String(!!error);
+ if(error){
+  report=null;$("expenseReport").hidden=true;$("expenseStatus").textContent=error;$("expenseRefresh").textContent="重试";return;
  }
- try{
-  const u=new URL("./api/expenses",location.href);u.searchParams.set("year",year);if(force)u.searchParams.set("refresh","1");
-  const r=await fetch(u,{signal:controller.signal,cache:"no-store",credentials:"same-origin",mode:"same-origin",redirect:"error",referrerPolicy:"no-referrer"});
-  if(r.status===401||r.status===403)return unavailable("expense-http","无法读取账单，请确认私网访问权限后重试。");
-  if(r.status===404)return unavailable("expense-http","未找到账单服务，请确认使用的是已授权的私网入口。");
-  if(!r.ok)return unavailable("expense-http","账单服务暂不可用，请稍后重试。若持续失败，请检查 Akahu 连接。");
-  if(!r.headers.get("content-type")?.includes("application/json"))return unavailable("expense-http","未收到银行账单，请检查私网连接和登录状态后重试。");
-  // WebKit can reject Response.json() with the same TypeError as a failed
-  // fetch. Separate reading the body from parsing the received report.
-  const body=await r.text();
-  if(request!==controller)return;
-  received=true;
-  const value=JSON.parse(body);
-  if(value?.year!==year||!Array.isArray(value.items))return unavailable("expense-invalid","账单格式异常，请稍后重试。");
-  $("expenseRefresh").textContent="刷新";
-  report=value;if(month===null&&year===thisYear&&[...value.items,...(value.cashFlows??[])].some(r=>r.date?.slice(5,7)===today.slice(5,7)))month=Number(today.slice(5,7));render();
- }catch{
-  if(controller.signal.aborted)unavailable("expense-timeout","读取超时，请重试。");
-  else if(received)unavailable("expense-invalid","账单格式异常，请稍后重试。");
-  else unavailable("expense-network","无法连接账单服务，请检查网络后重试。");
- }
- finally{clearTimeout(timer);if(request===controller){request=null;$("expenseRefresh").disabled=false;}}
+ $("expenseRefresh").textContent="刷新";
+ report=value;if(month===null&&year===thisYear&&[...value.items,...(value.cashFlows??[])].some(r=>r.date?.slice(5,7)===today.slice(5,7)))month=Number(today.slice(5,7));render();
 }
 reloadDisplay();if(!embedded){
  let hadLocal=false;try{hadLocal=!!localStorage.getItem(storageKey)}catch{}

@@ -768,6 +768,25 @@ def reconcile_purchase_refunds(records, merchant_refunds):
     return refunds,adjusted,category_offsets
 
 
+IBKR_FLOW = re.compile(r"(?<![a-z])(?:ibkr|ib\s+llc|interactive\s+brokers?)\b",re.I)
+KIWI_FLOW = re.compile(r"\bkiwi\s*saver\b",re.I)
+NON_CONTRIBUTION = re.compile(r"\b(?:fees?|interest|dividends?|rewards?|bonus|tax(?:es)?|employer|government|loan|mortgage|returns?)\b",re.I)
+
+
+def goal_flow(row, kind):
+    """Only identifiable external cash movements, never simulated payroll or market gains."""
+    label = row["description"]+" "+row["merchant"]
+    if row["type"] in {"FEE","TAX","INTEREST","ATM","LOAN"} or NON_CONTRIBUTION.search(label) or SALARY.search(label):
+        return False
+    if row["broker"]:
+        return kind in {"invest","broker_out"} and bool(IBKR_FLOW.search(label))
+    if kind not in {"spend","unknown_out","other_in","recurring_in"} or row["targets"] or row["card"]:
+        return False
+    evidence = label+" "+row["category"]
+    direction = r"\b(?:contributions?|deposits?|top[ -]?ups?)\b" if row["amount"]<0 else r"\b(?:withdrawals?|payouts?)\b"
+    return bool(KIWI_FLOW.search(evidence) and re.search(direction,evidence,re.I))
+
+
 def normalized_expenses(accounts, transactions, year, mortgage_refs=(), rent_rules=()):
     ids = {a["_id"]: a for a in accounts if isinstance(a, dict) and isinstance(a.get("_id"), str)}
     if len(ids) != len(accounts):
@@ -1087,6 +1106,7 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=(), rent_rul
         if len(days)>=3 and any(sum(lo<=gap<=hi for gap in gaps)>=2 for lo,hi in ((5,9),(12,16),(25,35))):
             recurring_ids.update(r["id"] for r in rows)
     cash = {}
+    investments = {}
     for r in records:
         # Detail rows keep the original statement text; we only add a
         # category. Internal transfers and refinance principal stay visible
@@ -1156,6 +1176,11 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=(), rent_rul
                 if not amount: continue
                 key=(r["day"],r["currency"],kind)
                 cash[key]=cash.get(key,Decimal(0))+amount
+                # Use the same deduplicated, refund-adjusted rows as cash flow.
+                # Investment direction is the inverse of linked bank cash.
+                if goal_flow(r,kind):
+                    bucket=(r["day"],r["currency"])
+                    investments[bucket]=investments.get(bucket,Decimal(0))-amount
                 if amount>0 and kind in {"salary","rent","other_in","broker_out","bond_in","recurring_in"} and not refund:
                     income.append({"date":r["day"],"category":kind,"merchant":label,
                                    "amount":float(amount),"currency":r["currency"],**({"sourceBank":trace["sourceBank"]} if "sourceBank" in trace else {})})
@@ -1191,6 +1216,8 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=(), rent_rul
     stamps = sorted(s for s in refreshed if isinstance(s, str) and s)
     first = min((r["day"] for r in records), default=None)
     return { "items": expenses, "incomeItems": sorted(income,key=lambda row:(row["date"],row["merchant"]),reverse=True), "cashFlows": cash_flows, "accounts": len(accounts), "transactionAccounts": len(transaction_accounts),
+            "investmentFlows": [{"date":day,"currency":currency,"amount":float(amount)}
+                                for (day,currency),amount in sorted(investments.items())],
             "cardAccounts": card_accounts,
             "unsupportedAccounts": len(unsupported), "inactiveAccounts": sum(a.get("status") == "INACTIVE" for a in accounts),
             "unreadyAccounts": len(refreshed) - len(stamps), "oldestRefresh": stamps[0] if stamps else None,
@@ -1611,6 +1638,11 @@ def validate_plan_views(views):
         if key in PLAN_VIEW_CHOICES:
             if not isinstance(value, str) or value not in PLAN_VIEW_CHOICES[key]:
                 raise ValueError("Invalid display choice")
+        elif key == "monthlyTarget":
+            if value is not None and not (isinstance(value,dict) and set(value)=={"amount","currency"}
+                    and finite_amount(value["amount"]) and value["amount"]>0
+                    and isinstance(value["currency"],str) and value["currency"] in PLAN_CURRENCIES):
+                raise ValueError("Invalid monthly target")
         elif key in {"real", "fiReal"}:
             if type(value) is not bool:
                 raise ValueError("Invalid display toggle")

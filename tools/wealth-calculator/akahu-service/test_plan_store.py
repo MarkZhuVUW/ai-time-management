@@ -27,6 +27,20 @@ class PlanTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_monthly_target_is_optional_positive_and_keeps_native_currency(self):
+        settings=fixture()
+        goal={"amount":175.25,"currency":"AUD"}
+        settings["views"]["monthlyTarget"]=goal
+        self.plan.write(0,settings,{})
+        for invalid in (0,{},dict(goal,amount=-1),dict(goal,amount=True),dict(goal,amount=float("inf")),
+                        dict(goal,currency="CHF"),dict(goal,extra=1)):
+            settings["views"]["monthlyTarget"]=invalid
+            with self.assertRaises(ValueError):
+                self.plan.write(1,settings,{})
+        self.assertEqual(PlanStore(self.path).read()["settings"]["views"]["monthlyTarget"],goal)
+        settings["views"]["monthlyTarget"]=None
+        self.assertEqual(self.plan.write(1,settings,{}),2)
+
     def test_durable_reopen_idempotent_and_conflict(self):
         self.assertEqual(self.plan.read(), {"revision": 0, "settings": None, "actuals": {}})
         self.assertEqual(self.plan.write(0, fixture(), {"2025": -400, "2026": 0}), 1)

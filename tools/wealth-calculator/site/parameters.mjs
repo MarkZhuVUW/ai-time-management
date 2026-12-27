@@ -320,8 +320,10 @@ const record=x=>x!==null&&typeof x==="object"&&!Array.isArray(x);
 export function normalizeViews(input,parameters=defaults,previous=viewDefaults,{strict=false}={}){
   if(input!==undefined&&input!==null&&!record(input)){if(strict)throw Error("Invalid display settings");input={};}
   const merged={...viewDefaults};
-  for(const key of Object.keys(viewDefaults)){
+  // An untouched legacy backup keeps its exact shape and cache signature.
+  for(const key of [...Object.keys(viewDefaults),"monthlyTarget"]){
     const valid=x=>choices[key]?choices[key].includes(x):
+      key==="monthlyTarget"?x===null||record(x)&&Object.keys(x).length===2&&currencies.includes(x.currency)&&x.amount>0&&x.amount<=1e15&&Number.isFinite(x.amount):
       key==="real"||key==="fiReal"?typeof x==="boolean":
       key==="snapshotYear"||key==="overviewYear"?x===null||Number.isInteger(x)&&x>=0&&x<=200:
       key==="cashYear"?Number.isInteger(x)&&x>=0&&x<=100:

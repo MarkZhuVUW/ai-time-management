@@ -1,8 +1,33 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {summarizeExpenses,groupExpenses} from "./site/expense-model.mjs";
+import {summarizeExpenses,groupExpenses,monthlyProgress,nzToday} from "./site/expense-model.mjs";
 import {parseFxQuote} from "./site/parameters.mjs";
 const settings={fx:1.25,rmbfx:4,usdfx:.5,inflation:3};
+test("monthly goal compares native money in NZD, ignores future postings and rejects incomplete coverage",()=>{
+ const target={monthlyTarget:{amount:80,currency:"AUD"},currency:"USD",real:true};
+ const flow=(date,amount,currency="NZD")=>({date,amount,currency});
+ const report={year:2026,firstDate:"2026-02-01",oldestRefresh:"2026-04-30T13:00:00Z",
+  transactionAccounts:2,unreadyAccounts:0,inactiveAccounts:0,unsupportedAccounts:0,
+  cashFlows:[flow("2026-02-01",-9),flow("2026-04-02",-4),flow("2026-05-01",-8)],
+  investmentFlows:[flow("2026-03-07",30),flow("2026-05-01",110),flow("2026-05-01",-15,"USD"),
+                   flow("2026-05-02",888),flow("2026-06-01",999)]};
+ const now=nzToday(new Date(report.oldestRefresh));assert.equal(now,"2026-05-01");
+ const progress=(changes={},params=settings)=>monthlyProgress({...report,...changes},params,target,now);
+ const result=progress();
+ assert.deepEqual([result.actual,result.gap,result.target,result.reached,result.percent],[40,10,50,false,80]);
+ assert.deepEqual(result.history.map(h=>h.month),[2,3,4]);
+ assert.equal(progress({investmentFlows:[flow(now,100)]}).reached,true);
+ assert.equal(progress({investmentFlows:[flow(now,-40)]}).gap,70);
+ assert.equal(progress({investmentFlows:[flow(now,-40)]}).percent,0);
+ assert.equal(progress({investmentFlows:[]}).actual,0);
+ assert.ok(progress({cashFlows:[],investmentFlows:[]}).error);
+ for(const change of [{year:2025},{unreadyAccounts:1},{unsupportedAccounts:1},{inactiveAccounts:1},
+   {firstDate:null},{oldestRefresh:"2026-04-29"},{investmentFlows:null},{investmentFlows:[flow(now,9,"EUR")]}])
+  assert.ok(progress(change).error);
+ assert.ok(progress({},{}).error);
+ assert.equal(monthlyProgress({...report,year:2027,firstDate:"2027-01-01",oldestRefresh:"2027-01-01",
+  investmentFlows:[],cashFlows:[flow("2027-01-01",-2)]},settings,target,"2027-01-01").history.length,0);
+});
 const source={year:2025,firstDate:"2025-03-01",items:[
  {date:"2025-03-01",category:"Food",merchant:"Mock shop",amount:50,currency:"NZD"},
  {date:"2025-03-02",category:"Food",merchant:"Mock shop",amount:-10,currency:"NZD",refund:true},
