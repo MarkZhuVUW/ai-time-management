@@ -7,12 +7,13 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from app_log_review import LINK_STAGES, LINK_CODES, LINK_TAIL, LINK_COUNTS
 from app_log_review import UNITS, LOG_EVENTS, LOG_CODES, OUTCOMES, LOG_DAYS, safe_int, audit_window, FERRY_EVENTS, FERRY_FEEDS, FERRY_REASONS, SERVICE_STATES, NATIVE_STATES, RESTART_STATES, LIFECYCLE
 
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/"tools/ibkr-trader/deploy"))
 
-CATEGORIES=LOG_EVENTS|{"broker_info","broker_callback","http_status","wealth_journal","exception",
+CATEGORIES=LOG_EVENTS|{"sdk_link","broker_info","broker_callback","http_status","wealth_journal","exception",
                        "journal_warning_or_error","malformed_message","invalid_structured_event","ferry_journal","native_login_state","native_restart_state","unit_lifecycle"}
 EXCEPTION_CODES={"TimeoutError","ConnectionError","ConnectionResetError","BrokenPipeError","OperationalError",
                  "PermissionError","OSError","ValueError","RuntimeError"}
@@ -61,7 +62,10 @@ def validate_unit(value,unit):
         status=group.get("status");code=group.get("code");outcome=group.get("outcome")
         if status is not None and safe_int(status,100,599) is None:
             raise ValueError()
-        if name in ("native_login_state","native_restart_state","unit_lifecycle"):
+        if name=="sdk_link":
+            if code not in LINK_STAGES:
+                raise ValueError()
+        elif name in ("native_login_state","native_restart_state","unit_lifecycle"):
             allowed={"native_login_state":NATIVE_STATES,"native_restart_state":RESTART_STATES,"unit_lifecycle":frozenset(LIFECYCLE.values())}[name]
             if not isinstance(code,str) or code not in allowed:
                 raise ValueError()
@@ -71,7 +75,17 @@ def validate_unit(value,unit):
         if outcome is not None and outcome not in OUTCOMES:
             raise ValueError()
         groups.append({"event":name,"status":status,"code":code,"outcome":outcome,"count":require_int(group.get("count")),**validate_span(group,oldest,latest)})
-    return {"unit":unit,"available":value["available"],"truncated":value["truncated"],
+    tail=[]
+    if unit=="rad-trader.service":
+        entries=value.get("link_tail",[])
+        if not isinstance(entries,list) or len(entries)>LINK_TAIL:
+            raise ValueError()
+        for stamp,code in entries:
+            if (not optional_stamp(stamp) or not oldest or not latest or not oldest<=stamp<=latest
+                    or not (type(code) is int and code in LINK_CODES or isinstance(code,str) and code in LINK_STAGES)):
+                raise ValueError()
+            tail.append([stamp,code])
+    return {"unit":unit,"available":value["available"],"truncated":value["truncated"],"link_tail":tail,
             "rows":require_int(value["rows"]),"invalid":require_int(value.get("invalid",0)),
             "oldest":oldest,"latest":latest,"groups":groups,
             "service_state":validate_service_state(value.get("service_state"))}
@@ -119,6 +133,14 @@ def validate_gateway_listener(value):
         raise ValueError()
     return value
 
+def validate_gateway_links(value):
+    if value is None:
+        return None
+    result={key:require_int(value[key],65536) for key in LINK_COUNTS}
+    remote=value.get("gateway_remote_established")
+    result["gateway_remote_established"]=None if remote is None else require_int(remote,65536)
+    return result
+
 def validate_result(value,role,since,until):
     if value.get("role")!=role or value.get("since")!=since or value.get("until")!=until:
         raise ValueError()
@@ -128,6 +150,7 @@ def validate_result(value,role,since,until):
     return {"role":role,"since":since,"until":until,"free_mib":require_int(value["free_mib"]),
             "units":[validate_unit(v,u) for v,u in zip(units,UNITS[role])],
             "gateway_listener":validate_gateway_listener(value.get("gateway_listener")) if role=="arm" else None,
+            "gateway_links":validate_gateway_links(value.get("gateway_links")) if role=="arm" else None,
             "wealth_file":validate_wealth(value.get("wealth_file")) if role=="edge" else None,
             "ferry_file":validate_ferry(value.get("ferry_file")) if role=="edge" else None}
 

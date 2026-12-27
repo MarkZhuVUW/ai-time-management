@@ -5,11 +5,12 @@ journal MESSAGE, URL, request identifier, path, credential or broker/account
 data. A failure or truncation is explicit, not evidence of a clean log.
 """
 import gzip
+import ipaddress
 import json
 import os
 import re
 import subprocess
-from collections import Counter
+from collections import Counter, deque
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -37,6 +38,12 @@ FERRY_REASONS = frozenset({"http_error","network_error","timeout","oversized","i
                            "unexpected","origin","route","client_closed","configuration"})
 FERRY_FEEDS = frozenset({"tripupdates","servicealerts"})
 BROKER_INFO = frozenset({2104,2106,2158})
+LINK_STAGES = frozenset({"connect_73","socket_open","socket_failed","next_id","identity_ready","closed"})
+LINK_CODES = frozenset({326,502,504,1100,1101,1102,1300,2110})
+LINK_TAIL = 24
+LINK_COUNTS = ("web_processes","gateway_processes","gateway_listeners","web_established",
+               "other_established","unknown_established","web_owners","gateway_established",
+               "client_close_wait","gateway_close_wait","closing")
 NATIVE_STATES = frozenset({"login_ready","awaiting_confirmation","login_rejected","unsupported_layout","window_starting"})
 RESTART_STATES = frozenset({"session_restart_ready","session_restart_blocked","verified","unverified"})
 # Fixed systemd manager Message IDs, from systemd sd-messages.h.
@@ -85,6 +92,16 @@ def journal_category(entry):
             if not isinstance(event,dict):
                 return ("invalid_structured_event",None,None,None)
             name=event.get("event")
+            if name=="sdk_connect" and event.get("stage")=="socket_connect" and event.get("client_id")==73:
+                return ("sdk_link",None,"connect_73",None)
+            if name=="sdk_connect" and event.get("stage")=="socket_returned" and type(event.get("connected")) is bool:
+                return ("sdk_link",None,"socket_open" if event["connected"] else "socket_failed",None)
+            if name=="sdk_connected" and event.get("stage")=="next_valid_id":
+                return ("sdk_link",None,"next_id",None)
+            if name=="sdk_wait" and event.get("stage")=="identity_callbacks" and event.get("connected") is True:
+                return ("sdk_link",None,"identity_ready",None)
+            if name=="sdk_closed":
+                return ("sdk_link",None,"closed",None)
             # Existing native status events are fixed signals, not credentials or account identity.
             if name=="bridge_status":
                 state=event.get("state")
@@ -150,6 +167,7 @@ def iso_timestamp(value):
 
 def summarize(lines, limit=MAX_ROWS):
     counts=Counter()
+    link_tail=deque(maxlen=LINK_TAIL)
     spans={}
     oldest=latest=None
     invalid=0
@@ -175,11 +193,14 @@ def summarize(lines, limit=MAX_ROWS):
             if category:
                 counts[category]+=1
                 if stamp:
+                    if category[0]=="sdk_link" or (category[0]=="broker_callback" and category[2] in LINK_CODES):
+                        link_tail.append([stamp,category[2]])
                     first,last=spans.get(category,(stamp,stamp))
                     spans[category]=(min(first,stamp),max(last,stamp))
         except (ValueError,TypeError,AttributeError):
             invalid+=1
     return {"rows":rows,"oldest":oldest,"latest":latest,"invalid":invalid,"truncated":truncated,
+            "link_tail":list(link_tail),
             "groups":[{"event":event,"status":status,"code":code,"outcome":outcome,"count":count,
                        "first":spans.get((event,status,code,outcome),(None,None))[0],
                        "last":spans.get((event,status,code,outcome),(None,None))[1]}
@@ -224,6 +245,65 @@ def gateway_listener_state():
         return "listening"
     except (OSError,ValueError,subprocess.SubprocessError):
         return None
+
+def gateway_links():
+    """Count local API sockets by service, never export peers, PIDs or process names.
+
+    An open TCP connection proves neither an IBKR client ID nor authentication.
+    """
+    def loopback(peer):
+        address=ipaddress.ip_address(peer.rsplit(":",1)[0].strip("[]"))
+        return (getattr(address,"ipv4_mapped",None) or address).is_loopback
+    def members(unit):
+        data=(Path("/sys/fs/cgroup/system.slice")/unit/"cgroup.procs").read_bytes()
+        if not data or len(data)>8192:
+            raise ValueError()
+        return {int(pid) for pid in data.split()}
+    def sockets(selector):
+        result=subprocess.run(["ss","-Hntap",selector],capture_output=True,timeout=5)
+        if result.returncode or len(result.stdout)>65536:
+            raise ValueError()
+        for row in result.stdout.decode().splitlines():
+            state,_,_,local,peer,*extra=row.split()
+            owners={int(pid) for pid in re.findall(r"\bpid=(\d+)\b"," ".join(extra))}
+            yield state,local,peer,owners
+    try:
+        web=members("rad-trader.service")
+        gateway=members("rad-gateway-app.service")
+        result=dict.fromkeys(LINK_COUNTS,0)
+        result.update(web_processes=len(web),gateway_processes=len(gateway))
+        owners=set()
+        for state,local,peer,pids in sockets("sport = :4001 or dport = :4001"):
+            server=local.endswith(":4001")
+            if state=="LISTEN" and server and pids&gateway:
+                result["gateway_listeners"]+=1
+            elif state=="ESTAB" and server and pids&gateway:
+                result["gateway_established"]+=1
+            elif not server and state=="ESTAB" and peer.endswith(":4001") and loopback(peer):
+                if pids&web:
+                    result["web_established"]+=1
+                    owners.update(pids&web)
+                else:
+                    result["other_established" if pids else "unknown_established"]+=1
+            elif state=="CLOSE-WAIT":
+                result["gateway_close_wait" if server else "client_close_wait"]+=1
+            elif state in {"FIN-WAIT-1","FIN-WAIT-2","LAST-ACK","CLOSING"}:
+                result["closing"]+=1
+        result["web_owners"]=len(owners)
+    except (OSError,ValueError,subprocess.SubprocessError):
+        return None
+    try:
+        # Restrict the second query to Gateway's cgroup. Remote TCP is only
+        # a transport hint, and can include unrelated Gateway services.
+        remote=0
+        for state,_,peer,pids in sockets("cgroup = /system.slice/rad-gateway-app.service"):
+            if state=="ESTAB" and pids&gateway:
+                if not loopback(peer):
+                    remote+=1
+        result["gateway_remote_established"]=remote
+    except (OSError,ValueError,subprocess.SubprocessError):
+        result["gateway_remote_established"]=None
+    return result
 
 def journal_review(unit,since,until):
     cert={"unit":unit,"service_state":service_state(unit)}
@@ -348,5 +428,6 @@ def audit(role,since=None,until=None):
             "free_mib":volume.f_bavail*volume.f_frsize//(1024*1024),
             "units":[journal_review(unit,since,until) for unit in UNITS[role]],
             "gateway_listener":gateway_listener_state() if role=="arm" else None,
+            "gateway_links":gateway_links() if role=="arm" else None,
             "wealth_file":wealth_file_review() if role=="edge" else None,
             "ferry_file":ferry_file_review(since,until) if role=="edge" else None}

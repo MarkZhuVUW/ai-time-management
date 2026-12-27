@@ -4,6 +4,59 @@ from app_log_review import audit, audit_window, summarize, journal_category, LOG
 from run_app_log_review import validate_unit, validate_wealth, validate_ferry, validate_service_state, validate_gateway_listener
 
 class ReviewTests(unittest.TestCase):
+    def test_api_ownership_is_counted_without_exporting_socket_or_process_details(self):
+        from app_log_review import gateway_links
+        from run_app_log_review import validate_gateway_links
+        from subprocess import CompletedProcess
+        from unittest.mock import patch
+        local=b"""LISTEN 0 1 127.0.0.1:4001 0.0.0.0:* users:(("private",pid=82,fd=3))
+ESTAB 0 0 127.0.0.1:40173 127.0.0.1:4001 users:(("private",pid=81,fd=7))
+ESTAB 0 0 127.0.0.1:4001 127.0.0.1:40173 users:(("private",pid=82,fd=5))
+ESTAB 0 0 [::1]:50124 [::1]:4001 users:(("private",pid=83,fd=7))
+ESTAB 0 0 127.0.0.1:40120 127.0.0.1:4001
+CLOSE-WAIT 0 0 127.0.0.1:4001 127.0.0.1:40987
+FIN-WAIT-2 0 0 127.0.0.1:40987 127.0.0.1:4001
+ESTAB 0 0 192.0.2.1:56783 192.0.2.2:4001 users:(("private",pid=82,fd=9))
+"""
+        success=CompletedProcess([],0,local,b"private")
+        failed=CompletedProcess([],1,b"private",b"private")
+        with patch("app_log_review.Path.read_bytes",side_effect=[b"81\n",b"82\n"]*3), \
+                patch("app_log_review.subprocess.run",side_effect=[success,success,success,failed,failed]) as run:
+            data=gateway_links()
+            self.assertEqual([call.args[0] for call in run.call_args_list],[
+                ["ss","-Hntap","sport = :4001 or dport = :4001"],
+                ["ss","-Hntap","cgroup = /system.slice/rad-gateway-app.service"]])
+            self.assertEqual(data,{"web_processes":1,"gateway_processes":1,"gateway_listeners":1,
+                "web_established":1,"other_established":1,"unknown_established":1,"web_owners":1,
+                "gateway_established":1,"client_close_wait":0,"gateway_close_wait":1,
+                "closing":1,"gateway_remote_established":1})
+            self.assertEqual(validate_gateway_links(dict(data,raw="private")),data)
+            for value in (True,-1,"private",65537):
+                with self.assertRaises(ValueError):
+                    validate_gateway_links(dict(data,web_owners=value))
+            self.assertIsNone(gateway_links()["gateway_remote_established"])
+            self.assertIsNone(gateway_links())
+
+    def test_link_sequence_is_bounded_to_known_signals_and_revalidated(self):
+        from app_log_review import LINK_TAIL
+        def line(event,**kwargs):
+            return json.dumps({"MESSAGE":"RAD_EVENT "+json.dumps(dict(event=event,detail="private",**kwargs)),
+                               "__REALTIME_TIMESTAMP":"1798202291000000"})
+        rows=[line("sdk_closed")]*50+[line("sdk_error",code=1100),line("sdk_connect",stage="socket_connect",client_id=73),
+            line("sdk_connect",stage="socket_returned",connected=True),line("sdk_error",code=326),
+            line("sdk_wait",stage="private"),line("sdk_connected",stage="next_valid_id"),
+            line("sdk_wait",stage="identity_callbacks",connected=True),line("sdk_error",code=2110)]
+        unit={**summarize(rows),"unit":"rad-trader.service","available":True}
+        tail=validate_unit(unit,unit["unit"])["link_tail"]
+        self.assertEqual(len(tail),LINK_TAIL)
+        self.assertEqual([item[1] for item in tail][-7:],
+            [1100,"connect_73","socket_open",326,"next_id","identity_ready",2110])
+        self.assertNotIn("private",json.dumps(unit))
+        for value in ("private",326.0,False,12345):
+            unit["link_tail"][0][1]=value
+            with self.assertRaises(ValueError):
+                validate_unit(unit,unit["unit"])
+
     def test_redacted_rad_and_legacy_logs(self):
         entries=[
             {"MESSAGE":'RAD_EVENT '+json.dumps({"event":"http_response","status":409,"code":"handshake_timeout","request_id":"private-id"}),"__REALTIME_TIMESTAMP":"1798202290000000"},
