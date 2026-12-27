@@ -769,7 +769,7 @@ def reconcile_purchase_refunds(records, merchant_refunds):
 
 
 IBKR_FLOW = re.compile(r"(?<![a-z])(?:ibkr|ib\s+llc|interactive\s+brokers?)\b",re.I)
-KIWI_FLOW = re.compile(r"\bkiwi\s*saver\b",re.I)
+PENSION_FLOW = re.compile(r"\b(?:kiwi\s*saver|australian\s*super|au super|superannuation)\b",re.I)
 NON_CONTRIBUTION = re.compile(r"\b(?:fees?|interest|dividends?|rewards?|bonus|tax(?:es)?|employer|government|loan|mortgage|returns?)\b",re.I)
 
 
@@ -779,12 +779,13 @@ def goal_flow(row, kind):
     if row["type"] in {"FEE","TAX","INTEREST","ATM","LOAN"} or NON_CONTRIBUTION.search(label) or SALARY.search(label):
         return False
     if row["broker"]:
-        return kind in {"invest","broker_out"} and bool(IBKR_FLOW.search(label))
+        return kind in {"invest","broker_out"} and bool(IBKR_FLOW.search(label)) and not re.search(r"\b(?:capital gains?|distributions?)\b",label,re.I)
     if kind not in {"spend","unknown_out","other_in","recurring_in"} or row["targets"] or row["card"]:
         return False
     evidence = label+" "+row["category"]
     direction = r"\b(?:contributions?|deposits?|top[ -]?ups?)\b" if row["amount"]<0 else r"\b(?:withdrawals?|payouts?)\b"
-    return bool(KIWI_FLOW.search(evidence) and re.search(direction,evidence,re.I))
+    return bool(PENSION_FLOW.search(evidence) and re.search(direction,evidence,re.I)
+                and not re.search(r"\b(?:employer|salary|payroll|rollover|tax|dividends?|capital gains?)\b",evidence,re.I))
 
 
 def normalized_expenses(accounts, transactions, year, mortgage_refs=(), rent_rules=()):

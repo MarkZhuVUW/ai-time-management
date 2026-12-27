@@ -15,46 +15,78 @@ function conversion(row,p,views){
  if(!(source>0&&target>0))return null;
  return row.amount*target/source;
 }
-// The comparison is always nominal NZD. Convert only the final figures for display.
-export function monthlyProgress(report,p,views,today=nzToday()){
- const target=views.monthlyTarget;
- const year=Number(today.slice(0,4)),month=Number(today.slice(5,7));
- const stamp=new Date(report?.oldestRefresh);
- if(!target||report?.year!==year||!Array.isArray(report.investmentFlows)||!Array.isArray(report.cashFlows)||
+// The private annual response is already reconciled by the bank service.
+// Both tabs share one aggregation in nominal NZD, including signed withdrawals.
+const investmentCache=new WeakMap();
+export function investmentMonths(report,p,today=nzToday()){
+ const year=report.year,asOf=Number(today.slice(0,4));
+ const last=year<asOf?12:year===asOf?Number(today.slice(5,7)):0;
+ const key=JSON.stringify([today,p.fx,p.rmbfx,p.usdfx]);
+ const saved=investmentCache.get(report);
+ if(saved?.key===key)return saved.result;
+ const months=Array.from({length:last},(_,index)=>({month:index+1,actual:null}));
+ const finish=error=>{
+  const result={months,error};
+  investmentCache.set(report,{key,result});
+  return result;
+ };
+ const stamp=new Date(report.oldestRefresh);
+ if(!Array.isArray(report.investmentFlows)||!Array.isArray(report.cashFlows)||
     typeof report.firstDate!=="string"||!/^\d{4}-\d\d-\d\d$/.test(report.firstDate)||
     !(report.transactionAccounts>0)||!report.oldestRefresh||!Number.isFinite(stamp.getTime())||
     [report.unsupportedAccounts,report.inactiveAccounts,report.unreadyAccounts].some(n=>n!==0))
-  return {error:"账单缺失或账户未完整同步，暂不判断达标。"};
- const through=nzToday(stamp);
- if(through!==today||report.firstDate>today)return {error:"账单未同步至今天，暂不判断达标。"};
- const nz=row=>conversion(row,p,{currency:"NZD"}),display=n=>conversion({currency:"NZD",amount:n},p,views);
- const goal=nz(target),fxError={error:"缺少有效汇率，暂不判断达标。"};
- if(!(goal>0)||!Number.isFinite(goal)||!(display(1)>0)||!Number.isFinite(display(1)))return fxError;
- const totals=new Map(),covered=new Set();
+  return finish("账单缺失或账户未完整同步");
+ const through=nzToday(stamp),covered=new Set(),missing=new Set(),sums=new Map();
+ const valid=date=>typeof date==="string"&&/^\d{4}-(0[1-9]|1[0-2])-\d\d$/.test(date)&&Number(date.slice(0,4))===year;
  for(const row of report.cashFlows){
-  if(typeof row?.date==="string"&&row.date>=report.firstDate&&row.date<=today&&Number.isFinite(row.amount))
+  if(valid(row?.date)&&row.date>=report.firstDate&&row.date<=today&&Number.isFinite(row.amount))
    covered.add(Number(row.date.slice(5,7)));
  }
  for(const row of report.investmentFlows){
-  if(!row||!Number.isFinite(row.amount)||typeof row.date!=="string"||!/^\d{4}-(0[1-9]|1[0-2])-\d\d$/.test(row.date)||Number(row.date.slice(0,4))!==year)
-   return {error:"投资现金流格式异常，请重试。"};
-  if(row.date>today)continue;
-  const m=Number(row.date.slice(5,7)),amount=nz(row);
-  if(m<month-3)continue;
-  if(!Number.isFinite(amount))return fxError;
-  totals.set(m,(totals.get(m)??0)+amount);
+  if(!valid(row?.date)||!Number.isFinite(row.amount))return finish("投资现金流格式异常");
+  if(row.date>today||row.date<report.firstDate)continue;
+  const m=Number(row.date.slice(5,7)),amount=conversion(row,p,{currency:"NZD"});
+  if(!Number.isFinite(amount))missing.add(m);
+  else sums.set(m,(sums.get(m)??0)+amount);
  }
- if(!covered.has(month)&&!totals.has(month))return {error:"本月暂无可核对的现金流。"};
- const actual=totals.get(month)??0,delta=Math.round((actual-goal)*100)/100;
- const history=[];
- for(let m=Math.max(1,month-3);m<month;m++){
-  if(covered.has(m)||totals.has(m)){
-   const net=totals.get(m)??0;
-   history.push({month:m,amount:display(net),percent:Math.floor(net/goal*100)});
-  }
+ for(const row of months){
+  const m=row.month,current=year===asOf&&m===last;
+  const end=current?today:year+"-"+String(m).padStart(2,"0")+"-"+new Date(Date.UTC(year,m,0)).getUTCDate();
+  const firstMonth=report.firstDate.slice(0,7)===end.slice(0,7);
+  if(end>through||missing.has(m)||(!sums.has(m)&&(!covered.has(m)||
+     (firstMonth&&!report.firstDate.endsWith("-01")))))continue;
+  row.actual=Math.round((sums.get(m)??0)*100)/100;
  }
- return {month,actual:display(actual),target:display(goal),gap:display(Math.abs(delta)),
-         reached:delta>=0,percent:Math.max(0,Math.min(100,actual/goal*100)),history,through};
+ return finish(missing.size?"缺少换算汇率":months.some(row=>row.actual===null)?"部分月份缺少完整账单":null);
+}
+
+// The model starts at the closing balance of the base year. Payroll pension
+// contributions (employee and employer) never cross the linked bank account.
+// NCC is the voluntary cash component of AU Super. dca already nets IBKR draws.
+export function plannedInvestment(month){
+ if(!month)return null;
+ if(month.retired)return 0;
+ const net=month.dca+month.ncc-month.kiwiPension-month.superPension-month.dividendCash;
+ return Number.isFinite(net)?Math.max(0,Math.round(net*100)/100):null;
+}
+
+export function investmentYear(year,route,p,actuals,today=nzToday()){
+ const current=year===Number(today.slice(0,4));
+ const length=year<Number(today.slice(0,4))?12:current?Number(today.slice(5,7)):0;
+ const rows=Array.from({length},(_,i)=>{
+  const month=i+1,index=(year-p.start-1)*12+i;
+  const target=plannedInvestment(route?.months[index]);
+  const actual=actuals?.months[i]?.actual??null;
+  const gap=target===null||actual===null?null:Math.round((actual-target)*100)/100;
+  const status=target===null?(year===p.start?"基准年":"模拟期外"):target===0?"无需定投":
+   gap===null?"待核对":gap>=0?"已达标":current&&month===length?"进行中":"未达标";
+  return {month,target,actual,gap,status};
+ });
+ const known=rows.filter(r=>r.actual!==null),planned=rows.filter(r=>r.target!==null);
+ const total=(list,k)=>list.length?list.reduce((n,r)=>n+r[k],0):null;
+ return {rows,known:known.length,target:total(planned,"target"),actual:total(known,"actual"),
+  comparable:rows.filter(r=>r.target>0&&r.gap!==null&&r.status!=="进行中").length,
+  achieved:rows.filter(r=>r.status==="已达标").length};
 }
 export function summarizeExpenses(report,p,views,today=nzToday()){
  if(!report||!Array.isArray(report.items)||!Number.isInteger(report.year))throw Error("Invalid report");

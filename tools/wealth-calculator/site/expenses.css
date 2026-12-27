@@ -24,7 +24,8 @@
 .expense-disclosure>p,.expense-disclosure>ul{margin:0 0 8px}
 .expense-disclosure>ul{padding-inline-start:1.3rem}
 .expense-disclosure li+li{margin-top:4px}
-.expense-kpis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:4px 0 12px}
+.expense-kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:4px 0 12px}
+@media(max-width:640px){.expense-kpis{grid-template-columns:1fr 1fr}.expense-kpis>div:last-child{grid-column:1/-1}}
 .expense-kpis>div{padding:10px;border:1px solid var(--line);border-radius:9px;min-width:0;background:var(--canvas)}
 .expense-kpis span{font-size:.8rem;color:var(--muted);display:block}
 .expense-kpis strong{display:block;font-size:clamp(1.05rem,3.2vw,1.65rem);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}

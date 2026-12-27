@@ -21,6 +21,9 @@ class SyntheticReports:
             previous=row("past"+str(m),-(m%3*160+300),"IBKR synthetic")
             previous["date"]=now.replace(month=m,day=1).isoformat()
             rows.append(previous)
+        if year<now.year:
+            rows=[dict(row("old"+str(m),-m*10,"IBKR synthetic"),
+                       date=now.replace(year=year,month=m,day=1).isoformat()) for m in range(1,13)]
         if force:
             rows.append(row("later",-90,"IBKR synthetic"))
         return dict(normalized_expenses([account],rows,year),year=year)

@@ -258,23 +258,21 @@ function drawRetirementStatus(){
 }
 let goalVersion=0;
 function drawMonthly(){
- const {monthlyTarget:input,targetUnit,targetActual,targetGap,targetNote,targetDetails}=elements;
- const target=views.monthlyTarget,version=++goalVersion;
- if(document.activeElement!==input)input.value=target?.amount??"";
- targetUnit.textContent=target?.currency??views.baseCurrency;
- const valid=input.validity.valid,active=()=>version===goalVersion;
- function clear(message,note){
-  targetActual.textContent="—";targetGap.textContent=message;targetNote.textContent=note;
-  targetDetails.replaceChildren();delete targetGap.dataset.reached;
- }
- if(!valid||!target||!navigator.onLine){
-  clear(!valid?"金额无效":target?"离线":"未设置",!valid?"请输入正数，最多两位小数。":target?"联网后自动核对现金流。":"设置后自动对照现金流，留空取消。");
-  return;
- }
+ const version=++goalVersion,active=()=>version===goalVersion;
  if(elements.roadmap.hidden)return;
+ const route=results[parameters.fiRoute];
+ function unavailable(message){
+  for(const id of ["targetPlan","targetActual","targetGap"])elements[id].textContent="—";
+  elements.targetNote.textContent=message;elements.targetHistory.replaceChildren();
+  delete elements.targetHistory.dataset.period;elements.targetBar.hidden=true;elements.retryGoal.hidden=true;
+ }
+ if(!route||!calculated)return unavailable("填写财务自由参数后，按所选路线自动生成每月计划。");
+ if(calculated.start>Number(new Intl.DateTimeFormat("en",{year:"numeric",timeZone:"Pacific/Auckland"}).format(new Date())))
+  return unavailable("尚未到起始年份。");
+ if(!navigator.onLine)return unavailable("离线 · 联网后自动核对现金流。");
  import("./expenses.mjs").then(m=>{
-  if(active())m.showMonthly(elements,parameters,views,active);
- }).catch(()=>{if(active())clear("暂不可用","请联网后刷新页面。");});
+  if(active())m.showMonthly(elements,route,calculated,views.currency,active);
+ }).catch(()=>{if(active())unavailable("现金流暂不可用，请联网后刷新。");});
 }
 function drawRoadmap(){
  drawMonthly();
@@ -334,15 +332,7 @@ function watchGoalYear(){
  refresh();
 }
 function setupRoadmap(){
- const input=elements.monthlyTarget;
- input.addEventListener("input",()=>{
-  if(input.validity.valid){
-   views.monthlyTarget=input.value?{amount:input.valueAsNumber,currency:elements.targetUnit.textContent}:null;
-   showSaveStatus();
-  }
-  drawMonthly();
- });
- input.addEventListener("blur",drawMonthly);
+ // The legacy manual amount survives round trips but never determines a goal.
  for(const name of ["online","offline","focus"])window.addEventListener(name,drawMonthly);
  document.addEventListener("visibilitychange",()=>{if(!document.hidden)drawMonthly();});
  const dialog=elements.roadmapEditor,amount=elements.roadmapAmount;

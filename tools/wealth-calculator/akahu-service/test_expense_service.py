@@ -266,6 +266,15 @@ class Tests(unittest.TestCase):
             dict(date="2026-01-01",currency="USD",amount=-10)])
         self.assertEqual(report["investmentFlows"],normalized_expenses(aa,data[::-1],YEAR)["investmentFlows"])
 
+    def test_voluntary_pension_cash_excludes_payroll_gains_and_rollovers(self):
+        rows=[txn(str(i),"a",amount,None,type="PAYMENT",description=label)
+              for i,(label,amount) in enumerate([
+                  ("AustralianSuper contribution",-64),("AU Super withdrawal",13),
+                  ("Superannuation employer contribution",-40),("KiwiSaver rollover contribution",-50),
+                  ("IBKR capital gains",35),("IBKR dividends",15),("Super shop",-16)])]
+        self.assertEqual(normalized_expenses([account("a")],rows,YEAR)["investmentFlows"],
+                         [dict(date="2026-01-01",currency="NZD",amount=51)])
+
     def test_calendar_boundary(self):
         bounds = date_range(YEAR)
         self.assertEqual(bounds["start"], "2025-12-31T23:59:59.999+13:00")

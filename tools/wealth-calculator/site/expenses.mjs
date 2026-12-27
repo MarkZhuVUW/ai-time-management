@@ -1,7 +1,7 @@
 import {logDiagnostic} from "./diagnostics.mjs";
-import {nzToday,monthlyProgress,summarizeExpenses,summarizeIncomeDetails,filterExpenseDetails,summarizeCashFlows,summarizeCardSpend,isSpendingCategory,expenseCategoryNames} from "./expense-model.mjs";
+import {nzToday,investmentMonths,investmentYear,summarizeExpenses,summarizeIncomeDetails,filterExpenseDetails,summarizeCashFlows,summarizeCardSpend,isSpendingCategory,expenseCategoryNames} from "./expense-model.mjs";
 import {connectFx} from "./fx.mjs";
-import {connectPlan} from "./plan.mjs";
+import {connectPlan,roadmapFx} from "./plan.mjs";
 import {loadSettings,normalizeViews,storeSettings,storageKey} from "./parameters.mjs";
 import {arc,pie} from "./d3-charts.mjs";
 import {scrubPlot} from "./chart-interaction.mjs";
@@ -35,7 +35,7 @@ async function readReport(year,force){
   return unavailable("expense-network","无法连接账单服务，请检查网络后重试。");
  }finally{clearTimeout(timer);}
 }
-function annualReport(year,force=false){
+function annualReport(year,force=false,fromGoal=false){
  const cached=reports.get(year);
  const day=nzToday();
  if(cached?.day===day&&(cached.pending||(!force&&cached.until>Date.now())))return cached;
@@ -48,55 +48,106 @@ function annualReport(year,force=false){
   entry.failed=!!result.error;
   return result;
  });
- goalListener?.(year,entry);
+ if(!fromGoal)goalListener?.(year,entry);
  expenseListener?.(year,entry);
  return entry;
 }
 
 window.addEventListener("online",()=>{for(const entry of reports.values())if(entry.failed)entry.until=0;});
-export function showMonthly(el,p,views,active){
- const today=nzToday(),year=Number(today.slice(0,4)),unit=views.currency;
- // Re-evaluate at Auckland day boundaries without polling the bank.
+export function showMonthly(el,route,p,unit,active){
+ const today=nzToday(),current=Number(today.slice(0,4));
+ const fmt=new Intl.NumberFormat("zh-CN",{style:"currency",currency:unit==="RMB"?"CNY":unit,currencyDisplay:"code"});
+ const rate=roadmapFx(p,unit);
+ const money=n=>n===null||!rate?"—":fmt.format(n*rate);
+ const signed=n=>n===null||!rate?"—":(n>0?"+":"")+money(n);
+ const host=el.targetHistory;
+ const make=(tag,text,cls)=>{const e=document.createElement(tag);e.textContent=text;if(cls)e.className=cls;return e;};
  clearTimeout(midnight);
  function checkDay(){
   if(!active()||document.hidden||el.roadmap.hidden)return;
-  if(nzToday()!==today)showMonthly(el,p,views,active);
+  if(nzToday()!==today)showMonthly(el,route,p,unit,active);
   else midnight=setTimeout(checkDay,60000);
  }
  midnight=setTimeout(checkDay,60000);
- const fmt=new Intl.NumberFormat("zh-CN",{style:"currency",currency:unit==="RMB"?"CNY":unit,currencyDisplay:"code"});
- const money=n=>fmt.format(n);
- const {targetMonth:title,targetActual:actual,targetGap:gap,targetDetails:details,targetNote:note}=el;
- title.textContent=Number(today.slice(5,7))+" 月净投入";
- async function paint(y,entry){
-  if(y!==year||!active())return;
-  if(entry.pending){
-   gap.textContent="核对中…";actual.textContent="—";note.textContent="正在读取现金流…";
-   delete gap.dataset.reached;details.replaceChildren();
+ const key=p.start+"-"+current;
+ el.retryGoal.hidden=true;
+ el.retryGoal.onclick=()=>{reports.delete(current);annualReport(current);};
+ if(host.dataset.period!==key){
+  host.dataset.period=key;host.replaceChildren();
+  for(let year=current;year>=p.start;year--){
+   const d=document.createElement("details");d.dataset.investYear=year;
+   const summary=make("summary","");
+   summary.append(make("b",year+" 年"),make("span","展开查看月度记录"));
+   d.append(summary,make("div","","invest-body"));host.append(d);
   }
-  const {value,error}=await entry.done;
-  if(!active()||reports.get(year)!==entry)return;
-  const result=error?{error}:monthlyProgress(value,p,views,today);
-  details.replaceChildren();
-  if(result.error){
-   note.textContent=result.error;gap.textContent="待核对";actual.textContent="—";delete gap.dataset.reached;
-   const retry=document.createElement("button");retry.type="button";retry.className="secondary";retry.textContent="重新核对";
-   retry.onclick=()=>{reports.delete(year);annualReport(year);};
-   details.append(retry);return;
-  }
-  actual.textContent=money(result.actual);
-  gap.dataset.reached=String(result.reached);
-  gap.textContent=result.reached?(result.gap?"已达标 · 超出 "+money(result.gap):"已达标"):"还差 "+money(result.gap);
-  const bar=document.createElement("progress");bar.max=100;bar.value=result.percent;
-  bar.setAttribute("aria-label","本月净投入占目标比例");details.append(bar);
-  for(const h of result.history){
-   const item=document.createElement("small");item.textContent=h.month+" 月 · "+money(h.amount)+"（"+h.percent+"%）";details.append(item);
-  }
-  note.textContent="按当前目标 "+money(result.target)+" 对照 · 截至 "+result.through+"（新西兰）。仅计现金流可识别的 IBKR 与 KiwiSaver 净转入，不含未入账的工资代扣和市值涨跌。";
  }
- goalListener=null;
- const entry=annualReport(year);
- goalListener=paint;void paint(year,entry);
+ function paint(d,year,report,issue){
+  const actuals=report?investmentMonths(report,p,today):null;
+  const data=investmentYear(year,route,p,actuals,today);
+  const message=issue||actuals?.error||(!rate?"等待显示汇率":"");
+  const summary=d.querySelector("summary span");
+  const partial=data.known<data.rows.length;
+  summary.textContent=(data.target===null?(year===p.start?"基准年":"模拟期外"):"计划 "+money(data.target))+
+   " · "+(data.known?"实际 "+money(data.actual):"实际待核对")+
+   (partial?"（已核对 "+data.known+"/"+data.rows.length+" 个月）":"")+
+   (data.comparable?" · "+data.achieved+"/"+data.comparable+" 月达标":"");
+  if(year===current){
+   const row=data.rows.at(-1);
+   el.retryGoal.hidden=!issue||issue==="正在核对现金流…";
+   el.targetMonth.textContent=row.month+" 月计划";
+   el.targetPlan.textContent=money(row.target);
+   el.targetActual.textContent=money(row.actual);
+   el.targetGap.dataset.reached=String(row.status==="已达标");
+   el.targetGap.textContent=!rate?"等待汇率":row.status==="进行中"?"还差 "+money(-row.gap):
+    row.status==="已达标"&&row.gap>0?"已达标 · 超出 "+money(row.gap):row.status;
+   el.targetBar.hidden=!(row.target>0&&row.actual!==null);
+   if(!el.targetBar.hidden)el.targetBar.value=Math.min(1,Math.max(0,row.actual/row.target));
+   el.targetNote.textContent=message||(year===p.start?"起始年为年底资产基准，次年 1 月起有计划。":
+    "截至 "+today+" · 按新西兰月份和当前路线核对，未结束月份不判未达标。");
+  }
+  const body=d.querySelector(".invest-body");
+  body.replaceChildren();
+  if(message&&year!==current)body.append(make("small",message));
+  if(year!==current&&reports.get(year)?.failed){
+   const retry=make("button","重新核对 "+year+" 年","secondary");
+   retry.type="button";
+   retry.onclick=()=>{reports.delete(year);annualReport(year);};
+   body.append(retry);
+  }
+  const table=make("table","");table.setAttribute("aria-label",year+" 年每月定投（"+unit+"）");
+  const head=table.createTHead().insertRow();
+  for(const name of ["月份","计划","实际","差额","进度"])head.append(make("th",name));
+  const tbody=table.createTBody();
+  for(const row of data.rows.slice().reverse()){
+   const tr=tbody.insertRow();
+   const label=make("th",row.month+" 月");label.scope="row";tr.append(label);
+   for(const [i,text] of [money(row.target),money(row.actual),signed(row.gap),row.status].entries()){
+    const cell=tr.insertCell();cell.textContent=text;cell.dataset.label=head.cells[i+1].textContent;
+   }
+   tr.dataset.state=row.status;
+  }
+  body.append(table);
+ }
+ async function show(year,entry){
+  if(!active())return;
+  const d=host.querySelector('[data-invest-year="'+year+'"]');
+  if(!d||(!d.open&&year!==current))return;
+  if(entry.pending)paint(d,year,null,"正在核对现金流…");
+  const {value,error}=await entry.done;
+  if(active()&&reports.get(year)===entry)paint(d,year,value,error);
+ }
+ function loadYear(d){
+  const year=Number(d.dataset.investYear);
+  if(year<current-15){paint(d,year,null,"超出现金流可查询的年份范围");return;}
+  const entry=annualReport(year,false,true);
+  void show(year,entry);
+ }
+ goalListener=show;
+ for(const d of host.children){
+  d.ontoggle=()=>{if(d.open&&active())loadYear(d);};
+  if(d.open||Number(d.dataset.investYear)===current)loadYear(d);
+  else d.querySelector("summary span").textContent="展开查看月度记录";
+ }
 }
 
 // The same renderer can be mounted in a simulator tab or the legacy URL.
@@ -107,7 +158,7 @@ const create=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==null
 // Bank records and the calendar-year/month selection never enter simulator settings.
 let currency="NZD",reference={},report=null,month=null,request=null,detailRows=[],incomeRows=null,displayKey;
 const money=v=>new Intl.NumberFormat("zh-CN",{style:"currency",currency:currency==="RMB"?"CNY":currency,currencyDisplay:"code",minimumFractionDigits:2,maximumFractionDigits:2}).format(v);
-for(let y=thisYear;y>=thisYear-2;y--)$("expenseYear").append(new Option(String(y),String(y)));
+for(let y=thisYear;y>=thisYear-15;y--)$("expenseYear").append(new Option(String(y),String(y)));
 function reloadDisplay(){
  const settings=loadSettings();
  currency=settings.views.currency;
@@ -286,6 +337,16 @@ function render(){
  if(previousFocus)bars.querySelector('[data-month="'+previousFocus+'"]')?.focus();
  $("expenseAll").setAttribute("aria-pressed",String(month===null));
  renderDetails();
+ const goal=$("cashInvestment");
+ if(goal){
+  const net=investmentMonths(report,reference,nzToday());
+  const period=month===null?net.months:net.months.filter(row=>row.month===month);
+  const rate=roadmapFx(reference,currency);
+  const known=period.filter(row=>row.actual!==null);
+  $("cashInvestmentLabel").textContent=(month===null?"全年":month+" 月")+"净定投";
+  goal.textContent=!rate?"等待汇率":!known.length?"待核对":money(known.reduce((sum,row)=>sum+row.actual,0)*rate)+
+   (known.length===period.length?"":"（仅 "+known.length+" 个月）");
+ }
  renderCashFlow();renderCardSpend(summary.rows);$("expenseReport").hidden=false;
 }
 function load(force=false){

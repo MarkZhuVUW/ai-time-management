@@ -254,15 +254,18 @@
             <label class="toggle" data-sim-only><input type="checkbox" id="real" /><span id="inflationLabel">以起始年底购买力显示（2% 通胀）</span></label></div>
 </section>
       <section class="panel roadmap-panel" id="roadmap" aria-labelledby="roadmapHeading">
+        <div class="section-heading"><div><p class="eyebrow">山河长卷 · 月度行迹</p><h2 id="roadmapHeading">目标 · 每月定投</h2></div><label class="control roadmap-route" for="goalRoute">目标路线<select id="goalRoute"></select></label></div>
         <div class="roadmap-current" id="monthlyGoal">
-          <label class="roadmap-current-metric" for="monthlyTarget"><span>每月定投目标 · <b id="targetUnit">NZD</b></span>
-            <input id="monthlyTarget" type="number" inputmode="decimal" min="0.01" max="1000000000000000" step="0.01" placeholder="输入金额" aria-describedby="targetNote"></label>
-          <div class="roadmap-current-metric"><span id="targetMonth">本月净投入</span><strong id="targetActual">—</strong></div>
-          <div class="roadmap-current-metric" aria-live="polite"><span>本月进度</span><strong id="targetGap">未设置</strong></div>
-          <div id="targetDetails"></div>
-          <small id="targetNote" class="muted">设置后自动对照现金流，留空取消。</small>
+          <div class="roadmap-current-metric"><span id="targetMonth">本月计划</span><strong id="targetPlan">—</strong></div>
+          <div class="roadmap-current-metric"><span>实际净投入</span><strong id="targetActual">—</strong></div>
+          <div class="roadmap-current-metric" aria-live="polite"><span>本月进度</span><strong id="targetGap">—</strong></div>
+          <progress id="targetBar" aria-label="本月定投进度" max="1" hidden></progress>
+          <small id="targetNote" class="muted"></small>
+          <button type="button" id="retryGoal" class="secondary" hidden>重新核对</button>
         </div>
-        <div class="section-heading"><div><p class="eyebrow">山河长卷 · 年度行迹</p><h2 id="roadmapHeading">目标 · 年度净资产</h2></div><label class="control roadmap-route" for="goalRoute">目标路线<select id="goalRoute"></select></label></div>
+        <div id="targetHistory"></div>
+        <p class="muted">按银行可核对的净转入比较，提款冲减投入。不计工资代扣、雇主供款或投资收益。差额为实际减计划，均按当前参考汇率显示。</p>
+        <h2>年度净资产</h2>
         <p class="muted" id="roadmapExplain">按所选路线比较每年年底目标与实际净资产。金额为名义金额，不作通胀折现。</p>
         <div class="roadmap-current" aria-labelledby="roadmapCurrentYear">
           <div class="roadmap-current-metric"><span id="roadmapCurrentYear">今年目标</span><strong id="roadmapCurrentTarget">—</strong></div>
