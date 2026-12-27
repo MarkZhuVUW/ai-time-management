@@ -51,7 +51,8 @@ class TWSReadTests(unittest.TestCase):
 
     def test_manual_api_generation_requires_verified_sdk_and_advances_on_real_reconnect(self):
         sessions=[session(),session()]
-        reader=TWSReader(factory=lambda port,clock:sessions.pop(0),clock=lambda:100)
+        now=[100]
+        reader=TWSReader(factory=lambda port,clock:sessions.pop(0),clock=lambda:now[0])
         self.assertIsNone(reader.manual_api_generation())
         reader.ready()
         original=reader.session
@@ -62,6 +63,10 @@ class TWSReadTests(unittest.TestCase):
         original.error(-1,0,1102,"upstream restored")
         with self.assertRaises(Rejected):reader.ready()
         self.assertIsNone(reader.manual_api_generation())
+        self.assertFalse(original.client.alive)
+        with self.assertRaises(Rejected):reader.ready()
+        self.assertEqual(len(sessions),1)
+        now[0]+=2
         reader.ready()
         self.assertGreater(reader.manual_api_generation(),first)
         self.assertEqual(reader.manual_api_state(),"unverified")
@@ -839,6 +844,80 @@ class TWSReadTests(unittest.TestCase):
         s=session();s.error(-1,0,2100,"private")
         self.assertFalse(s.connected())
 
+    def test_outage_gives_gateway_time_to_release_the_same_client_before_probing(self):
+        for code in (1100,2110):
+            with self.subTest(code=code):
+                now=[100]
+                old,fresh=session(),session()
+                old.clock=fresh.clock=lambda:now[0]
+                factory=Mock(side_effect=[old,fresh])
+                reader=TWSReader(factory=factory,clock=old.clock)
+                reader.snapshot()
+                old.error(-1,0,code,"synthetic")
+                for seconds in (0,30,59,60,60,61):
+                    now[0]=100+seconds
+                    with self.assertRaises(Rejected) as rejected:reader.snapshot()
+                    self.assertEqual(rejected.exception.code,"broker_upstream_unavailable")
+                    self.assertIsNone(reader.history_identity())
+                    self.assertEqual(old.client.alive,seconds<60)
+                    self.assertEqual(factory.call_count,1)
+                    self.assertEqual(fresh.client.account_requests,0)
+                now[0]=162
+                self.assertTrue(reader.snapshot()["authenticated"])
+                self.assertEqual(factory.call_count,2)
+                self.assertEqual(reader.history_identity(),"U123")
+                self.assertEqual(fresh.client.account_requests,1)
+
+    def test_conflict_backoff_covers_async_326_and_rejects_other_account_after_retry(self):
+        for early in (False,True):
+            with self.subTest(early=early):
+                now=[100]
+                old,other=session(),session()
+                other.managedAccounts("U456,")
+                factory=Mock(side_effect=[old,other])
+                reader=TWSReader(account="U123",factory=factory,clock=lambda:now[0])
+                if not early:reader.ready()
+                old.error(-1,0,326,"synthetic")
+                for seconds in (0,0,1,2,29):
+                    now[0]=100+seconds
+                    with self.assertRaises(Rejected) as rejected:reader.snapshot()
+                    self.assertEqual(rejected.exception.code,"broker_disconnected")
+                    self.assertIsNone(reader.history_identity())
+                    self.assertFalse(old.client.alive)
+                    self.assertEqual(factory.call_count,1)
+                now[0]=130
+                with self.assertRaises(Rejected) as rejected:reader.snapshot()
+                self.assertEqual(rejected.exception.code,"account_not_authorized")
+                self.assertIsNone(reader.history_identity())
+                self.assertEqual(factory.call_count,2)
+                self.assertEqual(other.client.account_requests,0)
+
+    def test_early_sdk_callbacks_keep_recovery_socket_and_distinguish_326(self):
+        from ibapi.client import EClient
+        for code in (2110,326):
+            with self.subTest(code=code),patch.object(EClient,"connect",autospec=True) as connect, \
+                    patch.object(EClient,"isConnected",return_value=True), \
+                    patch.object(EClient,"disconnect") as close,patch("rad.tws.threading.Thread"), \
+                    patch("rad.tws.event"):
+                def callback(client,host,port,client_id):
+                    self.assertEqual((host,port,client_id),("127.0.0.1",4001,73))
+                    client.wrapper.error(-1,0,code,"synthetic")
+                connect.side_effect=callback
+                reader=TWSReader(account="U123",clock=lambda:100)
+                for _ in range(3):
+                    with self.assertRaises(Rejected) as rejected:reader.ready()
+                    self.assertEqual(rejected.exception.code,
+                        "broker_upstream_unavailable" if code==2110 else "broker_disconnected")
+                    self.assertIsNone(reader.history_identity())
+                connect.assert_called_once()
+                if code==2110:
+                    close.assert_not_called()
+                    self.assertFalse(reader.session.handshake.is_set())
+                    self.assertFalse(reader.session.managed.is_set())
+                else:
+                    close.assert_called_once()
+                    self.assertEqual(reader.retry_at,130)
+
     def test_upstream_outage_retries_local_sdk_with_cooldown(self):
         from rad.tws import failure
         now=[100]
@@ -877,6 +956,10 @@ class TWSReadTests(unittest.TestCase):
         with self.assertRaises(Rejected):reader.authenticate()
         self.assertEqual(factory.call_count,1)
         now[0]=103
+        with self.assertRaises(Rejected):reader.authenticate()
+        self.assertFalse(old.client.alive)
+        self.assertEqual(factory.call_count,1)
+        now[0]=105
         self.assertEqual(reader.authenticate(),"U123")
         self.assertFalse(old.client.alive)
         self.assertEqual(factory.call_count,2)

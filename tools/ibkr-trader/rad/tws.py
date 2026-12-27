@@ -43,6 +43,9 @@ def broker_submission_time(value):
 
 
 RECOVERY_GRACE_SECONDS = 60
+# Give Gateway time to retire our fixed API client before the next probe.
+SDK_RELEASE_SECONDS = 2
+CLIENT_CONFLICT_RETRY_SECONDS = 30
 HANDSHAKE_BUDGET_SECONDS = 30
 HANDSHAKE_RETRY_SECONDS = 1
 ATTENDED_UPSTREAM_RETRY_SECONDS = 2
@@ -442,7 +445,7 @@ class Session:
         self.heartbeat_sent = None
         self.heartbeat_reply = None
         self.heartbeat_timeout = 3
-        self.disconnect_reported = False
+        self.client_id_conflict = False
         self.subscribed_account = None
         # Positions completeness: a full account download is staged and
         # swapped in atomically on accountDownloadEnd, and re-downloaded
@@ -511,15 +514,17 @@ class Session:
             # Keep the transport alive to receive IBKR's recovery notification.
             if not self.upstream_down:self.upstream_since=self.clock()
             self.upstream_down = True
-            for completion in (self.handshake,self.managed,self.summary_end,self.account_end):completion.set()
+            # wait() checks connected() every 150 ms. Do not manufacture
+            # identity or subscription completion while the link is down.
         elif code in (1101,1102):
             # Re-establish a fresh subscription after IBKR restores connectivity.
             if self.upstream_down:
+                self.connectionClosed()
                 self.upstream_down=False
                 self.upstream_since=None
-                self.connectionClosed()
         elif code in (326, 502, 504, 1300, 2100, 2101):
             # Local heartbeat can succeed even after upstream connection fails.
+            if code==326:self.client_id_conflict=True
             self.connectionClosed()
         with self.mutex:
             # Only a scoped, order-specific modification rejection is actionable.
@@ -1322,7 +1327,11 @@ def sdk_session(port, clock=time.time):
         # Do not tear down a live socket just because Gateway's first
         # callbacks arrive late (notably after mobile authorization).
         # The reader owns the bounded pending handshake across HTTP probes.
-        if not session.connected():
+        if session.client_id_conflict:
+            raise failure("broker_disconnected","IBKR 客户端连接仍被占用，稍后自动重试")
+        # 2110 can arrive before the reader thread yields to this caller.
+        # The same bounded upstream grace applies on either side of return.
+        if session.dead or not session.client.isConnected():
             if session.upstream_down:
                 raise failure("broker_upstream_unavailable","IBKR 服务器连接已断开连接，Gateway 正在自动恢复")
             raise failure("handshake_timeout","IBKR API 握手未完成或连接失效")
@@ -1434,24 +1443,35 @@ class TWSReader:
             self._require_execution()
 
     def ready(self, attended=False):
+        # Background reads and foreground authentication share client 73.
+        with self.lock:
+            return self._ready(attended)
+
+    def _defer_reconnect(self,code,delay):
+        self._retire_sdk()
+        self.retry_code=code
+        self.retry_at=self.clock()+delay
+        raise failure(code,"IBKR 已断开连接，正在尝试恢复")
+
+    def _ready(self, attended):
         # The first attended authentication must not inherit the long outage
         # backoff of a previously verified account. Never reset Gateway here.
         fresh_login=attended and self.account is None
         if self.session is None or not self.session.connected():
             now=self.clock()
             if self.session is not None:
+                if self.session.client_id_conflict:
+                    self._defer_reconnect("broker_disconnected",CLIENT_CONFLICT_RETRY_SECONDS)
                 if self.session.upstream_down:
                     # Give the Gateway time to restore its upstream link.
                     # Re-probe the local SDK after a bounded interval if no
                     # recovery callback arrives. Never restart Gateway or replay credentials.
                     grace=ATTENDED_RECOVERY_GRACE_SECONDS if fresh_login else RECOVERY_GRACE_SECONDS
-                    if self.session.upstream_since is None or now-self.session.upstream_since<grace:
+                    if (not self.session.dead and self.session.client.isConnected()
+                            and (self.session.upstream_since is None or now-self.session.upstream_since<grace)):
                         raise failure("broker_upstream_unavailable","IBKR 已断开连接，服务器正在自动恢复")
-                elif not self.session.disconnect_reported:
-                    self.session.disconnect_reported=True
-                    raise failure("broker_disconnected","IBKR 已断开连接，正在尝试恢复")
-                self.session.client.disconnect()
-                self.session=None
+                    self._defer_reconnect("broker_upstream_unavailable",SDK_RELEASE_SECONDS)
+                self._defer_reconnect("broker_disconnected",SDK_RELEASE_SECONDS)
             if now<self.retry_at:
                 raise failure(self.retry_code or "broker_upstream_unavailable","IBKR API 连接正在自动恢复")
             try:
@@ -1462,12 +1482,20 @@ class TWSReader:
                 self.retry_at=0;self.retry_code=None
             except Rejected as exc:
                 code=getattr(exc,"code",None)
-                if code in {"broker_upstream_unavailable","sdk_connect_failed","handshake_timeout","account_auth_timeout"}:
+                if code=="broker_disconnected":
+                    # Synchronous 326 from sdk_session, before ownership passed to us.
+                    self.retry_code=code
+                    self.retry_at=self.clock()+CLIENT_CONFLICT_RETRY_SECONDS
+                elif code in {"broker_upstream_unavailable","sdk_connect_failed","handshake_timeout","account_auth_timeout"}:
                     self.retry_code=code
                     delay=(ATTENDED_UPSTREAM_RETRY_SECONDS if fresh_login else 30) if code=="broker_upstream_unavailable" else HANDSHAKE_RETRY_SECONDS
                     self.retry_at=self.clock()+delay
                     event("sdk_retry",code=code,delay_seconds=delay)
                 raise
+        if self.session.client_id_conflict:
+            self._defer_reconnect("broker_disconnected",CLIENT_CONFLICT_RETRY_SECONDS)
+        if self.session.upstream_down:
+            raise failure("broker_upstream_unavailable","IBKR 已断开连接，服务器正在自动恢复")
         # A connected socket is not yet an authenticated IBKR session.
         # Keep it across requests until both official callbacks have arrived.
         # This is non-blocking and leaves the callback reader thread running.

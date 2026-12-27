@@ -305,6 +305,11 @@ class IBKRComponentTests(unittest.TestCase):
         self.mock.error(1102)
         self.until(lambda: self.bound.broker.session.dead)
         self.assertEqual(self.request("/api/dashboard", expected=409)["code"], "broker_disconnected")
+        self.assertIsNone(self.bound.broker.session)
+        self.now += 1
+        self.assertEqual(self.request("/api/dashboard", expected=409)["code"], "broker_disconnected")
+        self.assertEqual(self.mock.connections,1)
+        self.now += 1
         result = self.request("/api/dashboard", expected=(200, 409))
         if "code" in result:
             self.assertIn(result["code"], ("handshake_timeout", "account_auth_timeout"))
@@ -313,6 +318,31 @@ class IBKRComponentTests(unittest.TestCase):
         self.assertEqual(len(self.mock.submissions), 1)
         self.assertEqual(self.resets, 1)
         self.assertEqual(self.mock.connections, 2)
+        self.assertFalse(self.mock.errors)
+
+    def test_client_conflict_cannot_be_bypassed_by_dashboard_or_identity_poll(self):
+        self.submit()
+        self.pending()
+        self.approve()
+        self.mock.error(326)
+        self.until(lambda: self.bound.broker.session.client_id_conflict)
+        for seconds in (0,1,15,29):
+            self.now = 1000 + seconds
+            self.assertEqual(self.request("/api/dashboard", expected=409)["code"], "broker_disconnected")
+            self.assertEqual(self.request("/api/gateway-login/ready",expected=409)["code"], "broker_disconnected")
+            self.assertIsNone(self.bound.broker.history_identity())
+            self.assertEqual(self.mock.connections,1)
+            self.assertEqual(self.mock.account_reads,1)
+        self.now += 1
+        result = self.request("/api/dashboard", expected=(200,409))
+        if "code" in result:
+            self.assertIn(result["code"], ("handshake_timeout","account_auth_timeout"))
+        self.until(lambda: self.bound.broker.session.managed.is_set())
+        self.assertEqual(self.request("/api/dashboard")["nav_nzd"],"4000")
+        self.assertEqual(self.mock.account_reads,2)
+        self.assertEqual(self.mock.connections,2)
+        self.assertEqual(len(self.mock.submissions),1)
+        self.assertEqual(self.resets,1)
         self.assertFalse(self.mock.errors)
 
     def test_native_rejection_does_not_start_approval_and_can_retry(self):

@@ -644,7 +644,9 @@ def run_displaced():
     from rad.tenant import TenantError
     class Displaced(OwnBroker):
         displaced=False
+        upstream=False
         def snapshot(self):
+            if self.upstream:raise TenantError("broker_upstream_unavailable","synthetic")
             if self.displaced:raise TenantError("account_download_timeout","stale")
             return super().snapshot()
         def authenticate(self):
@@ -688,6 +690,27 @@ def run_displaced():
                     expect(page.locator("#ibkr-connect")).to_be_enabled()
                     submit(page,"#ibkr-connect")
                     expect(page.locator("#nav")).to_have_text("1,111.00")
+                    # Open the owner's calendar during an upstream outage.
+                    # A fresh page has no verified balance until recovery.
+                    page.set_viewport_size({"width":390 if name=="webkit" else 1280,"height":844})
+                    page.locator('[data-page="calendar"]').click()
+                    runtimes[-1].upstream=True
+                    expect(page.locator("#notice")).to_contain_text("IBKR 服务器连接中断")
+                    expect(page.locator("#account-mode")).to_contain_text("旧数据")
+                    page.reload()
+                    expect(page.locator('[data-view="calendar"]')).to_be_visible()
+                    expect(page.locator("#notice")).to_contain_text("IBKR 服务器连接中断")
+                    expect(page.locator("#nav")).to_have_text("—")
+                    expect(page.locator("#account-mode")).not_to_contain_text("旧数据")
+                    expect(page.locator("#trade-new")).to_be_disabled()
+                    expect(page.locator("#gateway-dialog")).to_be_hidden()
+                    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+                    runtimes[-1].upstream=False
+                    expect(page.locator("#nav")).to_have_text("1,111.00",timeout=8000)
+                    expect(page.locator("#notice")).to_be_hidden()
+                    assert len(runtimes)==len(submissions)==1
+                    page.locator('[data-page="overview"]').click()
+                    page.set_viewport_size({"width":402,"height":874})
                     # Owner-gated production UI: an untyped resident snapshot
                     # rejection is unresolved, not proof of logout. The fake
                     # broker's offline read raises the generic Rejected.

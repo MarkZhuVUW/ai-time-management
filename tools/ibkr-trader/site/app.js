@@ -626,12 +626,12 @@ const transientBrokerErrors=new Set(['broker_upstream_unavailable','broker_disco
 function resetRecovery(){
   recoverySince=null;recoveryStopped=false;
 }
-function showInterrupted(){
+function showInterrupted(upstream){
   if(!csrf||account||$('gateway-dialog').open||document.hidden||!navigator.onLine)return;
   recoveryStopped=true;clearTimeout(poll);clearInitialAccountLoad();
-  retainAccount('暂时无法确认 IBKR 连接 · 旧数据');$('connection').textContent='待确认';
+  retainAccount(displayAccount?'暂时无法确认 IBKR 连接 · 旧数据':'暂时无法确认 IBKR 连接');$('connection').textContent='待确认';
   $('gateway-open').textContent='重新登录 IBKR';
-  notifyConnection('暂时无法确认 IBKR 连接，自动检查已暂停。请刷新检查，或重新登录 IBKR。');
+  notifyConnection(upstream?'IBKR 服务器连接仍中断。本页自动检查已暂停，请稍后刷新。':'暂时无法确认 IBKR 连接，自动检查已暂停。请刷新检查，或重新登录 IBKR。');
 }
 function dashboardUnavailable(error){
   // A generic rejection of the read-only resident snapshot is not proof of
@@ -644,11 +644,13 @@ function dashboardUnavailable(error){
     // Only completed failed reads consume a foreground recovery attempt.
     // An old server outage or an in-flight request is not evidence of logout.
     recoverySince??=Date.now();
-    if(Date.now()-recoverySince>=60000){showInterrupted();return;}
+    const upstream=error.code==='broker_upstream_unavailable';
+    if(Date.now()-recoverySince>=60000){showInterrupted(upstream);return;}
     retainAccount(initial?'正在读取 IBKR 资产':'正在检查连接 · 旧数据',true);
     $('connection').textContent=initial?'正在加载':'正在检查';
     gatewayButtons(false);
-    notifyConnection(initial?'正在核实 IBKR 连接并读取资产，自动检查约 60 秒。':'暂时无法读取 IBKR 数据，正在自动检查（60 秒）。如刚在其他设备登录，可选择「重新登录 IBKR」。');
+    if(upstream)notifyConnection('IBKR 服务器连接中断，正在自动检查（约 60 秒）。尚未确认需要重新登录。');
+    else notifyConnection(initial?'正在核实 IBKR 连接并读取资产，自动检查约 60 秒。':'暂时无法读取 IBKR 数据，正在自动检查（60 秒）。如刚在其他设备登录，可选择「重新登录 IBKR」。');
     return;
   }
   resetRecovery();clearInitialAccountLoad();
