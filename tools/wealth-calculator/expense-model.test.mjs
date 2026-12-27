@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {summarizeExpenses,groupExpenses,investmentMonths,nzToday} from "./site/expense-model.mjs";
+import {consumptionBudget,summarizeExpenses,groupExpenses,investmentMonths,nzToday} from "./site/expense-model.mjs";
 import {parseFxQuote} from "./site/parameters.mjs";
 const settings={fx:1.25,rmbfx:4,usdfx:.5,inflation:3};
 test("cash flow retains signed nominal NZD IBKR investments with partial data and cross-year guards",()=>{
@@ -381,4 +381,20 @@ test("a verified same-month category refund nets all views without allocating a 
   const cash=summarizeCashFlows(report,settings,{currency:"NZD"},month,today);
   assert.equal(cash.outflow,160);assert.equal(cash.income,0);
  }
+});
+
+test("current-month budget matches net consumption, refunds, FX, and fresh coverage",()=>{
+ const now=new Date("2026-12-19T23:00:00Z");
+ const p={holdingCost:1200,nzLife:100,fx:1.25,usdfx:.5,rmbfx:4};
+ const row=(category,amount,currency="NZD",date="2026-12-02")=>({date,category,amount,currency});
+ const report={year:2026,oldestRefresh:now.toISOString(),transactionAccounts:1,unreadyAccounts:0,inactiveAccounts:0,unsupportedAccounts:0,
+ cashFlows:[row("spend",-180),row("unknown_out",-40),row("spend",20),row("spend",-8,"AUD"),row("spend",-5,"USD"),
+ row("spend",-40,"RMB"),row("invest",-500),row("loan",-800),row("tax",-1000),row("transfer_out",-1000),row("spend",-400,"NZD","2026-12-25")]};
+ assert.deepEqual(consumptionBudget(report,p,now),{month:"2026-12",limit:200,spent:230,excess:30});
+ assert.equal(consumptionBudget(report,{...p,nzLife:130},now).excess,0);
+ assert.equal(consumptionBudget(report,{...p,holdingCost:null,rates:600,insurance:300,repair:300},now).limit,200);
+ for(const change of [{unsupportedAccounts:1},{year:2025},{oldestRefresh:"2026-12-10T00:00:00Z"}])
+  assert.equal(consumptionBudget({...report,...change},p,now),null);
+ assert.equal(consumptionBudget(report,{...p,nzLife:null},now),null);
+ assert.equal(consumptionBudget(report,{...p,usdfx:null},now),null);
 });

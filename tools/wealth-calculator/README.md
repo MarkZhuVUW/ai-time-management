@@ -12,3 +12,5 @@ python -m unittest discover -s tools/wealth-calculator/akahu-service -p 'test_*.
 ```
 
 See TESTING.md for browser coverage. No exported settings, account data, or production credentials in version control.
+
+现金流：当月已入账净消费（含未分类支出、扣除退款，不含投资、转账、房贷和所得税）超过年度地税/保险/维修预算 ÷ 12 + 每月非住房生活费时，现金流顶部显示红色提醒。现有私有 Akahu 服务每 30 分钟检查一次，授权的 Discord webhook 每自然月最多发送一条无金额和交易明细的提醒；账户同步不完整或预算/必要汇率缺失时不推送。无需新增云资源。

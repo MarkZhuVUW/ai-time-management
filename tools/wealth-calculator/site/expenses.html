@@ -13,6 +13,7 @@
 </section>
 <section class="panel expense-main" aria-labelledby="expenseHeading">
  <div class="section-heading expense-heading"><h2 id="expenseHeading">现金流</h2><div class="expense-actions"><label class="control" aria-label="年份"><select id="expenseYear" aria-label="年份"></select></label><button id="expenseRefresh" class="secondary" type="button" title="重新读取已授权账户及所选年份">刷新</button></div></div>
+ <div id="expenseBudgetAlert" class="expense-budget-alert" role="status" aria-live="polite" hidden><strong id="expenseBudgetTitle"></strong><span id="expenseBudgetDetail"></span></div>
  <p class="muted expense-status" id="expenseStatus" role="status">正在连接 Akahu…</p>
  <div id="expenseReport" hidden>
   <details id="expenseDiagnosticPanel" class="expense-disclosure"><summary>账户与数据状态</summary><p id="expenseDiagnostics" class="muted"></p></details>

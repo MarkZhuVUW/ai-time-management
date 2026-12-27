@@ -16,7 +16,7 @@ import time
 from collections import Counter
 from contextlib import closing
 from datetime import datetime, timedelta, timezone, date
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -175,7 +175,7 @@ class FeedError(Exception):
 LOG_DAYS = 15
 LOG_DAY_BYTES = 128 * 1024
 _LOG_FILE = re.compile(r"^events-(\d{4}-\d{2}-\d{2})\.jsonl(?:\.gz)?$")
-_LOG_ROUTES = frozenset({"plan", "expenses", "static", "request", "service", "storage"})
+_LOG_ROUTES = frozenset({"plan", "expenses", "static", "request", "service", "storage", "budget_alert"})
 _LOG_ERRORS = {FeedError: "feed_error", ValueError: "validation", TypeError: "type_error",
                AttributeError: "attribute_error", sqlite3.Error: "sqlite_error",
                OSError: "io_error", TimeoutError: "timeout", ConnectionError: "connection_error"}
@@ -1912,6 +1912,111 @@ def handler_for(reports, site, origin, plan=None, diagnostics=None):
     return partial(Handler, directory=str(site))
 
 
+# Compare nominal NZD posted consumption against the saved monthly NZ budget.
+def consumption_budget(report, parameters, now=None):
+    now = now or datetime.now(NZ)
+    today = now.astimezone(NZ).date()
+    month = today.isoformat()[:7]
+    def number(value):
+        return Decimal(str(value)) if finite_amount(value) and value >= 0 else None
+    holding = number(parameters.get("holdingCost"))
+    if parameters.get("holdingCost") is None:
+        costs = [number(parameters.get(k)) for k in ("rates", "insurance", "repair")]
+        if all(v is not None for v in costs):
+            holding = sum(costs, Decimal(0))
+    life = number(parameters.get("nzLife"))
+    if (holding is None or life is None or report.get("year") != today.year
+            or not isinstance(report.get("cashFlows"), list)
+            or not finite_amount(report.get("transactionAccounts")) or report["transactionAccounts"] <= 0
+            or any(report.get(k) != 0 for k in ("unsupportedAccounts", "inactiveAccounts", "unreadyAccounts"))):
+        return None
+    try:
+        stamp = datetime.fromisoformat(report["oldestRefresh"].replace("Z", "+00:00"))
+        if (stamp.tzinfo is None or now-stamp > timedelta(hours=48)
+                or stamp-now > timedelta(minutes=5) or stamp.astimezone(NZ).date().isoformat()[:7] != month):
+            return None
+    except (ValueError, AttributeError, KeyError, TypeError):
+        return None
+    total = Decimal(0)
+    for row in report["cashFlows"]:
+        if not isinstance(row, dict):
+            return None
+        if row.get("category") not in ("spend", "unknown_out"):
+            continue
+        try:
+            day = date.fromisoformat(row["date"])
+            if not finite_amount(row.get("amount")):
+                return None
+            if day.year != today.year or day.month != today.month or day > today:
+                continue
+            amount = Decimal(str(row["amount"]))
+            currency = row.get("currency")
+            if currency != "NZD":
+                key = {"AUD":"fx", "USD":"usdfx", "RMB":"rmbfx", "CNY":"rmbfx"}.get(currency)
+                rate = number(parameters.get(key))
+                if rate is None or rate <= 0:
+                    return None
+                amount = amount*rate if currency == "AUD" else amount/rate
+            total -= amount
+        except (ValueError, KeyError, TypeError, ArithmeticError):
+            return None
+    cent = Decimal("0.01")
+    limit = (holding / 12 + life).quantize(cent, rounding=ROUND_HALF_UP)
+    spent = total.quantize(cent, rounding=ROUND_HALF_UP)
+    return month, limit, spent
+
+
+# Reuse only the explicitly approved Discord webhook. No transaction names,
+# amounts, account information or URLs are included in the notification.
+_DISCORD_URL = re.compile(r"https://(?:discord\.com|discordapp\.com)/api/webhooks/[0-9]{1,32}/[A-Za-z0-9._-]{20,256}")
+_BUDGET_MESSAGE = "本月消费已超预算，请查看财务自由计算器的现金流。"
+
+def discord_budget_send(webhook, opener=None):
+    if not _DISCORD_URL.fullmatch(webhook):
+        raise ValueError("Invalid budget notification configuration")
+    payload = json.dumps({"content":_BUDGET_MESSAGE,"allowed_mentions":{"parse":[]}}, ensure_ascii=False).encode()
+    request = Request(webhook, data=payload, headers={"Content-Type":"application/json","User-Agent":"WealthBudget/1.0"}, method="POST")
+    with (opener or build_opener(NoRedirect())).open(request, timeout=12) as response:
+        if not 200 <= response.status < 300:
+            raise ValueError("Budget notification rejected")
+
+
+class BudgetAlerts:
+    def __init__(self, path, send):
+        self.path, self.send = Path(path), send
+        with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
+            db.execute("CREATE TABLE IF NOT EXISTS notified (month TEXT PRIMARY KEY)")
+        self.path.chmod(0o600)
+
+    def evaluate(self, report, parameters, now=None):
+        result = consumption_budget(report, parameters, now)
+        if not result or result[2] <= result[1]:
+            return False
+        month = result[0]
+        # Claim durably before sending: never replay a possibly accepted webhook
+        # after a timeout or crash. The claim contains only the calendar month.
+        with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
+            db.execute("DELETE FROM notified WHERE month < ?", (str(int(month[:4])-1)+month[4:],))
+            if not db.execute("INSERT OR IGNORE INTO notified VALUES (?)", (month,)).rowcount:
+                return False
+        self.send()
+        return True
+
+
+def maintain_budget_alerts(reports, plan, alerts, diagnostics):
+    # Wait until the isolated private release health checks have completed.
+    time.sleep(300)
+    while True:
+        try:
+            now = datetime.now(NZ)
+            settings = plan.read().get("settings")
+            if settings and alerts.evaluate(reports.year(now.year), settings["parameters"], now):
+                diagnostics.record("budget_alert", status=204, level="INFO")
+        except Exception as error:
+            diagnostics.record("budget_alert", error=error)
+        time.sleep(1800)
+
+
 def serve(diagnostics):
     origin = os.environ["WEALTH_PRIVATE_ORIGIN"]
     if not origin.startswith("https://") or urlsplit(origin).path not in ("", "/"):
@@ -1920,13 +2025,23 @@ def serve(diagnostics):
     if not (site / "release.json").is_file():
         raise ValueError("Require staged Wealth site")
     client = Akahu(os.environ["AKAHU_APP_TOKEN"], os.environ["AKAHU_USER_TOKEN"], mortgage_refs=configured_refs(os.environ.get("AKAHU_MORTGAGE_REFS","")), history_path=Path(os.environ["STATE_DIRECTORY"])/"history-v1.sqlite3", rent_rules=configured_rents(os.environ.get("AKAHU_RENT_RULES","")))
+    reports = Reports(client)
+    state = Path(os.environ["STATE_DIRECTORY"])
+    plan = PlanStore(state/"plan-v1.sqlite3")
+    webhook = os.environ.get("WEALTH_BUDGET_DISCORD_URL","")
+    if _DISCORD_URL.fullmatch(webhook):
+        alerts = BudgetAlerts(state/"budget-alerts-v1.sqlite3", lambda: discord_budget_send(webhook))
+        threading.Thread(target=maintain_budget_alerts,args=(reports,plan,alerts,diagnostics),name="wealth-budget",daemon=True).start()
+        diagnostics.record("budget_alert",status=200,level="INFO")
+    else:
+        diagnostics.record("budget_alert",status=503,level="WARN")
     diagnostics.heartbeat()
     threading.Thread(target=maintain_diagnostics,args=(diagnostics,),name="wealth-diagnostics",daemon=True).start()
     class DiagnosticServer(ThreadingHTTPServer):
         def handle_error(self, request, client_address):
             diagnostics.record("request",error=sys.exc_info()[1])
     DiagnosticServer(("127.0.0.1", int(os.environ.get("WEALTH_PORT", "8098"))),
-                     handler_for(Reports(client), site, origin, PlanStore(Path(os.environ["STATE_DIRECTORY"])/"plan-v1.sqlite3"),diagnostics)).serve_forever()
+                     handler_for(reports, site, origin, plan,diagnostics)).serve_forever()
 
 if __name__ == "__main__":
     try:

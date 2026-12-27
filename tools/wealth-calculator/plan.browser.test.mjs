@@ -61,12 +61,14 @@ test("real SQLite persistence: first-device migration, annual actuals, cross-dev
   await p.locator("#currency").selectOption("USD");await goalLink.click();await noGoal();assert.equal(reports,0);
   await cashLink.click();await p.locator("#expenseReport").waitFor({state:"visible"});
   const investment=p.locator("#cashInvestment");
+  const budgetWarning=p.locator("#expenseBudgetAlert");
+  await budgetWarning.waitFor({state:"visible"});assert.match(await budgetWarning.innerText(),/消费超预算/);
   assert.equal(await investment.innerText(),"USD\u00a01,995.00");assert.equal(reports,1);
-  await p.locator("#currency").selectOption("NZD");assert.match(await investment.innerText(),/3,500\.00/);
+  await p.locator("#currency").selectOption("NZD");assert.match(await investment.innerText(),/3,500\.00/);assert.match(await budgetWarning.innerText(),/345\.00/);
   const posted=3500+Array.from({length:parts.month-1},(_,i)=>3500+(i+1)%3*500).reduce((a,b)=>a+b,0);
   await p.locator("#expenseAll").click();assert.match(await investment.innerText(),new RegExp(posted.toLocaleString("en-NZ").replaceAll(",","[ ,]")+'\\.00'));
-  await p.locator("#expenseYear").selectOption(String(parts.year-1));await investment.filter({hasText:/780\.00/}).waitFor();assert.equal(reports,2);
-  await p.locator("#expenseYear").selectOption(String(parts.year));await investment.filter({hasText:/3,500\.00/}).waitFor();assert.equal(reports,2,"cached year reused");
+  await p.locator("#expenseYear").selectOption(String(parts.year-1));await investment.filter({hasText:/780\.00/}).waitFor();assert.equal(reports,2);assert.equal(await budgetWarning.isVisible(),false);
+  await p.locator("#expenseYear").selectOption(String(parts.year));await investment.filter({hasText:/3,500\.00/}).waitFor();assert.equal(reports,2,"cached year reused");assert.equal(await budgetWarning.isVisible(),true);
   await p.locator("#expenseRefresh").click();await investment.filter({hasText:/4,400\.00/}).waitFor({timeout:8000});assert.equal(reports,3);
   await goalLink.click();await noGoal();await p.locator("#goalRoute").selectOption("2");await p.locator("#goalRoute").selectOption("0");assert.equal(reports,3);
   await offline(true);await cashLink.click();await p.locator("#expenseRefresh").click();await p.locator("#expenseStatus").filter({hasText:"暂不可用"}).waitFor({timeout:8000});

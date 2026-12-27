@@ -65,9 +65,14 @@ def main():
         "app": os.environ["WEALTH_AKAHU_APP_TOKEN"], "user": os.environ["WEALTH_AKAHU_USER_TOKEN"],
         "mortgage_refs": os.environ.get("WEALTH_AKAHU_MORTGAGE_REFS", ""),
         "rent_rules": os.environ.get("WEALTH_AKAHU_RENT_RULES", ""),
+        "budget_discord": os.environ.get("WEALTH_BUDGET_DISCORD_URL", ""),
         "service": base64.b64encode((HERE / "expense_service.py").read_bytes()).decode(),
         "unit": base64.b64encode((HERE / "wealth-akahu.service").read_bytes()).decode(),
     }
+    if not data["budget_discord"]:
+        # The requested notification must not be silently shipped disabled.
+        print("Budget notification configuration unavailable; deployment not performed.")
+        raise SystemExit(20)
     template = (HERE / "remote_install.py").read_text()
     def remote_script(payload):
         return template.replace("DATA = None", "DATA = json.loads(" + repr(json.dumps(payload, separators=(",", ":"))) + ")", 1)

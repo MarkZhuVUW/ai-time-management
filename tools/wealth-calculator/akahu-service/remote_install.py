@@ -329,6 +329,9 @@ def deploy(data):
     raw_refs = data.get("mortgage_refs","")
     if not isinstance(raw_refs,str) or not re.fullmatch(r"[0-9, -]{0,600}",raw_refs):
         raise ValueError("Invalid private mortgage reference format")
+    budget_discord = data.get("budget_discord","")
+    if not isinstance(budget_discord,str) or (budget_discord and not re.fullmatch(r"https://(?:discord\.com|discordapp\.com)/api/webhooks/[0-9]{1,32}/[A-Za-z0-9._-]{20,256}",budget_discord)):
+        raise ValueError("Invalid private budget notification configuration")
     # Limit this optional configuration to numeric bank references; it is
     # only written in the root-only environment file, never release assets.
     CRED.parent.mkdir(mode=0o700,exist_ok=True)
@@ -347,7 +350,7 @@ def deploy(data):
         atomic(source,base64.b64decode(data["service"]),0o644)
         atomic(UNIT,base64.b64decode(data["unit"]),0o644)
         atomic(CRED,("AKAHU_APP_TOKEN="+data["app"]+"\nAKAHU_USER_TOKEN="+data["user"]+
-                     "\nAKAHU_MORTGAGE_REFS="+raw_refs+"\nAKAHU_RENT_RULES="+raw_rents+"\nWEALTH_PRIVATE_ORIGIN=https://"+host+"\n").encode(),0o600)
+                     "\nAKAHU_MORTGAGE_REFS="+raw_refs+"\nAKAHU_RENT_RULES="+raw_rents+"\nWEALTH_PRIVATE_ORIGIN=https://"+host+"\nWEALTH_BUDGET_DISCORD_URL="+budget_discord+"\n").encode(),0o600)
         temporary=BASE / ".new-site"
         temporary.unlink(missing_ok=True)
         temporary.symlink_to(release)

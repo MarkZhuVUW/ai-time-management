@@ -15,6 +15,30 @@ function conversion(row,p,views){
  if(!(source>0&&target>0))return null;
  return row.amount*target/source;
 }
+// Current calendar-month consumption, nominal NZD, matching Cash Flow.
+export function consumptionBudget(report,p,now=new Date()){
+ const today=nzToday(now),month=today.slice(0,7);
+ const valid=v=>Number.isFinite(v)&&v>=0&&v<=1e15;
+ const holding=p.holdingCost??(["rates","insurance","repair"].every(k=>valid(p[k]))?p.rates+p.insurance+p.repair:null);
+ if(!valid(holding)||!valid(p.nzLife)||!report||report.year!==Number(today.slice(0,4))||
+  !Array.isArray(report.cashFlows)||!(report.transactionAccounts>0)||
+  [report.unsupportedAccounts,report.inactiveAccounts,report.unreadyAccounts].some(n=>n!==0))return null;
+ const refresh=new Date(report.oldestRefresh);
+ if(!report.oldestRefresh||!Number.isFinite(refresh.getTime())||now-refresh>172800000||refresh-now>300000||nzToday(refresh).slice(0,7)!==month)return null;
+ let sum=0;
+ for(const row of report.cashFlows){
+  if(!row||!["spend","unknown_out"].includes(row.category))continue;
+  if(typeof row.date!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(row.date)||!Number.isFinite(row.amount))return null;
+  if(!row.date.startsWith(month+"-")||row.date>today)continue;
+  const amount=conversion(row,p,{currency:"NZD"});
+  if(!Number.isFinite(amount))return null;
+  sum-=amount;
+ }
+ const cents=v=>Math.round((v+Number.EPSILON)*100);
+ const limit=cents(holding/12+p.nzLife),spent=cents(sum);
+ if(!Number.isSafeInteger(limit)||!Number.isSafeInteger(spent))return null;
+ return {month,limit:limit/100,spent:spent/100,excess:Math.max(0,spent-limit)/100};
+}
 // The private annual response is already reconciled by the bank service.
 // Cash Flow aggregates identified IBKR transfers in nominal NZD, including signed withdrawals.
 const investmentCache=new WeakMap();

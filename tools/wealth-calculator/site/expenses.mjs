@@ -1,5 +1,5 @@
 import {logDiagnostic} from "./diagnostics.mjs";
-import {nzToday,investmentMonths,summarizeExpenses,summarizeIncomeDetails,filterExpenseDetails,summarizeCashFlows,summarizeCardSpend,isSpendingCategory,expenseCategoryNames} from "./expense-model.mjs";
+import {nzToday,consumptionBudget,investmentMonths,summarizeExpenses,summarizeIncomeDetails,filterExpenseDetails,summarizeCashFlows,summarizeCardSpend,isSpendingCategory,expenseCategoryNames} from "./expense-model.mjs";
 import {connectFx} from "./fx.mjs";
 import {connectPlan,roadmapFx} from "./plan.mjs";
 import {loadSettings,normalizeViews,storeSettings,storageKey} from "./parameters.mjs";
@@ -65,7 +65,7 @@ function reloadDisplay(){
  currency=settings.views.currency;
  reference=settings.parameters;
  if(!embedded)$("expenseCurrency").value=currency;
- const key=JSON.stringify([currency,reference.fx,reference.rmbfx,reference.usdfx]);
+ const key=JSON.stringify([currency,reference.fx,reference.rmbfx,reference.usdfx,reference.holdingCost,reference.nzLife,reference.rates,reference.insurance,reference.repair]);
  if(displayKey!==key){displayKey=key;render();}
 }
 if(!embedded)$("expenseCurrency").addEventListener("change",e=>{
@@ -197,7 +197,18 @@ function renderCardSpend(rows){
  foot.append(fr);table.append(body,foot);
  const wrap=create("div",null,"fx-table-wrap");wrap.append(table);target.append(wrap);
 }
+function renderBudget(){
+ const banner=$("expenseBudgetAlert");
+ const budget=report?.year===Number($("expenseYear").value)?consumptionBudget(report,reference):null;
+ if(!budget||budget.excess<=0){banner.hidden=true;return;}
+ const fx=roadmapFx(reference,currency);
+ const display=v=>fx?money(v*fx):new Intl.NumberFormat("zh-CN",{style:"currency",currency:"NZD",currencyDisplay:"code"}).format(v);
+ $("expenseBudgetTitle").textContent=Number(budget.month.slice(5))+"月消费超预算 · "+display(budget.excess);
+ $("expenseBudgetDetail").textContent="已消费 "+display(budget.spent)+" / 预算 "+display(budget.limit);
+ banner.hidden=false;
+}
 function render(){
+ renderBudget();
  if(!report)return;
  let summary;try{summary=summarizeExpenses(report,reference,{currency},today)}catch{logDiagnostic("expense-invalid");$("expenseReport").hidden=true;$("expenseStatus").textContent="交易数据格式异常，无法安全显示。";return;}
  const displayed=month===null?summary.rows:summary.months[month-1].rows;
@@ -252,7 +263,7 @@ function render(){
 }
 function load(force=false){
  const year=Number($("expenseYear").value);
- if(report?.year!==year)$("expenseReport").hidden=true;
+ if(report?.year!==year){$("expenseReport").hidden=true;$("expenseBudgetAlert").hidden=true;}
  $("expenseStatus").textContent=force?"正在刷新 Akahu…":"正在读取账单…";
  const entry=annualReport(year,force);
  void accept(year,entry);
@@ -266,7 +277,7 @@ async function accept(year,entry){
  request=null;$("expenseRefresh").disabled=false;
  $("expenseStatus").dataset.warning=String(!!error);
  if(error){
-  report=null;$("expenseReport").hidden=true;$("expenseStatus").textContent=error;$("expenseRefresh").textContent="重试";return;
+  report=null;$("expenseBudgetAlert").hidden=true;$("expenseReport").hidden=true;$("expenseStatus").textContent=error;$("expenseRefresh").textContent="重试";return;
  }
  $("expenseRefresh").textContent="刷新";
  report=value;if(month===null&&year===thisYear&&[...value.items,...(value.cashFlows??[])].some(r=>r.date?.slice(5,7)===today.slice(5,7)))month=Number(today.slice(5,7));render();
