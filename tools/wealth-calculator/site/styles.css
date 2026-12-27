@@ -942,27 +942,27 @@ i[data-line="3"]{mask:repeating-linear-gradient(to right,black 0 9px,transparent
 .roadmap-current-metric>strong{font-size:1.05rem;color:#e4c98b;font-variant-numeric:tabular-nums}
 #roadmapCurrentGap[data-status=reached]{color:#9fe1c7}#roadmapCurrentGap[data-status=behind]{color:#ffb0a1}
 #roadmapCurrentEdit{grid-column:1/-1;justify-self:start;min-height:40px}
-#monthlyGoal{background:linear-gradient(115deg,#192e31,#202832);margin:12px 0;border-top:2px solid #cfb373}
-#monthlyGoal strong{font-size:clamp(1.05rem,2vw,1.4rem)}
-#targetBar,#targetNote{grid-column:1/-1;overflow-wrap:anywhere;width:100%;height:auto;accent-color:#a0d9be}
+#monthlyGoal{background:linear-gradient(115deg,#192e31,#202832);margin:10px 0;border-top:2px solid #cfb373;align-items:center}
+#monthlyGoal strong{font-size:clamp(1.25rem,2.3vw,1.7rem)}
+#targetBar,#targetNote{grid-column:1/-1;width:100%;accent-color:#a0d9be}
 #targetBar{height:10px}
-#targetHistory{max-height:55vh;overflow:auto}
-#targetHistory details{border-bottom:1px solid var(--line)}
-#targetHistory summary{cursor:pointer;padding:12px 4px;color:#e4c98b}
-#targetHistory summary span{margin-left:14px;color:var(--muted);font-size:.88rem}
-.invest-body table{width:100%;font-size:.88rem;text-align:right;font-variant-numeric:tabular-nums}
-.invest-body :is(td,th){padding:8px;text-align:right}
-#targetHistory [data-state=已达标] td:last-child{color:#9fe1c7}
-#targetHistory [data-state=未达标] td:last-child{color:#ffb0a1}
-@media(max-width:700px){
- #targetHistory summary span{display:block;margin:4px 0}
- .invest-body :is(table,tbody){display:block;min-width:0}
- .invest-body thead{position:absolute;clip-path:inset(50%)}
- .invest-body tr{display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:10px 0;border-top:1px solid var(--line)}
- #targetHistory :is(th,td){padding:0;text-align:left;overflow-wrap:anywhere;white-space:normal;background:transparent;border:0}
- .invest-body td:last-child{grid-area:1/2}
- .invest-body td:nth-child(4){grid-column:1/-1}
- .invest-body td:not(:last-child):before{content:attr(data-label)" ";color:var(--muted)}
+#targetNote:empty{display:none}
+#targetHistory summary,.goal-help summary,#fxHeading{cursor:pointer;padding:12px 0;color:#e4c98b;min-height:44px}
+#targetHistory summary span,#targetUnit{margin-left:10px;color:var(--muted);font-size:.88rem}
+.goal-help{color:var(--muted);font-size:.88rem;margin-bottom:12px}
+.invest-body table{width:100%;min-width:0;font-size:.94rem;font-variant-numeric:tabular-nums}
+#targetHistory :is(td,th){padding:9px 2px;text-align:right;position:static;white-space:normal;overflow-wrap:anywhere}
+#targetHistory th:first-child{text-align:left}
+#targetGap[data-state=已达标],#targetHistory [data-state=已达标] td:last-child{color:#9fe1c7}
+#targetGap[data-state=进行中],#targetHistory [data-state=未达标] td:last-child{color:#ffb0a1}
+.fx-panel:has(#fxDetails:not([open])),#fxDetails:not([open])+.shared-display,#fxDetails:not([open])+.shared-display label.control{display:flex;align-items:center;gap:10px}
+.fx-panel:has(#fxDetails:not([open])){justify-content:space-between;flex-wrap:wrap;padding-block:9px}
+#fxDetails:not([open])+.shared-display{white-space:nowrap;border:0;margin:0;padding:0}
+#fxDetails:not([open])+.shared-display #currency{width:auto}
+#roadmap .section-heading{align-items:center;gap:6px;margin:0}
+@media(max-width:570px){
+ body:has(#roadmap:not([hidden])) .intro>p:not(.release){display:none}
+ #targetHistory :is(td,th){font-size:14px}
+ #roadmap .roadmap-route{font-size:16px;min-height:44px}
 }
-#targetGap[data-reached=true]{color:#9fe1c7}
 @media(max-width:570px){.roadmap-current{grid-template-columns:1fr 1fr;gap:12px;padding:12px}.roadmap-current-metric:nth-child(3){grid-column:1/-1}.roadmap-current-metric>strong{font-size:1rem}}

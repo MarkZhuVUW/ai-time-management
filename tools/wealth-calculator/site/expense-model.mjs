@@ -1,4 +1,5 @@
 // Actual bank expenses, not simulated future cash flows.
+import {ibkrMonths,plannedInvestment} from "./plan.mjs";
 export const nzToday=(now=new Date())=>{
  const p=Object.fromEntries(new Intl.DateTimeFormat("en-NZ",{timeZone:"Pacific/Auckland",year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(now).map(x=>[x.type,x.value]));
  return p.year+"-"+p.month+"-"+p.day;
@@ -31,7 +32,7 @@ export function investmentMonths(report,p,today=nzToday()){
   return result;
  };
  const stamp=new Date(report.oldestRefresh);
- if(!Array.isArray(report.investmentFlows)||!Array.isArray(report.cashFlows)||
+ if(!Array.isArray(report.ibkrFlows)||!Array.isArray(report.cashFlows)||
     typeof report.firstDate!=="string"||!/^\d{4}-\d\d-\d\d$/.test(report.firstDate)||
     !(report.transactionAccounts>0)||!report.oldestRefresh||!Number.isFinite(stamp.getTime())||
     [report.unsupportedAccounts,report.inactiveAccounts,report.unreadyAccounts].some(n=>n!==0))
@@ -42,7 +43,7 @@ export function investmentMonths(report,p,today=nzToday()){
   if(valid(row?.date)&&row.date>=report.firstDate&&row.date<=today&&Number.isFinite(row.amount))
    covered.add(Number(row.date.slice(5,7)));
  }
- for(const row of report.investmentFlows){
+ for(const row of report.ibkrFlows){
   if(!valid(row?.date)||!Number.isFinite(row.amount))return finish("投资现金流格式异常");
   if(row.date>today||row.date<report.firstDate)continue;
   const m=Number(row.date.slice(5,7)),amount=conversion(row,p,{currency:"NZD"});
@@ -52,33 +53,26 @@ export function investmentMonths(report,p,today=nzToday()){
  for(const row of months){
   const m=row.month,current=year===asOf&&m===last;
   const end=current?today:year+"-"+String(m).padStart(2,"0")+"-"+new Date(Date.UTC(year,m,0)).getUTCDate();
-  const firstMonth=report.firstDate.slice(0,7)===end.slice(0,7);
-  if(end>through||missing.has(m)||(!sums.has(m)&&(!covered.has(m)||
-     (firstMonth&&!report.firstDate.endsWith("-01")))))continue;
+  const start=end.slice(0,7)+"-01";
+  // A sealed, covered month may have no activity at all. An empty or
+  // truncated feed alone is not proof that the user invested zero.
+  const sealed=typeof report.historicalThrough==="string"&&report.historicalThrough>=end;
+  if(end>through||missing.has(m)||(!sums.has(m)&&
+     (report.firstDate>start||(!covered.has(m)&&!sealed))))continue;
   row.actual=Math.round((sums.get(m)??0)*100)/100;
  }
  return finish(missing.size?"缺少换算汇率":months.some(row=>row.actual===null)?"部分月份缺少完整账单":null);
 }
 
-// The model starts at the closing balance of the base year. Payroll pension
-// contributions (employee and employer) never cross the linked bank account.
-// NCC is the voluntary cash component of AU Super. dca already nets IBKR draws.
-export function plannedInvestment(month){
- if(!month)return null;
- if(month.retired)return 0;
- const net=month.dca+month.ncc-month.kiwiPension-month.superPension-month.dividendCash;
- return Number.isFinite(net)?Math.max(0,Math.round(net*100)/100):null;
-}
-
 export function investmentYear(year,route,p,actuals,today=nzToday()){
  const current=year===Number(today.slice(0,4));
  const length=year<Number(today.slice(0,4))?12:current?Number(today.slice(5,7)):0;
+ const plans=length?ibkrMonths(year,route,p):[];
  const rows=Array.from({length},(_,i)=>{
-  const month=i+1,index=(year-p.start-1)*12+i;
-  const target=plannedInvestment(route?.months[index]);
+  const month=i+1,target=plannedInvestment(plans[i]);
   const actual=actuals?.months[i]?.actual??null;
   const gap=target===null||actual===null?null:Math.round((actual-target)*100)/100;
-  const status=target===null?(year===p.start?"基准年":"模拟期外"):target===0?"无需定投":
+  const status=target===null?"暂无计划":target===0?"无需定投":
    gap===null?"待核对":gap>=0?"已达标":current&&month===length?"进行中":"未达标";
   return {month,target,actual,gap,status};
  });

@@ -1,6 +1,32 @@
 import {logDiagnostic} from "./diagnostics.mjs";
+import {simulate,routeDefs} from "./model.mjs";
 import {loadSettings,serializeSettings,storeSettings,importSettings,storageKey,fxCacheKey,readFxCache} from "./parameters.mjs";
 const cacheKey="wealth-calculator:plan-v1";
+// The entered balances are a December snapshot, not an opening ledger.
+// Estimate only this year's saving capacity. Never feed these flows or
+// simulated balances into the actual projection. A route is replaced on
+// parameter changes, but shared on FX display changes and report refreshes.
+const baseMonths=new WeakMap();
+export function ibkrMonths(year,route,p){
+ if(year!==p.start)return route.months.slice((year-p.start-1)*12,(year-p.start)*12);
+ if(!baseMonths.has(route)){
+  const scenario=routeDefs.find(r=>r.id===route.id);
+  // Month zero of the real move / sale / retirement clock is NEXT January.
+  // This isolated run starts one year earlier, at uninflated input rates.
+  const inputs={...p,start:year-1,years:1,currentAge:p.currentAge-1,
+   move:p.move+12,sellNZ:p.sellNZ+12,sellAU:p.sellAU+12,chinaSellYear:0};
+  baseMonths.set(route,simulate(inputs,scenario).months);
+ }
+ return baseMonths.get(route);
+}
+export function plannedInvestment(month){
+ // Model dca is net new IBKR principal after tax, deficit repayment and
+ // voluntary Super. It excludes growth, rollovers and sale proceeds.
+ if(!month)return null;
+ if(month.retired)return 0;
+ const net=month.dca-month.kiwiPension-month.superPension-month.dividendCash;
+ return Number.isFinite(net)?Math.max(0,Math.round(net*100)/100):null;
+}
 const readMeta=()=>{try{return JSON.parse(localStorage.getItem(cacheKey))??{}}catch{logDiagnostic("storage-read");return {}}};
 let directChallenge=null;
 const endpoint=new URL("./api/plan",typeof location==="undefined"?"https://example.test/":location.href);

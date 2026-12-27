@@ -56,10 +56,12 @@ function annualReport(year,force=false,fromGoal=false){
 window.addEventListener("online",()=>{for(const entry of reports.values())if(entry.failed)entry.until=0;});
 export function showMonthly(el,route,p,unit,active){
  const today=nzToday(),current=Number(today.slice(0,4));
- const fmt=new Intl.NumberFormat("zh-CN",{style:"currency",currency:unit==="RMB"?"CNY":unit,currencyDisplay:"code"});
+ const fmt=new Intl.NumberFormat("zh-CN",{maximumFractionDigits:2});
  const rate=roadmapFx(p,unit);
  const money=n=>n===null||!rate?"—":fmt.format(n*rate);
- const signed=n=>n===null||!rate?"—":(n>0?"+":"")+money(n);
+ const progress=row=>!rate?"等待汇率":row.status==="进行中"?"还差 "+money(-row.gap):
+  row.status==="未达标"?"差 "+money(-row.gap):
+  row.status==="已达标"&&row.gap>0?"超出 "+money(row.gap):row.status;
  const host=el.targetHistory;
  const make=(tag,text,cls)=>{const e=document.createElement(tag);e.textContent=text;if(cls)e.className=cls;return e;};
  clearTimeout(midnight);
@@ -75,7 +77,7 @@ export function showMonthly(el,route,p,unit,active){
  if(host.dataset.period!==key){
   host.dataset.period=key;host.replaceChildren();
   for(let year=current;year>=p.start;year--){
-   const d=document.createElement("details");d.dataset.investYear=year;
+   const d=document.createElement("details");d.dataset.investYear=year;d.open=year===current;
    const summary=make("summary","");
    summary.append(make("b",year+" 年"),make("span","展开查看月度记录"));
    d.append(summary,make("div","","invest-body"));host.append(d);
@@ -87,27 +89,24 @@ export function showMonthly(el,route,p,unit,active){
   const message=issue||actuals?.error||(!rate?"等待显示汇率":"");
   const summary=d.querySelector("summary span");
   const partial=data.known<data.rows.length;
-  summary.textContent=(data.target===null?(year===p.start?"基准年":"模拟期外"):"计划 "+money(data.target))+
-   " · "+(data.known?"实际 "+money(data.actual):"实际待核对")+
-   (partial?"（已核对 "+data.known+"/"+data.rows.length+" 个月）":"")+
-   (data.comparable?" · "+data.achieved+"/"+data.comparable+" 月达标":"");
+  summary.textContent=(data.comparable?data.achieved+" / "+data.comparable+" 个月达标":"月度记录")+
+   (partial?" · "+(data.rows.length-data.known)+" 个月待核对":"");
   if(year===current){
    const row=data.rows.at(-1);
    el.retryGoal.hidden=!issue||issue==="正在核对现金流…";
-   el.targetMonth.textContent=row.month+" 月计划";
+   el.targetMonth.textContent=row.month+" 月目标";
    el.targetPlan.textContent=money(row.target);
    el.targetActual.textContent=money(row.actual);
-   el.targetGap.dataset.reached=String(row.status==="已达标");
-   el.targetGap.textContent=!rate?"等待汇率":row.status==="进行中"?"还差 "+money(-row.gap):
-    row.status==="已达标"&&row.gap>0?"已达标 · 超出 "+money(row.gap):row.status;
+   el.targetGap.dataset.state=row.status;
+   el.targetGap.textContent=progress(row);
    el.targetBar.hidden=!(row.target>0&&row.actual!==null);
    if(!el.targetBar.hidden)el.targetBar.value=Math.min(1,Math.max(0,row.actual/row.target));
-   el.targetNote.textContent=message||(year===p.start?"起始年为年底资产基准，次年 1 月起有计划。":
-    "截至 "+today+" · 按新西兰月份和当前路线核对，未结束月份不判未达标。");
+   el.targetNote.textContent=issue||(!rate?"等待汇率":row.actual===null?message:"");
   }
   const body=d.querySelector(".invest-body");
   body.replaceChildren();
-  if(message&&year!==current)body.append(make("small",message));
+  if(data.known)body.append(make("small","累计已投 "+money(data.actual)+(partial?"（已核对 "+data.known+" 个月）":" · 目标 "+money(data.target))));
+  else if(message&&year!==current)body.append(make("small",message));
   if(year!==current&&reports.get(year)?.failed){
    const retry=make("button","重新核对 "+year+" 年","secondary");
    retry.type="button";
@@ -116,14 +115,12 @@ export function showMonthly(el,route,p,unit,active){
   }
   const table=make("table","");table.setAttribute("aria-label",year+" 年每月定投（"+unit+"）");
   const head=table.createTHead().insertRow();
-  for(const name of ["月份","计划","实际","差额","进度"])head.append(make("th",name));
+  for(const name of ["月份","目标","已投","进度"])head.append(make("th",name));
   const tbody=table.createTBody();
   for(const row of data.rows.slice().reverse()){
    const tr=tbody.insertRow();
-   const label=make("th",row.month+" 月");label.scope="row";tr.append(label);
-   for(const [i,text] of [money(row.target),money(row.actual),signed(row.gap),row.status].entries()){
-    const cell=tr.insertCell();cell.textContent=text;cell.dataset.label=head.cells[i+1].textContent;
-   }
+   const label=make("th",row.month+"月");label.scope="row";tr.append(label);
+   for(const text of [money(row.target),money(row.actual),progress(row)])tr.insertCell().textContent=text;
    tr.dataset.state=row.status;
   }
   body.append(table);
@@ -343,7 +340,7 @@ function render(){
   const period=month===null?net.months:net.months.filter(row=>row.month===month);
   const rate=roadmapFx(reference,currency);
   const known=period.filter(row=>row.actual!==null);
-  $("cashInvestmentLabel").textContent=(month===null?"全年":month+" 月")+"净定投";
+  $("cashInvestmentLabel").textContent=(month===null?"全年":month+" 月")+" IBKR 已投";
   goal.textContent=!rate?"等待汇率":!known.length?"待核对":money(known.reduce((sum,row)=>sum+row.actual,0)*rate)+
    (known.length===period.length?"":"（仅 "+known.length+" 个月）");
  }

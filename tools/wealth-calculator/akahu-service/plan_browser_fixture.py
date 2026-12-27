@@ -15,17 +15,18 @@ class SyntheticReports:
         def row(key,amount,description):
             return {"_id":key,"_account":"example","date":now.isoformat(),"type":"PAYMENT",
                     "amount":amount,"description":description}
-        rows=[row("a",-400,"IBKR synthetic"),row("b",70,"IBKR withdrawal"),
-              row("c",-120,"KiwiSaver contribution"),row("d",-25,"Synthetic bakery")]
-        for m in range(max(1,now.month-3),now.month):
-            previous=row("past"+str(m),-(m%3*160+300),"IBKR synthetic")
+        rows=[row("a",-3700,"IBKR synthetic"),row("b",200,"IBKR withdrawal"),
+              row("c",-120,"KiwiSaver contribution"),row("d",-25,"Synthetic bakery"),
+              row("e",-800,"Tiger Brokers"),row("f",-200,"AustralianSuper contribution")]
+        for m in range(1,now.month):
+            previous=row("past"+str(m),-(m%3*500+3500),"IBKR synthetic")
             previous["date"]=now.replace(month=m,day=1).isoformat()
             rows.append(previous)
         if year<now.year:
             rows=[dict(row("old"+str(m),-m*10,"IBKR synthetic"),
                        date=now.replace(year=year,month=m,day=1).isoformat()) for m in range(1,13)]
         if force:
-            rows.append(row("later",-90,"IBKR synthetic"))
+            rows.append(row("later",-900,"IBKR synthetic"))
         return dict(normalized_expenses([account],rows,year),year=year)
 
 base = handler_for(SyntheticReports(), Path(sys.argv[1]), origin, PlanStore(Path(sys.argv[2])))

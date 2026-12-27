@@ -1108,6 +1108,7 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=(), rent_rul
             recurring_ids.update(r["id"] for r in rows)
     cash = {}
     investments = {}
+    ibkr = {}
     for r in records:
         # Detail rows keep the original statement text; we only add a
         # category. Internal transfers and refinance principal stay visible
@@ -1182,6 +1183,10 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=(), rent_rul
                 if goal_flow(r,kind):
                     bucket=(r["day"],r["currency"])
                     investments[bucket]=investments.get(bucket,Decimal(0))-amount
+                    # goal_flow has already required an explicit IBKR label
+                    # for broker rows. Retain the combined feed for old apps.
+                    if r["broker"]:
+                        ibkr[bucket]=ibkr.get(bucket,Decimal(0))-amount
                 if amount>0 and kind in {"salary","rent","other_in","broker_out","bond_in","recurring_in"} and not refund:
                     income.append({"date":r["day"],"category":kind,"merchant":label,
                                    "amount":float(amount),"currency":r["currency"],**({"sourceBank":trace["sourceBank"]} if "sourceBank" in trace else {})})
@@ -1219,6 +1224,8 @@ def normalized_expenses(accounts, transactions, year, mortgage_refs=(), rent_rul
     return { "items": expenses, "incomeItems": sorted(income,key=lambda row:(row["date"],row["merchant"]),reverse=True), "cashFlows": cash_flows, "accounts": len(accounts), "transactionAccounts": len(transaction_accounts),
             "investmentFlows": [{"date":day,"currency":currency,"amount":float(amount)}
                                 for (day,currency),amount in sorted(investments.items())],
+            "ibkrFlows": [{"date":day,"currency":currency,"amount":float(amount)}
+                          for (day,currency),amount in sorted(ibkr.items())],
             "cardAccounts": card_accounts,
             "unsupportedAccounts": len(unsupported), "inactiveAccounts": sum(a.get("status") == "INACTIVE" for a in accounts),
             "unreadyAccounts": len(refreshed) - len(stamps), "oldestRefresh": stamps[0] if stamps else None,

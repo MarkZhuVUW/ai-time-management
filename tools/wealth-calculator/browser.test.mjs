@@ -267,6 +267,14 @@ test("offline: first online visit caches the unified FI page and parameter editi
  const reopened=await context.newPage();await reopened.goto(base+"retirement.html");await ready(reopened);
  assert.equal(await reopened.locator("#currency").inputValue(),"USD");
  assert.equal((await saved(reopened)).parameters.start,2025);assert.equal((await saved(reopened)).parameters.stock,state.parameters.stock);
+ await selectView(reopened,"compare");
+ const now=new Intl.DateTimeFormat("en",{year:"numeric",timeZone:"Pacific/Auckland"}).format(new Date());
+ await (await openField(reopened,"start")).fill(now);
+ await selectView(reopened,"goal");
+ await reopened.locator("#targetPlan").filter({hasText:/\d/}).waitFor({timeout:8000});
+ assert.equal(await reopened.locator("#targetActual").innerText(),"—");
+ assert.match(await reopened.locator("#targetGap").innerText(),/待核对|无需定投/);
+ assert.equal(await reopened.locator("#targetUnit").innerText(),"USD");
  await reopened.close();
 }));
 

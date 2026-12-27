@@ -238,9 +238,10 @@
 
     <main class="shell dashboard">
 <section class="panel fx-panel" aria-labelledby="fxHeading">
-  <div class="section-heading"><h2 id="fxHeading">最新汇率</h2><p id="fxStatus" class="muted fx-status" role="status">正在读取汇率…</p></div>
+  <details id="fxDetails"><summary id="fxHeading">最新汇率 <span id="fxStatus" class="muted fx-status" role="status">正在读取汇率…</span></summary>
   <div class="fx-table-wrap"><table class="fx-table" aria-label="本币参考汇率"><caption id="fxBaseLabel">1 NZD 等于</caption><thead><tr><th scope="col">NZD</th><th scope="col">AUD</th><th scope="col">RMB</th><th scope="col">USD</th></tr></thead><tbody><tr><td data-fx-rate="NZD">—</td><td data-fx-rate="AUD">—</td><td data-fx-rate="RMB">—</td><td data-fx-rate="USD">—</td></tr></tbody></table></div>
   <p class="muted fx-note">本币锁定输入金额；显示币种仅换算。ECB / Frankfurter 每日参考价（RMB 对应 CNY），每次新开会话只获取一次；切换 Tab、刷新、恢复联网不重新获取。离线使用最近缓存；汇率显示两位小数，基础参考汇率先四舍五入到两位再计算。长期模拟固定采用该汇率。</p>
+  </details>
 <div class="controls shared-display">
             <label class="control" for="currency"
               >全局币种
@@ -254,17 +255,17 @@
             <label class="toggle" data-sim-only><input type="checkbox" id="real" /><span id="inflationLabel">以起始年底购买力显示（2% 通胀）</span></label></div>
 </section>
       <section class="panel roadmap-panel" id="roadmap" aria-labelledby="roadmapHeading">
-        <div class="section-heading"><div><p class="eyebrow">山河长卷 · 月度行迹</p><h2 id="roadmapHeading">目标 · 每月定投</h2></div><label class="control roadmap-route" for="goalRoute">目标路线<select id="goalRoute"></select></label></div>
+        <div class="section-heading"><h2 id="roadmapHeading">IBKR 定投 <small id="targetUnit"></small></h2><select class="roadmap-route" aria-label="目标路线" id="goalRoute"></select></div>
         <div class="roadmap-current" id="monthlyGoal">
-          <div class="roadmap-current-metric"><span id="targetMonth">本月计划</span><strong id="targetPlan">—</strong></div>
-          <div class="roadmap-current-metric"><span>实际净投入</span><strong id="targetActual">—</strong></div>
-          <div class="roadmap-current-metric" aria-live="polite"><span>本月进度</span><strong id="targetGap">—</strong></div>
+          <div class="roadmap-current-metric"><span id="targetMonth">本月目标</span><strong id="targetPlan">—</strong></div>
+          <div class="roadmap-current-metric"><span>本月已投</span><strong id="targetActual">—</strong></div>
+          <div class="roadmap-current-metric" aria-live="polite"><strong id="targetGap">—</strong></div>
           <progress id="targetBar" aria-label="本月定投进度" max="1" hidden></progress>
           <small id="targetNote" class="muted"></small>
           <button type="button" id="retryGoal" class="secondary" hidden>重新核对</button>
         </div>
         <div id="targetHistory"></div>
-        <p class="muted">按银行可核对的净转入比较，提款冲减投入。不计工资代扣、雇主供款或投资收益。差额为实际减计划，均按当前参考汇率显示。</p>
+        <details class="goal-help"><summary>定投怎么算？</summary>起始年按当年收支估算，之后跟随所选路线。只算银行可识别的 IBKR 入金减出金，不含退休金、其他券商或收益。按新西兰月份和当前汇率显示。</details>
         <h2>年度净资产</h2>
         <p class="muted" id="roadmapExplain">按所选路线比较每年年底目标与实际净资产。金额为名义金额，不作通胀折现。</p>
         <div class="roadmap-current" aria-labelledby="roadmapCurrentYear">

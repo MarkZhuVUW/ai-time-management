@@ -6,6 +6,44 @@ import {taxPolicy} from "./site/tax.mjs";
 import {renderAssetAnalytics,moneyScale} from "./site/view.mjs";
 
 import {fictional,simple,scenarios} from "./financial.mock.mjs";
+import {ibkrMonths,plannedInvestment} from "./site/plan.mjs";
+import {investmentYear} from "./site/expense-model.mjs";
+
+test("IBKR from January of start year, uninflated and independent of the closing assets and future events",()=>{
+ for(const [fiRoute,def] of routeDefs.entries()){
+  const p=ready({start:2026,fiRoute,other:60000,nzLife:1000,fiWorkYears:1,fiYears:2,
+   inflation:15,move:0,sellNZ:0,sellAU:0,chinaAsset:200000,chinaSellYear:1},simple);
+  const original=simulateRetirement(p),route={id:def.id,months:original.fullMonths};
+  const before=structuredClone(original);
+  const today="2026-12-23",actuals={months:Array.from({length:12},()=>({actual:3500}))};
+  const base=investmentYear(2026,route,p,actuals,today);
+  assert.equal(base.target,48000);
+  assert.equal(base.actual,42000);
+  assert.equal(base.rows.length,12);
+  for(const row of base.rows){
+   assert.equal(row.target,4000);assert.equal(row.gap,-500);
+   assert.equal(row.status,row.month===12?"进行中":"未达标");
+  }
+  assert.equal(ibkrMonths(2026,route,p),ibkrMonths(2026,route,p));
+  const next=investmentYear(2027,route,p,null,"2027-12-31");
+  assert.deepEqual(next.rows.map(r=>r.target),original.fullMonths.slice(0,12).map(plannedInvestment));
+  assert.equal(next.rows[0].target,def.au?0:4000);
+  assert.equal(investmentYear(2028,route,p,null,"2028-01-02").rows[0].status,"无需定投");
+  assert.deepEqual(original,before);
+  assert.deepEqual(simulateRetirement(p),before);
+ }
+});
+test("starting-year payroll uses the actual fiscal bands, mortgage, rent and current costs",()=>{
+ const p=ready({start:2026,move:0,sellAU:0,fiRoute:2,base:96000,bonus:0,other:0,ksEmp:4,
+  rentIn:100,holdingCost:3600,loan:120000,rate:4,pay:800,freq:12,nzLife:1000,gift:0,
+  stock:0,cash:0,return:0,dividendYield:0});
+ const months=ibkrMonths(2026,{id:"C"},p);
+ for(const i of [0,3,11]){
+  const policy=taxPolicy({...p,start:2025},i);
+  const cash=(96000-policy.nzIncome(96000)-policy.acc(96000)-3840)/12+390-300-800-1000;
+  assert.equal(plannedInvestment(months[i]),Math.round(cash*100)/100);
+ }
+});
 const ready=(patch,base=fictional)=>{
  const p=calculationReadiness({...base,...patch},{retirement:true});
  assert.equal(p.ready,true,p.missing.join(","));

@@ -1,6 +1,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {summarizeExpenses,groupExpenses,investmentMonths,investmentYear,plannedInvestment,nzToday} from "./site/expense-model.mjs";
+import {summarizeExpenses,groupExpenses,investmentMonths,investmentYear,nzToday} from "./site/expense-model.mjs";
+import {plannedInvestment} from "./site/plan.mjs";
 import {parseFxQuote} from "./site/parameters.mjs";
 const settings={fx:1.25,rmbfx:4,usdfx:.5,inflation:3};
 test("cash and goals share signed nominal NZD investments with partial data and cross-year guards",()=>{
@@ -8,23 +9,26 @@ test("cash and goals share signed nominal NZD investments with partial data and 
  const report={year:2026,firstDate:"2026-02-01",oldestRefresh:"2026-04-30T13:00:00Z",
   transactionAccounts:2,unreadyAccounts:0,inactiveAccounts:0,unsupportedAccounts:0,
   cashFlows:[flow("2026-02-01",-9),flow("2026-04-02",-4),flow("2026-05-01",-8)],
-  investmentFlows:[flow("2026-03-07",30),flow("2026-05-01",110),flow("2026-05-01",-15,"USD"),
+  ibkrFlows:[flow("2026-03-07",30),flow("2026-05-01",110),flow("2026-05-01",-15,"USD"),
                    flow("2026-05-02",888),flow("2026-06-01",999)]};
  const now=nzToday(new Date(report.oldestRefresh));assert.equal(now,"2026-05-01");
  const progress=(changes={},params=settings)=>investmentMonths({...report,...changes},params,now);
  const current=investmentMonths(report,settings,now);
  assert.equal(current,investmentMonths(report,settings,now));
  assert.deepEqual(current.months.map(x=>x.actual),[null,0,30,0,80]);
- assert.equal(progress({investmentFlows:[flow(now,-40)]}).months.at(-1).actual,-40);
- assert.equal(progress({investmentFlows:[]}).months.at(-1).actual,0);
+ assert.equal(progress({ibkrFlows:[flow(now,-40)]}).months.at(-1).actual,-40);
+ assert.equal(progress({ibkrFlows:[]}).months.at(-1).actual,0);
  assert.equal(progress({firstDate:"2026-04-02"}).months[3].actual,null);
- assert.equal(progress({cashFlows:[],investmentFlows:[]}).months.at(-1).actual,null);
+ assert.equal(progress({cashFlows:[],ibkrFlows:[]}).months.at(-1).actual,null);
  for(const change of [{unreadyAccounts:1},{unsupportedAccounts:1},{inactiveAccounts:1},{firstDate:null},
-   {oldestRefresh:"2026-04-29"},{investmentFlows:null},{investmentFlows:[flow(now,9,"EUR")]}])
+   {oldestRefresh:"2026-04-29"},{ibkrFlows:null},{ibkrFlows:[flow(now,9,"EUR")]}])
   assert.equal(progress(change).months.at(-1).actual,null);
  assert.equal(progress({},{}).months.at(-1).actual,null);
  assert.equal(investmentMonths({...report,year:2027},settings,now).months.length,0);
- const model={dca:90,ncc:10,kiwiPension:0,superPension:0,dividendCash:0,kiwiIn:400,auIn:500,stockGrowth:123};
+ assert.equal(progress({ibkrFlows:undefined,investmentFlows:[flow(now,300)]}).months.at(-1).actual,null);
+ const sealed=progress({historicalThrough:"2026-04-30",cashFlows:[],ibkrFlows:[]});
+ assert.deepEqual(sealed.months.map(m=>m.actual),[null,0,0,0,null]);
+ const model={dca:100,ncc:10,kiwiPension:0,superPension:0,dividendCash:0,kiwiIn:400,auIn:500,stockGrowth:123};
  assert.equal(plannedInvestment(model),100);
  assert.equal(plannedInvestment({...model,kiwiPension:10,superPension:7,dividendCash:8}),75);
  assert.equal(plannedInvestment({...model,retired:1}),0);
@@ -34,8 +38,8 @@ test("cash and goals share signed nominal NZD investments with partial data and 
  assert.equal(result.target,500);assert.equal(result.actual,110);assert.equal(result.rows[4].gap,-20);
  route.months[4]={...model,dca:70};
  assert.equal(investmentYear(2026,route,p,current,now).rows[4].status,"已达标");
- assert.equal(investmentYear(2025,route,p,null,now).rows[0].status,"基准年");
- assert.equal(investmentYear(2027,route,p,null,"2027-01-01").rows[0].status,"模拟期外");
+ assert.equal(plannedInvestment({...model,ncc:1000,withdrawal:10,dca:-10}),0);
+ assert.equal(investmentYear(2027,route,p,null,"2027-01-01").rows[0].status,"暂无计划");
  route.months.push({...model,retired:1});
  assert.equal(investmentYear(2027,route,p,null,"2027-01-01").rows[0].status,"无需定投");
  assert.equal(investmentYear(2026,route,p,null,"2027-01-01").rows.length,12);
