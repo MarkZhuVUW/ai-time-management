@@ -4,6 +4,22 @@ from app_log_review import audit, audit_window, summarize, journal_category, LOG
 from run_app_log_review import validate_unit, validate_wealth, validate_ferry, validate_service_state, validate_gateway_listener
 
 class ReviewTests(unittest.TestCase):
+    def test_history_error_reason_is_allowlisted_end_to_end(self):
+        from app_log_review import HISTORY_ERROR_REASONS
+        for reason in HISTORY_ERROR_REASONS:
+            row={"event":"sdk_error","code":162,"outcome":reason,"detail":"PRIVATE"}
+            entry={"MESSAGE":"RAD_EVENT "+json.dumps(row),"__REALTIME_TIMESTAMP":"1798202291000000"}
+            unit={**summarize([json.dumps(entry)]),"unit":"rad-trader.service","available":True}
+            result=validate_unit(unit,unit["unit"])
+            self.assertEqual(result["groups"][0]["outcome"],reason)
+            self.assertNotIn("PRIVATE",json.dumps(result))
+            unit["groups"][0]["outcome"]="PRIVATE"
+            with self.assertRaises(ValueError):
+                validate_unit(unit,unit["unit"])
+        for code,reason in ((162,"PRIVATE"),(162,[]),(2188,"history_pacing"),(162,None)):
+            entry={"MESSAGE":"RAD_EVENT "+json.dumps({"event":"sdk_error","code":code,"outcome":reason})}
+            self.assertEqual(journal_category(entry),("broker_callback",None,code,None))
+
     def test_api_ownership_is_counted_without_exporting_socket_or_process_details(self):
         from app_log_review import gateway_links
         from run_app_log_review import validate_gateway_links

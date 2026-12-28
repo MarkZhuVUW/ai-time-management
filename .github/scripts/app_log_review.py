@@ -37,6 +37,8 @@ FERRY_EVENTS = frozenset({"startup","startup_failed","heartbeat","feed_failed","
 FERRY_REASONS = frozenset({"http_error","network_error","timeout","oversized","invalid_json","invalid_shape",
                            "unexpected","origin","route","client_closed","configuration"})
 FERRY_FEEDS = frozenset({"tripupdates","servicealerts"})
+HISTORY_ERROR_REASONS = frozenset({"history_pacing","history_permission","history_no_data",
+                                   "history_cancelled","history_service_unavailable","history_unknown"})
 BROKER_INFO = frozenset({2104,2106,2158})
 LINK_STAGES = frozenset({"connect_73","socket_open","socket_failed","next_id","identity_ready","closed"})
 LINK_CODES = frozenset({326,502,504,1100,1101,1102,1300,2110})
@@ -119,7 +121,9 @@ def journal_category(entry):
             code=event.get("code")
             if name=="sdk_error":
                 code=safe_int(code,0,99999)
-                return ("broker_info" if code in BROKER_INFO else "broker_callback",None,code,None)
+                reason=event.get("outcome")
+                reason=reason if code==162 and isinstance(reason,str) and reason in HISTORY_ERROR_REASONS else None
+                return ("broker_info" if code in BROKER_INFO else "broker_callback",None,code,reason)
             code=code if isinstance(code,str) and code in LOG_CODES else None
             outcome=event.get("outcome")
             outcome=outcome if isinstance(outcome,str) and outcome in OUTCOMES else None

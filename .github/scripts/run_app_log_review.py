@@ -7,7 +7,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from app_log_review import LINK_STAGES, LINK_CODES, LINK_TAIL, LINK_COUNTS
+from app_log_review import LINK_STAGES, LINK_CODES, LINK_TAIL, LINK_COUNTS, HISTORY_ERROR_REASONS
 from app_log_review import UNITS, LOG_EVENTS, LOG_CODES, OUTCOMES, LOG_DAYS, safe_int, audit_window, FERRY_EVENTS, FERRY_FEEDS, FERRY_REASONS, SERVICE_STATES, NATIVE_STATES, RESTART_STATES, LIFECYCLE
 
 ROOT=Path(__file__).resolve().parents[2]
@@ -72,7 +72,8 @@ def validate_unit(value,unit):
         elif code is not None and not (isinstance(code,str) and code in LOG_CODES|EXCEPTION_CODES|FERRY_EVENTS or
                                      name in ("broker_info","broker_callback") and safe_int(code,0,99999) is not None):
             raise ValueError()
-        if outcome is not None and outcome not in OUTCOMES:
+        allowed_outcomes=OUTCOMES if not (name=="broker_callback" and code==162) else HISTORY_ERROR_REASONS
+        if outcome is not None and (not isinstance(outcome,str) or outcome not in allowed_outcomes):
             raise ValueError()
         groups.append({"event":name,"status":status,"code":code,"outcome":outcome,"count":require_int(group.get("count")),**validate_span(group,oldest,latest)})
     tail=[]

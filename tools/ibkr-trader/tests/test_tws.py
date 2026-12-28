@@ -45,6 +45,26 @@ def session():
 
 
 class TWSReadTests(unittest.TestCase):
+    def test_history_162_fixed_categories_never_log_broker_text(self):
+        cases = [
+            ("Historical Market Data Service error message:No market data permissions for TEST STK", "history_permission"),
+            ("Historical data request pacing violation PRIVATE", "history_pacing"),
+            ("HMDS query returned no data: PRIVATE", "history_no_data"),
+            ("Historical data query canceled: PRIVATE", "history_cancelled"),
+            ("Historical data service is unavailable PRIVATE", "history_service_unavailable"),
+            ("unknown sensitive PRIVATE", "history_unknown"),
+            (None, "history_unknown"),
+        ]
+        s=session()
+        for message,reason in cases:
+            with self.subTest(reason=reason), patch("rad.tws.event") as log:
+                s.error(999,0,162,message)
+                log.assert_called_once_with("sdk_error",code=162,stage="broker_callback",outcome=reason)
+                self.assertTrue(s.client.alive)
+        with patch("rad.tws.event") as log:
+            s.error(999,0,2188,"PRIVATE")
+            log.assert_called_once_with("sdk_error",code=2188,stage="broker_callback")
+
     def reader(self):
         self.s=session()
         return TWSReader(factory=lambda port,clock:self.s,clock=lambda:100)

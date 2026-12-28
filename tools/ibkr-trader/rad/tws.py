@@ -21,6 +21,24 @@ from .eventlog import event
 from .manual_monitor import verified_perm_id
 from .us_calendar import NY, US_EARLY_CLOSE, US_HOLIDAYS, previous_trading_day, regular_end, trading_day
 
+def historical_error_reason(text):
+    """Classify code 162 without exposing the raw broker response."""
+    if not isinstance(text, str):
+        return "history_unknown"
+    message = text[:2048].casefold()
+    patterns = (
+        ("history_pacing", ("pacing violation", "pacing restriction", "too many historical data")),
+        ("history_permission", ("no market data permissions", "not subscribed", "no market data subscription")),
+        ("history_no_data", ("hmds query returned no data", "no historical data", "no data available")),
+        ("history_cancelled", ("api historical data query cancelled", "historical data query canceled", "api scanner subscription cancelled")),
+        ("history_service_unavailable", ("hmds farm is disconnected", "historical data service is unavailable")),
+    )
+    for reason, phrases in patterns:
+        if any(phrase in message for phrase in phrases):
+            return reason
+    return "history_unknown"
+
+
 def broker_submission_time(value):
     """Only broker submitTime, not a completion, modify or observation time.
 
@@ -508,7 +526,8 @@ class Session:
 
     def error(self, req_id, error_time, code, text, advanced=""):
         # Broker error text can include account details. Never return or log it.
-        event('sdk_error',code=int(code),stage='broker_callback')
+        fields = {'outcome': historical_error_reason(text)} if code == 162 else {}
+        event('sdk_error',code=int(code),stage='broker_callback',**fields)
         if code in (1100,2110):
             # Upstream connectivity loss is not a local Gateway logout.
             # Keep the transport alive to receive IBKR's recovery notification.
