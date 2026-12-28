@@ -161,3 +161,19 @@ Baseline `1cd9eaa`. Exact source and tests were extracted from the baseline comm
 | Airport SaaS | Documentation only. | No standalone executable scope. |
 
 Reproduce: `node --experimental-test-coverage --test-coverage-include='tools/ferry-dashboard/site/*.mjs' --test tools/ferry-dashboard/*.test.mjs` and the Wealth command in the previous review plus `tools/wealth-calculator/diagnostics.test.mjs`. Global 100% is not achieved; browser/workflow acceptance is distinct from source instrumentation. All new scenarios use fictional inputs; no production account data, paid resources or order execution.
+
+## 2026-12-29 review
+
+Exact master baseline `a866c6c`. Seven additional component contracts in the existing Wealth plan test file exercise verified cache reuse and corruption, offline zero-valued edits and conflict choices, HTTP/auth/invalid response recovery, service-worker message transport and activation/fallback, blank-plan protection and same-device storage events. These use only fictional local storage, mocked transport and real MessageChannel; no production plan or external requests.
+
+| Project | Evidence and measured scope | Remaining gap |
+|---|---|---|
+| Wealth calculator | 216 → **223/223** Node tests, 80/80 Python tests. The same 13 loaded modules line/branch/function **81.75/90.44/84.55 → 87.33/90.07/84.82%**. Plan module lines **26.46 → 100%**, branches 96.88 → 88.16%, functions 69.57 → 80.00%; new executed paths expose additional branch denominators. Existing SQLite/browser acceptance retained. | Worker timeouts and remaining branch/function cases; chart interaction and browser entry code not fully measured. Full staged CI/dual browser gates not run locally. |
+| Ferry | Independently reran 55/55 Node tests; six loaded modules remain 100/97.42/97.87%; last CI 52158268494 passed both browsers and privacy; test-only deployment skipped. | Browser/worker source metrics and physical device. |
+| RadTrader | Latest full release CI 52218950599 passed verification and protected deployment/production read-only acceptance; isolated Paper 52360539637 passed. No fresh instrumented coverage measurement; no live orders. | UI source coverage and physical mobile; historical 91% Python combined remains separate. |
+| Insider | Last verified JaCoCo 62.85/43.92/68.42% line/branch/method from 51985229979. CI 52168873325 passed; manual daily 52315009398 exit 3 reflects incomplete feed coverage after sending, not a test failure to replay. | Feed failure paths and real complete scheduled acceptance. |
+| VPN | 51994759948 test success, prior rounded 86% combined; deployment skipped. | Private physical client and unmeasured branches. |
+| Portfolio | 51962817594 template checks and production publish passed. | Browser source coverage not measured today. |
+| Oracle guards / shared audit | Prior guard measurement 70.21% combined; prior shared 71/71 tests. Local privacy snapshot verified separately. | Remaining guard paths and fresh branch measurement. No provisioning. |
+
+Reproduce the prior Wealth Node command including diagnostics. 100% of lines in plan.mjs is not 100% of branches/functions or overall project coverage. No production source changes.
