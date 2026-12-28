@@ -103,6 +103,33 @@ def run():
                 expect(page.locator('.position-return')).to_have_text('+25.00%')
                 expect(page.locator('#daily-pnl-amount')).to_have_text('—')
                 expect(page.locator('#daily-pnl-return')).to_be_visible()
+                # One-click local-only privacy across refresh and all navigation.
+                toggle=page.get_by_role('button',name='Hide amounts')
+                weight=page.locator('.position-weight').inner_text()
+                toggle.click()
+                expect(toggle).to_have_attribute('aria-pressed','true')
+                for selector in ('#nav','#cash','#daily-pnl-amount','#profit','#profit-flow','.position-quantity','.position-valuation','.position-average-cost','.position-effective-cost'):
+                    expect(page.locator(selector)).to_be_hidden()
+                expect(page.locator('.nav-card .mask-value')).to_be_visible()
+                expect(page.locator('.position-weight')).to_have_text(weight)
+                expect(page.locator('.position-return')).to_have_text('+25.00%')
+                expect(page.locator('#daily-pnl-return')).to_be_visible()
+                expect(page.locator('#profit-return')).to_be_visible()
+                expect(page.locator('#profit-detail')).not_to_contain_text('NZ$')
+                for width in (320,402,1440):
+                    page.set_viewport_size({'width':width,'height':874})
+                    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth+1'),width
+                    box=toggle.bounding_box()
+                    assert box and box['width']>=44 and box['height']>=44
+                page.set_viewport_size({'width':402,'height':874})
+                page.reload()
+                expect(toggle).to_have_attribute('aria-pressed','true')
+                expect(page.locator('.position-weight')).to_have_text(weight)
+                expect(page.locator('#nav')).to_be_hidden()
+                toggle.click()
+                expect(page.locator('#nav')).to_be_visible()
+                expect(page.locator('#nav')).to_have_text('4,000.00')
+                expect(page.locator('.position-weight')).to_have_text(weight)
 
                 # Headline uses verified net deposits, not total account NAV.
                 principal_history={**history_fixture(),'inception':True,'confirmed_through':'2026-03-01',
@@ -238,6 +265,16 @@ def run():
                 expect(page.locator('[data-date="2026-03-01"] .pnl-cell-return')).to_have_text('—') # no verified inception
                 page.locator('[data-calendar-metric="amount"]').click()
                 expect(page.locator('[data-date="2026-03-01"] .pnl-cell-return')).to_have_count(0)
+                toggle.click()
+                expect(page.locator('.pnl-cell-amount')).to_have_count(0)
+                expect(page.locator('[data-date="2026-03-01"] .pnl-cell-return')).to_be_visible()
+                expect(page.locator('#pnl-total')).to_be_hidden()
+                expect(page.locator('#calendar-reconciliation')).to_be_hidden()
+                expect(page.locator('#pnl-detail')).not_to_contain_text('NZ$')
+                assert 'NZD' not in page.locator('[data-date="2026-03-01"]').get_attribute('aria-label')
+                toggle.click()
+                expect(page.locator('[data-date="2026-03-01"] .pnl-cell-amount')).to_be_visible()
+                expect(page.locator('[data-date="2026-03-01"] .pnl-cell-return')).to_have_count(0)
                 page.locator('[data-calendar-metric="both"]').click()
                 expect(page.locator('[data-date="2026-03-01"] .pnl-cell-return')).to_be_visible()
                 page.locator('#pnl-prev').click()
@@ -275,6 +312,17 @@ def run():
                 expect(page.locator('#ranking-loss')).to_have_text('−300.00')
                 expect(page.locator('#ranking-list .ranking-symbol')).to_have_text('AAA')
                 expect(page.locator('#ranking-coverage')).to_contain_text('report days missing')
+                toggle.click()
+                for selector in ('#ranking-net','#ranking-profit','#ranking-loss','#ranking-principal','#ranking-unattributed','#ranking-fx','#pnl-reconciliation'):
+                    expect(page.locator(selector)).to_be_hidden()
+                expect(page.locator('.ranking-row .private-amount').first).to_be_hidden()
+                expect(page.locator('.ranking-symbol').first).to_be_visible()
+                expect(page.locator('#ranking-return')).to_be_visible()
+                assert page.locator('.ranking-bar').first.evaluate('(e)=>e.max===100 && e.value<=100')
+                expect(page.locator('#ranking-coverage-summary')).not_to_contain_text('+150.00')
+                toggle.click()
+                expect(page.locator('#ranking-net')).to_be_visible()
+                expect(page.locator('#ranking-net')).to_have_text('+300.00')
                 page.locator('#pnl-reconciliation summary').click()
                 expect(page.locator('#pnl-reconciliation .recon-rows')).to_contain_text('Ranking net NZ$ +150.00')
                 expect(page.locator('#pnl-reconciliation .recon-rows')).to_be_visible()
@@ -706,7 +754,8 @@ def run():
                 assert page.evaluate("Object.keys(localStorage).every(k=>k==='rad-trader-ui-v1')")
                 cached=page.evaluate("JSON.parse(localStorage.getItem('rad-trader-ui-v1'))")
                 assert cached["benchmark"]=="sp500" and cached["range"]=="ALL"
-                assert set(cached)<= {"range","benchmark","page","calendarDate","calendarSelected","calendarView","calendarMetric","rankingPeriod","rankingMode"}
+                assert cached["privacy"]=="show"
+                assert set(cached)<= {"range","benchmark","page","calendarDate","calendarSelected","calendarView","calendarMetric","rankingPeriod","rankingMode","privacy"}
                 assert not errors,errors
                 # Empty data must remain empty, including benchmark choices.
                 app.history_path=None;broker.offline=True

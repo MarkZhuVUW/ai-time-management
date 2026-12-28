@@ -693,3 +693,15 @@ footer{align-items:center;gap:8px;flex-wrap:wrap;padding-top:12px}
 .profit-context strong{color:var(--ink)}
 .performance-card .profit-values{align-items:end;justify-content:space-between;flex-wrap:wrap}
 .performance-card .profit{font-variant-numeric:tabular-nums;overflow-wrap:anywhere;min-width:0;font-size:clamp(26px,7vw,40px)}
+
+/* Screenshot/display privacy only. Never change valuations, API data or trade permissions. */
+.privacy-only{display:none!important}
+.privacy-toggle{display:inline-flex;align-items:center;justify-content:center;min-width:44px;min-height:44px;padding:6px}
+.privacy-toggle .privacy-slash{display:none}
+.privacy-toggle[aria-pressed=true]{color:var(--accent);border-color:var(--accent)}
+.privacy-toggle[aria-pressed=true] .privacy-slash{display:block}
+:root[data-privacy="hide"] .privacy-only{display:block!important}
+:root[data-privacy="hide"] :is(#nav,.nav-card .currency,#cash,.cash-currency,#daily-pnl-amount,#profit,#profit-flow,#profit-flow-label,.position-quantity,.position-average-cost,.position-effective-cost,#holdings .position-valuation,#holdings .positions-head>:nth-child(2),.pnl-calendar .pnl-totals>div:first-child,.pnl-calendar .pnl-display,.pnl-cell-amount,#calendar-reconciliation,#pnl-reconciliation,.pnl-ranking .pnl-totals>div:first-child,.pnl-ranking .attributed-totals,#ranking-principal,#ranking-unattributed,#ranking-fx,.private-amount,.trade-history-price,.manual-orders){display:none!important}
+:root[data-privacy="hide"] #holdings :is(.positions-head,.position){grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) minmax(0,1fr)}
+:root[data-privacy="hide"] .pnl-totals{grid-template-columns:1fr}
+:root[data-privacy="hide"] .mask-value{letter-spacing:.13em}

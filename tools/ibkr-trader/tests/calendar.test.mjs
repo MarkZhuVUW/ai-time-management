@@ -193,7 +193,7 @@ test('calendar selection and live valuation updates retain date buttons and year
   assert.ok(start>=0&&end>start);
   const history={portfolio:[row('2026-03-01',1000),row('2026-03-02',1100)],inception:false};
   let points=[...history.portfolio,row('2026-03-03',1200,0,true)];
-  const ctx={$,history,calendarDate:'2026-03',calendarView:'month',calendarMetric:'both',calendarSelected:'',calendarPoints:null,calendarSignature:'',
+  const ctx={$,history,calendarDate:'2026-03',calendarView:'month',calendarMetric:'both',privacyMode:false,calendarSelected:'',calendarPoints:null,calendarSignature:'',
     performancePoints:()=>({all:points}),statementPeriods:ps=>calendarPeriods(ps,true,null,true),
     calendarSelection,calendarMonth,previousValues:new Map(),updateValue(){},node:(...args)=>new Element(...args),
     pnlMoney:v=>String(v??'—'),pnlPercent:v=>String(v??'—'),pnlTone:()=>'',monthLabel:k=>k,
@@ -211,6 +211,15 @@ test('calendar selection and live valuation updates retain date buttons and year
   assert.equal(cell('2026-03-03'),live);
   assert.equal($('pnl-year').options[0],option,'existing native year options must remain');
   assert.equal(live.listeners.click.length,1);
+  ctx.calendarMetric='amount';ctx.privacyMode=true;ctx.renderCalendar();
+  assert.equal(cell('2026-03-02'),date,'privacy must preserve date button identity');
+  assert.equal(date.children.some(e=>e.className==='pnl-cell-amount'),false);
+  assert.equal(date.children.some(e=>e.className==='pnl-cell-return'),true);
+  assert.equal(date.attrs['aria-label'].includes('NZD'),false);
+  ctx.privacyMode=false;ctx.renderCalendar();
+  assert.equal(date.children.some(e=>e.className==='pnl-cell-amount'),true);
+  assert.equal(date.children.some(e=>e.className==='pnl-cell-return'),false);
+
   history.portfolio=[];points=[];
   ctx.renderCalendar();
   assert.equal(date.disabled,true);

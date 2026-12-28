@@ -73,11 +73,12 @@ function renderTradeHistory(history,connected){
     identity.append(make('strong',row.symbol),make('span',row.side,'trade-side '+(row.side==='BUY'?'buy':'sell')));
     main.append(identity,make('small',formatTradeAmount(row.quantity)+' shares × '+formatTradeAmount(row.price,row.currency),'trade-history-price'));
     const value=make('span','','trade-history-value');
-    value.append(make('strong','Net '+formatTradeAmount(row.net_cash,row.currency)),make('small',row.date));
+    value.append(make('strong','Net '+formatTradeAmount(row.net_cash,row.currency),'private-amount'),make('small',row.date));
     summary.append(main,value);article.append(summary);
     const details=make('dl','','trade-history-details');
     for(const [label,amount] of [['Date / time',row.date+(row.time?' '+row.time:'' )],['Commission',formatTradeAmount(row.commission,row.commission_currency||'')],['Proceeds',formatTradeAmount(row.proceeds,row.currency)],['Net cash',formatTradeAmount(row.net_cash,row.currency)],['Source',row.source]]){
-      details.append(make('dt',label),make('dd',amount));
+      const concealed=['Commission','Proceeds','Net cash'].includes(label)?'private-amount':'';
+      details.append(make('dt',label,concealed),make('dd',amount,concealed));
     }
     article.append(details);root.append(article);
   }
@@ -92,7 +93,7 @@ function patchHidden(el,hidden){if(el.hasAttribute('hidden')!==Boolean(hidden))e
 // Persist only explicitly chosen UI preferences, never credentials, account data,
 // broker identity, session tokens, or automatically inferred account history.
 const preferenceKey='rad-trader-ui-v1';
-const choices={range:['30','90','YTD','365','ALL'],benchmark:['',...Object.keys(benchmarkNames)],page:['overview','calendar','ranking','trade','trade-history','strategies'],calendarView:['month','year','all'],calendarMetric:['both','amount','return'],rankingPeriod:['OPEN','ALL','YTD','MTD'],rankingMode:['gains','losses'],theme:['fallout','wuxia']};
+const choices={range:['30','90','YTD','365','ALL'],benchmark:['',...Object.keys(benchmarkNames)],page:['overview','calendar','ranking','trade','trade-history','strategies'],calendarView:['month','year','all'],calendarMetric:['both','amount','return'],rankingPeriod:['OPEN','ALL','YTD','MTD'],rankingMode:['gains','losses'],theme:['fallout','wuxia'],privacy:['show','hide']};
 function validPreference(key,value){
   if(typeof value!=='string')return false;
   if(Object.hasOwn(choices,key))return choices[key].includes(value);
@@ -122,6 +123,20 @@ applyTheme(preferences.theme||'fallout');
 $('theme-toggle').addEventListener('click',()=>{
   const theme=preferences.theme==='wuxia'?'fallout':'wuxia';
   remember('theme',theme);applyTheme(theme);
+});
+let privacyMode=preferences.privacy==='hide';
+function applyPrivacy(hidden){
+  privacyMode=hidden;
+  document.documentElement.dataset.privacy=hidden?'hide':'show';
+  const button=$('privacy-toggle');
+  button.setAttribute('aria-pressed',String(hidden));
+  button.title=hidden?'Show portfolio amounts':'Hide portfolio amounts';
+}
+applyPrivacy(privacyMode);
+$('privacy-toggle').addEventListener('click',()=>{
+  if($('trade-dialog').open)return;
+  applyPrivacy(!privacyMode);remember('privacy',privacyMode?'hide':'show');
+  renderChart(true);
 });
 function debugEvent(route,status,code,id){console.info('[Rad Trader]',{route,status,code,requestId:id});}
 const fmt=new Intl.NumberFormat('en-NZ',{minimumFractionDigits:2,maximumFractionDigits:2});
@@ -1124,7 +1139,7 @@ function renderChart(keepSelection=false) {
   patchText($('profit-flow'),profit?money(profit.deposits):'—');
   const profitFreshness=!profit?'Unavailable':partialAll?(provisional?'Partial · Estimate':'Partial history'):provisional?'Intraday estimate':'Confirmed';
   if($('profit-freshness').textContent!==profitFreshness)patchText($('profit-freshness'),profitFreshness);
-  patchText($('profit-detail'),profit?`${partialAll?'Observed net cash flows (not lifetime net deposits)':'Net Deposits & Withdrawals'} ${money(profit.deposits)} · ${profit.start} — ${profit.end}${provisional?' · Intraday (cash flows pending)':''}${partialAll?' · Lifetime net deposits unverified':''}${statementOnly?' · Last confirmed statement':''} · Capital return = Investment P&L / (opening NAV + net cash flows)${twrResult?' · '+twrSourceLabel(twrResult.source)+' '+pnlPercent(twrResult.percent)+' through '+twrResult.end+(twrResult.provisional?' (intraday estimate)':''):''}${twrResult?.confirmedPercent!=null&&twrResult.provisional?' · '+twrSourceLabel(twrResult.confirmedSource)+' through '+twrResult.confirmedEnd+': '+pnlPercent(twrResult.confirmedPercent):''}${twrResult?.approximate?' · Estimated multi-day cash flow timing':''}${twrResult?.restarted?' · TWR restarted after invalid capital':''}`:'No performance data');
+  patchText($('profit-detail'),profit?`${partialAll?'Observed net cash flows (not lifetime net deposits)':'Net Deposits & Withdrawals'} ${privacyMode?'(hidden)':money(profit.deposits)} · ${profit.start} — ${profit.end}${provisional?' · Intraday (cash flows pending)':''}${partialAll?' · Lifetime net deposits unverified':''}${statementOnly?' · Last confirmed statement':''} · Capital return = Investment P&L / (opening NAV + net cash flows)${twrResult?' · '+twrSourceLabel(twrResult.source)+' '+pnlPercent(twrResult.percent)+' through '+twrResult.end+(twrResult.provisional?' (intraday estimate)':''):''}${twrResult?.confirmedPercent!=null&&twrResult.provisional?' · '+twrSourceLabel(twrResult.confirmedSource)+' through '+twrResult.confirmedEnd+': '+pnlPercent(twrResult.confirmedPercent):''}${twrResult?.approximate?' · Estimated multi-day cash flow timing':''}${twrResult?.restarted?' · TWR restarted after invalid capital':''}`:'No performance data');
   const benchmark=history.benchmarks.find(b=>b.id===selected),levels=benchmark?benchmarkNzd(benchmark):[],shared=benchmark?comparison(points,levels,officialTwr):[];
   indexOnly=Boolean(benchmark&&points.length<2);
   plotted=indexOnly?indexCurve(range(levels,currentRange)):shared.length?shared:twrCurve(points,inception,officialTwr);selectedPoint=0;
@@ -1635,7 +1650,7 @@ function closeManualTicket(){
   if($('trade-dialog').open)$('trade-dialog').close();
 }
 function openManualTicket(row=null){
-  if(manualTradeBusy||manualPermissionBusy||!manualTradingAvailable||!csrf||!account?.authenticated)return;
+  if(privacyMode||manualTradeBusy||manualPermissionBusy||!manualTradingAvailable||!csrf||!account?.authenticated)return;
   if(!row&&residentMode&&account.paper===false&&account.manual_api_state!=='enabled')return;
   invalidateManualPreview();
   manualSelectedOrder=row;manualEditOrder=null;
@@ -2020,9 +2035,10 @@ function calendarDetail(label,data){
   if(!data){el.hidden=true;return;}
   el.hidden=false;
   el.append(node('h3',label),node('p',data.days>1?'Statement interval: '+data.start+' → '+data.date+' (not a single-day observation)':'Statement coverage: '+data.start+' → '+(data.end||data.date),'muted'));
-  if(data.principal!==undefined)el.append(node('p',data.principal==null?'Lifetime net deposits unverified':'Net deposited principal: NZ$ '+fmt.format(data.principal),'muted'));
+  if(!privacyMode&&data.principal!==undefined)el.append(node('p',data.principal==null?'Lifetime net deposits unverified':'Net deposited principal: NZ$ '+fmt.format(data.principal),'muted'));
   if(data.provisional)el.append(node('p','Intraday estimate · cash flows pending confirmation','muted'));
   for(const [name,val,tone] of [['P&L','NZ$ '+pnlMoney(data.amount),pnlTone(data.amount)],['Principal return',pnlPercent(data.percent),pnlTone(data.percent)],['Starting NAV','NZ$ '+fmt.format(data.starting),''],['Ending NAV','NZ$ '+fmt.format(data.ending),''],['Net cash flow',data.provisional?'Pending confirmation':'NZ$ '+pnlMoney(data.flow),'']]){
+    if(privacyMode&&name!=='Principal return')continue;
     const row=node('div','','pnl-detail-row');row.append(node('span',name,'muted'),node('strong',val,tone));el.append(row);
   }
 }
@@ -2052,7 +2068,7 @@ function renderCalendar(){
   const [year,month]=calendarDate.split('-').map(Number),annual=calendarView==='year',allYears=calendarView==='all';
   const grouped=annual||allYears,prefix=allYears?'ALL':annual?String(year):calendarDate;
   const {all:points}=performancePoints(),live=points.at(-1)?.provisional?points.at(-1):null;
-  const signature=[calendarDate,calendarView,calendarMetric,calendarSelected,history.confirmed_through,history.inception,live?.date,live?.value].join('|');
+  const signature=[calendarDate,calendarView,calendarMetric,privacyMode,calendarSelected,history.confirmed_through,history.inception,live?.date,live?.value].join('|');
   if(calendarPoints===history.portfolio&&calendarSignature===signature)return;
   const periodChanged=calendarSignature.split('|').slice(0,2).join('|')!==signature.split('|').slice(0,2).join('|');
   calendarPoints=history.portfolio;calendarSignature=signature;
@@ -2093,18 +2109,18 @@ function renderCalendar(){
     cell.disabled=!data;cell.replaceChildren();
     cell.append(node('span',label+(multi||block?.excluded?'*':'')+(data?.provisional?' †':''),'pnl-day'));
     if(data){
-      if(calendarMetric!=='return')cell.append(node('strong',pnlMoney(data.amount,true),'pnl-cell-amount'));
-      if(calendarMetric!=='amount')cell.append(node('span',pnlPercent(data.percent),'pnl-cell-return'));
+      if(!privacyMode&&calendarMetric!=='return')cell.append(node('strong',pnlMoney(data.amount,true),'pnl-cell-amount'));
+      if(privacyMode||calendarMetric!=='amount')cell.append(node('span',pnlPercent(data.percent),'pnl-cell-return'));
       const mover=topMover(history.ranking_days||[],key);
       let moverLabel='';
       if(mover){
         const up=mover.amount>0;
         const chip=node('span',(up?'▲ ':'▼ ')+mover.symbol,'pnl-cell-mover '+(up?'pnl-positive':'pnl-negative'));
-        chip.title=mover.symbol+' NZ$ '+pnlMoney(mover.amount);
+        chip.title=mover.symbol+(privacyMode?'':' NZ$ '+pnlMoney(mover.amount));
         cell.append(chip);
-        moverLabel=', top '+(up?'gainer ':'loser ')+mover.symbol+' NZD '+pnlMoney(mover.amount);
+        moverLabel=', top '+(up?'gainer ':'loser ')+mover.symbol+(privacyMode?'':' NZD '+pnlMoney(mover.amount));
       }
-      cell.setAttribute('aria-label',key+' P&L NZD '+pnlMoney(data.amount)+', return '+pnlPercent(data.percent)+moverLabel+(block?.excluded?', partial period':'')+(multi?', multiple days':'')+(data.provisional?', intraday estimate, cash flows pending':''));
+      cell.setAttribute('aria-label',key+(privacyMode?' P&L':' P&L NZD '+pnlMoney(data.amount))+', return '+pnlPercent(data.percent)+moverLabel+(block?.excluded?', partial period':'')+(multi?', multiple days':'')+(data.provisional?', intraday estimate, cash flows pending':''));
       cell.setAttribute('aria-pressed',String(calendarSelected===key));
       if(calendarSelected===key){picked=data;pickedLabel=annual?monthLabel(key):key;}
     }else{cell.removeAttribute('aria-pressed');cell.append(node('span','—','pnl-cell-return'));cell.setAttribute('aria-label',key+' no confirmed P&L');}
@@ -2182,12 +2198,12 @@ function renderRanking(){
     historyRunning||!lastHistoryRead?'Loading reports…':'No verified P&L for this period';
   const methodology=open?'':' · Stock net P&L includes broker-reported dividends and commissions. FX cash MTM and account currency translation are reported separately; FX within stock marks is already included. Positive net other fees indicate a broker fee credit or adjustment, not stock profit. Missing attribution is not assigned to a stock.';
   if($('ranking-coverage').textContent!==coverage+methodology)$('ranking-coverage').textContent=coverage+methodology;
-  $('ranking-coverage-summary').textContent=(open?coverage:has?'Through '+through+(result.provisional?' · Estimate':'')+(missingCount?' · '+missingCount+' days missing':''):'No verified P&L')+(!open&&rec?.residual!=null&&rec.residual!==0?' · Unattributed '+pnlMoney(rec.residual):'')+' · Details';
+  $('ranking-coverage-summary').textContent=(open?coverage:has?'Through '+through+(result.provisional?' · Estimate':'')+(missingCount?' · '+missingCount+' days missing':''):'No verified P&L')+(!open&&rec?.residual!=null&&rec.residual!==0?' · Unattributed'+(privacyMode?'':' '+pnlMoney(rec.residual)):'')+' · Details';
   if(open)$('pnl-reconciliation').hidden=true;else renderReconciliation($('pnl-reconciliation'),key);
   const list=$('ranking-list');
   for(const b of document.querySelectorAll('[data-ranking-mode]'))b.setAttribute('aria-pressed',String(b.dataset.rankingMode===rankingMode));
   const rows=result[rankingMode];
-  const signature=JSON.stringify([period,rankingMode,has,rows,calendar?.principal]);
+  const signature=JSON.stringify([period,rankingMode,has,rows,calendar?.principal,privacyMode]);
   if(signature===rankingSignature)return;
   const modeChanged=JSON.parse(rankingSignature||'[]').slice(0,2).join('|')!==[period,rankingMode].join('|');
   rankingSignature=signature;list.replaceChildren();
@@ -2195,8 +2211,8 @@ function renderRanking(){
   const max=Math.max(...rows.map(r=>Math.abs(r.amount)));
   rows.forEach((r,i)=>{
     const item=node('div','','ranking-row');item.dataset.conid=r.conid;
-    const head=node('div','','ranking-row-head');head.append(node('span',String(i+1),'ranking-number'),node('strong',r.symbol,'ranking-symbol'),node('strong','NZ$ '+pnlMoney(r.amount),pnlTone(r.amount)));
-    const track=node('div','','ranking-track'),bar=node('progress','','ranking-bar '+pnlTone(r.amount));bar.max=max;bar.value=Math.abs(r.amount);bar.setAttribute('aria-label',r.symbol+' relative P&L magnitude');track.append(bar);
+    const head=node('div','','ranking-row-head');head.append(node('span',String(i+1),'ranking-number'),node('strong',r.symbol,'ranking-symbol'),node('strong','NZ$ '+pnlMoney(r.amount),pnlTone(r.amount)+' private-amount'));
+    const track=node('div','','ranking-track'),bar=node('progress','','ranking-bar '+pnlTone(r.amount));bar.max=privacyMode?100:max;bar.value=privacyMode?(max>0?Math.abs(r.amount)/max*100:0):Math.abs(r.amount);bar.setAttribute('aria-label',r.symbol+' relative P&L magnitude');track.append(bar);
     item.append(head,track);
     if(!open&&calendar?.principal>0){const pct=r.amount/calendar.principal*100;item.append(node('small','Principal contribution '+pnlPercent(pct),'muted ranking-contribution'));}
     list.append(item);

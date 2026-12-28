@@ -47,6 +47,7 @@ archive replay recovers previously excluded cash MTM.
   trade is unavailable. Receipts are not exchange trade times. Outside regular
   hours compare the current session to the last verified regular close; do not
   substitute an old trade for a current valuation or relabel a mark as a trade.
+- The header eye button hides portfolio amounts, share quantities, cost prices, cash flows and execution amounts while retaining tickers, allocation and percentage returns. The choice is a local visual preference, not encryption or access control. Turn it off before reviewing or placing orders so all amounts and risk information remain visible.
 - A successful dashboard snapshot remains visible when the same authenticated
   page is briefly backgrounded or a read is transiently unavailable. It is
   labelled with the last read time, not represented as live; manual orders
