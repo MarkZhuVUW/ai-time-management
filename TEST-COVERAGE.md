@@ -177,3 +177,21 @@ Exact master baseline `a866c6c`. Seven additional component contracts in the exi
 | Oracle guards / shared audit | Prior guard measurement 70.21% combined; prior shared 71/71 tests. Local privacy snapshot verified separately. | Remaining guard paths and fresh branch measurement. No provisioning. |
 
 Reproduce the prior Wealth Node command including diagnostics. 100% of lines in plan.mjs is not 100% of branches/functions or overall project coverage. No production source changes.
+
+## 2026-12-30 review
+
+Exact master tree `3c0783a` reproduced before editing. This test-only change repairs a misplaced economics test that was defined after the unittest entry point and never discovered. It also adds five independent tests for invalid numeric inputs, nonfinite fractions, zero incremental benefit, break-even/annual cost arithmetic and empty or malformed scenario data. No production code, data, infrastructure, credentials or external delivery changed.
+
+| Project | Evidence and measured scope | Remaining gap |
+|---|---|---|
+| Shared audit/report | **71 → 77/77** discovered tests, including economics **5 → 11/11**. Python interpreter line-event tracing of `audit/economics.py` (unique positive executable line numbers from recursive `dis.findlinestarts` vs. actual line events) **39/43 → 43/43 (90.70% → 100%)**. The previously uncollected scenario-label test now executes the four missing lines. Forty-eight invalid numeric cases and five additional invalid fractions fail closed; fixtures remain fictional. Coverage.py is unavailable in this environment; branch/function and whole-audit percentages are not newly measured. | Remaining archive and report failure paths and standard branch/function instrumentation. |
+| Wealth calculator | Independently reran **223/223** Node and **80/80** Python tests on current source; loaded 13 modules **87.33/90.07/84.82%** lines/branches/functions. Plan **100/88.16/80%**. Exact preceding CI 52367821894, publish and privacy 52367821940 succeeded. | Chart interaction (12.21% lines), remaining plan and browser instrumentation. |
+| Ferry | **55/55** Node tests; loaded six modules **100/97.42/97.87%**. Prior full CI 52158268494 succeeded; no deploy needed by this change. | Browser and service worker source instrumentation. |
+| RadTrader | Independently reran existing JS coverage gate: **102/102**, loaded model and gateway-input **100/95.96/98.58%**. Existing release CI 52218950599 and isolated Paper 52578644313 succeeded, all three WhatIf sessions with no broker writes. No new live session or real orders. | Python coverage and browser source measurement; last combined Python 91% is historical. |
+| Insider | CI 52168873325 passed; prior measured JaCoCo 62.85/43.92/68.42% line/branch/method. Latest natural daily run 52591553204 (preceded by 52391113747) built successfully but returned partial-coverage exit 3 after sending; not replayed. | Isolated external-failure tests and complete natural scheduled acceptance. |
+| VPN | Last CI 51994759948 passed (114 Python, 54 browser cases); deployment skipped. Historical combined 86%, not newly measured. | Native device, private deployment and remaining branches. |
+| Portfolio | Last CI 51962817594 deployed; current protected-asset restoration additionally checked with synthetic inputs in hourly review, but no new browser acceptance (local Chromium binary absent). | UI source and real-device coverage. |
+| Oracle guards | Last measured 70.21% combined; no new provisioning or measurement. | Remaining mocked waiter/error paths. |
+| Airport SaaS | Documentation-only area; no standalone executable scope. | No applicable coverage metric. |
+
+Reproduce the shared audit tests: `python -m unittest discover -s tests -v`. Existing Wealth, Ferry and RadTrader coverage commands remain unchanged (RadTrader: `npm run test:coverage` in its directory). Test-only publication privacy/audit CI must pass; no application deployment is required. The 100% whole-repository target remains unmet.
