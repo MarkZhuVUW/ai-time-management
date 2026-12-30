@@ -211,6 +211,7 @@ public class StockInsiderBot {
         final boolean is10b51;
         final String transactionDate;
         final long sharesOwnedAfter;
+        final boolean holdingChangeInferable;
         final double buyAmount;
         final double sellAmount;
         final double netAmount;
@@ -222,7 +223,7 @@ public class StockInsiderBot {
                 long shares, double price, double amount, boolean is10b51,
                 String transactionDate, long sharesOwnedAfter,
                 double buyAmount, double sellAmount, double netAmount,
-                long buyShares, long sellShares, long netShares) {
+                long buyShares, long sellShares, long netShares, boolean holdingChangeInferable) {
             this.ownerName = ownerName;
             this.position = position;
             this.type = type;
@@ -232,6 +233,7 @@ public class StockInsiderBot {
             this.is10b51 = is10b51;
             this.transactionDate = transactionDate;
             this.sharesOwnedAfter = sharesOwnedAfter;
+            this.holdingChangeInferable = holdingChangeInferable;
             this.buyAmount = buyAmount;
             this.sellAmount = sellAmount;
             this.netAmount = netAmount;
@@ -295,7 +297,8 @@ public class StockInsiderBot {
                             displayShares, weightPrice, totalAmount, allPlan,
                             dateEntry.getKey(), lastOwnedAfter,
                             totalBuyAmount, totalSellAmount, netAmount,
-                            totalBuyShares, totalSellShares, netShares));
+                            totalBuyShares, totalSellShares, netShares,
+                            trades.size() == 1 && trades.get(0).holdingChangeInferable));
                 }
             }
             if (!aggregated.isEmpty()) result.put(ticker, aggregated);
@@ -327,7 +330,7 @@ static List<String> buildGroupedNotification(Map<String, List<AlertEntry>> alert
             // 变动百分比
             long beforeShares = e.sharesOwnedAfter - e.netShares;
             String pctStr = "";
-            if (beforeShares > 0) {
+            if (e.holdingChangeInferable && beforeShares > 0) {
                 double pct = Math.abs(e.netShares) * 100.0 / beforeShares;
                 if (pct > 0) {
                     double signed = e.netAmount >= 0 ? pct : -pct;
@@ -340,10 +343,10 @@ static List<String> buildGroupedNotification(Map<String, List<AlertEntry>> alert
             String holdingStr;
             if (e.sharesOwnedAfter > 0) {
                 double hv = e.sharesOwnedAfter * e.price;
-                holdingStr = String.format("持 %s≈%s",
+                holdingStr = String.format("该类申报余额 %s≈%s",
                         formatNumber(e.sharesOwnedAfter), formatAmount(hv));
             } else {
-                holdingStr = "持 N/A";
+                holdingStr = "该类申报余额 N/A";
             }
 
             // 主行
@@ -410,6 +413,13 @@ static List<String> buildGroupedNotification(Map<String, List<AlertEntry>> alert
         String ownerName = reportingOwner.path("reportingOwnerId").path("rptOwnerName").asText("Unknown Owner");
         String position = extractPosition(reportingOwner);
 
+        // A P/S row is not a complete holding history. Do not infer the
+        // change in ownership if another transaction (including an exercise)
+        // appears in this filing, or if the security itself is a derivative.
+        JsonNode derivTable = root.path("derivativeTable");
+        if (derivTable.isMissingNode()) derivTable = root.path("ownershipDocument").path("derivativeTable");
+        boolean hasDerivativeTransactions = !derivTable.path("derivativeTransaction").isMissingNode();
+
         // 非衍生品表
         JsonNode nonDeriv = root.path("nonDerivativeTable");
         if (nonDeriv.isMissingNode()) nonDeriv = root.path("ownershipDocument").path("nonDerivativeTable");
@@ -418,21 +428,21 @@ static List<String> buildGroupedNotification(Map<String, List<AlertEntry>> alert
             if (!nonTrans.isMissingNode()) {
                 Iterable<JsonNode> txList = nonTrans.isArray() ? nonTrans : Collections.singletonList(nonTrans);
                 for (JsonNode tx : txList) {
-                    AlertEntry entry = processTransaction(tx, ownerName, position, root);
+                    boolean singleStockTransaction = !nonTrans.isArray() || nonTrans.size() == 1;
+                    AlertEntry entry = processTransaction(tx, ownerName, position, root,
+                            singleStockTransaction && !hasDerivativeTransactions);
                     if (entry != null) alerts.computeIfAbsent(ticker, k -> new ArrayList<>()).add(entry);
                 }
             }
         }
 
         // 衍生品表
-        JsonNode derivTable = root.path("derivativeTable");
-        if (derivTable.isMissingNode()) derivTable = root.path("ownershipDocument").path("derivativeTable");
         if (!derivTable.isMissingNode()) {
             JsonNode derivTrans = derivTable.path("derivativeTransaction");
             if (!derivTrans.isMissingNode()) {
                 Iterable<JsonNode> txList = derivTrans.isArray() ? derivTrans : Collections.singletonList(derivTrans);
                 for (JsonNode tx : txList) {
-                    AlertEntry entry = processTransaction(tx, ownerName, position, root);
+                    AlertEntry entry = processTransaction(tx, ownerName, position, root, false);
                     if (entry != null) alerts.computeIfAbsent(ticker, k -> new ArrayList<>()).add(entry);
                 }
             }
@@ -469,7 +479,7 @@ static List<String> buildGroupedNotification(Map<String, List<AlertEntry>> alert
     return false;
 }
     private static AlertEntry processTransaction(JsonNode transaction, String ownerName, String position,
-            JsonNode docRoot) {
+            JsonNode docRoot, boolean holdingChangeInferable) {
         String code = transaction.path("transactionCoding").path("transactionCode").asText();
         if (!"P".equals(code) && !"S".equals(code)) return null;
 
@@ -507,7 +517,7 @@ static List<String> buildGroupedNotification(Map<String, List<AlertEntry>> alert
                 shares, price, amount, isPlan,
                 transactionDate, sharesOwnedAfter,
                 buyAmount, sellAmount, buyAmount - sellAmount,
-                buyShares, sellShares, buyShares - sellShares);
+                buyShares, sellShares, buyShares - sellShares, holdingChangeInferable && sharesOwnedAfter > 0);
     }
 
     // ---------- Sell-to-cover 检测 ----------

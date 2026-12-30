@@ -81,6 +81,7 @@ public final class DependencyCompatibilityTest {
         testMasterIndexSelectsOnlyForm4();
         testSubmissionDocumentPaths();
         testProductionForm4Parser();
+        testExerciseSaleDoesNotImplyLiquidation();
         testNotificationFailureWithoutExternalSend();
         testInvalidConfigFailsWithRedactedDiagnostics();
         System.out.println("Dependency compatibility and Form 4 workflow tests passed");
@@ -221,6 +222,32 @@ public final class DependencyCompatibilityTest {
         check(StockInsiderBot.parseForm4(body.replace("<isDirector>1</isDirector>",
                 "<isDirector>0</isDirector>"), Map.of()).isEmpty(), "Non-officer/director reported");
         check(StockInsiderBot.parseForm4("Not a Form 4", Map.of()).isEmpty(), "Invalid filing reported");
+    }
+
+    private static void testExerciseSaleDoesNotImplyLiquidation() throws Exception {
+        String header = "<ownershipDocument><issuer><issuerCik>0000000123</issuerCik>"
+                + "<issuerTradingSymbol>FICT</issuerTradingSymbol></issuer>"
+                + "<reportingOwner><reportingOwnerId><rptOwnerName>Fictional Owner</rptOwnerName>"
+                + "</reportingOwnerId><reportingOwnerRelationship><isOfficer>1</isOfficer>"
+                + "</reportingOwnerRelationship></reportingOwner><nonDerivativeTable>";
+        String exercise = transaction("M", 50000, "0.03", "").replace("<value>2000</value>", "<value>50100</value>");
+        String sale = transaction("S", 50000, "100", "").replace("<value>2000</value>", "<value>100</value>");
+        String end = "</nonDerivativeTable></ownershipDocument>";
+        String body = header + exercise + sale + end;
+        var parsed = StockInsiderBot.parseForm4(body, Map.of("123", "FICT"));
+        check(parsed.get("FICT").size() == 1, "Exercise must not be double-counted as a buy or sale");
+        var entry = StockInsiderBot.aggregateAlerts(parsed, 500000).get("FICT").get(0);
+        check(entry.sharesOwnedAfter == 100 && entry.sellShares == 50000 && entry.sellAmount == 5000000
+                && !entry.holdingChangeInferable, "Exercise-sale pair has uncertain stake change, not a liquidation");
+        String report = String.join("\n", StockInsiderBot.buildGroupedNotification(Map.of("FICT", List.of(entry))));
+        check(report.contains("该类申报余额 100") && !report.contains("-99.8%"), "Avoid implying liquidation");
+        var simple = StockInsiderBot.aggregateAlerts(StockInsiderBot.parseForm4(header + sale + end,
+                Map.of("123", "FICT")), 500000).get("FICT").get(0);
+        check(simple.holdingChangeInferable, "A single ordinary sale retains the implied transaction-only ratio");
+        String simpleReport = String.join("\n", StockInsiderBot.buildGroupedNotification(Map.of("FICT", List.of(simple))));
+        check(simpleReport.contains("-99.8%"), "Maintain single-transaction ratio");
+        var multi = StockInsiderBot.aggregateAlerts(Map.of("FICT", List.of(simple, simple)), 500000).get("FICT").get(0);
+        check(!multi.holdingChangeInferable, "Do not infer ratio across distinct filing rows");
     }
 
     private static String transaction(String code, long shares, String price, String note) {
