@@ -892,6 +892,98 @@ class TWSReadTests(unittest.TestCase):
                 self.assertEqual(factory.call_count,2)
                 self.assertEqual(other.client.account_requests,0)
 
+    def test_late_client_conflict_survives_retired_sdk_without_account_data(self):
+        for lag in (0.01, 0.5, 1.99):
+            for account in ("U123", "U456"):
+                with self.subTest(lag=lag, account=account):
+                    now=[100.]
+                    clock=lambda:now[0]
+                    old,fresh=session(),session()
+                    old.clock=fresh.clock=clock
+                    fresh.managedAccounts(account+",")
+                    factory=Mock(side_effect=[old,fresh])
+                    reader=TWSReader(account="U123",factory=factory,clock=clock)
+                    reader.ready()
+                    old.error(-1,0,2100,"synthetic")
+                    with self.assertRaises(Rejected):reader.ready()
+                    self.assertIsNone(reader.history_identity())
+                    self.assertFalse(old.client.alive)
+                    now[0]=100+lag
+                    old.error(-1,0,326,"synthetic")
+                    now[0]=102
+                    with self.assertRaises(Rejected) as error:reader.ready()
+                    self.assertEqual(error.exception.code,"broker_disconnected")
+                    self.assertEqual(reader.retry_at,100+lag+30)
+                    self.assertEqual(factory.call_count,1)
+                    self.assertIsNone(reader.history_identity())
+                    now[0]=103
+                    old.error(-1,0,326,"duplicate")
+                    with self.assertRaises(Rejected):reader.ready()
+                    self.assertEqual(reader.retry_at,100+lag+30)
+                    now[0]=100+lag+30
+                    if account=="U123":
+                        reader.ready()
+                        self.assertEqual(reader.history_identity(),"U123")
+                    else:
+                        with self.assertRaises(Rejected) as error:reader.ready()
+                        self.assertEqual(error.exception.code,"account_not_authorized")
+                        self.assertIsNone(reader.history_identity())
+                    self.assertEqual(factory.call_count,2)
+
+    def test_late_conflict_after_handshake_timeout_retains_backoff(self):
+        for missing,code in (("handshake","handshake_timeout"),("managed","account_auth_timeout")):
+            with self.subTest(missing=missing):
+                now=[100.]
+                clock=lambda:now[0]
+                old,fresh=session(),session()
+                old.clock=fresh.clock=clock
+                getattr(old,missing).clear()
+                factory=Mock(side_effect=[old,fresh])
+                reader=TWSReader(account="U123",factory=factory,clock=clock)
+                for t in (100,130):
+                    now[0]=t
+                    with self.assertRaises(Rejected) as error:reader.ready()
+                    self.assertEqual(error.exception.code,code)
+                self.assertIsNone(reader.session)
+                self.assertIsNone(reader.history_identity())
+                now[0]=130.5
+                old.error(-1,0,326,"synthetic")
+                now[0]=131
+                with self.assertRaises(Rejected) as error:reader.ready()
+                self.assertEqual(error.exception.code,"broker_disconnected")
+                self.assertEqual(reader.retry_at,160.5)
+                self.assertEqual(factory.call_count,1)
+                now[0]=160.5
+                reader.ready()
+                self.assertEqual(reader.history_identity(),"U123")
+
+    def test_conflict_received_after_factory_failure_keeps_safe_retry(self):
+        from rad.tws import failure
+        for code in ("handshake_timeout","sdk_connect_failed","account_auth_timeout"):
+            with self.subTest(code=code):
+                now=[100.]
+                clock=lambda:now[0]
+                old,fresh=session(),session()
+                old.clock=fresh.clock=clock
+                error=failure(code,"synthetic")
+                marker=[None]
+                error.client_conflict_at=marker
+                factory=Mock(side_effect=[error,fresh])
+                reader=TWSReader(account="U123",factory=factory,clock=clock)
+                with self.assertRaises(Rejected) as rejected:reader.ready()
+                self.assertEqual(rejected.exception.code,code)
+                self.assertIsNone(reader.history_identity())
+                now[0]=100.5
+                marker[0]=now[0]  # A late conflict on the failed factory's socket.
+                now[0]=101
+                with self.assertRaises(Rejected) as rejected:reader.ready()
+                self.assertEqual(rejected.exception.code,"broker_disconnected")
+                self.assertEqual(reader.retry_at,130.5)
+                self.assertEqual(factory.call_count,1)
+                now[0]=130.5
+                reader.ready()
+                self.assertEqual(reader.history_identity(),"U123")
+
     def test_early_sdk_callbacks_keep_recovery_socket_and_distinguish_326(self):
         from ibapi.client import EClient
         for code in (2110,326):

@@ -446,6 +446,7 @@ class Session:
         self.heartbeat_reply = None
         self.heartbeat_timeout = 3
         self.client_id_conflict = False
+        self.client_conflict_at = [None]
         self.subscribed_account = None
         # Positions completeness: a full account download is staged and
         # swapped in atomically on accountDownloadEnd, and re-downloaded
@@ -524,7 +525,10 @@ class Session:
                 self.upstream_since=None
         elif code in (326, 502, 504, 1300, 2100, 2101):
             # Local heartbeat can succeed even after upstream connection fails.
-            if code==326:self.client_id_conflict=True
+            if code==326:
+                self.client_id_conflict=True
+                if self.client_conflict_at[0] is None:
+                    self.client_conflict_at[0]=self.clock()
             self.connectionClosed()
         with self.mutex:
             # Only a scoped, order-specific modification rejection is actionable.
@@ -1337,13 +1341,19 @@ def sdk_session(port, clock=time.time):
             raise failure("handshake_timeout","IBKR API 握手未完成或连接失效")
         session.market_data_mode_pending=True
         return session
-    except Rejected:
+    except Rejected as error:
         session.client.disconnect()
-        raise
+        if session.client_id_conflict:
+            error=failure("broker_disconnected","IBKR 客户端连接仍被占用，稍后自动重试")
+        error.client_conflict_at=session.client_conflict_at
+        raise error from None
     except Exception:
         session.client.disconnect()
         event("sdk_connect",stage="connect_failed")
-        raise failure("sdk_connect_failed","IBKR API 建立连接失败") from None
+        error=(failure("broker_disconnected","IBKR 客户端连接仍被占用，稍后自动重试")
+               if session.client_id_conflict else failure("sdk_connect_failed","IBKR API 建立连接失败"))
+        error.client_conflict_at=session.client_conflict_at
+        raise error from None
 
 
 class TWSReader:
@@ -1383,6 +1393,7 @@ class TWSReader:
         self.handshake_started = None
         self.retry_at = 0
         self.retry_code = None
+        self._retry_conflict_at = None
         self.lock = threading.RLock()
 
     @property
@@ -1411,8 +1422,13 @@ class TWSReader:
                 self.handshake_started = None
                 self.retry_at = 0
                 self.retry_code = None
+            next_port=self.paper_port if paper else self.live_port
+            if self.port!=next_port:
+                self._retry_conflict_at=None
+                self.retry_at=0
+                self.retry_code=None
             self.login_paper = paper
-            self.port = self.paper_port if paper else self.live_port
+            self.port = next_port
 
     def execution_enabled(self, mode):
         if not self.account:
@@ -1447,11 +1463,24 @@ class TWSReader:
         with self.lock:
             return self._ready(attended)
 
+    def _apply_retired_conflict(self):
+        # Keep only a timestamp marker from the immediately retired socket.
+        # Consume it once, extend to the existing conflict deadline, and
+        # discard it before a distinct connection attempt.
+        marker=self._retry_conflict_at
+        if marker is not None and marker[0] is not None:
+            self.retry_code="broker_disconnected"
+            self.retry_at=max(self.retry_at,marker[0]+CLIENT_CONFLICT_RETRY_SECONDS)
+            self._retry_conflict_at=None
+            return True
+        return False
+
     def _defer_reconnect(self,code,delay):
         self._retire_sdk()
         self.retry_code=code
         self.retry_at=self.clock()+delay
-        raise failure(code,"IBKR 已断开连接，正在尝试恢复")
+        self._apply_retired_conflict()
+        raise failure(self.retry_code,"IBKR 已断开连接，正在尝试恢复")
 
     def _ready(self, attended):
         # The first attended authentication must not inherit the long outage
@@ -1472,8 +1501,12 @@ class TWSReader:
                         raise failure("broker_upstream_unavailable","IBKR 已断开连接，服务器正在自动恢复")
                     self._defer_reconnect("broker_upstream_unavailable",SDK_RELEASE_SECONDS)
                 self._defer_reconnect("broker_disconnected",SDK_RELEASE_SECONDS)
+            self._apply_retired_conflict()
             if now<self.retry_at:
                 raise failure(self.retry_code or "broker_upstream_unavailable","IBKR API 连接正在自动恢复")
+            # Old callbacks cannot invalidate a fresh, separately verified
+            # SDK. The prior marker is no longer relevant after this attempt.
+            self._retry_conflict_at=None
             try:
                 self.session = self.factory(self.port, self.clock)
                 self._sdk_generation += 1
@@ -1481,6 +1514,7 @@ class TWSReader:
                 self.handshake_started=self.clock()
                 self.retry_at=0;self.retry_code=None
             except Rejected as exc:
+                self._retry_conflict_at=getattr(exc,"client_conflict_at",None)
                 code=getattr(exc,"code",None)
                 if code=="broker_disconnected":
                     # Synchronous 326 from sdk_session, before ownership passed to us.
@@ -1491,6 +1525,8 @@ class TWSReader:
                     delay=(ATTENDED_UPSTREAM_RETRY_SECONDS if fresh_login else 30) if code=="broker_upstream_unavailable" else HANDSHAKE_RETRY_SECONDS
                     self.retry_at=self.clock()+delay
                     event("sdk_retry",code=code,delay_seconds=delay)
+                if self._apply_retired_conflict() and code!="broker_disconnected":
+                    raise failure("broker_disconnected","IBKR 已断开连接，正在尝试恢复") from None
                 raise
         if self.session.client_id_conflict:
             self._defer_reconnect("broker_disconnected",CLIENT_CONFLICT_RETRY_SECONDS)
@@ -1504,12 +1540,13 @@ class TWSReader:
             message="IBKR API 握手未完成或连接失效" if code=="handshake_timeout" else "IBKR 账户授权未完成或连接失效"
             elapsed=self.clock()-self.handshake_started
             if elapsed>=HANDSHAKE_BUDGET_SECONDS:
-                self.session.client.disconnect()
-                self.session=None
-                self.handshake_started=None
+                self._retire_sdk()
                 self.retry_at=self.clock()+HANDSHAKE_RETRY_SECONDS
                 self.retry_code=code
+                self._apply_retired_conflict()
                 event("sdk_timeout",stage=code,duration_ms=int(elapsed*1000))
+                if self.retry_code=="broker_disconnected":
+                    raise failure(self.retry_code,"IBKR 已断开连接，正在尝试恢复")
             raise failure(code,message)
         if not self.session.connected():
             raise failure("broker_disconnected","IBKR 已断开连接，正在尝试恢复")
@@ -1540,6 +1577,7 @@ class TWSReader:
             self.session=None
             self.handshake_started=None
             self.retry_at=0;self.retry_code=None
+            self._retry_conflict_at=None
             self.account=None
             self.login_paper=None
             self.port=self.live_port
@@ -2118,6 +2156,7 @@ class TWSReader:
         self.retry_code = None
         self._orders_cache = (0.0, None)
         if previous is not None:
+            self._retry_conflict_at=previous.client_conflict_at
             previous.connectionClosed()
             previous.client.disconnect()
 
