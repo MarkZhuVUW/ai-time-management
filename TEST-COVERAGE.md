@@ -195,3 +195,20 @@ Exact master tree `3c0783a` reproduced before editing. This test-only change rep
 | Airport SaaS | Documentation-only area; no standalone executable scope. | No applicable coverage metric. |
 
 Reproduce the shared audit tests: `python -m unittest discover -s tests -v`. Existing Wealth, Ferry and RadTrader coverage commands remain unchanged (RadTrader: `npm run test:coverage` in its directory). Test-only publication privacy/audit CI must pass; no application deployment is required. The 100% whole-repository target remains unmet.
+
+## 2026-12-31 review
+
+Exact master baseline `0c7424e`. Five new independent source-archive tests use temporary fictional exports only. They exercise missing input and invalid shard sizes, output/input overlap, nested and duplicate members, empty exports, malformed manifests, mismatched member sets, restoration into backup inputs and symlink escape, and both CLI operations with aggregate-only output. No production or infrastructure code changed.
+
+| Project | Evidence and measured scope | Remaining gap |
+|---|---|---|
+| Shared audit/privacy | Source archive **5 → 10/10**, shared audit **77 → 82/82** local tests. Interpreter line-event tracing on `audit/source_archive.py`: **142/169 → 166/169 (84.02% → 98.22%)** executable lines, including module initialization. Not standard branch/function coverage; remaining member-size mismatch, concurrent destination collision and CLI entry wrapper. | Standard branch/function instrumentation; controlled failure injection for filesystem races. |
+| Wealth calculator | Existing 223 JS/80 Python, loaded 13 modules 87.33/90.07/84.82%; CI 52367821894 and deployment succeeded. Not re-instrumented today. | Chart interaction, browser source and private-device acceptance. |
+| Ferry | Existing 55 JS; 100/97.42/97.87% measured slice, CI 52158268494 passed. | Browser/worker instrumentation. |
+| RadTrader | Existing full release CI 52218950599 and isolated Paper 52793941037 passed (three WhatIf previews; no broker writes). Historical JS 100/95.96/98.58%, Python combined 91%; not newly instrumented. | Separate reconnect candidates awaiting approval, physical device and UI. |
+| Insider | Existing Java CI 52168873325 passed. Natural run 52815069729 built successfully and returned exit 3 after notification; incomplete source coverage, not a safe job to replay. Previous JaCoCo 62.85/43.92/68.42% lines/branches/methods. | Isolated error recovery and complete natural acceptance. |
+| VPN / Portfolio | Existing CI 51994759948 (VPN deployment skipped) and Portfolio 51962817594 (published) passed; no fresh instrumentation. | Native/device and browser source coverage. |
+| Oracle guards | Historical 70.21% combined. SDK unavailable locally; no resource creation or new deployment. | Mocked waiter/failure paths. |
+| Airport SaaS | Documentation only. | No executable coverage metric. |
+
+Reproduce `python -m unittest discover -s tests -v`. Coverage.py was unavailable locally, so the reported source-archive line-event numerator is measured directly from recursive `dis.findlinestarts` and actual Python trace events, not equivalent to whole-project standard coverage. The overall 100% target remains unmet.
