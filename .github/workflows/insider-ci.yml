@@ -1,7 +1,7 @@
 name: Insider / Discord Format CI
 on:
   push:
-    branches: [master]
+    branches: [insider-holding-scope-candidate-20261231]
     paths:
       - 'tools/insider-cronjob/**'
       - '.github/workflows/insider-ci.yml'
@@ -12,6 +12,8 @@ on:
 permissions:
   contents: read
 jobs:
+  privacy:
+    uses: ./.github/workflows/privacy-ci.yml
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 10
