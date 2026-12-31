@@ -136,8 +136,12 @@ def run(engine, live=False):
                     assert schedule and TODAY.isoformat() in schedule["days"], value
                     assert "AT GTFS schedule" in value, value
                     today_rows = schedule["days"][TODAY.isoformat()]
-                    expected = sum(r["direction"] == "city" and r["route"] in {"WSTH", "HOBS"}
-                                   for r in today_rows)
+                    # Date-specific published operator exceptions override stale GTFS.
+                    day = TODAY.isoformat()
+                    reduced = day in {"2026-12-29", "2026-12-30", "2026-12-31", "2027-01-05", "2027-01-06", "2027-01-07", "2027-01-08"}
+                    closed = day in {"2026-12-25", "2026-12-26", "2026-12-27", "2026-12-28", "2027-01-01", "2027-01-02", "2027-01-03", "2027-01-04", "2027-01-09", "2027-01-10"}
+                    expected = sum(r["direction"] == "city" and r["route"] == "HOBS" for r in today_rows) if day != "2026-12-25" else 0
+                    expected += 6 if reduced else 0 if closed else sum(r["direction"] == "city" and r["route"] == "WSTH" for r in today_rows)
                     expect(page.locator("#table .trip")).to_have_count(expected)
                     if expected == 0:
                         expect(page.locator("#table .empty")).to_have_count(2)
@@ -239,6 +243,26 @@ def run(engine, live=False):
                     expect(page.locator("#table")).to_contain_text("Hobsonville Point · 1 sailings")
                     context.close()
                     print(f"{engine}: stale Christmas closures PASS")
+                    context = browser.new_context(**p.devices["iPhone 15"], service_workers="block")
+                    stale = {"generated": "2026-12-31T00:00:00Z", "days": {
+                        "2027-01-05": [stale_row, stale_other],
+                        "2027-01-09": [stale_row, stale_other],
+                    }}
+                    context.add_init_script("localStorage.setItem('ferry-schedule-v3', " + json.dumps(json.dumps(stale)) + ")")
+                    page = context.new_page()
+                    page.clock.set_fixed_time(dt.datetime(2027, 1, 5, 7, 0, tzinfo=ZoneInfo("Pacific/Auckland")))
+                    page.goto(app_url + "/")
+                    expect(page.locator("#table .routehead").first).to_contain_text("West Harbour · 6 sailings")
+                    expect(page.locator('#table .trip[aria-label="West Harbour"]').first).to_contain_text("07:40")
+                    expect(page.locator("#dataStatus")).to_contain_text("Belaire reduced timetable")
+                    expect(page.locator('#table .trip[aria-label="West Harbour"]').first).to_contain_text("Holiday timetable · live status unknown")
+                    page.locator("#home").click()
+                    expect(page.locator("#table .routehead").first).to_contain_text("West Harbour · 5 sailings")
+                    expect(page.locator('#table .trip[aria-label="West Harbour"]').last).to_contain_text("17:25")
+                    page.locator('#calendarDays button[aria-label^="2027-01-09"]').click()
+                    expect(page.locator("#table .routehead").first).to_contain_text("West Harbour · 0 sailings")
+                    context.close()
+                    print(f"{engine}: reduced January schedule, source label and weekend closure PASS")
                 if not live and engine == "chromium":
                     state.update(version=1, down=False)
                     context = browser.new_context(service_workers="allow")

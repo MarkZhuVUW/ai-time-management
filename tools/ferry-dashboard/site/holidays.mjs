@@ -18,10 +18,14 @@ export function shiftMonth(month,delta){const d=new Date(month+'-01T12:00:00Z');
 // Auckland Transport's published 2026–27 holiday service announcement.
 // Use explicit dates, never infer next year's closures from a holiday name.
 // https://at.govt.nz/bus-train-ferry/service-announcements/holiday-timetables-2026
+// Operator timetable and dates rechecked 2026-12-31: https://www.belaire.co.nz/west-harbour-ferry/
+export function westHarbourReduced(date){
+ return (date>='2026-12-29'&&date<='2026-12-31')||(date>='2027-01-05'&&date<='2027-01-08');
+}
 export function atHolidayClosure(route,date){
  if(date==='2026-12-25'&&(route==='WSTH'||route==='HOBS'))return 'Christmas Day';
  if(route==='WSTH'&&((date>='2026-12-26'&&date<='2026-12-28')||
-                     (date>='2027-01-01'&&date<='2027-01-10')))return 'holiday timetable';
+                     (date>='2027-01-01'&&date<='2027-01-04')||(date>='2027-01-09'&&date<='2027-01-10')))return 'holiday timetable';
  return null;
 }
 

@@ -1,4 +1,4 @@
-import {holiday,atHolidayClosure} from './holidays.mjs';
+import {holiday,atHolidayClosure,westHarbourReduced} from './holidays.mjs';
 export const zone='Pacific/Auckland';
 export const NEXT_DEPARTURE_COUNT=6;
 export const routes={WSTH:'West Harbour',HOBS:'Hobsonville Point'};
@@ -28,7 +28,19 @@ export function scheduleFor(data,date){
  const official=!!data&&Object.hasOwn(data.days??{},date);
  // A date-specific AT shutdown announcement must also apply to cached GTFS
  // and PDF rows, before a fresh download succeeds or while offline.
- const rows=(official?data.days[date]:fallback(date)).filter(r=>!atHolidayClosure(r.route,date));
+ let rows=(official?data.days[date]:fallback(date)).filter(r=>!atHolidayClosure(r.route,date));
+ if(westHarbourReduced(date)){
+  // Dated operator timetable, not the normal PDF pattern. Preserve only unique
+  // exact GTFS matches for live updates; unmatched published sailings have no
+  // fabricated trip identifier and appear as scheduled, live status unknown.
+  const published=[...fallbackRows('WSTH','city','07:40 09:15 11:25 13:35 15:30 16:50',35),
+                   ...fallbackRows('WSTH','home','08:15 12:00 14:10 16:05 17:25',35)];
+  const reduced=published.map(p=>{
+   const matches=official?rows.filter(r=>r.route===p.route&&r.direction===p.direction&&r.departure===p.departure&&r.arrival===p.arrival):[];
+   return {...(matches.length===1?matches[0]:p),holidayPublished:true};
+  });
+  rows=[...rows.filter(r=>r.route!=='WSTH'),...reduced];
+ }
  return {rows,official};
 }
 export function upcoming(data,now,direction,count=NEXT_DEPARTURE_COUNT){

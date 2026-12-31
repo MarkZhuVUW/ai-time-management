@@ -2,7 +2,7 @@ import {diagnostics} from './diagnostics.mjs';
 import {localParts,addDate,byDay,routes} from './model.mjs';
 import {tripStatus,liveUpcoming,alertsFor,displayTime,fresh} from './realtime.mjs';
 import {endpoint} from './realtime-config.mjs';
-import {holiday,holidayCoverage,monthCells,shiftMonth,emptyFerrySchedule} from './holidays.mjs';
+import {holiday,holidayCoverage,monthCells,shiftMonth,emptyFerrySchedule,westHarbourReduced} from './holidays.mjs';
 const log=code=>diagnostics.record(code);
 let rt=null,rtAlerts=null,rtBusy=false,rtMessage=endpoint?'Checking live status…':'Live API not configured';
 const $=id=>document.getElementById(id);
@@ -54,7 +54,7 @@ function trip(r,next=false){
  if(next)left.append(el('strong','',routes[r.route]));
  else card.setAttribute('aria-label',routes[r.route]);
  if(next||cancelled||live)left.append(el('div','times',(live?'Scheduled ':'')+r.departure+' → '+r.arrival+(next?' · '+(r.date===localParts().date?'Today':r.date):'')));
- let label=cancelled?'Not boarding':r.official===false?'PDF pattern · live status unknown':'Scheduled · live status unknown';
+ let label=cancelled?'Not boarding':r.holidayPublished?'Holiday timetable · live status unknown':r.official===false?'PDF pattern · live status unknown':'Scheduled · live status unknown';
  if(live){
   label=status.delay>0?'Delayed '+status.delay+'m':status.delay<0?'Early '+(-status.delay)+'m':status.depMinute==null?'Arrival prediction':'Live prediction';
   if(next)label+=' · '+(status.depMinute==null?'Scheduled departure':dep)+' → '+(status.arrMinute==null?'Scheduled arrival':arr);
@@ -80,7 +80,7 @@ function render(){
  $('directionLabel').textContent=direction==='city'?'→ Downtown':'→ West Auckland';
  const next=liveUpcoming(data,now,direction,rt);$('next').replaceChildren(...(next.length?next.map(r=>trip(r,true)):[el('div','empty','No known departures. Check AT.')]));
  const full=byDay(data,selectedDate,direction);const status=data&&full.official?'AT GTFS schedule · '+(data.transportSource==='AT mirror'?'mirror downloaded ':data.directFetchedAt?'downloaded ':'snapshot ')+new Date(data.directFetchedAt||data.generated).toLocaleString('en-NZ',{timeZone:'Pacific/Auckland',dateStyle:'short',timeStyle:'short'}):'PDF fallback · regular pattern only, not date-verified';
- $('dataStatus').textContent=status+' · '+refreshState+' · '+(!navigator.onLine?'Live status unavailable offline':fresh(rt,now)?'Live trip feed available; unreported trips unknown':rt?'Live feed stale · status unknown':rtMessage);
+ $('dataStatus').textContent=(westHarbourReduced(selectedDate)?'West Harbour: Belaire reduced timetable · ':'')+status+' · '+refreshState+' · '+(!navigator.onLine?'Live status unavailable offline':fresh(rt,now)?'Live trip feed available; unreported trips unknown':rt?'Live feed stale · status unknown':rtMessage);
  $('alerts').replaceChildren(...alertsFor(data,rtAlerts,now).map(a=>{const x=el('div','notice servicealert');x.append(el('strong','',a.title),el('p','',a.description));return x}));
  const table=$('table');table.replaceChildren();
  for(const route of Object.keys(routes)){
