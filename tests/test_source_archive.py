@@ -4,6 +4,7 @@ from contextlib import contextmanager, redirect_stdout
 import io
 import json
 import os
+import runpy
 from pathlib import Path
 import tempfile
 from unittest.mock import patch
@@ -200,6 +201,109 @@ class SourceArchiveTests(unittest.TestCase):
                 sum(len(entries[name]) for name in ("conversations-000.json", "conversations-001.json"))})
             for name in ("conversations-000.json", "conversations-001.json"):
                 self.assertEqual(Path("private/restored", name).read_bytes(), entries[name])
+
+    def test_build_concurrent_destination_is_not_overwritten(self):
+        with workspace():
+            source, _ = self.source()
+            original = source.read_bytes()
+            output = Path("private/compact")
+            chmod = Path.chmod
+            collided = []
+
+            def competing_writer(path, mode):
+                result = chmod(path, mode)
+                if path.parent.name.startswith(".source-chat-") and not collided:
+                    destination = output / path.name
+                    destination.write_bytes(b"other backup")
+                    collided.append(destination)
+                return result
+
+            with patch.object(Path, "chmod", competing_writer):
+                with self.assertRaisesRegex(ValueError, "destination already exists"):
+                    build(source, output, split_bytes=75)
+            self.assertEqual(len(collided), 1)
+            self.assertEqual(collided[0].read_bytes(), b"other backup")
+            self.assertEqual(list(output.iterdir()), collided)
+            self.assertEqual(source.read_bytes(), original)
+
+    def test_restore_late_collision_keeps_existing_data_and_rolls_back(self):
+        with workspace():
+            source, _ = self.source()
+            build(source, Path("private/compact"))
+            manifest = Path("private/compact/source-chat-manifest.json")
+            target = Path("private/restored")
+            chmod = Path.chmod
+            collided = target / "conversations-001.json"
+
+            def competing_writer(path, mode):
+                result = chmod(path, mode)
+                if path.parent.name.startswith(".restore-chat-") and path.name == collided.name:
+                    collided.write_bytes(b"existing chat")
+                return result
+
+            with patch.object(Path, "chmod", competing_writer):
+                with self.assertRaisesRegex(ValueError, "destination already exists"):
+                    restore(manifest, target)
+            self.assertEqual(collided.read_bytes(), b"existing chat")
+            self.assertEqual(list(target.iterdir()), [collided])
+            self.assertTrue(manifest.is_file())
+
+    def test_failed_publication_does_not_remove_another_writers_file(self):
+        for changed in ("deleted", "replaced"):
+            with self.subTest(changed=changed), workspace():
+                source, _ = self.source()
+                build(source, Path("private/compact"))
+                manifest = Path("private/compact/source-chat-manifest.json")
+                target = Path("private/restored")
+                first = target / "conversations-000.json"
+                link = os.link
+
+                def fail_second(path, destination):
+                    if destination.name == "conversations-001.json":
+                        first.unlink()
+                        if changed == "replaced":
+                            first.write_bytes(b"other writer")
+                        raise PermissionError("synthetic filesystem failure")
+                    return link(path, destination)
+
+                with patch("audit.source_archive.os.link", fail_second):
+                    with self.assertRaisesRegex(PermissionError, "synthetic filesystem failure"):
+                        restore(manifest, target)
+                if changed == "deleted":
+                    self.assertEqual(list(target.iterdir()), [])
+                else:
+                    self.assertEqual(list(target.iterdir()), [first])
+                    self.assertEqual(first.read_bytes(), b"other writer")
+
+    def test_short_chat_member_fails_without_publishing(self):
+        with workspace():
+            source, _ = self.source()
+            original = source.read_bytes()
+            open_member = zipfile.ZipFile.open
+
+            def shortened(archive, name, mode="r", *args, **kwargs):
+                if mode == "r" and isinstance(name, zipfile.ZipInfo):
+                    return io.BytesIO(b"[]")
+                return open_member(archive, name, mode, *args, **kwargs)
+
+            with patch.object(zipfile.ZipFile, "open", shortened):
+                with self.assertRaisesRegex(ValueError, "Chat member size mismatch"):
+                    build(source, Path("private/compact"))
+            self.assertEqual(list(Path("private/compact").iterdir()), [])
+            self.assertEqual(source.read_bytes(), original)
+
+    def test_module_entry_point_can_build_a_private_archive(self):
+        module = Path(__file__).resolve().parents[1] / "audit/source_archive.py"
+        with workspace():
+            source, _ = self.source()
+            capture = io.StringIO()
+            with patch("sys.argv", ["source_archive", "build", str(source)]), redirect_stdout(capture):
+                runpy.run_path(str(module), run_name="__main__")
+            result = json.loads(capture.getvalue())
+            self.assertEqual(result["chat_json_members"], 2)
+            manifest = Path("private/compact/source-chat-manifest.json")
+            self.assertTrue(manifest.is_file())
+            self.assertEqual(restore(manifest, Path("private/restored"))["restored_members"], 2)
 
 if __name__ == "__main__":
     unittest.main()

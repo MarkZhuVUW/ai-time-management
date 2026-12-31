@@ -40,6 +40,31 @@ def _name(name: str) -> str:
     return name
 
 
+def _publish(paths, target: Path) -> None:
+    """Publish verified staged files without replacing any existing destination."""
+    created = []
+    try:
+        for path in paths:
+            destination = target / path.name
+            path.chmod(0o600)
+            try:
+                # Unlike replace(), link() atomically fails if another writer
+                # creates the destination after our initial existence check.
+                os.link(path, destination)
+            except FileExistsError as error:
+                raise ValueError("Backup or restore destination already exists") from error
+            created.append((path, destination))
+    except BaseException:
+        for path, destination in reversed(created):
+            # Do not remove a destination that no longer names our staged file.
+            try:
+                if path.samefile(destination):
+                    destination.unlink()
+            except FileNotFoundError:
+                pass
+        raise
+
+
 def build(source: Path, out: Path, split_bytes: int = DEFAULT_SPLIT) -> dict:
     source = _private(source)
     out = _private(out)
@@ -103,14 +128,9 @@ def build(source: Path, out: Path, split_bytes: int = DEFAULT_SPLIT) -> dict:
                     "source_zip": _digest(source), "chat_zip": {"name": combined.name, **_digest(combined)},
                     "selected_members": members, "split_bytes": split_bytes, "parts": parts}
         (stage / "source-chat-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-        # No source or previously existing output is modified.
-        for path in stage.iterdir():
-            destination = out / path.name
-            if destination.exists():
-                raise ValueError("Backup destination already exists")
-            path.chmod(0o600)
-        for path in stage.iterdir():
-            os.replace(path, out / path.name)
+        # Publish the manifest last, only after its archive and all parts.
+        _publish(sorted(stage.iterdir(), key=lambda path: (
+            path.name == "source-chat-manifest.json", path.name)), out)
     return manifest
 
 
@@ -159,9 +179,7 @@ def restore(manifest_path: Path, target: Path) -> dict:
                     raise ValueError("Member hash mismatch; restore not started")
         target.mkdir(parents=True, exist_ok=True)
         target.chmod(0o700)
-        for name in names:
-            (stage / name).chmod(0o600)
-            os.replace(stage / name, target / name)
+        _publish((stage / name for name in names), target)
     return {"restored_members": len(names), "bytes": sum(row["bytes"] for row in members)}
 
 
