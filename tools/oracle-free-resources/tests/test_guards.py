@@ -334,3 +334,100 @@ class InventoryContractTests(unittest.TestCase):
                 instance.finish.assert_called_once()
             finally:
                 module.os.chdir(original)
+
+    def test_mysql_requires_free_shape_in_create_response(self):
+        self.portfolio.apply = True
+        self.portfolio.subnet = SimpleNamespace(id="fixture-private-subnet")
+        self.portfolio.ads = [SimpleNamespace(name="fixture-ad")]
+        for shape in ("MySQL.Free", "unexpected-paid", None):
+            module.RESULTS.clear()
+            module.PENDING.clear()
+            client, catalogue = Mock(), Mock()
+            client.create_db_system.return_value.data = self.resource(
+                "shared-mysql-free", shape_name=shape)
+            with self.subTest(shape=shape), \
+                    patch.object(module.oci.mysql, "DbSystemClient", return_value=client), \
+                    patch.object(module.oci.mysql, "MysqlaasClient", return_value=catalogue), \
+                    patch.object(module, "listed", side_effect=[[], [], [object()], [SimpleNamespace(id="fixture-config")]]), \
+                    patch.object(module, "password", return_value="fixture-password"):
+                if shape == "MySQL.Free":
+                    self.portfolio.mysql()
+                    self.assertEqual(module.RESULTS[-1]["shape"], "MySQL.Free")
+                    self.assertEqual(len(module.PENDING), 1)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "free shape"):
+                        self.portfolio.mysql()
+                    self.assertEqual(module.RESULTS, [])
+                    self.assertEqual(module.PENDING, [])
+            client.create_db_system.assert_called_once()
+            args = client.create_db_system.call_args
+            self.assertEqual(args.args[0].shape_name, "MySQL.Free")
+            self.assertEqual(args.args[0].subnet_id, "fixture-private-subnet")
+            self.assertIsInstance(args.kwargs["retry_strategy"], module.oci.retry.NoneRetryStrategy)
+            client.add_heat_wave_cluster.assert_not_called()
+
+    def test_mysql_missing_free_capacity_or_config_never_creates(self):
+        self.portfolio.apply = True
+        self.portfolio.subnet = SimpleNamespace(id="fixture-private-subnet")
+        for pages in ([
+            [self.resource("unrelated", shape_name="MySQL.Free")], []
+        ], [[], [], []], [[], [], [object()], []]):
+            client, catalogue = Mock(), Mock()
+            with self.subTest(pages=len(pages)), \
+                    patch.object(module.oci.mysql, "DbSystemClient", return_value=client), \
+                    patch.object(module.oci.mysql, "MysqlaasClient", return_value=catalogue), \
+                    patch.object(module, "listed", side_effect=pages), \
+                    patch.object(module, "password") as password:
+                with self.assertRaises(RuntimeError):
+                    self.portfolio.mysql()
+                password.assert_not_called()
+                client.create_db_system.assert_not_called()
+
+    def test_heatwave_apply_uses_one_free_node_only_after_confirmed_absence(self):
+        self.portfolio.apply = True
+        client = Mock()
+        mysql = SimpleNamespace(id="fixture-mysql", shape_name="MySQL.Free",
+                                is_heat_wave_cluster_attached=False)
+        client.get_heat_wave_cluster.side_effect = module.oci.exceptions.ServiceError(
+            404, "NotFound", {}, "fixture")
+        client.add_heat_wave_cluster.return_value.data = SimpleNamespace(
+            shape_name="HeatWave.Free", cluster_size=1, lifecycle_state="CREATING")
+        with patch.object(module.oci.mysql, "DbSystemClient", return_value=client):
+            self.portfolio.heatwave(mysql)
+        client.add_heat_wave_cluster.assert_called_once()
+        request = client.add_heat_wave_cluster.call_args.args[1]
+        self.assertEqual((request.shape_name, request.cluster_size), ("HeatWave.Free", 1))
+        self.assertIs(request.is_lakehouse_enabled, False)
+        self.assertIsInstance(client.add_heat_wave_cluster.call_args.kwargs["retry_strategy"],
+                              module.oci.retry.NoneRetryStrategy)
+        self.assertEqual(module.PENDING[0][0], "heatwave")
+        client.reset_mock()
+        mysql.is_heat_wave_cluster_attached = True
+        with patch.object(module.oci.mysql, "DbSystemClient", return_value=client):
+            with self.assertRaises(module.oci.exceptions.ServiceError):
+                self.portfolio.heatwave(mysql)
+        client.add_heat_wave_cluster.assert_not_called()
+
+    def test_apply_private_subnet_refuses_ingress_before_creation(self):
+        self.portfolio.apply = True
+        network = Mock()
+        self.portfolio.network = network
+        network.get_security_list.return_value.data.ingress_security_rules = ["fixture-ingress"]
+        with patch.object(module, "listed", return_value=[]):
+            with self.assertRaisesRegex(RuntimeError, "allows ingress"):
+                self.portfolio.private_subnet()
+        network.create_subnet.assert_not_called()
+
+    def test_service_rejections_redact_passwords_and_resource_ids(self):
+        module.PASSWORDS["FIXTURE"] = "fictional-sensitive-value"
+        message = "fictional-sensitive-value ocid1.fixture.example " + "x" * 700
+        rejection = module.oci.exceptions.ServiceError(403, "Forbidden", {}, message)
+        with patch("builtins.print") as output:
+            module.section("fixture", Mock(side_effect=rejection))
+        result = module.RESULTS[-1]
+        self.assertEqual((result["outcome"], result["status"]), ("request_rejected", 403))
+        self.assertIn("[password redacted]", result["message"])
+        self.assertIn("[ocid redacted]", result["message"])
+        self.assertNotIn("fictional-sensitive-value", output.call_args.args[0])
+        self.assertNotIn("ocid1.fixture.example", output.call_args.args[0])
+        self.assertEqual(len(result["message"]), 500)

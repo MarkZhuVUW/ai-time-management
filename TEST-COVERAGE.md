@@ -229,3 +229,20 @@ Exact master baseline `b1402f6`. Five new source-archive tests use tiny fictiona
 | Airport SaaS | Documentation only. | No executable coverage metric. |
 
 Reproduce: `python -m coverage run --branch --source=audit -m unittest discover -s tests -v`, then `python -m coverage report -m` (coverage==7.10.7). The overall 100% target remains unmet. Root privacy/audit gate is required before this change is considered accepted; no App deployment is triggered by these paths.
+
+## 2027-01-02 review
+
+Exact master baseline `7722943`. Five additional Oracle guard tests exercise mocked SDK responses, not real OCI operations. A regression exposed that an unexpected paid or missing shape in the MySQL creation response was accepted and queued for readiness verification. The shared inventory/create response check now requires the explicit free shape before reporting or scheduling verification; it does not retry, delete, or perform compensating cloud operations. All cloud clients, credentials and creation calls in the new tests are synthetic.
+
+| Project | Evidence and measured scope | Remaining gap |
+|---|---|---|
+| Oracle free-resource guards | Pinned OCI SDK 2.193.0 and Coverage.py 7.10.7 locally: **20 → 25/25** tests, statements **237/330 (71.82%) → 257/330 (77.88%)**, branches **93/140 (66.43%) → 105/140 (75.00%)**, combined **70.21% → 77.02%**. MySQL returned-shape regression (verified failure before fix), free capacity/catalogue/config refusals, HeatWave confirmed absence vs lagging attachment, blocked source ingress, service-error redaction and truncation. | Remaining creation/waiter/error branches and function coverage. Provider response validation cannot reverse an external resource creation; no cloud call, credential read, or provisioning was made. |
+| Audit / privacy | Latest CI 53024912825 passed 87 root tests; archive 100% statements/branches and all audit modules 88.99% combined in yesterday's measured slice. Eight existing local publication-audit checks passed and the tracked snapshot had no findings. | Whole-repository and function coverage remain unmeasured. |
+| Wealth | Prior 231 JS/80 Python, loaded modules 87.33/90.07/84.82% lines/branches/functions; CI 52367821894 passed. | Chart interaction/full UI/native-device coverage; not re-instrumented today. |
+| Ferry | Prior 56 JS/12 Python, loaded modules 100/97.54/97.96%; CI 52937068786 passed. | Full UI/service-worker source coverage; not re-instrumented today. |
+| RadTrader | Prior 102 JS, loaded modules 100/95.96/98.58%; Python combined 91%; current natural scope check 53173563825 and separate Paper 53182961292 succeeded. | Live securities orders never executed by tests; separate broker/physical-device scenarios remain. |
+| Insider | CI 52846427186 JaCoCo 447/686 lines, 294/598 branches, 53/76 methods, 2597/4011 instructions. Natural run 53184229101 built successfully then exited 3 (partial data coverage after notification); no automatic replay. | Isolated feed recovery, new Java metrics and complete natural workflow acceptance. |
+| VPN / Portfolio | Prior VPN CI 51994759948 (deploy skipped) and Portfolio 51962817594 passed. | Native/device/browser source coverage; not re-instrumented today. |
+| Airport SaaS | Documentation only. | No executable coverage metric. |
+
+Reproduce with `python -m coverage run --branch --source=tools/oracle-free-resources -m unittest discover -s tools/oracle-free-resources/tests -v` and `python -m coverage report --omit='*/tests/*'`. The overall 100% target remains unmet. The guard and publication/privacy CI must pass on this revision; the existing inventory workflow only runs against actual cloud resources on an explicit read-only manual dispatch and is not triggered by this change.

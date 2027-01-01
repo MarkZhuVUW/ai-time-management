@@ -205,8 +205,6 @@ class Portfolio:
         client = oci.mysql.DbSystemClient(self.config, timeout=(10, 60))
         existing = self.all(client.list_db_systems)
         resource = owned(existing, "shared-mysql-free")
-        if resource and resource.shape_name != "MySQL.Free":
-            raise RuntimeError("Owned MySQL is not the free shape")
         if not resource and self.apply:
             bounded_count([d for d in existing if d.shape_name == "MySQL.Free"], 1)
             catalogue = oci.mysql.MysqlaasClient(self.config, timeout=(10, 30))
@@ -219,6 +217,9 @@ class Portfolio:
             resource = client.create_db_system(mysql_details(self.root, self.subnet.id, self.ads[0].name, configs[0].id),
                                                retry_strategy=oci.retry.NoneRetryStrategy()).data
         if resource:
+            # Check both inventory and the creation response before reporting readiness.
+            if resource.shape_name != "MySQL.Free":
+                raise RuntimeError("MySQL free shape not confirmed")
             record("mysql", resource.lifecycle_state, shape=resource.shape_name, storage_gb=50)
             PENDING.append(("mysql", client.get_db_system, resource.id, {"ACTIVE"}))
         else:
